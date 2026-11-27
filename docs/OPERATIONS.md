@@ -849,13 +849,19 @@ capability and executable hash in the adjacent build identity. The build
 binds the lifted function `0x11FE0` of SPU image 219 (`spuvehicle`) and adds
 the native kernel `vehicle_update.c`. The kernel is the native form of the
 vehicle update from `0x11FE0` to its return address `0x20CE0`. It is
-bit-exact on the 211 dumped jobs. An unknown module, an interrupt, a stall or
-a reservation keeps the lifted code. Mode 1 prints
-`[native-vehicle-update] completed=N compared=N fallbacks=N` at the first
-call and then each 256 calls. Each refusal prints
-`[native-vehicle-update] ORIGINAL fallback=N reason=<reason>` and runs the
-lifted function. Shadow runs the lifted code and the kernel and compares the
-context; a difference aborts on `NATIVE_VEHICLE_UPDATE_SHADOW_MISMATCH`.
+bit-exact on the 211 dumped jobs. An unknown module, a pending interrupt, a
+stall or a PM service keeps the lifted code. A reservation of the context and
+the walk-in span of the policy mode do not keep it: the job context of the
+game holds both. Mode 1 prints
+`[native-vehicle-update] completed=N compared=N fallbacks=N mismatches=N` at
+the first call and then each 256 calls. Each refusal prints
+`[native-vehicle-update] ORIGINAL fallback=N reason=<reason>` for the first 8
+refusals and then each 4096th, and runs the lifted function. Shadow runs the
+lifted code on the live context and the kernel on a copy. It ignores
+reservation loss from peer writes, but compares the other state. A difference
+counts and prints `NATIVE_VEHICLE_UPDATE_SHADOW_MISMATCH`; the first four of
+the process also write the entry state with both results to
+`temp/vehicle-shadow/`.
 These lines do not establish frame-time acceptance.
 
 Build with `--native-visibility-batch` and run with

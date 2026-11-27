@@ -9,9 +9,9 @@ the kernel pairs. The native entry must run for each pair. The context after the
 equal the context after the lifted function, before and after the drain of the call bracket.
 
 It also runs these cases:
-  mode reference, a changed code byte, a kernel that stops after one store: 0 native runs and
-  equal results;
-  six adapter mutants on these cases: each must fail.
+  mode reference, a changed code byte, a kernel that stops after one store and a resident span of
+  another image inside the image range: 0 native runs and equal results;
+  seven adapter mutants on these cases: each must fail.
 
 The check needs local inputs: config/local.json (keys elf and spu_generated) and the kernel pairs.
 Without them it prints SKIP and returns 0. Windows with clang-cl only.
@@ -72,6 +72,7 @@ MUTANTS = [
      r'\g<0> g_spu_trampoline_fn = spu_indirect_branch;', ()),
     ('int_enable_cleared', ADAPTER, r'std::memcpy\(ctx->gpr, state\.gpr, sizeof ctx->gpr\);',
      r'\g<0> ctx->int_enable = 0;', ()),
+    ('overlay_accepted', ADAPTER, r'span\.image_id != kImageId', 'false', ('--overlay', '--expect-stopped')),
 ]
 
 
@@ -204,7 +205,8 @@ def main() -> int:
     kernel = KERNEL.read_text(encoding='utf-8')
     exe = build('base', adapter, kernel)
     for mode, options, expected in (('native', (), count), ('shadow', (), count), ('reference', (), 0),
-                                    ('native', ('--corrupt', '--expect-stopped'), 0)):
+                                    ('native', ('--corrupt', '--expect-stopped'), 0),
+                                    ('native', ('--overlay', '--expect-stopped'), 0)):
         problems = run(exe, mode, options, pairs_dir, expected)
         if problems:
             failed.append('%s %s: %s' % (mode, ' '.join(options), '; '.join(problems)))
@@ -230,7 +232,8 @@ def main() -> int:
     print('PASS native vehicle update binding: %d pairs, %d native runs in mode native and in mode shadow, '
           'the context after the drain equals the lifted context in all bytes outside the step counter, '
           'the state after a native run is the return address with no trampoline; reference mode, a changed '
-          'code byte and a stopped kernel: 0 native runs; %d of %d adapter mutants rejected' % (
+          'code byte, a stopped kernel and a span of another image: 0 native runs; %d of %d adapter mutants '
+          'rejected' % (
               count, count, rejected, len(MUTANTS)))
     return 0
 

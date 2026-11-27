@@ -6,7 +6,9 @@
 
    Arguments: --mode native|shadow|reference (default native), --corrupt (change one byte of the
    code window at LS 0x20CB0 before the wrapper runs: the admission must refuse the context),
-   --expect-stopped (the kernel must stop: its native runs must be 0), <pairs directory>.
+   --overlay (a resident span of another image inside the image range: the admission must refuse
+   the context), --expect-stopped (the kernel must stop: its native runs must be 0),
+   <pairs directory>.
 
    Usage: python scripts/check_vehicle_update_binding.py */
 #include "../../src/motorstorm/no_dialogs.h"
@@ -95,12 +97,13 @@ std::vector<std::string> list_pairs(const std::string& dir) {
 int main(int argc, char** argv) {
     motorstorm::no_dialogs();
     const char* mode = "native";
-    bool corrupt = false, expect_stopped = false;
+    bool corrupt = false, expect_stopped = false, overlay = false;
     std::string dir;
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
         if (arg == "--mode" && i + 1 < argc) mode = argv[++i];
         else if (arg == "--corrupt") corrupt = true;
+        else if (arg == "--overlay") overlay = true;
         else if (arg == "--expect-stopped") expect_stopped = true;
         else dir = arg;
     }
@@ -121,16 +124,27 @@ int main(int argc, char** argv) {
     spu_context* c = vehicle_binding_context();
     std::memset(c, 0, sizeof *c);
     spu_context_init(c, 0);
-    c->image_id = 219;
+    /* The state of the job context of the game (dump of run 20261126T222711.851371Z): the context
+       keeps image id 3, the staged job image 219 is the first resident span, the walk-in span is
+       that span, and the context holds a reservation. The admission must accept this state. */
+    c->image_id = 3;
     c->policy_mode = 1;
     c->img_ls_base = 0xa00;
     c->status = SPU_STATUS_RUNNING;
     c->int_enable = 1; /* the job of the pairs runs with interrupts enabled */
+    c->resv_valid = 1;
+    c->wi_span_lo = 0x4000;
+    c->wi_span_hi = 0x21270;
     c->resident_code[0].image_id = 219;
     c->resident_code[0].lsa = 0x4000;
     c->resident_code[0].size = 0x1d250;
     c->resident_code[0].rel = 0;
     c->resident_code[0].source_ea = 0;
+    if (overlay) {
+        c->resident_code[1].image_id = 213;
+        c->resident_code[1].lsa = 0x4000;
+        c->resident_code[1].size = 0x1000;
+    }
     spu_begin_image(219);
     jobmod_8de1770ee613_e1cd40_spu_recomp_register();
 
