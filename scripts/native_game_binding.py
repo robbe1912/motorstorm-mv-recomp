@@ -110,6 +110,23 @@ VEHICLE_UPDATE = Contract(PRODUCTION.elf_sha256,
     matcher='game_vehicle_update_code_matches',
     windows=((0xf98d60, 0x11fe0, 416), (0xf9b234, 0x144b4, 1100), (0xfa7a30, 0x20cb0, 64)))
 
+# Particle command interpreter of SPU image 213 (jobmod_556b30b5e654_e12e20).
+PARTICLE_KERNEL = Contract(PRODUCTION.elf_sha256,
+    '13c9fcc7c0ea64bd536e7c5fd63a00691839491bd62488b2a508b3b51bc1f2f8',
+    'jobmod_556b30b5e654_e12e20_spu_func_00012030',
+    'game_original_particle_commands', 'motorstorm_particle_kernel_entry',
+    context='spu_context', directory='spu/jobmod_556b30b5e654_e12e20',
+    matcher='game_particle_kernel_code_matches',
+    windows=((0xf6a030, 0x12030, 0x438), (0xf6f400, 0x17400, 0x98), (0xf6f0d0, 0x170d0, 0x18c), (0xf62700, 0xa700, 0x4ec), (0xf6f360, 0x17360, 0x50)))
+# Job main of SPU image 210: third contract of the unit of VISIBILITY_BATCH.
+PVS_JOB = Contract(PRODUCTION.elf_sha256,
+    'd077a59ac336f159287986ae3e5194795bffe17dad550b8a815db707b451f8d8',
+    'jobmod_056ac0eea1a6_e12270_spu_func_00004030',
+    'game_original_pvs_4030', 'motorstorm_pvs_entry_00004030',
+    context='spu_context', directory='spu/jobmod_056ac0eea1a6_e12270',
+    matcher='game_pvs_4030_code_matches',
+    windows=((0xf76f80, 0x4000, 0x12660),))
+
 
 def digest(path):
     hasher = hashlib.sha256()
@@ -229,7 +246,7 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
         raise ValueError('Unsupported original ELF identity for native game binding')
     known = tuple(known_contracts) if known_contracts is not None else (
         (PRODUCTION, JOB_WAIT, VISIBILITY, VISIBILITY_BATCH, PCM_CUBIC, PARTICLE_RANDOM, PARTICLE_RANDOM_INIT, PARTICLE_COLLISION, VEHICLE_UPDATE,
-         DEPTH_OBSERVER, QUEUE_RESET, QUEUE_RESET_MULTI, QUEUE_INIT, QUEUE_ADD_JOB, MENU_VIDEO, MENU_LANGUAGE, HAVOK_THREADS) if elf_sha == PRODUCTION.elf_sha256 else selected)
+         PARTICLE_KERNEL, PVS_JOB, DEPTH_OBSERVER, QUEUE_RESET, QUEUE_RESET_MULTI, QUEUE_INIT, QUEUE_ADD_JOB, MENU_VIDEO, MENU_LANGUAGE, HAVOK_THREADS) if elf_sha == PRODUCTION.elf_sha256 else selected)
     # Older observer copies used the same verified body without byte tracing.
     # Admit only that exact legacy recipe when enabling/disabling this feature.
     known = tuple(dict.fromkeys((*known, *selected,
@@ -365,6 +382,10 @@ def main():
                         help='Bind the verified particle-box collision loop of SPU image 213')
     parser.add_argument('--native-vehicle-update', action='store_true',
                         help='Bind the verified vehicle update of SPU image 219')
+    parser.add_argument('--native-particle-kernel', action='store_true',
+                        help='Bind the verified native particle command kernel of SPU image 213')
+    parser.add_argument('--native-pvs', action='store_true',
+                        help='Bind the native kernel of the PVS job main of SPU image 210')
     parser.add_argument('--spu-generated', type=Path,
                         help='Second generated tree that holds the lifted SPU images')
     args = parser.parse_args()
@@ -383,6 +404,10 @@ def main():
         selected.append(PARTICLE_COLLISION)
     if args.native_vehicle_update:
         selected.append(VEHICLE_UPDATE)
+    if args.native_particle_kernel:
+        selected.append(PARTICLE_KERNEL)
+    if args.native_pvs:
+        selected.append(PVS_JOB)
     result = prepare(args.generated, args.output, args.elf, args.manifest, contracts=selected,
                      spu_generated=args.spu_generated)
     print('Verified native game bindings:', ', '.join(b['symbol'] for b in result['bindings']))

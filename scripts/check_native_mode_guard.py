@@ -22,7 +22,7 @@ def main():
                 if isinstance(n, ast.FunctionDef) and n.name == 'main').body
     flags = {'--native-pcm-cubic', '--native-visibility', '--native-visibility-batch',
              '--native-particle-thresholds', '--native-particle-collisions', '--native-particle-random',
-             '--native-vehicle-update'}
+             '--native-vehicle-update', '--native-particle-kernel', '--native-pvs'}
     init = next(n for n in body if isinstance(n, ast.Assign)
                 and isinstance(n.targets[0], ast.Name) and n.targets[0].id == 'ap')
     arguments = [n for n in body if isinstance(n, ast.Expr)
@@ -39,8 +39,8 @@ def main():
     environment = [n for n in body if isinstance(n, ast.Assign)
                    and ast.unparse(n.targets[0]) in
                    ('env', "env['MS_NATIVE_PCM_CUBIC']", "env['MS_NATIVE_PARTICLE_THRESHOLDS']", "env['MS_NATIVE_PARTICLE_COLLISIONS']", "env['MS_NATIVE_VEHICLE_UPDATE']", "env['MS_NATIVE_VISIBILITY']",
-                    "env['MS_NATIVE_VISIBILITY_BATCH']", "env['MS_NATIVE_PARTICLE_RANDOM']")]
-    assert len(environment) == len(flags) + 1
+                    "env['MS_NATIVE_VISIBILITY_BATCH']", "env['MS_NATIVE_PARTICLE_RANDOM']",
+                    "env['MS_NATIVE_PARTICLE_KERNEL']", "env['MS_NATIVE_PVS']")]
     depth_guard = next(n for n in body if isinstance(n, ast.If)
                        and ast.unparse(n.test) == 'args.depth_observer')
     depth_environment = next(n for n in body if isinstance(n, ast.Assign)
@@ -69,12 +69,19 @@ def main():
             tree = ast.fix_missing_locations(ast.Module(body=copy.deepcopy(nodes), type_ignores=[]))
             return compile(tree, str(root/'scripts/run.py'), 'exec')
 
+        # One parser for all candidates: parsing does not change it.
+        namespace = dict(argparse=argparse, __doc__=__doc__)
+        exec(program([init, *arguments]), namespace)
+        parser = namespace['ap']
+        # The parsed modes depend on the mode combination only. A candidate and
+        # a build combination do not change them. The guard and the environment
+        # statements read `args` and do not change it.
+        mode_sets = list(product(('0', 'shadow', '1'), repeat=len(keys)))
+        parsed_modes = [parser.parse_args([item for pair in zip(order, modes) for item in pair])
+                        for modes in mode_sets]
+
         def cases(selected_guard, selected_environment):
             nonlocal count
-            # One parser per candidate: parsing does not change it.
-            namespace = dict(argparse=argparse, __doc__=__doc__)
-            exec(program([init, *arguments]), namespace)
-            parser = namespace['ap']
             admission = program([selected_guard, *selected_environment])
             # No mode selects this value: a missing override differs in every case.
             inherited = {'MS_' + key.upper(): 'inherited' for key in keys}
@@ -86,9 +93,9 @@ def main():
                 # first; the guard reads that admitted record.
                 record = dict(build_identity=json.loads((native/'build_identity.json').read_text()),
                               exe_sha256=digest)
-                for modes in product(('0', 'shadow', '1'), repeat=len(keys)):
+                for modes, parsed in zip(mode_sets, parsed_modes):
                     ns = dict(admitted=record, os=SimpleNamespace(environ=dict(inherited)))
-                    ns['args'] = parser.parse_args([item for pair in zip(order, modes) for item in pair])
+                    ns['args'] = parsed
                     expected = all(mode == '0' or built and not stale for mode, built in zip(modes, built))
                     try:
                         exec(admission, ns)
@@ -124,7 +131,9 @@ def main():
                 ('inherited particle thresholds', guard, without('MS_NATIVE_PARTICLE_THRESHOLDS')),
                 ('inherited particle collisions', guard, without('MS_NATIVE_PARTICLE_COLLISIONS')),
                 ('inherited visibility batch', guard, without('MS_NATIVE_VISIBILITY_BATCH')),
-                ('inherited vehicle update', guard, without('MS_NATIVE_VEHICLE_UPDATE'))]:
+                ('inherited vehicle update', guard, without('MS_NATIVE_VEHICLE_UPDATE')),
+                ('inherited particle kernel', guard, without('MS_NATIVE_PARTICLE_KERNEL')),
+                ('inherited PVS job kernel', guard, without('MS_NATIVE_PVS'))]:
             try:
                 cases(candidate, env)
             except (AssertionError, KeyError):

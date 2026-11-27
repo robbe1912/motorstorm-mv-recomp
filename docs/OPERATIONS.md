@@ -864,6 +864,61 @@ the process also write the entry state with both results to
 `temp/vehicle-shadow/`.
 These lines do not establish frame-time acceptance.
 
+Build with `--native-particle-kernel` and select
+`--native-particle-kernel 0|shadow|1` during runs. The default `0` overrides
+inherited `MS_NATIVE_PARTICLE_KERNEL`; shadow and native require the
+matching capability and executable hash in the adjacent build identity.
+The build binds the lifted function `0x12030` of SPU image 213
+(`spuparticlesystem`) and adds the native kernel `particle_kernel.c`.
+The kernel is the native form of the command interpreter. It starts at
+`0x12030` and ends at the return address in `$lr` (`0x15530` or `0x16558`).
+Each refusal runs the lifted function. The reasons are changed code, a call
+outside the lifted call bracket, a different return address, a context
+policy, a list stall or a saved interrupt state, a pending event or a
+reservation, a PM service, a local store probe, or a local store watch.
+A kernel that stops before its return also runs the lifted function.
+Mode 1 prints `[native-particle-kernel] completed=N compared=N fallbacks=N
+mismatches=N` at the first call and then each 256 calls. Each refusal prints
+`[native-particle-kernel] ORIGINAL fallbacks=N reason=<reason>` for the first
+refusal of each reason and then each 4096th refusal of that reason.
+Shadow runs the kernel on a copy and the lifted code on the live context.
+The game state comes from the lifted code. The compare does not read the
+local store address, the step counter, `wi_prev_pc`, a reservation loss by a
+peer, or the `SPU_EVENT_LR` bit. A difference counts and prints
+`NATIVE_PARTICLE_KERNEL_SHADOW_MISMATCH`; the program runs on. The first
+four differences, and the first four with 16 bytes or more, also write the
+entry state with both results to `temp/particle-shadow/`.
+Measured state (2026-11-27): the replay is bit-exact on 34 pairs. On the
+8 dumped jobs the kernel takes 0.684 of the lifted time over the whole job
+(target 0.700). In the game the shadow compare shows a difference in 5.8
+percent of the calls (run `20261127T104912.546434Z`): the local store is
+equal, registers `r3` to `r14` differ. The cause is open. Three race runs
+with the vehicle kernel and this kernel in mode 1 have medians 72.3, 70.4
+and 70.2 ms; mode 0 has 71.8, 72.0 and 77.8 ms (build `80537dd7`). That is
+inside the run-to-run spread. Keep the mode at `0` until the register
+difference has a cause.
+These lines do not establish frame-time acceptance.
+
+Build with `--native-pvs` and select `--native-pvs 0|shadow|1` during runs.
+The default `0` overrides inherited `MS_NATIVE_PVS`; shadow and native
+require the matching capability and executable hash in the adjacent build
+identity. The build binds the lifted function `0x4030` of SPU image 210
+(`spupvs`) and adds the native kernel `pvs_kernel.c`. The kernel is the
+native form of the job main. It starts at `0x4030` and ends at its return.
+Each refusal runs the lifted function from its start. A kernel that stops at
+a lifted function that it does not hold is also a refusal. The adapter then
+puts the changed local store pages back first. The other reasons are changed
+code, a context policy, an interrupt state, a pending event, an interpreter
+span, a PM service, a local store probe, an owned stop list, and a resident
+overlay. Each refusal prints
+`[native-pvs] entry=04030 fallback=N bails=N reason=<reason> pc=<pc>` for the
+first 8 refusals and then each 4096th. The counters line is
+`[native-pvs] calls=N native=N compared=N fallbacks=N bails=N` at the first
+call and then each 4096 calls. Shadow runs the kernel and the lifted code on
+two copies of the context. It keeps the result of the lifted copy. A
+difference or a kernel stop prints `NATIVE_PVS_SHADOW_MISMATCH` and stops the
+process. These lines do not establish frame-time acceptance.
+
 Build with `--native-visibility-batch` and run with
 `--native-visibility-batch 1` to try the debug-US batch classifier.
 Use `--native-visibility-batch shadow` to run the kernel beside the lifted
