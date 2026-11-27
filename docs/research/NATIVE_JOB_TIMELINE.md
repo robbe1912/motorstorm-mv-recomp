@@ -1399,3 +1399,54 @@ submitted work. Matching sample addresses alone cannot establish freshness.
 
 Private runs: `temp/runs/20261120T005324.676022Z` and
 `temp/runs/20261120T005727.464651Z`.
+
+## Native SPU kernels in the race: wait split and lane split
+
+Two native SPU kernels run in the race of 2026-11-27: the vehicle update
+of image 219 and the command interpreter of image 213. Each is bit-exact
+on its dumped jobs. The race median stays inside the run spread. Three
+interleaved rounds on one build (`80537dd7`) gave 72.3, 70.4 and 70.2 ms
+with both kernels in mode 1, and 71.8, 72.0 and 77.8 ms in mode 0.
+
+Two diagnostic runs of one build (`f7ce2ebd`) with the job wait profile
+give the cause for the vehicle kernel. Its bracket takes 0.416 of the
+lifted time of a job on the 211 dumped jobs. It holds each lifted function
+that the jobs run inside the bracket. The waits of the main thread at the
+vehicle marker wait (`0x8AC670`, four per frame) take 15.99 ms per frame
+with the kernel in mode 1 and 17.24 ms in mode 0 (last 60 s of each run).
+The wait follows the time that the job batch of a frame holds the lanes.
+It does not follow the compute of one job.
+
+Lane thread samples of a race with both kernels in mode 1 (exe
+`22bf84eb`, windows 150 to 160 s and 195 to 205 s, 275 frames of 70.5 ms,
+five lanes of the main SPURS instance) split the lane time per frame by
+the class of the innermost code frame:
+
+| Class | lane-ms | Share |
+| --- | ---: | ---: |
+| Idle: the lane waits for work | 232.5 | 65.9 % |
+| DMA, channels, local store and staging | 23.0 | 6.5 % |
+| Policy module interpreter | 22.3 | 6.3 % |
+| Dispatch, gate and drain | 19.1 | 5.4 % |
+| Native kernels: vehicle and particle | 17.7 | 5.0 % |
+| Lifted job code | 15.9 | 4.5 % |
+| Float helpers | 11.6 | 3.3 % |
+| Native visibility adapters | 8.5 | 2.4 % |
+
+The lanes work in one burst of about 24 ms per frame and wait for the
+rest. Emulator cost (DMA, interpreter, dispatch) is 64.4 of the 120 busy
+lane-ms. Game code (kernels, lifted code, float helpers, visibility) is
+53.7. `spu_csflt` alone takes 8.0 lane-ms per frame: it calls `exp2` and
+switches the host float state at each conversion. The classes come from
+stack scans, which are a hint and not an unwind.
+
+A diagnostic run without `--native-owned-jobs` (`diag_b.py` without the
+base options of `temp/frame60/solo_arm.py`) runs at 3 to 13 FPS. Its lane
+samples show the policy module interpreted for 65 percent of the time.
+They do not describe the measured configuration.
+
+Private runs: `temp/runs/20261127T102224.243566Z` to
+`temp/runs/20261127T104255.625398Z` (K5),
+`temp/runs/20261127T143401.294991Z` and `temp/runs/20261127T143808.157833Z`
+(DK1, DK2), `temp/runs/20261127T145938.037362Z` (DL2),
+`temp/runs/20261127T144607.593138Z` (DL1, not valid).
