@@ -883,20 +883,25 @@ mismatches=N` at the first call and then each 256 calls. Each refusal prints
 refusal of each reason and then each 4096th refusal of that reason.
 Shadow runs the kernel on a copy and the lifted code on the live context.
 The game state comes from the lifted code. The compare does not read the
-local store address, the step counter, `wi_prev_pc`, a reservation loss by a
-peer, or the `SPU_EVENT_LR` bit. A difference counts and prints
+local store address, the step counter, `wi_prev_pc`, the volatile registers
+`r3` to `r79`, a reservation loss by a peer, or the `SPU_EVENT_LR` bit. A
+difference counts and prints
 `NATIVE_PARTICLE_KERNEL_SHADOW_MISMATCH`; the program runs on. The first
 four differences, and the first four with 16 bytes or more, also write the
 entry state with both results to `temp/particle-shadow/`.
 Measured state (2026-11-27): the replay is bit-exact on 34 pairs. On the
 8 dumped jobs the kernel takes 0.684 of the lifted time over the whole job
-(target 0.700). In the game the shadow compare shows a difference in 5.8
-percent of the calls (run `20261127T104912.546434Z`): the local store is
-equal, registers `r3` to `r14` differ. The cause is open. Three race runs
-with the vehicle kernel and this kernel in mode 1 have medians 72.3, 70.4
-and 70.2 ms; mode 0 has 71.8, 72.0 and 77.8 ms (build `80537dd7`). That is
-inside the run-to-run spread. Keep the mode at `0` until the register
-difference has a cause.
+(target 0.700). Three race runs with the vehicle kernel and this kernel in
+mode 1 have medians 72.3, 70.4 and 70.2 ms; mode 0 has 71.8, 72.0 and
+77.8 ms (build `80537dd7`). That is inside the run-to-run spread. Keep the
+mode at `0`. A shadow run with that build showed a difference in 5.8
+percent of the calls, in registers `r3` to `r14` only (PS3). The lifted
+path of the game runs the native collision leaf (0xA700) in place of the
+lifted loop, and that leaf writes only its result registers. So the compare
+does not read `r3` to `r79`. Run PS4 (build `22bf84eb`,
+`20261127T142932.484998Z`): 210943 comparisons, 0 mismatches. From that
+build on each leaf option keeps its own mode: before, the first adapter
+that read its option set the mode of all three leaves.
 These lines do not establish frame-time acceptance.
 
 Build with `--native-pvs` and select `--native-pvs 0|shadow|1` during runs.

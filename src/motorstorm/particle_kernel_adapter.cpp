@@ -26,7 +26,8 @@
    MS_NATIVE_PARTICLE_KERNEL selects the mode. Absent or "0": lifted code only. "1": kernel.
    "shadow": the kernel runs on a copy of the context and the lifted code runs on the live
    context. A difference counts and prints NATIVE_PARTICLE_KERNEL_SHADOW_MISMATCH; the program
-   runs on. The game state comes from the lifted code. */
+   runs on. The game state comes from the lifted code. The compare reads all state except the
+   fields that shadow() names, among them the volatile registers r3 to r79. */
 #include "spu_context.h"
 #include "spu_coherency.h"
 #include "particle_kernel.h"
@@ -262,10 +263,17 @@ bool shadow(spu_context* ctx) {
             return reinterpret_cast<const unsigned char*>(&reference_valid)[i - kValid];
         return a[i];
     };
+    /* r3 to r79 are volatile in the SPU ABI. The lifted path of the game runs the native collision
+       leaf (0xA700) in place of the lifted loop 0xA87C. That leaf writes only its result registers,
+       so r3 to r14 keep the values of the lifted prologue. The kernel runs the lifted loop and
+       writes them. Both call sites write each of these registers before they read it. The replay
+       check compares all registers. So this compare reads r0 to r2 and r80 to r127 only. */
     constexpr size_t kPrev = offsetof(spu_context, wi_prev_pc);
+    constexpr size_t kVolatile = offsetof(spu_context, gpr[3]);
+    constexpr size_t kVolatileEnd = offsetof(spu_context, gpr[80]);
     const auto ignored = [&](size_t i) {
         return (i >= kLs && i < kLs + sizeof ctx->ls) || (i >= kSteps && i < kSteps + sizeof ctx->steps) ||
-               (i >= kPrev && i < kPrev + sizeof ctx->wi_prev_pc);
+               (i >= kPrev && i < kPrev + sizeof ctx->wi_prev_pc) || (i >= kVolatile && i < kVolatileEnd);
     };
     /* Byte ranges of the difference. The first five ranges stay apart. The sixth range covers
        all the rest, and a plus sign marks it. */

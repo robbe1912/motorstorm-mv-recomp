@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <initializer_list>
 
 #include "spu_context.h"
@@ -58,17 +59,47 @@ inline Config read(const char* name) {
         config.instrumentation |= option(variable) != nullptr;
     return config;
 }
+// One line for each option name: the adapters of the three leaves call with three names, and each
+// name must keep its own mode. The name must live as long as the process (a string literal).
 inline const Config& config(const char* name) {
-    static Config value = read(name);
+    struct Entry {
+        const char* name;
+        Config value;
+        unsigned generation;
+    };
+    constexpr unsigned kEntries = 8;
+    static Entry entries[kEntries];
+    static std::atomic<unsigned> count{0};
+    const auto matches = [&](const Entry& entry) { return entry.name == name || !std::strcmp(entry.name, name); };
 #ifdef MOTORSTORM_PARTICLE_FIXTURE
-    static unsigned generation = motorstorm_particle_fixture_generation();
-    const unsigned current = motorstorm_particle_fixture_generation();
-    if (current != generation) {
-        generation = current;
-        value = read(name);
-    }
+    // Fixtures replace the environment and can switch the mode while they run.
+    const auto current_value = [&](Entry& entry) -> const Config& {
+        const unsigned current = motorstorm_particle_fixture_generation();
+        if (current != entry.generation) {
+            entry.generation = current;
+            entry.value = read(name);
+        }
+        return entry.value;
+    };
+#else
+    const auto current_value = [](Entry& entry) -> const Config& { return entry.value; };
 #endif
-    return value;
+    const unsigned n = count.load(std::memory_order_acquire);
+    for (unsigned i = 0; i < n && i < kEntries; ++i)
+        if (matches(entries[i])) return current_value(entries[i]);
+    // The first call of a name adds its line under a lock.
+    static std::mutex mutex;
+    std::lock_guard<std::mutex> lock(mutex);
+    const unsigned m = count.load(std::memory_order_relaxed);
+    for (unsigned i = 0; i < m && i < kEntries; ++i)
+        if (matches(entries[i])) return current_value(entries[i]);
+    if (m >= kEntries) {
+        std::fprintf(stderr, "NATIVE_PARTICLE_ERROR more than %u particle options\n", kEntries);
+        std::abort();
+    }
+    entries[m] = Entry{name, read(name), 0};
+    count.store(m + 1, std::memory_order_release);
+    return current_value(entries[m]);
 }
 inline bool pending_event(const spu_context* ctx) {
     const volatile uint32_t& events = ctx->event_status;
