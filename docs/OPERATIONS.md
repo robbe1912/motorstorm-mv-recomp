@@ -862,6 +862,16 @@ reservation loss from peer writes, but compares the other state. A difference
 counts and prints `NATIVE_VEHICLE_UPDATE_SHADOW_MISMATCH`; the first four of
 the process also write the entry state with both results to
 `temp/vehicle-shadow/`.
+Measured state (2026-11-27): on the 211 dumped jobs the kernel takes 0.416
+of the lifted time (117 us less per job). It covers each lifted function
+that the jobs run inside its bracket. In the game the kernel changes the
+vehicle marker waits little. Two diagnostic runs of one build with the wait
+profile (last 60 s of each run) show the waits at `0x8AC670` at 15.99 ms
+per frame with the kernel in mode 1 (run `20261127T143401.294991Z`) and at
+17.24 ms per frame in mode 0 (run `20261127T143808.157833Z`). The race
+medians of the 25:105 s window are 72.9 ms and 74.4 ms. That points to the
+dispatch of each job on its lane as the limit of the wait, not the compute
+of the job. The dispatch cost is not measured.
 These lines do not establish frame-time acceptance.
 
 Build with `--native-particle-kernel` and select
