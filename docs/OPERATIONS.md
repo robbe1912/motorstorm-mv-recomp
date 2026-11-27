@@ -872,6 +872,7 @@ per frame with the kernel in mode 1 (run `20261127T143401.294991Z`) and at
 medians of the 25:105 s window are 72.9 ms and 74.4 ms. That points to the
 dispatch of each job on its lane as the limit of the wait, not the compute
 of the job. The dispatch cost is not measured.
+The 0.416 is a measurement on a loaded host.
 These lines do not establish frame-time acceptance.
 
 Build with `--native-particle-kernel` and select
@@ -900,10 +901,12 @@ difference counts and prints
 four differences, and the first four with 16 bytes or more, also write the
 entry state with both results to `temp/particle-shadow/`.
 Measured state (2026-11-27): the replay is bit-exact on 34 pairs. On the
-8 dumped jobs the kernel takes 0.684 of the lifted time over the whole job
-(target 0.700). Three race runs with the vehicle kernel and this kernel in
-mode 1 have medians 72.3, 70.4 and 70.2 ms; mode 0 has 71.8, 72.0 and
-77.8 ms (build `80537dd7`). That is inside the run-to-run spread. Keep the
+8 dumped jobs the kernel takes 0.777 of the lifted time over the whole job
+on a quiet host (lifted 2643 us, kernel 2054 us; the target is 0.700). A
+bench on a loaded host on the same day gave 0.684. Three race runs with the
+vehicle kernel and this kernel in mode 1 have medians 72.3, 70.4 and
+70.2 ms; mode 0 has 71.8, 72.0 and 77.8 ms (build `80537dd7`). That is
+inside the run-to-run spread. Keep the
 mode at `0`. A shadow run with that build showed a difference in 5.8
 percent of the calls, in registers `r3` to `r14` only (PS3). The lifted
 path of the game runs the native collision leaf (0xA700) in place of the
