@@ -2,11 +2,14 @@
 #include "rsx_commands.h"
 #include "rsx_vertex_fetch.h"
 #include "rsx_index_strip.h"
+#include "rsx_vp_layout.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #define VP_VERT_STRIDE 256u
 typedef rsx_vertex_value VPSlot;
+/* The production copy packs the full 16-slot layout of main (#339). */
+static rsx_vp_layout s_vp_layout = RSX_VP_LAYOUT_FULL;
 static struct { void* vp_vb_mapped; u32 vp_vb_offset, vp_parity, vp_capacity; } s_d3d;
 static u8 guest[256 * 16];
 uint8_t* vm_base = guest;

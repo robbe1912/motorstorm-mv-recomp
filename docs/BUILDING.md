@@ -344,10 +344,10 @@ The build compiles the lifted PPU units with AVX2 and FMA enabled:
 `/arch:AVX2` with clang-cl, `-mavx2 -mfma` with a GNU-style compiler
 (`src/guest_optimization.cmake`). AVX2 and FMA are host requirements from now
 on. `src/motorstorm/native_world.cmake` already compiles its native math
-sources with `/arch:AVX2`. The fused VMX family in
-`vendor/ps3recomp/runtime/ppu/ppu_vmx.h` calls `fmaf` once per lane. With FMA,
+sources with `/arch:AVX2`. The native math sources call `fmaf`. With FMA,
 the compiler makes one `vfmadd` instruction. Without FMA, each call goes to
-the C runtime. The global option `-ffp-contract=off` keeps an ordinary
+the C runtime. The lifted VMX code of `main` uses a separate product and sum
+and does not call `fmaf`. The global option `-ffp-contract=off` keeps an ordinary
 product and sum at two roundings, so only `fmaf` fuses.
 
 Measured result (exe `338a91753ec52a98`). The build also holds the regenerated

@@ -3120,8 +3120,10 @@ and cherry-picked into that combined commit.
 After the merge of `main` (commit `57eda4b`, "perf(ppu): vectorize lifted VMX
 float ops") the lifter emits `ppu_vx_madd` and `ppu_vx_nmsub` for these two
 opcodes. They use separate multiply and add. `check_ppu_vmx_float.py` covers
-that emission. The fused helpers `vmx_vmaddfp` and `vmx_vnmsubfp` of
-`runtime/ppu/ppu_vmx.h` stay in the fork, but the lifter does not call them.
+that emission. The lifter no longer includes `runtime/ppu/ppu_vmx.h`. The
+merge removed that header and `check_ppu_vmx_fused.py` from this repository,
+because no code used them. `check_deformation_projection.py` keeps the exact
+fused oracle for the native projection.
 
 The actual emitted instructions pass 2,304 authored vectors against an exact
 rational binary32 oracle under nearest-even rounding. Three mutations cover

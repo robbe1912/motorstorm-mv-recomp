@@ -11,7 +11,72 @@ import struct
 import subprocess
 import time
 
-from check_ppu_vmx_fused import finite, flush, reference, rounded
+# Exact binary32 oracle for a fused multiply-add (PowerPC VMX rules). The
+# lifted PPU code uses the separate product and sum of the curated lifter
+# (commit 57eda4b on main); the native projection keeps the fused contract.
+
+
+def finite(bits):
+    exponent = (bits >> 23) & 255
+    mantissa = bits & 0x7FFFFF
+    power = exponent - 150 if exponent else -149
+    magnitude = Fraction(mantissa | (0x800000 if exponent else 0))
+    magnitude *= Fraction(2) ** power
+    return -magnitude if bits >> 31 else magnitude
+
+
+def rounded(value, negative_zero=False):
+    if not value:
+        return 0x80000000 if negative_zero else 0
+    sign = 0x80000000 if value < 0 else 0
+    value = abs(value)
+    exponent = value.numerator.bit_length() - value.denominator.bit_length()
+    if value < Fraction(2) ** exponent:
+        exponent -= 1
+    scale = 149 if exponent < -126 else 23 - exponent
+    scaled = value * Fraction(2) ** scale
+    whole, remainder = divmod(scaled.numerator, scaled.denominator)
+    if 2 * remainder > scaled.denominator or (
+        2 * remainder == scaled.denominator and whole & 1
+    ):
+        whole += 1
+    if exponent < -126:
+        return sign | whole
+    if whole == 1 << 24:
+        whole >>= 1
+        exponent += 1
+    if exponent > 127:
+        return sign | 0x7F800000
+    return sign | ((exponent + 127) << 23) | (whole & 0x7FFFFF)
+
+
+def flush(bits, nj):
+    return bits & 0x80000000 if nj and bits & 0x7F800000 == 0 else bits
+
+
+def fused(a, b, c):
+    if any(x & 0x7FFFFFFF > 0x7F800000 for x in (a, b, c)):
+        return 0x7FC00000
+    product_sign = (a ^ c) & 0x80000000
+    a_inf, c_inf = a & 0x7FFFFFFF == 0x7F800000, c & 0x7FFFFFFF == 0x7F800000
+    if (a_inf and c & 0x7FFFFFFF == 0) or (c_inf and a & 0x7FFFFFFF == 0):
+        return 0x7FC00000
+    if a_inf or c_inf:
+        if b & 0x7FFFFFFF == 0x7F800000 and (b ^ product_sign) >> 31:
+            return 0x7FC00000
+        return product_sign | 0x7F800000
+    if b & 0x7FFFFFFF == 0x7F800000:
+        return b
+    negative_zero = product_sign == 0x80000000 and b == 0x80000000
+    return rounded(finite(a) * finite(c) + finite(b), negative_zero)
+
+
+def reference(op, a, b, c, nj):
+    a, b, c = (flush(x, nj) for x in (a, b, c))
+    result = fused(a, b ^ (0x80000000 if op else 0), c)
+    if op and result & 0x7FFFFFFF <= 0x7F800000:
+        result ^= 0x80000000
+    return flush(result, nj)
 
 ROOT = Path(__file__).resolve().parents[1]
 

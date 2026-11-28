@@ -229,9 +229,10 @@ remain acceptance gates for issue 302 and the stable-30 goal.
 The original projection also exposes a fused-rounding dependency. A byte-verified
 144-instruction TransformPoint case wraps a cancellation result to 0.0 under the
 preserved emitted arithmetic and to the expected 1.0 using the canonical VMX
-fused helper. `scripts/check_ppu_vmx_fused.py` exercises the corrected lifter
-against an independent binary32 oracle. The correction applies to newly
-generated code. The typed projection below carries the fused contract into the
+fused helper. The lifter of `main` (commit `57eda4b`) emits a separate product and sum for
+`vmaddfp` and `vnmsubfp`; `scripts/check_ppu_vmx_float.py` covers that output.
+The exact fused oracle stays in `scripts/check_deformation_projection.py` for
+the typed projection below. The typed projection below carries the fused contract into the
 native query without regenerating the preserved input tree.
 
 The experimental native query now binds the typed projection directly. It retains

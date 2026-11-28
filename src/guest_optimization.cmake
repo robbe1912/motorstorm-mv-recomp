@@ -9,10 +9,10 @@
 #     lifter means one.
 #   - /bigobj on MSVC. A single lifted file passes the 65,536-section limit of
 #     the default object format.
-#   - AVX2 and FMA. The fused VMX family of ppu_vmx.h calls fmaf. Without FMA
-#     in the unit, each call goes to the C runtime. With FMA, the compiler
-#     makes one vfmadd instruction. The global option turns contraction off,
-#     so an ordinary product and sum keeps its two roundings.
+#   - AVX2 and FMA. The native math sources call fmaf. Without FMA in the
+#     unit, each call goes to the C runtime. With FMA, the compiler makes one
+#     vfmadd instruction. The global option turns contraction off, so an
+#     ordinary product and sum in the lifted code keeps its two roundings.
 #   - optimization. PORT_OPTIMIZE_NATIVE gives all native code checked O1 with
 #     no automatic inlining. PORT_OPTIMIZE_GUEST gives the lifted units O2 with
 #     automatic inlining instead. The memory helpers of ppu_fastmem.h carry an
