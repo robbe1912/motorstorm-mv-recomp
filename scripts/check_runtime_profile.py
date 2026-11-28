@@ -21,6 +21,7 @@ from unittest.mock import Mock, patch
 
 import project
 import run as launcher
+import target_profile
 import runtime_profile as profile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -65,7 +66,8 @@ class ExecutionProfileTests(unittest.TestCase):
     def launch(self, *options):
         self.calls = []
         self.prune = Mock(side_effect=getattr(self, 'prune_effect', None))
-        child = SimpleNamespace(pid=2147483647, returncode=0, poll=lambda: 0)
+        child = SimpleNamespace(pid=2147483647, returncode=0, poll=lambda: 0, terminate=Mock(), wait=Mock())
+        self.child = child
         def boundary(*args, **kwargs):
             self.calls.append((args, kwargs))
             return child
@@ -469,6 +471,46 @@ class ExecutionProfileTests(unittest.TestCase):
             with self.subTest(switch=switch), redirect_stderr(io.StringIO()):
                 with self.assertRaises(SystemExit):
                     self.launch('--rsx-switch', switch)
+
+    def test_target_profile_none_applies_no_budget(self):
+        with patch.object(target_profile, 'DeckBudget') as budget:
+            record, env = self.launch()
+        budget.assert_not_called()
+        self.assertIsNone(record['target'])
+
+    def test_target_profile_deck_applies_and_records_the_budget(self):
+        applied = []
+        class Budget:
+            def __init__(self, process, cores, memory_bytes, clock_scale):
+                applied.append((cores, memory_bytes, clock_scale))
+                self.record = {'profile': 'deck'}
+            def close(self):
+                applied.append('closed')
+        with patch.object(target_profile, 'DeckBudget', Budget):
+            record, env = self.launch('--target-profile', 'deck')
+        self.assertEqual(applied, [(4, 8 << 30, 2.0), 'closed'])
+        self.assertEqual(record['target'], {'profile': 'deck'})
+
+    def test_target_profile_deck_takes_its_limits_from_the_options(self):
+        with patch.object(target_profile, 'DeckBudget') as budget:
+            budget.return_value.record = {'profile': 'deck'}
+            self.launch('--target-profile', 'deck', '--target-cores', '3', '--target-memory-gib', '4.5', '--target-cpu-scale', '1.5')
+        budget.assert_called_once_with(unittest.mock.ANY, cores=3, memory_bytes=4831838208, clock_scale=1.5)
+
+    def test_target_profile_rejects_impossible_limits_before_a_launch(self):
+        for options in (('--target-cores', '0'), ('--target-memory-gib', '0'), ('--target-cpu-scale', '0')):
+            with self.subTest(options=options), redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit):
+                    self.launch('--target-profile', 'deck', *options)
+                self.assertEqual(self.calls, [])
+
+    def test_budget_that_cannot_be_applied_leaves_no_game_running(self):
+        class Budget:
+            def __init__(self, *arguments, **keywords):
+                raise OSError('job assignment failed')
+        with patch.object(target_profile, 'DeckBudget', Budget), self.assertRaises(OSError):
+            self.launch('--target-profile', 'deck')
+        self.child.terminate.assert_called_once_with()
 
     def test_owned_jobs_rejected_on_capture_build(self):
         self.record['job_capture'] = True

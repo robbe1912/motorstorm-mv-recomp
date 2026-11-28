@@ -380,6 +380,8 @@ jobs:
           python scripts/check_menu_luminance_gate.py
       - name: Runtime execution profile admission (issue 149)
         run: python scripts/check_runtime_profile.py --fetch-historical
+      - name: Hardware budget of a run
+        run: python scripts/check_target_profile.py
       - name: Checked renderer optimization scope
         run: python scripts/check_renderer_optimization.py
       - name: Checked runtime optimization scope

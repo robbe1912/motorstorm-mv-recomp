@@ -1076,6 +1076,27 @@ runs with the same options class.
 State the median and the p95 of each range. The goal needs a p95 within
 20 percent of the median, so count the frames above 150 ms too.
 
+## Hardware budget of a run
+
+`--target-profile deck` runs the game inside the budget of a Steam Deck. A user
+process can apply part of that budget on a larger host. `scripts/target_profile.py`
+holds the code and `python scripts/check_target_profile.py` covers it.
+
+|Limit|Steam Deck|What the option applies|What stays open|
+|---|---|---|---|
+|CPU cores|4 cores, 8 threads|Affinity to 4 physical cores with their SMT siblings (`--target-cores`, default 4)|Cache size per core|
+|CPU speed|about half the clock of a desktop core per thread|A job hard cap on the sum of the CPU time of the game: 8 threads / `--target-cpu-scale` / machine processors, in percent of the machine (default scale 2.0)|One thread alone keeps the host speed|
+|Memory|16 GiB shared by system, CPU and GPU|A job commit limit of `--target-memory-gib` GiB (default 8)|The GPU memory of the host stays separate|
+|GPU|8 CU RDNA 2, about 4 to 6 times slower than an RTX 3080|Nothing. A clock lock needs administrator rights (`nvidia-smi -lgc`)|GPU time, memory bandwidth, present timing|
+
+`launch.json` holds the applied limits in `target`: profile, core count, logical
+processors, CPU share in percent, memory limit in bytes. Every twelfth second
+`resources.jsonl` adds `gpu_memory`: dedicated GPU memory of the game in bytes, 0
+when it uses none, absent when the host has no GPU counter.
+
+The default `--target-profile none` applies no limit and records `target: null`.
+A budget that cannot be applied stops the game at once. No process stays behind.
+
 ## Bounded job timeline capture
 
 Issue #219 uses the opt-in capture build and an independently observed replay
