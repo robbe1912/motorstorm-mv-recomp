@@ -28,8 +28,16 @@ One game commit carries one fork commit. The game tree has no copy of the
 fork tests. A fork check runs from the fork worktree with the compiler
 environment of `scripts/project.py`.
 
-DrawMerge is authored on this base: branch `codex/rsx-draw-merge2`, `2bc2138f`
-to `24cfe9a0`. Its carry and its measured result are open.
+The DrawMerge trial used branch `codex/rsx-draw-merge2`, `2bc2138f` to
+`24cfe9a0`. The game did not keep the patch.
+
+The 2026-11-27 frame-time sprint did not validate a fork change for carry.
+The lane dispatch (`fcf33900`) and Havok task path (`b44dfc55`) trials
+did not establish a race-time gain. See [the performance gate](NEXT_STEPS.md).
+The float helper draft has no accepted test run or game comparison.
+The policy probe counter (`d16d2741`) is diagnostic. The learned-prefix
+draft has no game comparison and does not serialize concurrent writers.
+The main-thread memory helper study produced no patch.
 
 ## PPU fast memory step 3: inline reads and alias answer
 

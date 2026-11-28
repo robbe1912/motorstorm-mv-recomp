@@ -7,7 +7,22 @@ the next coordinated run; these hooks alone establish no FPS improvement.
 
 [GitHub issues](https://github.com/robbe1912/motorstorm-mv-recomp/issues) are the authoritative atomic todo list. This page describes how to use it; it does not maintain a second backlog.
 
-The main goal is stable 60 FPS in a race on Windows DX12 at normal game start, while replacing the hot game workloads with native x86 game code. One frame is then at most 16.7 ms. The measured race median is 75 to 78 ms (2026-11-26, three clean runs of build `e789dafb`). Performance has the highest priority. Use [the measured job producer (#155)](https://github.com/robbe1912/motorstorm-mv-recomp/issues/155) to select the next bounded replacement and [native acceptance (#27)](https://github.com/robbe1912/motorstorm-mv-recomp/issues/27) to judge the result. Vulkan and retail mstream remain parked.
+The goal is stable 60 FPS in a race on Windows DX12 through normal PLAY.
+One frame has a 16.7 ms budget. The previous race median was 75 to 78 ms
+(three runs, `e789dafb`, 2026-11-26). In two interleaved rounds on
+2026-11-27, the control (`22bf84eb`) had median present intervals of
+72.0 and 76.1 ms over race seconds 25 to 75. The lane and Havok changes
+(`71d95e44`) gave 75.6 and 73.9 ms with the task pool off, and 78.6 and
+76.7 ms with four pool threads. The runs do not establish a gain.
+Keep the pool off. These are present intervals, not fresh game-frame times.
+The Havok image `spu_0001_at_00F06000` relifted with `--auto-functions` (154 to 910 lifted functions; gate: per-instruction split proof with 0 defects; guard: `scripts/check_spu_tree.py`; recipe: [SPU tree relink](WORKTREES.md#spu-tree-relink)) cut the Havok step wait of the main thread from 25 ms to 5.5 ms per frame in both interleaved rounds of `8e179e7e` on 2026-11-28, with the scene equal to the control. It did not change the race frame time: the host RSX thread bounds the frame, so a shorter wait of the main thread does not give a shorter frame. The code is still lifted guest code, not a native replacement.
+
+Use screen-gated normal PLAY. Cap new runs at 155 seconds. For a short
+race capture, stop after the observed HUD plus the required sample time.
+Check that the complete race-time window is present before comparing runs.
+Use [the measured job producer (#155)](https://github.com/robbe1912/motorstorm-mv-recomp/issues/155)
+to select the next replacement and [native acceptance (#27)](https://github.com/robbe1912/motorstorm-mv-recomp/issues/27)
+to judge the result. Vulkan and retail mstream remain parked.
 
 The [modern-engine scheduling comparison](research/NATIVE_SCHEDULING.md) maps
 the current persistent workers, policy execution, marker waits and renderer
