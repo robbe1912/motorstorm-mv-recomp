@@ -226,6 +226,19 @@ def main():
                 + ' message(FATAL_ERROR "Menu boot changed the world binding selection")\nendif()\n')
             options = subprocess.run(['cmake', '-P', str(option_script)], capture_output=True, text=True)
             assert options.returncode == 0, options.stdout + options.stderr
+        # A second SPU tree: the spu directory of the first tree is not an input of that build.
+        (source/'spu').mkdir()
+        (source/'spu'/'spu_recomp.c').write_text('int first_tree_image;\n')
+        second = base/'second'
+        (second/'spu').mkdir(parents=True)
+        (second/'spu'/'spu_recomp.c').write_text('int second_tree_image;\n')
+        prepare(source, base/'split', elf, base/'split.json', contract, spu_generated=second)
+        assert (base/'split'/'spu'/'spu_recomp.c').read_text() == 'int second_tree_image;\n'
+        rejects(lambda: prepare(source, base/'split', elf, base/'split.json', contract), 'changed or stale')
+        prepare(source, base/'split', elf, base/'split.json', contract, spu_generated=second)
+        # The same root for both trees is one input.
+        prepare(source, base/'one-root', elf, base/'one-root.json', contract, spu_generated=source/'spu'/'..')
+        assert (base/'one-root'/'spu'/'spu_recomp.c').read_text() == 'int first_tree_image;\n'
 
     # Exercise the actual CLI selection, including the derived reset used by live callers.
     import native_game_binding as binding

@@ -77,7 +77,7 @@ Serialize native builds and runs on the same host: the build wrapper uses an ima
 
 ## SPU tree relink
 
-The lifted SPU tree is a local and ignored input, as every generated tree. `config/local.json` key `spu_generated` selects the tree. Without the key the build uses `<generated>/spu`, the tree below the selected PPU tree. Do not stage or link a lifted tree.
+The lifted SPU tree is a local and ignored input, as every generated tree. `config/local.json` key `spu_generated` selects the tree. Without the key the build uses `<generated>/spu`, the tree below the selected PPU tree. With the key, `<generated>` may hold a `spu` directory too; that directory is then not an input. Do not stage or link a lifted tree.
 
 To replace one unit with a new lift and keep all other units byte-equal, run these steps from the worktree root. `<tree>` is the new tree. `<unit>` is the unit directory, for example `spu_0001_at_00F06000`.
 

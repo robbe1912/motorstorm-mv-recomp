@@ -227,14 +227,23 @@ def read_windows(elf, contract):
 
 
 def source_root(roots, relative):
-    """The generated tree that holds one relative path."""
-    return next(root for root in roots if (root/relative).is_file())
+    """The generated tree that owns one relative path.
+
+    With two trees, the second holds the lifted SPU images: a path below spu is theirs.
+    """
+    holders = [root for root in roots if (root/relative).is_file()]
+    if len(roots) == 2 and relative.parts[:1] == ('spu',):
+        holders.sort(key=lambda root: root != roots[1])
+    return holders[0]
 
 
 def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=None, known_contracts=None,
             spu_generated=None):
     generated, output, elf, manifest = map(lambda p: Path(p).resolve(), (generated, output, elf, manifest))
-    roots = (generated,) if spu_generated is None else (generated, Path(spu_generated).resolve())
+    spu_root = generated if spu_generated is None else Path(spu_generated).resolve()
+    # The lifted SPU images of one build come from one tree: the second, where it is given.
+    # Its copy goes last, so it replaces the spu directory of the first tree in the prepared copy.
+    roots = (generated,) if spu_root == generated else (generated, spu_root)
     if any(output.is_relative_to(root) or root.is_relative_to(output) or manifest.is_relative_to(root)
            for root in roots):
         raise ValueError('Binding outputs must be separate from original inputs')
@@ -263,9 +272,8 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
                 raise ValueError('Generated input contains a reparse point')
             if path.is_file():
                 relative = path.relative_to(root)
-                if relative in files:
-                    raise ValueError(f'Duplicate generated input: {relative}')
-                files[relative] = digest(path)
+                if source_root(roots, relative) is root:
+                    files[relative] = digest(path)
     if not files or not (generated/'ppu/ppu_recomp.h').is_file():
         raise ValueError('Expected the selected generated tree with ppu/ppu_recomp.h')
     definitions = {}
