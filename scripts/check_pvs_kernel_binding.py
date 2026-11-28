@@ -9,11 +9,21 @@ runtime, the adapter, the kernel and the visibility batch (the engines of temp/p
 
 It replays the complete dumped jobs (temp/jobdump/pvs-race) from the entry of the job to its
 return address. The replay engine compares every job with its dump: exit points, DMA records,
-PUT bytes, guest memory and the local store. It runs two modes:
-  mode native: the kernel runs. Native runs must be more than 0. Every job must equal its dump.
-  mode shadow: the kernel and the lifted code run on two copies of the context up to the return
-               address of the drain. A difference stops the program. Shadow comparisons must be
-               more than 0. Every job must equal its dump.
+PUT bytes, guest memory and the local store. The dump holds the commands of the lifted path.
+It runs five passes:
+  native          the kernel runs. Kernel runs must be more than 0. The kernel must return from
+                  the job main and must go on natively after lifted code. Every job must equal
+                  its dump.
+  control         the kernel runs, and a test hook stops it at 0x4208. That is after a lifted leaf
+                  that sends a DMA GET with channel writes. The kernel must hand the code to the
+                  lifted drain at the stop address. Every job must equal its dump.
+  restart mutant  the control on an adapter mutant. The mutant puts the local store of the entry
+                  back and runs the lifted entry again after the stop. Every stopped job must
+                  differ from its dump. The check must reject the mutant.
+  shadow          the kernel runs on a private copy of the context, the lifted code on the live
+                  context. The kernel copy stops before the first lifted code. Every job must
+                  equal its dump.
+  shadow control  mode shadow, and the test hook stops the kernel copy at 0x4098.
 
 The check needs local inputs: config/local.json (key elf), the generated lifted unit, the runtime
 objects of temp/pvs/p2_build and the dumped jobs. Windows with clang-cl only.
@@ -37,9 +47,10 @@ def main(argv=None) -> int:
     parser.add_argument('--build', action='store_true', help='compile the engine before the check')
     args = parser.parse_args(argv)
     k5_build.generate()
-    engine = ROOT / 'temp/pvskernel/build/check/check.exe'
-    if args.build or not engine.exists():
-        args.engines, args.force = 'check', ''
+    engines = ROOT / 'temp/pvskernel/build'
+    names = ('check', 'check-restart')
+    if args.build or not all((engines / name / (name + '.exe')).exists() for name in names):
+        args.engines, args.force = ','.join(names), ''
         k5_build.build(args)
     ok = k5_build.binding_check(args)
     print('PVS_KERNEL_BINDING_CHECK', 'PASS' if ok else 'FAIL')

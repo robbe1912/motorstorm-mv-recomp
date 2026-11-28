@@ -11,21 +11,38 @@
      drain. It comes straight back when the callee returns to its return address.
    - A jump to lifted code whose only exit is a jump to a held function runs that lifted leaf
      in the way the lifted drain loop dispatches it, then the kernel goes on at the next function.
-   - Any other jump to lifted code gives the code to the lifted drain of the frame (depth > 0) or
-     ends the kernel (depth 0). A return at depth 0 ends the kernel.
+   - Any other jump to lifted code gives the code to the lifted drain of the frame (depth > 0).
+     At depth 0 the kernel dispatches the lifted function of the target in the way the lifted
+     drain loop dispatches it (vu_leaf_run). When that function comes back, its exit statement is
+     complete. The kernel goes on natively when the exit state is a jump to a held function that
+     is not an entry and no interrupt is pending (vu_follow). Any other exit state stops the
+     kernel. A return at depth 0 ends the kernel.
    - An int_enable line of the lifted code is a jump through a register with a change of the
      interrupt state. The lifted drain returns to its caller when the target of such a jump is
      its return address: the kernel ends there too.
-   - A pending interrupt at a jump target stops the kernel (bail). The lifted path then runs the
-     whole entry again from its first statement: the caller puts back the pages of the local
-     store that the kernel changed (copy on write, 4 KB pages).
+   - The kernel stops and gives the code to the lifted drain (exit STOP) at a jump: when an
+     interrupt is pending at the target of the jump, when lifted code left the state of an
+     interrupt, and at the address of the test hook (s->test_stop). It stops after lifted code at
+     depth 0 when that code does not end in a jump to a held function. s->stop_reason tells why.
+     Every lifted statement before that point is complete and no statement after it. Depth 0:
+     ctx->pc and g_spu_trampoline_fn hold the state of the lifted path there. The lifted drain
+     that dispatched the entry takes the pending interrupt, then dispatches. host_depth and
+     drain_ret_pc hold the values of the lifted path. Depth > 0: the lifted drain of the frame
+     runs from ctx->pc to the return address of the frame. The lifted path never runs the entry
+     again from its start: lifted code can have sent a DMA command inside the kernel run.
+   - Shadow mode (s->pure): the kernel stops before the first lifted code (exit LIFTED). The
+     context of that kernel run then has no effect outside the context.
    When the code leaves the kernel, ctx->pc and g_spu_trampoline_fn hold the state that the
    lifted statements leave at the same point, and the caller of the entry only returns. */
 #include "pvs_kernel.h"
 #include "spu_helpers.h"
-#include <string.h>
+#include "spu_native_owned.h"
 
-enum { VU_BAIL = 0, VU_RETURNED = 1, VU_EXIT = 2 };
+/* VU_NONE: the kernel has no exit state (a start address that is not an entry). VU_RETURNED: a
+   C frame of the kernel ended; control is in its C caller. VU_EXIT: the code left the kernel at
+   depth 0 with an exit state. VU_HANDED: at depth > 0, the lifted drain of a frame ran to the
+   return address of the frame; control is in the C caller, as after VU_RETURNED. */
+enum { VU_NONE = 0, VU_RETURNED = 1, VU_EXIT = 2, VU_HANDED = 3 };
 typedef int vu_status;
 typedef void (*vu_fn)(spu_context*);
 typedef vu_status (*vu_bfn)(spu_context*, MotorstormPvsState*);
@@ -41,245 +58,7 @@ extern void spu_drain_call(spu_context* ctx, uint32_t return_pc);               
 #define VU_TAIL
 #endif
 
-/* A pending interrupt: the lifted drain takes it before it dispatches the target. */
-#define VU_INTR(address) \
-    if (ctx->int_enable && (*(const volatile uint32_t*)&ctx->event_status & ctx->event_mask)) \
-        return vu_bail(ctx, s, (address))
-
-static inline u128 vu_read(spu_context* ctx, uint32_t lsa) {
-    return spu_ls_load16(ctx->ls + (lsa & 0x3ffffu & ~0xfu));
-}
-
-/* The first store of the kernel to a page copies the page. */
-static inline void vu_write(spu_context* ctx, MotorstormPvsState* s, uint32_t lsa, u128 v) {
-    const uint32_t offset = lsa & 0x3ffffu & ~0xfu;
-    if (s->saved) {
-        const uint64_t bit = 1ull << (offset >> 12);
-        if (!(s->dirty & bit)) {
-            s->dirty |= bit;
-            memcpy(s->saved + (offset & ~0xfffu), ctx->ls + (offset & ~0xfffu), 0x1000u);
-        }
-    }
-    spu_ls_store16(ctx->ls + offset, v);
-}
-
-static inline vu_status vu_bail(spu_context* ctx, MotorstormPvsState* s, uint32_t address) {
-    (void)ctx;
-    s->bail_pc = address;
-    return VU_BAIL;
-}
-
-/* The code reaches the return address of the drain at depth 0: that drain has returned. */
-static inline vu_status vu_left(MotorstormPvsState* s, uint32_t kind) {
-    if (s->depth == 0) {
-        s->exit_kind = kind;
-        return VU_EXIT;
-    }
-    return VU_RETURNED;
-}
-
-static inline vu_status vu_ret(spu_context* ctx, MotorstormPvsState* s, unsigned n) {
-    ctx->pc = ctx->gpr[n]._u32[0];
-    if (s->depth == 0) {
-        if (ctx->host_depth == 0) g_spu_trampoline_fn = spu_indirect_branch;   /* SPU_RET of the lifted code */
-        s->exit_kind = MOTORSTORM_PVS_EXIT_RETURN;
-        return VU_EXIT;
-    }
-    return VU_RETURNED;
-}
-
-/* After lifted code ran: the bracket state of the kernel again, and a stop when an interrupt
-   left its state (the lifted code restores the registers of the interrupt return by itself). */
-static inline vu_status vu_bracket_end(spu_context* ctx, MotorstormPvsState* s, int32_t si,
-                                       uint32_t sr, uint32_t hd) {
-    ctx->host_depth = hd;
-    ctx->drain_ret_pc = sr;
-    spu_img_restore(ctx, si);
-    if (ctx->irq_saved || ctx->irq_frame) return vu_bail(ctx, s, ctx->pc & 0x3ffffu);
-    return VU_RETURNED;
-}
-
-/* The lifted drain from the dispatch that g_spu_trampoline_fn holds, to the return address
-   `ret`. lift: the drain is the drain of a call bracket (host_depth + 1); else it is the drain
-   that dispatched the frame that jumps (a tail call in the lifted code). */
-static vu_status vu_region(spu_context* ctx, MotorstormPvsState* s, uint32_t ret, uint32_t lift) {
-    const int32_t _si = (int32_t)ctx->image_id;
-    const uint32_t _sr = ctx->drain_ret_pc, _hd = ctx->host_depth;
-    ctx->drain_ret_pc = ret;
-    ctx->host_depth = _hd + lift;
-    spu_drain_call(ctx, ret);
-    return vu_bracket_end(ctx, s, _si, _sr, _hd);
-}
-
-/* The callee of a direct call is lifted code: the bracket of the lifted code. The drain runs
-   only when the callee does not come straight back (the condition of the lifted drain loop). */
-static vu_status vu_lcall(spu_context* ctx, MotorstormPvsState* s, uint32_t callee, uint32_t ret) {
-    const int32_t _si = (int32_t)ctx->image_id;
-    const uint32_t _sr = ctx->drain_ret_pc, _hd = ctx->host_depth;
-    const vu_fn fn = spu_lifted_lookup(ctx, callee);
-    if (!fn) return vu_bail(ctx, s, callee);
-    ctx->drain_ret_pc = ret;
-    ctx->host_depth = _hd + 1u;
-    fn(ctx);
-    if (g_spu_trampoline_fn || (ctx->pc & 0x3ffffu) != (ret & 0x3ffffu)) spu_drain_call(ctx, ret);
-    return vu_bracket_end(ctx, s, _si, _sr, _hd);
-}
-
-/* The callee of an indirect call is lifted code: the bracket of the lifted code. */
-static vu_status vu_icall_lifted(spu_context* ctx, MotorstormPvsState* s, uint32_t target, uint32_t ret) {
-    const int32_t _si = (int32_t)ctx->image_id;
-    const uint32_t _sr = ctx->drain_ret_pc, _hd = ctx->host_depth;
-    ctx->drain_ret_pc = ret;
-    ctx->pc = target;
-    ctx->host_depth = _hd + 1u;
-    spu_indirect_branch(ctx);
-    if (g_spu_trampoline_fn || (ctx->pc & 0x3ffffu) != (ret & 0x3ffffu)) spu_drain_call(ctx, ret);
-    return vu_bracket_end(ctx, s, _si, _sr, _hd);
-}
-
-static inline int vu_held(uint32_t a) {
-    if (a & 3u) return 0;
-    uint32_t i = (((a >> 2) * 2654435761u) & 0xffffffffu) >> 21;
-    for (;;) {
-        const uint32_t key = vu_keys[i];
-        if (key == 0xffffffffu) return 0;
-        if ((key & 0xffffu) == (a >> 2)) return 1;
-        i = (i + 1u) & (2048 - 1u);
-    }
-}
-
-/* Dispatch of the held function at ctx->pc. Any other address stops the kernel. */
-static vu_status vu_enter(spu_context* ctx, MotorstormPvsState* s) {
-    const uint32_t a = ctx->pc & 0x3ffffu;
-    if (!(a & 3u)) {
-        uint32_t i = (((a >> 2) * 2654435761u) & 0xffffffffu) >> 21;
-        for (;;) {
-            const uint32_t key = vu_keys[i];
-            if (key == 0xffffffffu) break;
-            if ((key & 0xffffu) == (a >> 2)) VU_TAIL return vu_fns[key >> 16](ctx, s);
-            i = (i + 1u) & (2048 - 1u);
-        }
-    }
-    return vu_bail(ctx, s, a);
-}
-
-/* An indirect call. A held target runs in the kernel. */
-static vu_status vu_icall(spu_context* ctx, MotorstormPvsState* s, uint32_t target, uint32_t ret) {
-    const uint32_t t = target & 0x3ffffu;
-    if (vu_held(t) && !ctx->irq_saved) {
-        ctx->pc = t;
-        VU_TAIL return vu_enter(ctx, s);
-    }
-    return vu_icall_lifted(ctx, s, target, ret);
-}
-
-/* The callee came back at another address than the return address of its call. The lifted
-   drain goes on there (through spu_indirect_branch) up to the return address. */
-static vu_status vu_back(spu_context* ctx, MotorstormPvsState* s, uint32_t ret) {
-    const uint32_t a = ctx->pc & 0x3ffffu;
-    ctx->pc = a;
-    if (!spu_lifted_lookup(ctx, a)) return vu_bail(ctx, s, a);
-    g_spu_trampoline_fn = spu_indirect_branch;
-    return vu_region(ctx, s, ret, 1u);
-}
-
-/* A jump to lifted code. ctx->pc holds the target. Depth 0: the kernel ends with the state of
-   the lifted jump statement (the caller of the entry only returns). Depth > 0: the lifted drain
-   of the frame runs from the target to the return address of the frame. */
-static vu_status vu_out(spu_context* ctx, MotorstormPvsState* s, uint32_t ret, uint32_t indirect) {
-    const uint32_t a = ctx->pc & 0x3ffffu;
-    const vu_fn fn = indirect ? 0 : spu_lifted_lookup(ctx, a);
-    if (!indirect && !fn) return vu_bail(ctx, s, a);
-    if (s->depth == 0) {
-        s->exit_kind = indirect ? MOTORSTORM_PVS_EXIT_INDIRECT : MOTORSTORM_PVS_EXIT_JUMP;
-        g_spu_trampoline_fn = indirect ? spu_indirect_branch : fn;
-        return VU_EXIT;
-    }
-    g_spu_trampoline_fn = indirect ? spu_indirect_branch : fn;
-    return vu_region(ctx, s, ret, 0u);
-}
-
-/* A jump to the lifted leaf function at ctx->pc. Its only exit is the jump to `next`. The leaf
-   is dispatched the way the lifted drain loop dispatches it (without the loop); the kernel goes
-   on at `next`. */
-static vu_status vu_leaf(spu_context* ctx, MotorstormPvsState* s, uint32_t next, uint32_t indirect) {
-    const vu_fn fn = indirect ? 0 : spu_lifted_lookup(ctx, ctx->pc & 0x3ffffu);
-    if (!indirect && !fn) return vu_bail(ctx, s, ctx->pc & 0x3ffffu);
-    g_spu_trampoline_fn = 0;
-    if (indirect) spu_indirect_branch(ctx); else fn(ctx);
-    if ((ctx->pc & 0x3ffffu) != next) return vu_bail(ctx, s, ctx->pc & 0x3ffffu);
-    g_spu_trampoline_fn = 0;
-    if (ctx->irq_saved || ctx->irq_frame || ctx->status != SPU_STATUS_RUNNING)
-        return vu_bail(ctx, s, next);
-    return VU_RETURNED;
-}
-
-/* One call. `ret` is the return address of the call. The callee holds the address of its return
-   in ctx->pc when it comes back with VU_RETURNED. */
-#define VU_CALL(call, ret) \
-    { const uint32_t _save = s->ret; s->ret = (ret); ++s->depth; \
-      const vu_status _r = (call); \
-      --s->depth; s->ret = _save; \
-      if (_r != VU_RETURNED) return _r; \
-      if ((ctx->pc & 0x3ffffu) != ((ret) & 0x3ffffu)) return vu_back(ctx, s, (ret)); }
-
-/* A jump to a held function. `_ret` is the return address of the drain that dispatched the
-   frame: with an owned policy, the lifted drain returns when a jump goes there. */
-#define VU_JUMP(target, call) \
-    if (s->owned && (target) == _ret) { ctx->pc = (target); return vu_left(s, MOTORSTORM_PVS_EXIT_DONE); } \
-    VU_INTR(target); \
-    VU_TAIL return (call);
-
-/* A jump to lifted code that has more than one exit. */
-#define VU_OUT(target, ret) \
-    if (s->owned && (target) == (ret)) { ctx->pc = (target); return vu_left(s, MOTORSTORM_PVS_EXIT_DONE); } \
-    VU_INTR(target); \
-    ctx->pc = (target); \
-    return vu_out(ctx, s, (ret), 0u);
-
-/* A jump to a lifted leaf whose only exit is the jump to the held function `next`. */
-#define VU_ISLAND(target, next, call) \
-    { VU_INTR(target); \
-      ctx->pc = (target); \
-      const vu_status _r = vu_leaf(ctx, s, (next), 0u); \
-      if (_r != VU_RETURNED) return _r; \
-      if ((next) == _ret) return vu_left(s, MOTORSTORM_PVS_EXIT_DONE); \
-      VU_INTR(next); \
-      VU_TAIL return (call); }
-
-/* The int_enable lines. The target is a constant (from the ila before the line) or a register.
-   The lifted drain returns to its caller for every jump of this form that goes to its return
-   address. */
-#define VU_IJUMP(target, call) \
-    if ((target) == _ret) { ctx->pc = (target); return vu_left(s, MOTORSTORM_PVS_EXIT_DONE); } \
-    VU_INTR(target); \
-    if (ctx->irq_saved) { ctx->pc = (target); return vu_out(ctx, s, _ret, 1u); } \
-    VU_TAIL return (call);
-
-#define VU_IOUT(target, ret) \
-    ctx->pc = (target); \
-    if ((target) == (ret)) return vu_left(s, MOTORSTORM_PVS_EXIT_DONE); \
-    VU_INTR(target); \
-    return vu_out(ctx, s, (ret), 1u);
-
-#define VU_IISLAND(target, next, call) \
-    { if ((target) == _ret) { ctx->pc = (target); return vu_left(s, MOTORSTORM_PVS_EXIT_DONE); } \
-      VU_INTR(target); \
-      ctx->pc = (target); \
-      const vu_status _r = vu_leaf(ctx, s, (next), 1u); \
-      if (_r != VU_RETURNED) return _r; \
-      if ((next) == _ret) return vu_left(s, MOTORSTORM_PVS_EXIT_DONE); \
-      VU_INTR(next); \
-      VU_TAIL return (call); }
-
-#define VU_IJUMP_REG(reg, word) \
-    { const uint32_t _raw = ctx->gpr[reg]._u32[word], _t = _raw & 0x3ffffu; \
-      ctx->pc = _raw; \
-      if (_t == _ret) return vu_left(s, MOTORSTORM_PVS_EXIT_DONE); \
-      VU_INTR(_t); \
-      if (vu_held(_t) && !ctx->irq_saved) { ctx->pc = _t; VU_TAIL return vu_enter(ctx, s); } \
-      return vu_out(ctx, s, _ret, 1u); }
-
+/* The prototypes, then the tables of the dispatch (vu_held, vu_enter). */
 static vu_status vu_b_004030(spu_context* ctx, MotorstormPvsState* s);
 static vu_status vu_b_004098(spu_context* ctx, MotorstormPvsState* s);
 static vu_status vu_b_0040C0(spu_context* ctx, MotorstormPvsState* s);
@@ -1154,6 +933,368 @@ static vu_status vu_b_01635C(spu_context* ctx, MotorstormPvsState* s);
 static vu_status vu_b_016360(spu_context* ctx, MotorstormPvsState* s);
 static vu_status vu_b_016374(spu_context* ctx, MotorstormPvsState* s);
 static vu_status vu_b_016394(spu_context* ctx, MotorstormPvsState* s);
+
+static const vu_bfn vu_fns[874] = {vu_b_004030, vu_b_004098, vu_b_0040C0, vu_b_0040C8, vu_b_0040E8, vu_b_0040F8, vu_b_004118, vu_b_004150, vu_b_0041C8, vu_b_004208, vu_b_004210, vu_b_004288, vu_b_004290, vu_b_0042A8, vu_b_0042B0, vu_b_0042C8, vu_b_004390, vu_b_0043B0, vu_b_0043C0, vu_b_0043E8, vu_b_004420, vu_b_0044F8, vu_b_004560, vu_b_004680, vu_b_0046D8, vu_b_004740, vu_b_004890, vu_b_0048D0, vu_b_0048F0, vu_b_004904, vu_b_004A58, vu_b_004A78, vu_b_004BE4, vu_b_004C3C, vu_b_004C60, vu_b_004C80, vu_b_004DE8, vu_b_004E10, vu_b_004F24, vu_b_004F38, vu_b_004FC8, vu_b_005018, vu_b_005068, vu_b_0050C0, vu_b_0050E0, vu_b_005110, vu_b_005130, vu_b_0051B0, vu_b_0051D0, vu_b_005330, vu_b_005360, vu_b_005368, vu_b_005410, vu_b_0054B0, vu_b_0054DC, vu_b_0054E8, vu_b_005514, vu_b_0055D0, vu_b_005658, vu_b_005690, vu_b_0056B0, vu_b_0056C4, vu_b_0058F0, vu_b_005900, vu_b_005B30, vu_b_005B90, vu_b_005EE8, vu_b_006040, vu_b_006090, vu_b_0060E0, vu_b_006114, vu_b_006118, vu_b_006128, vu_b_0062B4, vu_b_0062C0, vu_b_006380, vu_b_0063C0, vu_b_006400, vu_b_006440, vu_b_006480, vu_b_0064C0, vu_b_0064E8, vu_b_006500, vu_b_0066C0, vu_b_006700, vu_b_006714, vu_b_006748, vu_b_006828, vu_b_006888, vu_b_0068A8, vu_b_0068F8, vu_b_0069DC, vu_b_006A50, vu_b_006AB8, vu_b_006AC0, vu_b_006B18, vu_b_006B20, vu_b_006B70, vu_b_006BE8, vu_b_006C00, vu_b_006C10, vu_b_006C3C, vu_b_006C40, vu_b_006C50, vu_b_006C70, vu_b_006C7C, vu_b_006C84, vu_b_006C90, vu_b_006CA0, vu_b_006D4C, vu_b_006D58, vu_b_006DAC, vu_b_007160, vu_b_007180, vu_b_0071B4, vu_b_0071B8, vu_b_0071C8, vu_b_007314, vu_b_007320, vu_b_0073C0, vu_b_007400, vu_b_007420, vu_b_007440, vu_b_007508, vu_b_007668, vu_b_007788, vu_b_0077A0, vu_b_007878, vu_b_0078D8, vu_b_007908, vu_b_007940, vu_b_007A98, vu_b_007AD8, vu_b_007AEC, vu_b_007B20, vu_b_007B50, vu_b_007E08, vu_b_007E0C, vu_b_007E18, vu_b_007F18, vu_b_007F20, vu_b_007FCC, vu_b_008000, vu_b_008004, vu_b_008048, vu_b_00812C, vu_b_008140, vu_b_0081E0, vu_b_0081E8, vu_b_00823C, vu_b_008240, vu_b_0083A0, vu_b_008440, vu_b_008448, vu_b_00849C, vu_b_0084A0, vu_b_00874C, vu_b_008758, vu_b_008790, vu_b_008830, vu_b_008860, vu_b_008898, vu_b_0088D0, vu_b_0088F8, vu_b_008914, vu_b_008928, vu_b_008A60, vu_b_008BA8, vu_b_008BDC, vu_b_008BF0, vu_b_008C88, vu_b_008DFC, vu_b_008E28, vu_b_008E4C, vu_b_008E68, vu_b_008EB4, vu_b_008EF4, vu_b_008F08, vu_b_008F18, vu_b_008F68, vu_b_008F80, vu_b_009038, vu_b_009040, vu_b_0090C8, vu_b_0090CC, vu_b_0090F8, vu_b_009148, vu_b_00918C, vu_b_0091D0, vu_b_0091FC, vu_b_009220, vu_b_009250, vu_b_0092A8, vu_b_009300, vu_b_009448, vu_b_0094EC, vu_b_009524, vu_b_009568, vu_b_009650, vu_b_0096B0, vu_b_0097E8, vu_b_009890, vu_b_009898, vu_b_0098E8, vu_b_0098F0, vu_b_009948, vu_b_0099C0, vu_b_0099DC, vu_b_0099E0, vu_b_0099E8, vu_b_009B38, vu_b_009C60, vu_b_009C98, vu_b_009CCC, vu_b_009D88, vu_b_009DD0, vu_b_009DF0, vu_b_009E18, vu_b_009EF8, vu_b_009F00, vu_b_009F48, vu_b_009F88, vu_b_009FB0, vu_b_009FF0, vu_b_00A010, vu_b_00A240, vu_b_00A2A8, vu_b_00A2C8, vu_b_00A320, vu_b_00A468, vu_b_00A5A0, vu_b_00A6C0, vu_b_00A6F8, vu_b_00A724, vu_b_00A72C, vu_b_00A7A0, vu_b_00A7E8, vu_b_00A808, vu_b_00A830, vu_b_00A8A4, vu_b_00A910, vu_b_00A958, vu_b_00A978, vu_b_00AB50, vu_b_00ABB8, vu_b_00ABF4, vu_b_00AC20, vu_b_00AD90, vu_b_00ADF8, vu_b_00AE40, vu_b_00AE48, vu_b_00AE84, vu_b_00AEE0, vu_b_00AEE8, vu_b_00AFE0, vu_b_00B110, vu_b_00B150, vu_b_00B178, vu_b_00B18C, vu_b_00B1C0, vu_b_00B1E8, vu_b_00B1FC, vu_b_00B268, vu_b_00B280, vu_b_00B290, vu_b_00B350, vu_b_00B3B0, vu_b_00B410, vu_b_00B480, vu_b_00B4E0, vu_b_00B534, vu_b_00B5A0, vu_b_00B5F8, vu_b_00B650, vu_b_00B6B8, vu_b_00B708, vu_b_00B750, vu_b_00B760, vu_b_00B76C, vu_b_00B770, vu_b_00B778, vu_b_00B7F0, vu_b_00B800, vu_b_00B860, vu_b_00B8C0, vu_b_00B900, vu_b_00B90C, vu_b_00B948, vu_b_00B950, vu_b_00B9D0, vu_b_00BA10, vu_b_00BA50, vu_b_00BA60, vu_b_00BB54, vu_b_00BB84, vu_b_00BBB4, vu_b_00BBE4, vu_b_00BC14, vu_b_00BC18, vu_b_00BC44, vu_b_00BDB4, vu_b_00BDB8, vu_b_00BE18, vu_b_00BE60, vu_b_00BEA0, vu_b_00BEF0, vu_b_00BF28, vu_b_00BF68, vu_b_00BFA8, vu_b_00BFE8, vu_b_00C028, vu_b_00C068, vu_b_00C0A8, vu_b_00C100, vu_b_00C134, vu_b_00C17C, vu_b_00C184, vu_b_00C1E0, vu_b_00C2E8, vu_b_00C330, vu_b_00C334, vu_b_00C454, vu_b_00C470, vu_b_00C490, vu_b_00C4F8, vu_b_00C550, vu_b_00C5B0, vu_b_00C5B8, vu_b_00C5C8, vu_b_00C5EC, vu_b_00C634, vu_b_00C648, vu_b_00C724, vu_b_00C75C, vu_b_00C7A0, vu_b_00C890, vu_b_00C8A0, vu_b_00C8FC, vu_b_00C954, vu_b_00C95C, vu_b_00C994, vu_b_00C99C, vu_b_00C9D4, vu_b_00C9E8, vu_b_00CA18, vu_b_00CA58, vu_b_00CA90, vu_b_00CAC8, vu_b_00CAD8, vu_b_00CB08, vu_b_00CB10, vu_b_00CB6C, vu_b_00CBB8, vu_b_00CC20, vu_b_00CC50, vu_b_00CC58, vu_b_00CCA8, vu_b_00CCDC, vu_b_00CD18, vu_b_00CD48, vu_b_00CD50, vu_b_00CDE8, vu_b_00CE08, vu_b_00CE2C, vu_b_00CE40, vu_b_00CE90, vu_b_00CF20, vu_b_00CF28, vu_b_00CF98, vu_b_00CFD0, vu_b_00D000, vu_b_00D010, vu_b_00D0F0, vu_b_00D248, vu_b_00D250, vu_b_00D2D4, vu_b_00D2E0, vu_b_00D330, vu_b_00D338, vu_b_00D3BC, vu_b_00D3C8, vu_b_00D3D8, vu_b_00D408, vu_b_00D448, vu_b_00D454, vu_b_00D4A0, vu_b_00D508, vu_b_00D538, vu_b_00D540, vu_b_00D590, vu_b_00D5C8, vu_b_00D61C, vu_b_00D730, vu_b_00D9C0, vu_b_00DB40, vu_b_00DB50, vu_b_00DBF8, vu_b_00DC18, vu_b_00DC58, vu_b_00DCFC, vu_b_00DD10, vu_b_00DD20, vu_b_00DDE0, vu_b_00DE40, vu_b_00DEA0, vu_b_00DF10, vu_b_00DF70, vu_b_00DFC4, vu_b_00E030, vu_b_00E088, vu_b_00E0E0, vu_b_00E148, vu_b_00E198, vu_b_00E1E0, vu_b_00E1EC, vu_b_00E1F8, vu_b_00E200, vu_b_00E204, vu_b_00E278, vu_b_00E284, vu_b_00E2E0, vu_b_00E340, vu_b_00E348, vu_b_00E3BC, vu_b_00E3C0, vu_b_00E434, vu_b_00E488, vu_b_00E4C8, vu_b_00E53C, vu_b_00E544, vu_b_00E634, vu_b_00E664, vu_b_00E694, vu_b_00E6C4, vu_b_00E6F4, vu_b_00E6F8, vu_b_00E724, vu_b_00E890, vu_b_00E8A0, vu_b_00E8E0, vu_b_00E8E4, vu_b_00E948, vu_b_00E994, vu_b_00E9D4, vu_b_00E9E0, vu_b_00EA18, vu_b_00EA58, vu_b_00EA98, vu_b_00EAD8, vu_b_00EB20, vu_b_00EB78, vu_b_00EBAC, vu_b_00EBF8, vu_b_00EC04, vu_b_00EC60, vu_b_00ECC8, vu_b_00ED20, vu_b_00ED88, vu_b_00EE90, vu_b_00EED8, vu_b_00EEDC, vu_b_00F028, vu_b_00F044, vu_b_00F050, vu_b_00F060, vu_b_00F084, vu_b_00F0CC, vu_b_00F0E0, vu_b_00F1BC, vu_b_00F1F4, vu_b_00F238, vu_b_00F328, vu_b_00F338, vu_b_00F394, vu_b_00F3EC, vu_b_00F3F4, vu_b_00F42C, vu_b_00F434, vu_b_00F46C, vu_b_00F480, vu_b_00F4B0, vu_b_00F4F0, vu_b_00F528, vu_b_00F560, vu_b_00F570, vu_b_00F5A0, vu_b_00F610, vu_b_00F658, vu_b_00F660, vu_b_00F6BC, vu_b_00F708, vu_b_00F770, vu_b_00F7A0, vu_b_00F7A8, vu_b_00F7F8, vu_b_00F82C, vu_b_00F868, vu_b_00F898, vu_b_00F928, vu_b_00F930, vu_b_00F950, vu_b_00F974, vu_b_00F988, vu_b_00F9DC, vu_b_00F9E0, vu_b_00FA70, vu_b_00FA78, vu_b_00FAE8, vu_b_00FB20, vu_b_00FB50, vu_b_00FB60, vu_b_00FC40, vu_b_00FD98, vu_b_00FDA0, vu_b_00FE24, vu_b_00FE30, vu_b_00FE80, vu_b_00FE88, vu_b_00FF0C, vu_b_00FF18, vu_b_00FF58, vu_b_00FF88, vu_b_00FF94, vu_b_00FFE0, vu_b_010000, vu_b_010048, vu_b_010074, vu_b_010078, vu_b_0100C8, vu_b_010100, vu_b_010154, vu_b_010268, vu_b_0102F8, vu_b_0102FC, vu_b_010428, vu_b_010440, vu_b_010450, vu_b_010510, vu_b_010570, vu_b_0105D0, vu_b_010640, vu_b_0106A0, vu_b_0106F4, vu_b_010760, vu_b_0107B8, vu_b_010810, vu_b_010878, vu_b_0108C8, vu_b_010910, vu_b_010920, vu_b_01092C, vu_b_010934, vu_b_010938, vu_b_0109A8, vu_b_0109B4, vu_b_010A10, vu_b_010A70, vu_b_010A78, vu_b_010AEC, vu_b_010AF0, vu_b_010B64, vu_b_010BB8, vu_b_010BF8, vu_b_010C6C, vu_b_010C78, vu_b_010CB8, vu_b_010CBC, vu_b_010D20, vu_b_010D64, vu_b_010DB0, vu_b_010DE8, vu_b_010E28, vu_b_010E68, vu_b_010EA8, vu_b_010EE8, vu_b_010F40, vu_b_010F74, vu_b_010FBC, vu_b_010FC4, vu_b_01101C, vu_b_01111C, vu_b_011154, vu_b_01118C, vu_b_0111C4, vu_b_0111FC, vu_b_011234, vu_b_0113DC, vu_b_0113E8, vu_b_011408, vu_b_011510, vu_b_011558, vu_b_01155C, vu_b_011698, vu_b_011700, vu_b_011758, vu_b_0117B8, vu_b_0117C0, vu_b_0117D0, vu_b_0117F4, vu_b_01183C, vu_b_011850, vu_b_01192C, vu_b_011964, vu_b_0119A8, vu_b_011A98, vu_b_011AA8, vu_b_011B04, vu_b_011B5C, vu_b_011B64, vu_b_011B9C, vu_b_011BA4, vu_b_011BDC, vu_b_011BF0, vu_b_011C20, vu_b_011C60, vu_b_011C98, vu_b_011CD0, vu_b_011CE0, vu_b_011D10, vu_b_011D18, vu_b_011D74, vu_b_011DC0, vu_b_011E28, vu_b_011E58, vu_b_011E60, vu_b_011EB0, vu_b_011EE4, vu_b_011F20, vu_b_011F50, vu_b_011FE0, vu_b_011FE8, vu_b_012008, vu_b_01202C, vu_b_012040, vu_b_012090, vu_b_012120, vu_b_012128, vu_b_012198, vu_b_0121D0, vu_b_012200, vu_b_012210, vu_b_0122F0, vu_b_012448, vu_b_012450, vu_b_0124D4, vu_b_0124E0, vu_b_012530, vu_b_012538, vu_b_0125BC, vu_b_0125C8, vu_b_012608, vu_b_012638, vu_b_012644, vu_b_012690, vu_b_0126F8, vu_b_012724, vu_b_012728, vu_b_012778, vu_b_0127B0, vu_b_012804, vu_b_012958, vu_b_012968, vu_b_012978, vu_b_012A38, vu_b_012A98, vu_b_012AF8, vu_b_012B68, vu_b_012BC8, vu_b_012C1C, vu_b_012C88, vu_b_012CE0, vu_b_012D38, vu_b_012DA0, vu_b_012DF0, vu_b_012E38, vu_b_012E48, vu_b_012E54, vu_b_012E58, vu_b_012E5C, vu_b_012ED0, vu_b_012EDC, vu_b_012F38, vu_b_012F98, vu_b_012FA0, vu_b_013014, vu_b_013018, vu_b_01308C, vu_b_0130E0, vu_b_013120, vu_b_013194, vu_b_01319C, vu_b_01328C, vu_b_0132BC, vu_b_0132EC, vu_b_01331C, vu_b_01334C, vu_b_013350, vu_b_01337C, vu_b_0134F0, vu_b_013530, vu_b_013534, vu_b_013598, vu_b_0135E4, vu_b_013630, vu_b_013668, vu_b_0136A8, vu_b_0136E8, vu_b_013728, vu_b_013770, vu_b_0137C8, vu_b_0137FC, vu_b_013844, vu_b_01384C, vu_b_0138A8, vu_b_0139B0, vu_b_0139F8, vu_b_0139FC, vu_b_013B48, vu_b_013B68, vu_b_013BD0, vu_b_013C28, vu_b_013C88, vu_b_013C90, vu_b_013CB8, vu_b_013CC0, vu_b_013D1C, vu_b_013D68, vu_b_013DD0, vu_b_013E00, vu_b_013E08, vu_b_013E58, vu_b_013E8C, vu_b_013EC8, vu_b_013F04, vu_b_013F08, vu_b_013F98, vu_b_013FA0, vu_b_013FC0, vu_b_013FE4, vu_b_013FF8, vu_b_01404C, vu_b_014050, vu_b_0140E0, vu_b_0140E8, vu_b_014150, vu_b_014184, vu_b_014188, vu_b_014218, vu_b_014268, vu_b_014270, vu_b_0142F4, vu_b_014300, vu_b_014340, vu_b_014370, vu_b_01437C, vu_b_0143C8, vu_b_014430, vu_b_014460, vu_b_014468, vu_b_0144B8, vu_b_0144F0, vu_b_014544, vu_b_014658, vu_b_014670, vu_b_0146C8, vu_b_0146D8, vu_b_014798, vu_b_0147F8, vu_b_014858, vu_b_0148C8, vu_b_014928, vu_b_01497C, vu_b_0149E8, vu_b_014A40, vu_b_014A98, vu_b_014B00, vu_b_014B50, vu_b_014B98, vu_b_014BA4, vu_b_014BA8, vu_b_014BB0, vu_b_014BB4, vu_b_014BB8, vu_b_014C30, vu_b_014C40, vu_b_014CA0, vu_b_014D00, vu_b_014D40, vu_b_014D4C, vu_b_014D88, vu_b_014D90, vu_b_014E10, vu_b_014E50, vu_b_014E90, vu_b_014EA0, vu_b_014F94, vu_b_014FC4, vu_b_014FF4, vu_b_015024, vu_b_015054, vu_b_015058, vu_b_015084, vu_b_0151F0, vu_b_015308, vu_b_015350, vu_b_015354, vu_b_015488, vu_b_015494, vu_b_0154A0, vu_b_0154A4, vu_b_015508, vu_b_015558, vu_b_015598, vu_b_0155E8, vu_b_015620, vu_b_015660, vu_b_0156A0, vu_b_0156E0, vu_b_015728, vu_b_015768, vu_b_0157A8, vu_b_015800, vu_b_015834, vu_b_01587C, vu_b_015884, vu_b_0158E0, vu_b_015900, vu_b_015968, vu_b_0159C0, vu_b_015A20, vu_b_015A28, vu_b_015A50, vu_b_015A58, vu_b_015AB4, vu_b_015B00, vu_b_015B68, vu_b_015B98, vu_b_015BA0, vu_b_015BF0, vu_b_015C24, vu_b_015C60, vu_b_015C9C, vu_b_015CA0, vu_b_015D30, vu_b_015D38, vu_b_015D58, vu_b_015D7C, vu_b_015D90, vu_b_015DE0, vu_b_015E70, vu_b_015E78, vu_b_015EE0, vu_b_015F14, vu_b_015F18, vu_b_015F98, vu_b_015FE8, vu_b_015FF0, vu_b_016064, vu_b_016070, vu_b_0160B0, vu_b_0160E0, vu_b_0160EC, vu_b_016138, vu_b_0161A0, vu_b_0161D0, vu_b_0161D8, vu_b_016228, vu_b_01625C, vu_b_0162A8, vu_b_0162BC, vu_b_01635C, vu_b_016360, vu_b_016374, vu_b_016394};
+static const uint32_t vu_keys[2048] = {0x02D54F47u, 0x035657E6u, 0xFFFFFFFFu, 0x006E1B56u, 0x0015113Eu, 0x012E2F86u, 0x014E31E8u, 0x01F63E62u, 0x034D5756u, 0xFFFFFFFFu, 0x005F1AC6u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x019F387Eu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x0164332Au, 0xFFFFFFFFu, 0x00691B1Fu, 0x02E24FF9u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00A42245u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02A24B8Eu, 0xFFFFFFFFu, 0x01302FA8u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x03505778u, 0x01DC3D0Bu, 0x02374348u, 0x02DE4FC2u, 0x00D62762u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x034556E8u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00A822F7u, 0x00341504u, 0x02073FC6u, 0x029149DEu, 0x00B423E0u, 0xFFFFFFFFu, 0x01052C7Fu, 0x01262EE1u, 0x00301474u, 0x0287494Eu, 0x010F2D68u, 0x01322FCAu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x03385621u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02FD51B6u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00FC2BB8u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x001B1234u, 0xFFFFFFFFu, 0x033455EAu, 0x00982110u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02B54CBBu, 0x00291406u, 0x007F1E1Eu, 0x01FC3EC8u, 0x01653337u, 0x025345EEu, 0x028F49C9u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x0213409Au, 0x025F46D7u, 0xFFFFFFFFu, 0x000A1084u, 0xFFFFFFFFu, 0x016C3390u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01C03AB6u, 0x00731C6Eu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x019537C4u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00902012u, 0xFFFFFFFFu, 0x0234431Eu, 0x034C574Eu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02434407u, 0x00881F82u, 0x009E21E4u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x003314DAu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x023F43D0u, 0xFFFFFFFFu, 0x00161158u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x001D1241u, 0x00851EBBu, 0x01483172u, 0x007B1D42u, 0x00AB237Fu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01E43D5Cu, 0xFFFFFFFFu, 0x02E45013u, 0x02AF4C38u, 0x005419C0u, 0xFFFFFFFFu, 0x00CB263Au, 0xFFFFFFFFu, 0x002F146Cu, 0x021C4190u, 0x01923778u, 0x00501930u, 0xFFFFFFFFu, 0x014F3224u, 0x01FA3E9Eu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00D8277Cu, 0xFFFFFFFFu, 0x008B1FC6u, 0xFFFFFFFFu, 0x00431810u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x026F4796u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00831EA6u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00932078u, 0x014030CDu, 0xFFFFFFFFu, 0x02E34FFEu, 0x006B1B24u, 0x01162DDBu, 0x027B4848u, 0x02AE4C23u, 0x00A5224Au, 0x032354C2u, 0x005C1A94u, 0x024E4556u, 0x024043DDu, 0xFFFFFFFFu, 0x033F5694u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00861EC8u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00E929C9u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02194144u, 0x00A922FCu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00DB27C0u, 0xFFFFFFFFu, 0x013B305Fu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01EA3DC2u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00B9243Eu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x004918ADu, 0x00651B0Fu, 0x00F72B64u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00F32AD4u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x012F2F98u, 0x02B24C67u, 0x00DD27E2u, 0x00F02A44u, 0xFFFFFFFFu, 0x01DA3CFBu, 0xFFFFFFFFu, 0x02DC4FB2u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02964A5Eu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x017734B5u, 0x00021030u, 0x02D14F22u, 0xFFFFFFFFu, 0x00C42549u, 0xFFFFFFFFu, 0x036458AAu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x033155B8u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00E02804u, 0x03285528u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00C22512u, 0x00621AFAu, 0x00D72774u, 0x01CA3BA4u, 0x02EE50BDu, 0x01563275u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x006D1B53u, 0x01993822u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x001A1224u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x033355DAu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02EB5086u, 0xFFFFFFFFu, 0x019E387Bu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00681B1Cu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02F250DFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01E83D98u, 0x00E62968u, 0x01B239BDu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01BF3AA6u, 0xFFFFFFFFu, 0x028A4982u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x001811B6u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x012D2F6Eu, 0x02063FC3u, 0x0304527Au, 0x005519C5u, 0x01F23E4Au, 0x026246E9u, 0xFFFFFFFFu, 0x005D1AAEu, 0xFFFFFFFFu, 0x007A1D10u, 0xFFFFFFFFu, 0x025A4659u, 0x019C3866u, 0xFFFFFFFFu, 0x01C13AC8u, 0xFFFFFFFFu, 0x01AC394Fu, 0x02033F8Cu, 0x022041EEu, 0x028D49A4u, 0x01B73A38u, 0x02AD4C06u, 0xFFFFFFFFu, 0x02834914u, 0x005B1A77u, 0xFFFFFFFFu, 0x031F5415u, 0x020A3FE5u, 0x01CD3C0Au, 0x02804884u, 0x02E7503Au, 0xFFFFFFFFu, 0x015F32DBu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01EB3DDCu, 0x02944A56u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x024C4502u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00F82B7Eu, 0x033A5640u, 0xFFFFFFFFu, 0x005319B0u, 0xFFFFFFFFu, 0x015A32A4u, 0xFFFFFFFFu, 0x00F42AEEu, 0xFFFFFFFFu, 0x004F1920u, 0x00381545u, 0xFFFFFFFFu, 0x00DF27FCu, 0x00F22A5Eu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x017033E6u, 0x01EE3DFEu, 0x00A02218u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02234232u, 0xFFFFFFFFu, 0x005619D2u, 0xFFFFFFFFu, 0x0233431Bu, 0x01813528u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02B34CA3u, 0xFFFFFFFFu, 0x032A5542u, 0xFFFFFFFFu, 0x02BF4D8Cu, 0xFFFFFFFFu, 0x00671B14u, 0x025245D6u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02664718u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01112D94u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x010B2D04u, 0x035557C6u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x0248447Fu, 0x032454D4u, 0x036558AFu, 0xFFFFFFFFu, 0x02D84F80u, 0xFFFFFFFFu, 0x00791D08u, 0x024143EFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01EF3E0Bu, 0xFFFFFFFFu, 0x025D46AAu, 0x001911D0u, 0x0157327Au, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00DC27D2u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00601AC8u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00391574u, 0xFFFFFFFFu, 0x01A03880u, 0x024B44FAu, 0x030D52EDu, 0xFFFFFFFFu, 0x028E49BEu, 0x006A1B21u, 0x03395638u, 0x01152DD8u, 0x01B93A52u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x033055A8u, 0xFFFFFFFFu, 0x02C54DF2u, 0x02E85054u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00F12A56u, 0x018A36D0u, 0x01DD3D0Du, 0x01AB3932u, 0xFFFFFFFFu, 0x009A2127u, 0xFFFFFFFFu, 0x003A1596u, 0x01D53C7Du, 0x01543265u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02FA5196u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x033B565Au, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00F62B08u, 0x033255CAu, 0x0051193Au, 0x035B582Cu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x0216410Au, 0x029D4B22u, 0x0239436Cu, 0x01CB3BB6u, 0x00D92786u, 0x01723400u, 0x00EB29E8u, 0x02454455u, 0x02DF4FE6u, 0x00BF2494u, 0x0351579Cu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00FD2BBAu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01BE3A96u, 0xFFFFFFFFu, 0x00E428C8u, 0x01292F05u, 0x00992112u, 0x01823542u, 0x02894972u, 0x02BC4D4Du, 0x035E584Eu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x025445F0u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x026046D9u, 0x023242FEu, 0x03145353u, 0x00D32718u, 0x00781D00u, 0x01C83B48u, 0x02C64DFFu, 0x02E95061u, 0xFFFFFFFFu, 0x0091204Bu, 0x03275525u, 0xFFFFFFFFu, 0x01853564u, 0xFFFFFFFFu, 0x01122DAEu, 0x01B63A28u, 0xFFFFFFFFu, 0x02B94CDFu, 0x00811E42u, 0x00BD247Fu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x027E4874u, 0xFFFFFFFFu, 0x021440BEu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x034256C0u, 0x019D3878u, 0x02D04F0Au, 0xFFFFFFFFu, 0x01E13D3Cu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02F150DCu, 0xFFFFFFFFu, 0x002E144Cu, 0x017D34F6u, 0xFFFFFFFFu, 0x004E1910u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00DE27ECu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00A62298u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00E829BEu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x0004103Au, 0x0095208Fu, 0x01663346u, 0x025645FDu, 0x00F92B90u, 0xFFFFFFFFu, 0x00B323DAu, 0x00CC263Cu, 0x015C32B6u, 0x01D83CCEu, 0x009720E8u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00C725ACu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00B82433u, 0x003F1640u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x001110ECu, 0x00641B04u, 0x02023F89u, 0x008C1FC8u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02704798u, 0x01B039A5u, 0x02093FE2u, 0x02244244u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02654708u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x0094207Au, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x027C484Au, 0x00ED2A02u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02A44B95u, 0x010E2D4Du, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x03405696u, 0x002613C9u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x031953A4u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x035F5868u, 0x00EA29CBu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x017934CCu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x031D53FDu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x0174343Cu, 0x013C3061u, 0x01F43E54u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01C93B62u, 0x02A84BB7u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x013E30BAu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x0362588Au, 0xFFFFFFFFu, 0x0138302Au, 0xFFFFFFFFu, 0x002D1444u, 0x032F5598u, 0xFFFFFFFFu, 0x010D2D38u, 0x035757FAu, 0x01CF3C14u, 0x030652A6u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01DB3CFDu, 0x01AA3922u, 0xFFFFFFFFu, 0x0146316Cu, 0x03005216u, 0xFFFFFFFFu, 0x034356DAu, 0x01523255u, 0x02D24F24u, 0x00031032u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01E93DAFu, 0x01312FBCu, 0x035A581Cu, 0xFFFFFFFFu, 0x011E2E43u, 0x00922050u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x001010E4u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x034656FCu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00071054u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01BD3A86u, 0x02F55118u, 0xFFFFFFFFu, 0x01A9390Du, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x0021130Fu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x030B52EAu, 0x01FB3EBAu, 0x024A44F7u, 0x010A2CECu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00B023BDu, 0x00EC29FAu, 0x02CC4E7Fu, 0x023142EEu, 0x03635897u, 0xFFFFFFFFu, 0x00771CF0u, 0x016A3382u, 0x0037153Au, 0x01D13C21u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00711C60u, 0x00D02678u, 0xFFFFFFFFu, 0x02AA4BE6u, 0x0278480Bu, 0x02DD4FC1u, 0x02124055u, 0xFFFFFFFFu, 0x030F530Cu, 0x002A141Au, 0x01C53B01u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01F33E4Cu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x005E1AB0u, 0xFFFFFFFFu, 0x027447D4u, 0x016D33A4u, 0x020F401Eu, 0x009D21D6u, 0x02C74E11u, 0xFFFFFFFFu, 0x026A4744u, 0x01623314u, 0x003114CCu, 0x01AD3951u, 0x01E03D2Cu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x03475709u, 0x023042D9u, 0xFFFFFFFFu, 0x01913748u, 0xFFFFFFFFu, 0x004D1900u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01072CA0u, 0xFFFFFFFFu, 0x0288496Fu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02114040u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02854938u, 0x03135350u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x030752C0u, 0x002713CEu, 0x03265522u, 0x00721C6Du, 0x028C4991u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00AD2393u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01232E94u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x0257460Fu, 0xFFFFFFFFu, 0x00EF2A29u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01272EEDu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02184114u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02E14FF0u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01002C54u, 0x00441824u, 0x025E46C1u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x0169337Au, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00B5240Eu, 0x00CE2670u, 0x00701C58u, 0x03185394u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02B64CC7u, 0x01FD3ED4u, 0x029F4B4Eu, 0x032C5566u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x007C1D9Au, 0x02994ABEu, 0xFFFFFFFFu, 0x00471846u, 0x00C124C0u, 0x00F52AFDu, 0x01803515u, 0x01A838F0u, 0x024243F1u, 0x02D94F82u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02BE4D79u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x0137301Au, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x032E5588u, 0xFFFFFFFFu, 0x023E43BAu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x000F10B2u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00BA2452u, 0x013F30CCu, 0xFFFFFFFFu, 0x00C3253Bu, 0xFFFFFFFFu, 0x0303525Fu, 0x00B123C2u, 0x00C92624u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02A34B92u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00C62594u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02794810u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01553267u, 0x022F42BCu, 0x00BC2474u, 0x02B84CD4u, 0x01E53D68u, 0x01AE398Du, 0xFFFFFFFFu, 0x01192DFCu, 0x014D31D7u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02A74BB4u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01753492u, 0xFFFFFFFFu, 0x0352579Eu, 0xFFFFFFFFu, 0x02E04FE8u, 0xFFFFFFFFu, 0x01F03E1Au, 0x00AF23ADu, 0x0302524Au, 0x00A22234u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01CE3C11u, 0x0228424Eu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02EC509Au, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x018E3716u, 0x031B53E5u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x0024137Au, 0x00EE2A0Cu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x03595819u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01D23C33u, 0x011D2E40u, 0x0259464Bu, 0xFFFFFFFFu, 0x00741C72u, 0x00871ED4u, 0x02384359u, 0x02684734u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00C825FAu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02A04B68u, 0x010C2D20u, 0x004C18F0u, 0x02584614u, 0x02C34DCAu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01D93CE5u, 0xFFFFFFFFu, 0x000D10AAu, 0x01453154u, 0x02FF51FEu, 0x008A1F86u, 0x035D583Bu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02043FA0u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01593296u, 0x01FF3F10u, 0x03125340u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00361537u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x025045A6u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01222E84u, 0x01C43AFEu, 0x00D226CEu, 0x001F129Eu, 0x012C2F6Du, 0x00FA2B92u, 0x0198380Cu, 0x02D34F2Eu, 0x008F2001u, 0xFFFFFFFFu, 0x03155362u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x034156ADu, 0x009C21D3u, 0x01503228u, 0xFFFFFFFFu, 0x01092CD4u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02AC4C05u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00FF2C44u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02FC51B2u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x018835CCu, 0xFFFFFFFFu, 0x036758D8u, 0x013D3078u, 0x034E575Fu, 0x0236432Fu, 0x03175384u, 0x02A94BCEu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x001711A0u, 0xFFFFFFFFu, 0x032B5556u, 0x035357B8u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x006C1B28u, 0xFFFFFFFFu, 0x02474471u, 0xFFFFFFFFu, 0x034A5728u, 0x02844935u, 0x02A64B97u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01B439C9u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x029C4B07u, 0xFFFFFFFFu, 0x028B498Eu, 0xFFFFFFFFu, 0x021F41D8u, 0xFFFFFFFFu, 0x0136300Au, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x017A34CEu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x023D43AAu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x000B10A2u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00FE2BF8u, 0xFFFFFFFFu, 0x00591A2Au, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01413115u, 0x035857FCu, 0x00AA2322u, 0x03215421u, 0xFFFFFFFFu, 0x01F83E78u, 0x029B4AF2u, 0x036958E5u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00611ADCu, 0x0147316Eu, 0x01EC3DE8u, 0xFFFFFFFFu, 0x01533257u, 0x01D43C6Fu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x001E1296u, 0x01E33D58u, 0x026D4770u, 0x035457C5u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01252ED5u, 0x017F3512u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01D33C38u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02F95151u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x025145C0u, 0xFFFFFFFFu, 0x02444447u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01C63B18u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02F6511Au, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01102D7Eu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02B44CAFu, 0x030C52ECu, 0xFFFFFFFFu, 0x018D3706u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00141108u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02984AA6u, 0x01012C5Eu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x011C2E30u, 0x02CE4EDAu, 0x00D1267Au, 0x02F8513Cu, 0xFFFFFFFFu, 0x0149317Bu, 0x02AB4BE8u, 0x03355600u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01A338A1u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x004B18E0u, 0x00C5255Au, 0x02C24DBAu, 0x027D4866u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02C84E13u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00581A22u, 0x011F2E52u, 0x026B4746u, 0x01633316u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01132DC2u, 0x02CA4E6Cu, 0xFFFFFFFFu, 0x01583286u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02C44DDCu, 0x02934A01u, 0xFFFFFFFFu, 0x0226424Bu, 0x036858DDu, 0xFFFFFFFFu, 0x02BB4D4Cu, 0x034F5764u, 0xFFFFFFFFu, 0x027547F8u, 0x016E33C8u, 0x00E729B0u, 0x02954A5Au, 0xFFFFFFFFu, 0x01212E74u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x029049CAu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00E12890u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x022A426Du, 0x007E1DE8u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x0336560Du, 0x03015232u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00761CC8u, 0x026E478Au, 0x029249ECu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00E328B2u, 0xFFFFFFFFu, 0x004116E4u, 0x035C5838u, 0x00891F83u, 0x025B466Au, 0xFFFFFFFFu, 0x002813F2u, 0xFFFFFFFFu, 0x018C36FEu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00A3223Eu, 0x01A538D0u, 0x03485718u, 0x01C73B32u, 0x027147ACu, 0xFFFFFFFFu, 0x033D5688u, 0xFFFFFFFFu, 0x00B62410u, 0x02CD4ED2u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x012B2F11u, 0x0183354Eu, 0x02003F66u, 0xFFFFFFFFu, 0x01352FFAu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x023C439Au, 0x02E55014u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00251384u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02FE51E6u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00B72432u, 0x02CF4EF4u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x03115328u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x027F4880u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01062C9Au, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x022C429Cu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01172DDCu, 0xFFFFFFFFu, 0x00CA2626u, 0x01022C63u, 0xFFFFFFFFu, 0x017E3502u, 0x024F4557u, 0x027247B9u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x018B36D4u, 0x02BD4D66u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00061046u, 0xFFFFFFFFu, 0x01673352u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01BC3A78u, 0xFFFFFFFFu, 0x00E228AAu, 0x015D32C2u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01763494u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00661B10u, 0xFFFFFFFFu, 0x01733404u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02D64F5Au, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01B139B1u, 0x0035152Cu, 0xFFFFFFFFu, 0x019A3838u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x019437A8u, 0xFFFFFFFFu, 0x02ED509Cu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02C14DAAu, 0xFFFFFFFFu, 0x025545F4u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01032C70u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x03295529u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x014A318Du, 0x03605874u, 0x00AE239Au, 0x025C46A6u, 0x01D63C8Eu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x031E5409u, 0xFFFFFFFFu, 0x03055290u, 0xFFFFFFFFu, 0x029A4ADAu, 0x02BA4D3Cu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x000E10ACu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02104032u, 0x0151323Fu, 0x030A52E9u, 0x01C23ADEu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02053FA2u, 0x02214204u, 0x01142DD4u, 0x02CB4E7Eu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x021B4174u, 0xFFFFFFFFu, 0x01B339BEu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00CF2677u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x034456E6u, 0x009F220Cu, 0x01A2389Eu, 0x0005103Eu, 0x02D44F30u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x03165364u, 0x0286494Cu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x002012F9u, 0x020E401Du, 0xFFFFFFFFu, 0x028148BCu, 0x030852D4u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x001210F0u, 0x0337561Fu, 0xFFFFFFFFu, 0x01B83A39u, 0x02974A8Eu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01E63D84u, 0x03205416u, 0xFFFFFFFFu, 0x02254248u, 0x011B2E18u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01342FEAu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01C33AEBu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x023B438Au, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00451838u, 0x02D74F74u, 0x00091082u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x0229426Au, 0x019B3852u, 0x00571A0Au, 0xFFFFFFFFu, 0x031A53A8u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01B53A24u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x032D557Au, 0xFFFFFFFFu, 0x00751CC5u, 0xFFFFFFFFu, 0x00FB2BA1u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x026346F7u, 0x034B574Cu, 0x02DA4F96u, 0x000C10A4u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x003214D8u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x017C34F2u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01D03C18u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01ED3DEAu, 0x02774802u, 0x0322547Cu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x014C31C9u, 0x0222421Eu, 0x032554D5u, 0xFFFFFFFFu, 0x00461845u, 0x015B32B2u, 0x01A738EFu, 0x004016CCu, 0x01D73CCAu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01F93E9Cu, 0x003E163Cu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00631B00u, 0x014B3192u, 0x017133F4u, 0x027A4824u, 0x003C15ACu, 0x00A12226u, 0x00BE2488u, 0x01A438B8u, 0x018F373Fu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x033C5670u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01282EF9u, 0x02DB4FA3u, 0xFFFFFFFFu, 0x02C94E2Au, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01A13881u, 0x030E52EEu, 0x029E4B38u, 0x026C475Du, 0x02C04D9Au, 0xFFFFFFFFu, 0x019737F1u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00C024AAu, 0x01433124u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x020C4000u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02674726u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x009B2128u, 0xFFFFFFFFu, 0x00AC238Au, 0xFFFFFFFFu, 0x02B74CD3u, 0x00801E36u, 0x022E42BBu, 0x03105310u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00DA27BEu, 0xFFFFFFFFu, 0x01BB3A75u, 0x0249448Du, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x022B4284u, 0x01202E54u, 0x0000100Cu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01CC3BB7u, 0x019637DCu, 0xFFFFFFFFu, 0x02F050D0u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02A14B7Cu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x0227424Du, 0x02B14C65u, 0xFFFFFFFFu, 0x01082CA4u, 0xFFFFFFFFu, 0x012A2F06u, 0x021E41BDu, 0x00231320u, 0x016F33CAu, 0x027647FAu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x008D1FF3u, 0x02F350F2u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02EA5062u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01DE3D1Bu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x003B15A4u, 0xFFFFFFFFu, 0x01242E98u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01AF3999u, 0x02083FD6u, 0xFFFFFFFFu, 0x01F53E5Du, 0x00CD2652u, 0x021540BFu, 0x026446FCu, 0xFFFFFFFFu, 0x01933790u, 0x021D41A8u, 0x01332FDAu, 0xFFFFFFFFu, 0x030952E6u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x023A437Au, 0x01873587u, 0xFFFFFFFFu, 0x01F13E26u, 0x02464463u, 0x01893670u, 0xFFFFFFFFu, 0x01A638D2u, 0x00081072u, 0x0142311Cu, 0x01E73D96u, 0x020B3FF8u, 0x033E568Au, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x016032EEu, 0x02013F68u, 0x01843550u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01FE3ED8u, 0x00962090u, 0xFFFFFFFFu, 0x031C53F1u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x008E2000u, 0x01042C7Au, 0x0048184Au, 0x026146E7u, 0x0144313Eu, 0x00D42726u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x004217BAu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01863572u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x003D15B1u, 0xFFFFFFFFu, 0x00821E50u, 0x002C1438u, 0x021A415Cu, 0x01903744u, 0x02824912u, 0x02E65038u, 0xFFFFFFFFu, 0x036658D7u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x0235432Eu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00221318u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x022D429Eu, 0xFFFFFFFFu, 0x00011026u, 0x005A1A3Eu, 0x00E5291Au, 0x01E23D4Au, 0xFFFFFFFFu, 0x01182DDEu, 0x00B223C6u, 0x01393040u, 0x03495727u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02A54B96u, 0x016B338Bu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x007D1DE2u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02FB519Cu, 0x01683354u, 0xFFFFFFFFu, 0x02B04C48u, 0x011A2E00u, 0xFFFFFFFFu, 0x02F4510Cu, 0x015E32C4u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00D52733u, 0xFFFFFFFFu, 0x00521940u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02174110u, 0xFFFFFFFFu, 0x004A18B0u, 0xFFFFFFFFu, 0x001310FAu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x017B34EFu, 0x024D4544u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x006F1B6Bu, 0xFFFFFFFFu, 0x01F73E77u, 0x02F7512Eu, 0x001C123Cu, 0x00841EB6u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00BB2463u, 0x017834B8u, 0x00A722EAu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01BA3A65u, 0x013A304Du, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x027347C8u, 0xFFFFFFFFu, 0x020D4012u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01613308u, 0x01DF3D20u, 0x02694738u, 0xFFFFFFFFu, 0x03615876u, 0xFFFFFFFFu, 0x02EF50C0u, 0xFFFFFFFFu, 0x002B1430u};
+
+/* Shadow mode (s->pure): the kernel stops before the first lifted code. */
+static inline vu_status vu_pure_stop(MotorstormPvsState* s, uint32_t address) {
+    s->bail_pc = (address) & 0x3ffffu;
+    s->exit_kind = MOTORSTORM_PVS_EXIT_LIFTED;
+    return VU_EXIT;
+}
+
+#define VU_PURE(address) \
+    if (s->pure) return vu_pure_stop(s, (address))
+
+/* Why the kernel stops at a jump. The lifted drain takes a pending interrupt before it
+   dispatches the target of a jump (spu_drain_call_scoped_body of spu_drain.c): the kernel stops
+   at that jump. s->defer: lifted code left the state of an interrupt; the kernel stops at the
+   next jump. s->test_stop: the test hook of the binding check stops at one address. Returns 1
+   when the kernel stops. s->stop_reason holds the reason. */
+static inline int vu_stop_at(spu_context* ctx, MotorstormPvsState* s, uint32_t address) {
+    if (s->defer) { s->stop_reason = MOTORSTORM_PVS_STOP_DEFER; return 1; }
+    if (s->test_stop && s->test_stop == (address)) { s->stop_reason = MOTORSTORM_PVS_STOP_TEST; return 1; }
+    if (ctx->int_enable && (*(const volatile uint32_t*)&ctx->event_status & ctx->event_mask)) {
+        s->stop_reason = MOTORSTORM_PVS_STOP_INTERRUPT;
+        return 1;
+    }
+    return 0;
+}
+
+/* The trampoline of the lifted jump statement to `address`: the lifted function of a constant
+   target, spu_indirect_branch for a target that a register holds, and spu_indirect_branch when
+   the lookup has no function (the resolver of the lifted path). */
+static inline void vu_aim(spu_context* ctx, uint32_t address, uint32_t indirect) {
+    const vu_fn fn = indirect ? 0 : spu_lifted_lookup(ctx, address);
+    g_spu_trampoline_fn = fn ? fn : spu_indirect_branch;
+}
+
+static inline u128 vu_read(spu_context* ctx, uint32_t lsa) {
+    return spu_ls_load16(ctx->ls + (lsa & 0x3ffffu & ~0xfu));
+}
+
+static inline void vu_write(spu_context* ctx, MotorstormPvsState* s, uint32_t lsa, u128 v) {
+    (void)s;
+    spu_ls_store16(ctx->ls + (lsa & 0x3ffffu & ~0xfu), v);
+}
+
+/* The code reaches the return address of the drain at depth 0: that drain has returned. */
+static inline vu_status vu_left(MotorstormPvsState* s, uint32_t kind) {
+    if (s->depth == 0) {
+        s->exit_kind = kind;
+        return VU_EXIT;
+    }
+    return VU_RETURNED;
+}
+
+static inline vu_status vu_ret(spu_context* ctx, MotorstormPvsState* s, unsigned n) {
+    ctx->pc = ctx->gpr[n]._u32[0];
+    if (s->depth == 0) {
+        if (ctx->host_depth == 0) g_spu_trampoline_fn = spu_indirect_branch;   /* SPU_RET of the lifted code */
+        s->exit_kind = MOTORSTORM_PVS_EXIT_RETURN;
+        return VU_EXIT;
+    }
+    return VU_RETURNED;
+}
+
+/* After lifted code ran: the bracket state of the kernel again. When an interrupt left its state
+   (the lifted code restores the registers of the interrupt return by itself), the kernel stops at
+   its next jump: the statements up to that jump are the lifted statements too. */
+static inline vu_status vu_bracket_end(spu_context* ctx, MotorstormPvsState* s, int32_t si,
+                                       uint32_t sr, uint32_t hd) {
+    ctx->host_depth = hd;
+    ctx->drain_ret_pc = sr;
+    spu_img_restore(ctx, si);
+    if (ctx->irq_saved || ctx->irq_frame) s->defer = 1u;
+    return VU_RETURNED;
+}
+
+/* The lifted drain from the dispatch that g_spu_trampoline_fn holds, to the return address
+   `ret`. lift: the drain is the drain of a call bracket (host_depth + 1); else it is the drain
+   that dispatched the frame that jumps (a tail call in the lifted code). */
+static vu_status vu_region(spu_context* ctx, MotorstormPvsState* s, uint32_t ret, uint32_t lift) {
+    const int32_t _si = (int32_t)ctx->image_id;
+    const uint32_t _sr = ctx->drain_ret_pc, _hd = ctx->host_depth;
+    ctx->drain_ret_pc = ret;
+    ctx->host_depth = _hd + lift;
+    spu_drain_call(ctx, ret);
+    return vu_bracket_end(ctx, s, _si, _sr, _hd);
+}
+
+/* The kernel stops and gives the code to the lifted drain at ctx->pc. Every lifted statement
+   before that point is complete and no statement after it. ctx->pc and g_spu_trampoline_fn hold
+   the state of the lifted path there; the kernel changes nothing. Depth 0: the kernel ends with
+   exit STOP. The caller of the entry returns. The lifted drain that dispatched the entry takes a
+   pending interrupt, then dispatches. host_depth and drain_ret_pc hold the values of the lifted
+   path. Depth > 0: the lifted drain of the frame runs from ctx->pc to the return address of the
+   frame. */
+static vu_status vu_hand(spu_context* ctx, MotorstormPvsState* s) {
+    if (s->depth == 0) {
+        s->bail_pc = ctx->pc & 0x3ffffu;
+        s->exit_kind = MOTORSTORM_PVS_EXIT_STOP;
+        return VU_EXIT;
+    }
+    return vu_region(ctx, s, s->ret, 0u);
+}
+
+/* vu_hand at a jump of the kernel. The cause of the stop ends with the stop (s->defer). */
+static vu_status vu_give(spu_context* ctx, MotorstormPvsState* s) {
+    s->defer = 0u;
+    return vu_hand(ctx, s);
+}
+
+/* vu_give at the target of a lifted jump statement: ctx->pc and the trampoline get the values of
+   that statement. */
+static vu_status vu_give_at(spu_context* ctx, MotorstormPvsState* s, uint32_t target, uint32_t indirect) {
+    ctx->pc = target;
+    vu_aim(ctx, target & 0x3ffffu, indirect);
+    return vu_give(ctx, s);
+}
+
+/* The callee of an indirect call is lifted code: the bracket of the lifted code. */
+static vu_status vu_icall_lifted(spu_context* ctx, MotorstormPvsState* s, uint32_t target, uint32_t ret) {
+    VU_PURE(target);
+    const int32_t _si = (int32_t)ctx->image_id;
+    const uint32_t _sr = ctx->drain_ret_pc, _hd = ctx->host_depth;
+    ctx->drain_ret_pc = ret;
+    ctx->pc = target;
+    ctx->host_depth = _hd + 1u;
+    spu_indirect_branch(ctx);
+    if (g_spu_trampoline_fn || (ctx->pc & 0x3ffffu) != (ret & 0x3ffffu)) spu_drain_call(ctx, ret);
+    return vu_bracket_end(ctx, s, _si, _sr, _hd);
+}
+
+/* The callee of a direct call is lifted code: the bracket of the lifted code. The drain runs
+   only when the callee does not come straight back (the condition of the lifted drain loop).
+   When the lookup has no function, the resolver of the lifted path dispatches the callee. */
+static vu_status vu_lcall(spu_context* ctx, MotorstormPvsState* s, uint32_t callee, uint32_t ret) {
+    VU_PURE(callee);
+    const int32_t _si = (int32_t)ctx->image_id;
+    const uint32_t _sr = ctx->drain_ret_pc, _hd = ctx->host_depth;
+    const vu_fn fn = spu_lifted_lookup(ctx, callee);
+    if (!fn) return vu_icall_lifted(ctx, s, callee, ret);
+    ctx->drain_ret_pc = ret;
+    ctx->host_depth = _hd + 1u;
+    fn(ctx);
+    if (g_spu_trampoline_fn || (ctx->pc & 0x3ffffu) != (ret & 0x3ffffu)) spu_drain_call(ctx, ret);
+    return vu_bracket_end(ctx, s, _si, _sr, _hd);
+}
+
+static inline int vu_held(uint32_t a) {
+    if (a & 3u) return 0;
+    uint32_t i = (((a >> 2) * 2654435761u) & 0xffffffffu) >> 21;
+    for (;;) {
+        const uint32_t key = vu_keys[i];
+        if (key == 0xffffffffu) return 0;
+        if ((key & 0xffffu) == (a >> 2)) return 1;
+        i = (i + 1u) & (2048 - 1u);
+    }
+}
+
+/* Dispatch of the held function at ctx->pc. The callers test that the address is held. Any other
+   address goes to the lifted drain at ctx->pc. */
+static vu_status vu_enter(spu_context* ctx, MotorstormPvsState* s) {
+    const uint32_t a = ctx->pc & 0x3ffffu;
+    if (!(a & 3u)) {
+        uint32_t i = (((a >> 2) * 2654435761u) & 0xffffffffu) >> 21;
+        for (;;) {
+            const uint32_t key = vu_keys[i];
+            if (key == 0xffffffffu) break;
+            if ((key & 0xffffu) == (a >> 2)) VU_TAIL return vu_fns[key >> 16](ctx, s);
+            i = (i + 1u) & (2048 - 1u);
+        }
+    }
+    return vu_give_at(ctx, s, a, 1u);
+}
+
+/* An indirect call. A held target runs in the kernel. The dispatch is not a tail call: a tail
+   call needs the parameters of the caller (4 here, 2 in vu_enter). */
+static vu_status vu_icall(spu_context* ctx, MotorstormPvsState* s, uint32_t target, uint32_t ret) {
+    const uint32_t t = target & 0x3ffffu;
+    if (vu_held(t) && !ctx->irq_saved) {
+        ctx->pc = t;
+        return vu_enter(ctx, s);
+    }
+    return vu_icall_lifted(ctx, s, target, ret);
+}
+
+/* The callee came back at another address than the return address of its call. The lifted
+   drain goes on there (through spu_indirect_branch) up to the return address. */
+static vu_status vu_back(spu_context* ctx, MotorstormPvsState* s, uint32_t ret) {
+    const uint32_t a = ctx->pc & 0x3ffffu;
+    VU_PURE(a);
+    ctx->pc = a;
+    g_spu_trampoline_fn = spu_indirect_branch;
+    return vu_region(ctx, s, ret, 1u);
+}
+
+/* A jump to lifted code. ctx->pc holds the target. Depth 0: the kernel ends with the state of
+   the lifted jump statement (the caller of the entry only returns). Depth > 0: the lifted drain
+   of the frame runs from the target to the return address of the frame. */
+static vu_status vu_out(spu_context* ctx, MotorstormPvsState* s, uint32_t ret, uint32_t indirect) {
+    const uint32_t a = ctx->pc & 0x3ffffu;
+    VU_PURE(a);
+    vu_aim(ctx, a, indirect);
+    if (s->depth == 0) {
+        s->exit_kind = g_spu_trampoline_fn == spu_indirect_branch ? MOTORSTORM_PVS_EXIT_INDIRECT
+                                                                  : MOTORSTORM_PVS_EXIT_JUMP;
+        return VU_EXIT;
+    }
+    return vu_region(ctx, s, ret, 0u);
+}
+
+/* A jump to the lifted leaf function at ctx->pc. Its only exit is the jump to `next`. The leaf
+   is dispatched the way the lifted drain loop dispatches it (without the loop). When the leaf is
+   back at `next`, its jump statement is complete: g_spu_trampoline_fn holds the trampoline of
+   that statement. The caller then lets the kernel go on at `next` (it clears the trampoline) or
+   gives the code to the lifted drain. The leaf is not back at `next`: the code goes to the lifted
+   drain at ctx->pc, where the lifted drain loop goes on too. */
+static vu_status vu_leaf(spu_context* ctx, MotorstormPvsState* s, uint32_t next, uint32_t indirect) {
+    const uint32_t a = ctx->pc & 0x3ffffu;
+    VU_PURE(a);
+    const vu_fn fn = indirect ? 0 : spu_lifted_lookup(ctx, a);
+    g_spu_trampoline_fn = 0;
+    if (!indirect && fn) fn(ctx); else spu_indirect_branch(ctx);
+    if (g_spu_trampoline_fn && (ctx->pc & 0x3ffffu) == next) return VU_RETURNED;
+    const vu_status given = vu_give(ctx, s);
+    return given == VU_RETURNED ? VU_HANDED : given;
+}
+
+static vu_status vu_follow(spu_context* ctx, MotorstormPvsState* s);
+
+/* Depth 0: a jump to lifted code that has more than one exit. g_spu_trampoline_fn holds the
+   trampoline of the lifted jump statement: the lifted function of a constant target, or
+   spu_indirect_branch. The lifted drain loop dispatches that trampoline. The kernel dispatches
+   it in the same way (without the loop). The lifted function comes back when its exit statement
+   is complete: ctx->pc and g_spu_trampoline_fn hold the state of that statement. vu_follow goes
+   on from there. */
+static vu_status vu_leaf_run(spu_context* ctx, MotorstormPvsState* s) {
+    const uint32_t a = ctx->pc & 0x3ffffu;
+    VU_PURE(a);
+    const vu_fn fn = g_spu_trampoline_fn;
+    g_spu_trampoline_fn = 0;
+    ++s->leaves;
+    fn(ctx);
+    VU_TAIL return vu_follow(ctx, s);
+}
+
+/* The entries of the kernel. The lifted drain dispatches the binding wrapper of an entry, and
+   the wrapper starts a kernel run. */
+static inline int vu_is_entry(uint32_t a) {
+    return (a == 0x04030u);
+}
+
+/* Depth 0 after lifted code ran (vu_leaf_run). The lifted drain loop goes on with the exit state
+   of that code. The kernel goes on natively when that state is a jump to a held function that is
+   not an entry and the lifted drain would dispatch the lifted function of that address: no
+   interrupt is pending, the interrupt state and the stop state are plain, the job image is plain
+   (no overlay and no walk-in span: motorstorm_pvs_image_is_plain of the adapter), and the owned
+   policy admits the address. The lifted statements of a held function are the kernel statements.
+   Any other state stops the kernel (exit STOP). The kernel gives the state to the lifted drain
+   unchanged. */
+static vu_status vu_follow(spu_context* ctx, MotorstormPvsState* s) {
+    const uint32_t a = ctx->pc & 0x3ffffu;
+    if ((g_spu_trampoline_fn == spu_indirect_branch || s->owned) && a == (s->ret & 0x3ffffu)) {
+        g_spu_trampoline_fn = 0;    /* the lifted drain returns to its caller */
+        return vu_left(s, MOTORSTORM_PVS_EXIT_DONE);
+    }
+    if (!g_spu_trampoline_fn) { s->stop_reason = MOTORSTORM_PVS_STOP_STATE; VU_TAIL return vu_hand(ctx, s); }
+    if (vu_stop_at(ctx, s, a)) VU_TAIL return vu_hand(ctx, s);
+    if (ctx->irq_saved || ctx->irq_frame || ctx->status != SPU_STATUS_RUNNING || !motorstorm_pvs_image_is_plain(ctx) ||
+        (s->owned && !spu_native_owned_run_ok(ctx, ctx->pc))) {
+        s->stop_reason = MOTORSTORM_PVS_STOP_STATE;
+        VU_TAIL return vu_hand(ctx, s);
+    }
+    if (vu_held(a) && !vu_is_entry(a)) {
+        ++s->follows;
+        g_spu_trampoline_fn = 0;
+        ctx->pc = a;             /* the lifted resolver masks pc; a constant target is in range */
+        VU_TAIL return vu_enter(ctx, s);
+    }
+    s->stop_reason = MOTORSTORM_PVS_STOP_LIFTED;
+    VU_TAIL return vu_hand(ctx, s);
+}
+
+/* One call. The second argument is the return address of the call. The callee holds the address
+   of its return in ctx->pc when it comes back with VU_RETURNED or VU_HANDED. The parameter names
+   differ from each member name: the body writes s->ret. */
+#define VU_CALL(_vu_callee, _vu_ret) \
+    { const uint32_t _save = s->ret; s->ret = (_vu_ret); ++s->depth; \
+      const vu_status _r = (_vu_callee); \
+      --s->depth; s->ret = _save; \
+      if (_r != VU_RETURNED && _r != VU_HANDED) return _r; \
+      if ((ctx->pc & 0x3ffffu) != ((_vu_ret) & 0x3ffffu)) return vu_back(ctx, s, (_vu_ret)); }
+
+/* A jump to a held function. `_ret` is the return address of the drain that dispatched the
+   frame: with an owned policy, the lifted drain returns when a jump goes there. */
+#define VU_JUMP(target, call) \
+    if (s->owned && (target) == _ret) { ctx->pc = (target); return vu_left(s, MOTORSTORM_PVS_EXIT_DONE); } \
+    if (vu_stop_at(ctx, s, (target))) return vu_give_at(ctx, s, (target), 0u); \
+    VU_TAIL return (call);
+
+/* A jump to lifted code that has more than one exit. Depth 0: the kernel runs the lifted
+   function (vu_leaf_run) and goes on at its exit (vu_follow). Depth > 0: the lifted drain of the
+   frame runs from the target to the return address of the frame. */
+#define VU_OUT(target, ret) \
+    if (s->owned && (target) == (ret)) { ctx->pc = (target); return vu_left(s, MOTORSTORM_PVS_EXIT_DONE); } \
+    if (vu_stop_at(ctx, s, (target))) return vu_give_at(ctx, s, (target), 0u); \
+    ctx->pc = (target); \
+    if (s->depth == 0) { vu_aim(ctx, (target) & 0x3ffffu, 0u); VU_TAIL return vu_leaf_run(ctx, s); } \
+    return vu_out(ctx, s, (ret), 0u);
+
+/* A jump to a lifted leaf whose only exit is the jump to the held function `next`. After the
+   leaf, a pending interrupt, the test hook or a changed interrupt or stop state gives the code
+   to the lifted drain at `next` with the trampoline of the leaf. */
+#define VU_ISLAND(target, next, call) \
+    { if (vu_stop_at(ctx, s, (target))) return vu_give_at(ctx, s, (target), 0u); \
+      ctx->pc = (target); \
+      const vu_status _r = vu_leaf(ctx, s, (next), 0u); \
+      if (_r != VU_RETURNED) return _r; \
+      if ((next) == _ret) { g_spu_trampoline_fn = 0; return vu_left(s, MOTORSTORM_PVS_EXIT_DONE); } \
+      if (vu_stop_at(ctx, s, (next)) || ctx->irq_saved || ctx->irq_frame || \
+          ctx->status != SPU_STATUS_RUNNING) return vu_give(ctx, s); \
+      g_spu_trampoline_fn = 0; \
+      VU_TAIL return (call); }
+
+/* The int_enable lines. The target is a constant (from the ila before the line) or a register.
+   The lifted drain returns to its caller for every jump of this form that goes to its return
+   address. The trampoline of the lifted statement is spu_indirect_branch. */
+#define VU_IJUMP(target, call) \
+    if ((target) == _ret) { ctx->pc = (target); return vu_left(s, MOTORSTORM_PVS_EXIT_DONE); } \
+    if (vu_stop_at(ctx, s, (target))) return vu_give_at(ctx, s, (target), 1u); \
+    if (ctx->irq_saved) { ctx->pc = (target); return vu_out(ctx, s, _ret, 1u); } \
+    VU_TAIL return (call);
+
+/* The int_enable lines with a constant target. The lifted drain returns to its caller for every
+   jump of this form that goes to its return address. The trampoline of the lifted statement is
+   spu_indirect_branch. Depth 0 and depth > 0: as VU_OUT. */
+#define VU_IOUT(target, ret) \
+    ctx->pc = (target); \
+    if ((target) == (ret)) return vu_left(s, MOTORSTORM_PVS_EXIT_DONE); \
+    if (vu_stop_at(ctx, s, (target))) return vu_give_at(ctx, s, (target), 1u); \
+    if (s->depth == 0) { g_spu_trampoline_fn = spu_indirect_branch; VU_TAIL return vu_leaf_run(ctx, s); } \
+    return vu_out(ctx, s, (ret), 1u);
+
+#define VU_IISLAND(target, next, call) \
+    { if ((target) == _ret) { ctx->pc = (target); return vu_left(s, MOTORSTORM_PVS_EXIT_DONE); } \
+      if (vu_stop_at(ctx, s, (target))) return vu_give_at(ctx, s, (target), 1u); \
+      ctx->pc = (target); \
+      const vu_status _r = vu_leaf(ctx, s, (next), 1u); \
+      if (_r != VU_RETURNED) return _r; \
+      if ((next) == _ret) { g_spu_trampoline_fn = 0; return vu_left(s, MOTORSTORM_PVS_EXIT_DONE); } \
+      if (vu_stop_at(ctx, s, (next)) || ctx->irq_saved || ctx->irq_frame || \
+          ctx->status != SPU_STATUS_RUNNING) return vu_give(ctx, s); \
+      g_spu_trampoline_fn = 0; \
+      VU_TAIL return (call); }
+
+#define VU_IJUMP_REG(reg, word) \
+    { const uint32_t _raw = ctx->gpr[reg]._u32[word], _t = _raw & 0x3ffffu; \
+      ctx->pc = _raw; \
+      if (_t == _ret) return vu_left(s, MOTORSTORM_PVS_EXIT_DONE); \
+      if (vu_stop_at(ctx, s, _t)) return vu_give_at(ctx, s, _raw, 1u); \
+      if (vu_held(_t) && !ctx->irq_saved) { ctx->pc = _t; VU_TAIL return vu_enter(ctx, s); } \
+      return vu_out(ctx, s, _ret, 1u); }
 
 /* LS 0x04030, lifted function, entry of the kernel */
 static vu_status vu_b_004030(spu_context* ctx, MotorstormPvsState* s) {
@@ -16520,7 +16661,7 @@ static vu_status vu_b_011234(spu_context* ctx, MotorstormPvsState* s) {
     if (ctx->gpr[2]._u32[0] != 0) { VU_JUMP(0x113DC, vu_b_0113DC(ctx, s)); }
     ctx->gpr[81] = spu_ori(ctx->gpr[10], 0);
     goto loc_00011234;
-    return vu_bail(ctx, s, 0x113DC);
+    return vu_give(ctx, s);
 }
 
 /* LS 0x113DC, lifted function */
@@ -23115,25 +23256,33 @@ static vu_status vu_b_016394(spu_context* ctx, MotorstormPvsState* s) {
 }
 
 
-static const vu_bfn vu_fns[874] = {vu_b_004030, vu_b_004098, vu_b_0040C0, vu_b_0040C8, vu_b_0040E8, vu_b_0040F8, vu_b_004118, vu_b_004150, vu_b_0041C8, vu_b_004208, vu_b_004210, vu_b_004288, vu_b_004290, vu_b_0042A8, vu_b_0042B0, vu_b_0042C8, vu_b_004390, vu_b_0043B0, vu_b_0043C0, vu_b_0043E8, vu_b_004420, vu_b_0044F8, vu_b_004560, vu_b_004680, vu_b_0046D8, vu_b_004740, vu_b_004890, vu_b_0048D0, vu_b_0048F0, vu_b_004904, vu_b_004A58, vu_b_004A78, vu_b_004BE4, vu_b_004C3C, vu_b_004C60, vu_b_004C80, vu_b_004DE8, vu_b_004E10, vu_b_004F24, vu_b_004F38, vu_b_004FC8, vu_b_005018, vu_b_005068, vu_b_0050C0, vu_b_0050E0, vu_b_005110, vu_b_005130, vu_b_0051B0, vu_b_0051D0, vu_b_005330, vu_b_005360, vu_b_005368, vu_b_005410, vu_b_0054B0, vu_b_0054DC, vu_b_0054E8, vu_b_005514, vu_b_0055D0, vu_b_005658, vu_b_005690, vu_b_0056B0, vu_b_0056C4, vu_b_0058F0, vu_b_005900, vu_b_005B30, vu_b_005B90, vu_b_005EE8, vu_b_006040, vu_b_006090, vu_b_0060E0, vu_b_006114, vu_b_006118, vu_b_006128, vu_b_0062B4, vu_b_0062C0, vu_b_006380, vu_b_0063C0, vu_b_006400, vu_b_006440, vu_b_006480, vu_b_0064C0, vu_b_0064E8, vu_b_006500, vu_b_0066C0, vu_b_006700, vu_b_006714, vu_b_006748, vu_b_006828, vu_b_006888, vu_b_0068A8, vu_b_0068F8, vu_b_0069DC, vu_b_006A50, vu_b_006AB8, vu_b_006AC0, vu_b_006B18, vu_b_006B20, vu_b_006B70, vu_b_006BE8, vu_b_006C00, vu_b_006C10, vu_b_006C3C, vu_b_006C40, vu_b_006C50, vu_b_006C70, vu_b_006C7C, vu_b_006C84, vu_b_006C90, vu_b_006CA0, vu_b_006D4C, vu_b_006D58, vu_b_006DAC, vu_b_007160, vu_b_007180, vu_b_0071B4, vu_b_0071B8, vu_b_0071C8, vu_b_007314, vu_b_007320, vu_b_0073C0, vu_b_007400, vu_b_007420, vu_b_007440, vu_b_007508, vu_b_007668, vu_b_007788, vu_b_0077A0, vu_b_007878, vu_b_0078D8, vu_b_007908, vu_b_007940, vu_b_007A98, vu_b_007AD8, vu_b_007AEC, vu_b_007B20, vu_b_007B50, vu_b_007E08, vu_b_007E0C, vu_b_007E18, vu_b_007F18, vu_b_007F20, vu_b_007FCC, vu_b_008000, vu_b_008004, vu_b_008048, vu_b_00812C, vu_b_008140, vu_b_0081E0, vu_b_0081E8, vu_b_00823C, vu_b_008240, vu_b_0083A0, vu_b_008440, vu_b_008448, vu_b_00849C, vu_b_0084A0, vu_b_00874C, vu_b_008758, vu_b_008790, vu_b_008830, vu_b_008860, vu_b_008898, vu_b_0088D0, vu_b_0088F8, vu_b_008914, vu_b_008928, vu_b_008A60, vu_b_008BA8, vu_b_008BDC, vu_b_008BF0, vu_b_008C88, vu_b_008DFC, vu_b_008E28, vu_b_008E4C, vu_b_008E68, vu_b_008EB4, vu_b_008EF4, vu_b_008F08, vu_b_008F18, vu_b_008F68, vu_b_008F80, vu_b_009038, vu_b_009040, vu_b_0090C8, vu_b_0090CC, vu_b_0090F8, vu_b_009148, vu_b_00918C, vu_b_0091D0, vu_b_0091FC, vu_b_009220, vu_b_009250, vu_b_0092A8, vu_b_009300, vu_b_009448, vu_b_0094EC, vu_b_009524, vu_b_009568, vu_b_009650, vu_b_0096B0, vu_b_0097E8, vu_b_009890, vu_b_009898, vu_b_0098E8, vu_b_0098F0, vu_b_009948, vu_b_0099C0, vu_b_0099DC, vu_b_0099E0, vu_b_0099E8, vu_b_009B38, vu_b_009C60, vu_b_009C98, vu_b_009CCC, vu_b_009D88, vu_b_009DD0, vu_b_009DF0, vu_b_009E18, vu_b_009EF8, vu_b_009F00, vu_b_009F48, vu_b_009F88, vu_b_009FB0, vu_b_009FF0, vu_b_00A010, vu_b_00A240, vu_b_00A2A8, vu_b_00A2C8, vu_b_00A320, vu_b_00A468, vu_b_00A5A0, vu_b_00A6C0, vu_b_00A6F8, vu_b_00A724, vu_b_00A72C, vu_b_00A7A0, vu_b_00A7E8, vu_b_00A808, vu_b_00A830, vu_b_00A8A4, vu_b_00A910, vu_b_00A958, vu_b_00A978, vu_b_00AB50, vu_b_00ABB8, vu_b_00ABF4, vu_b_00AC20, vu_b_00AD90, vu_b_00ADF8, vu_b_00AE40, vu_b_00AE48, vu_b_00AE84, vu_b_00AEE0, vu_b_00AEE8, vu_b_00AFE0, vu_b_00B110, vu_b_00B150, vu_b_00B178, vu_b_00B18C, vu_b_00B1C0, vu_b_00B1E8, vu_b_00B1FC, vu_b_00B268, vu_b_00B280, vu_b_00B290, vu_b_00B350, vu_b_00B3B0, vu_b_00B410, vu_b_00B480, vu_b_00B4E0, vu_b_00B534, vu_b_00B5A0, vu_b_00B5F8, vu_b_00B650, vu_b_00B6B8, vu_b_00B708, vu_b_00B750, vu_b_00B760, vu_b_00B76C, vu_b_00B770, vu_b_00B778, vu_b_00B7F0, vu_b_00B800, vu_b_00B860, vu_b_00B8C0, vu_b_00B900, vu_b_00B90C, vu_b_00B948, vu_b_00B950, vu_b_00B9D0, vu_b_00BA10, vu_b_00BA50, vu_b_00BA60, vu_b_00BB54, vu_b_00BB84, vu_b_00BBB4, vu_b_00BBE4, vu_b_00BC14, vu_b_00BC18, vu_b_00BC44, vu_b_00BDB4, vu_b_00BDB8, vu_b_00BE18, vu_b_00BE60, vu_b_00BEA0, vu_b_00BEF0, vu_b_00BF28, vu_b_00BF68, vu_b_00BFA8, vu_b_00BFE8, vu_b_00C028, vu_b_00C068, vu_b_00C0A8, vu_b_00C100, vu_b_00C134, vu_b_00C17C, vu_b_00C184, vu_b_00C1E0, vu_b_00C2E8, vu_b_00C330, vu_b_00C334, vu_b_00C454, vu_b_00C470, vu_b_00C490, vu_b_00C4F8, vu_b_00C550, vu_b_00C5B0, vu_b_00C5B8, vu_b_00C5C8, vu_b_00C5EC, vu_b_00C634, vu_b_00C648, vu_b_00C724, vu_b_00C75C, vu_b_00C7A0, vu_b_00C890, vu_b_00C8A0, vu_b_00C8FC, vu_b_00C954, vu_b_00C95C, vu_b_00C994, vu_b_00C99C, vu_b_00C9D4, vu_b_00C9E8, vu_b_00CA18, vu_b_00CA58, vu_b_00CA90, vu_b_00CAC8, vu_b_00CAD8, vu_b_00CB08, vu_b_00CB10, vu_b_00CB6C, vu_b_00CBB8, vu_b_00CC20, vu_b_00CC50, vu_b_00CC58, vu_b_00CCA8, vu_b_00CCDC, vu_b_00CD18, vu_b_00CD48, vu_b_00CD50, vu_b_00CDE8, vu_b_00CE08, vu_b_00CE2C, vu_b_00CE40, vu_b_00CE90, vu_b_00CF20, vu_b_00CF28, vu_b_00CF98, vu_b_00CFD0, vu_b_00D000, vu_b_00D010, vu_b_00D0F0, vu_b_00D248, vu_b_00D250, vu_b_00D2D4, vu_b_00D2E0, vu_b_00D330, vu_b_00D338, vu_b_00D3BC, vu_b_00D3C8, vu_b_00D3D8, vu_b_00D408, vu_b_00D448, vu_b_00D454, vu_b_00D4A0, vu_b_00D508, vu_b_00D538, vu_b_00D540, vu_b_00D590, vu_b_00D5C8, vu_b_00D61C, vu_b_00D730, vu_b_00D9C0, vu_b_00DB40, vu_b_00DB50, vu_b_00DBF8, vu_b_00DC18, vu_b_00DC58, vu_b_00DCFC, vu_b_00DD10, vu_b_00DD20, vu_b_00DDE0, vu_b_00DE40, vu_b_00DEA0, vu_b_00DF10, vu_b_00DF70, vu_b_00DFC4, vu_b_00E030, vu_b_00E088, vu_b_00E0E0, vu_b_00E148, vu_b_00E198, vu_b_00E1E0, vu_b_00E1EC, vu_b_00E1F8, vu_b_00E200, vu_b_00E204, vu_b_00E278, vu_b_00E284, vu_b_00E2E0, vu_b_00E340, vu_b_00E348, vu_b_00E3BC, vu_b_00E3C0, vu_b_00E434, vu_b_00E488, vu_b_00E4C8, vu_b_00E53C, vu_b_00E544, vu_b_00E634, vu_b_00E664, vu_b_00E694, vu_b_00E6C4, vu_b_00E6F4, vu_b_00E6F8, vu_b_00E724, vu_b_00E890, vu_b_00E8A0, vu_b_00E8E0, vu_b_00E8E4, vu_b_00E948, vu_b_00E994, vu_b_00E9D4, vu_b_00E9E0, vu_b_00EA18, vu_b_00EA58, vu_b_00EA98, vu_b_00EAD8, vu_b_00EB20, vu_b_00EB78, vu_b_00EBAC, vu_b_00EBF8, vu_b_00EC04, vu_b_00EC60, vu_b_00ECC8, vu_b_00ED20, vu_b_00ED88, vu_b_00EE90, vu_b_00EED8, vu_b_00EEDC, vu_b_00F028, vu_b_00F044, vu_b_00F050, vu_b_00F060, vu_b_00F084, vu_b_00F0CC, vu_b_00F0E0, vu_b_00F1BC, vu_b_00F1F4, vu_b_00F238, vu_b_00F328, vu_b_00F338, vu_b_00F394, vu_b_00F3EC, vu_b_00F3F4, vu_b_00F42C, vu_b_00F434, vu_b_00F46C, vu_b_00F480, vu_b_00F4B0, vu_b_00F4F0, vu_b_00F528, vu_b_00F560, vu_b_00F570, vu_b_00F5A0, vu_b_00F610, vu_b_00F658, vu_b_00F660, vu_b_00F6BC, vu_b_00F708, vu_b_00F770, vu_b_00F7A0, vu_b_00F7A8, vu_b_00F7F8, vu_b_00F82C, vu_b_00F868, vu_b_00F898, vu_b_00F928, vu_b_00F930, vu_b_00F950, vu_b_00F974, vu_b_00F988, vu_b_00F9DC, vu_b_00F9E0, vu_b_00FA70, vu_b_00FA78, vu_b_00FAE8, vu_b_00FB20, vu_b_00FB50, vu_b_00FB60, vu_b_00FC40, vu_b_00FD98, vu_b_00FDA0, vu_b_00FE24, vu_b_00FE30, vu_b_00FE80, vu_b_00FE88, vu_b_00FF0C, vu_b_00FF18, vu_b_00FF58, vu_b_00FF88, vu_b_00FF94, vu_b_00FFE0, vu_b_010000, vu_b_010048, vu_b_010074, vu_b_010078, vu_b_0100C8, vu_b_010100, vu_b_010154, vu_b_010268, vu_b_0102F8, vu_b_0102FC, vu_b_010428, vu_b_010440, vu_b_010450, vu_b_010510, vu_b_010570, vu_b_0105D0, vu_b_010640, vu_b_0106A0, vu_b_0106F4, vu_b_010760, vu_b_0107B8, vu_b_010810, vu_b_010878, vu_b_0108C8, vu_b_010910, vu_b_010920, vu_b_01092C, vu_b_010934, vu_b_010938, vu_b_0109A8, vu_b_0109B4, vu_b_010A10, vu_b_010A70, vu_b_010A78, vu_b_010AEC, vu_b_010AF0, vu_b_010B64, vu_b_010BB8, vu_b_010BF8, vu_b_010C6C, vu_b_010C78, vu_b_010CB8, vu_b_010CBC, vu_b_010D20, vu_b_010D64, vu_b_010DB0, vu_b_010DE8, vu_b_010E28, vu_b_010E68, vu_b_010EA8, vu_b_010EE8, vu_b_010F40, vu_b_010F74, vu_b_010FBC, vu_b_010FC4, vu_b_01101C, vu_b_01111C, vu_b_011154, vu_b_01118C, vu_b_0111C4, vu_b_0111FC, vu_b_011234, vu_b_0113DC, vu_b_0113E8, vu_b_011408, vu_b_011510, vu_b_011558, vu_b_01155C, vu_b_011698, vu_b_011700, vu_b_011758, vu_b_0117B8, vu_b_0117C0, vu_b_0117D0, vu_b_0117F4, vu_b_01183C, vu_b_011850, vu_b_01192C, vu_b_011964, vu_b_0119A8, vu_b_011A98, vu_b_011AA8, vu_b_011B04, vu_b_011B5C, vu_b_011B64, vu_b_011B9C, vu_b_011BA4, vu_b_011BDC, vu_b_011BF0, vu_b_011C20, vu_b_011C60, vu_b_011C98, vu_b_011CD0, vu_b_011CE0, vu_b_011D10, vu_b_011D18, vu_b_011D74, vu_b_011DC0, vu_b_011E28, vu_b_011E58, vu_b_011E60, vu_b_011EB0, vu_b_011EE4, vu_b_011F20, vu_b_011F50, vu_b_011FE0, vu_b_011FE8, vu_b_012008, vu_b_01202C, vu_b_012040, vu_b_012090, vu_b_012120, vu_b_012128, vu_b_012198, vu_b_0121D0, vu_b_012200, vu_b_012210, vu_b_0122F0, vu_b_012448, vu_b_012450, vu_b_0124D4, vu_b_0124E0, vu_b_012530, vu_b_012538, vu_b_0125BC, vu_b_0125C8, vu_b_012608, vu_b_012638, vu_b_012644, vu_b_012690, vu_b_0126F8, vu_b_012724, vu_b_012728, vu_b_012778, vu_b_0127B0, vu_b_012804, vu_b_012958, vu_b_012968, vu_b_012978, vu_b_012A38, vu_b_012A98, vu_b_012AF8, vu_b_012B68, vu_b_012BC8, vu_b_012C1C, vu_b_012C88, vu_b_012CE0, vu_b_012D38, vu_b_012DA0, vu_b_012DF0, vu_b_012E38, vu_b_012E48, vu_b_012E54, vu_b_012E58, vu_b_012E5C, vu_b_012ED0, vu_b_012EDC, vu_b_012F38, vu_b_012F98, vu_b_012FA0, vu_b_013014, vu_b_013018, vu_b_01308C, vu_b_0130E0, vu_b_013120, vu_b_013194, vu_b_01319C, vu_b_01328C, vu_b_0132BC, vu_b_0132EC, vu_b_01331C, vu_b_01334C, vu_b_013350, vu_b_01337C, vu_b_0134F0, vu_b_013530, vu_b_013534, vu_b_013598, vu_b_0135E4, vu_b_013630, vu_b_013668, vu_b_0136A8, vu_b_0136E8, vu_b_013728, vu_b_013770, vu_b_0137C8, vu_b_0137FC, vu_b_013844, vu_b_01384C, vu_b_0138A8, vu_b_0139B0, vu_b_0139F8, vu_b_0139FC, vu_b_013B48, vu_b_013B68, vu_b_013BD0, vu_b_013C28, vu_b_013C88, vu_b_013C90, vu_b_013CB8, vu_b_013CC0, vu_b_013D1C, vu_b_013D68, vu_b_013DD0, vu_b_013E00, vu_b_013E08, vu_b_013E58, vu_b_013E8C, vu_b_013EC8, vu_b_013F04, vu_b_013F08, vu_b_013F98, vu_b_013FA0, vu_b_013FC0, vu_b_013FE4, vu_b_013FF8, vu_b_01404C, vu_b_014050, vu_b_0140E0, vu_b_0140E8, vu_b_014150, vu_b_014184, vu_b_014188, vu_b_014218, vu_b_014268, vu_b_014270, vu_b_0142F4, vu_b_014300, vu_b_014340, vu_b_014370, vu_b_01437C, vu_b_0143C8, vu_b_014430, vu_b_014460, vu_b_014468, vu_b_0144B8, vu_b_0144F0, vu_b_014544, vu_b_014658, vu_b_014670, vu_b_0146C8, vu_b_0146D8, vu_b_014798, vu_b_0147F8, vu_b_014858, vu_b_0148C8, vu_b_014928, vu_b_01497C, vu_b_0149E8, vu_b_014A40, vu_b_014A98, vu_b_014B00, vu_b_014B50, vu_b_014B98, vu_b_014BA4, vu_b_014BA8, vu_b_014BB0, vu_b_014BB4, vu_b_014BB8, vu_b_014C30, vu_b_014C40, vu_b_014CA0, vu_b_014D00, vu_b_014D40, vu_b_014D4C, vu_b_014D88, vu_b_014D90, vu_b_014E10, vu_b_014E50, vu_b_014E90, vu_b_014EA0, vu_b_014F94, vu_b_014FC4, vu_b_014FF4, vu_b_015024, vu_b_015054, vu_b_015058, vu_b_015084, vu_b_0151F0, vu_b_015308, vu_b_015350, vu_b_015354, vu_b_015488, vu_b_015494, vu_b_0154A0, vu_b_0154A4, vu_b_015508, vu_b_015558, vu_b_015598, vu_b_0155E8, vu_b_015620, vu_b_015660, vu_b_0156A0, vu_b_0156E0, vu_b_015728, vu_b_015768, vu_b_0157A8, vu_b_015800, vu_b_015834, vu_b_01587C, vu_b_015884, vu_b_0158E0, vu_b_015900, vu_b_015968, vu_b_0159C0, vu_b_015A20, vu_b_015A28, vu_b_015A50, vu_b_015A58, vu_b_015AB4, vu_b_015B00, vu_b_015B68, vu_b_015B98, vu_b_015BA0, vu_b_015BF0, vu_b_015C24, vu_b_015C60, vu_b_015C9C, vu_b_015CA0, vu_b_015D30, vu_b_015D38, vu_b_015D58, vu_b_015D7C, vu_b_015D90, vu_b_015DE0, vu_b_015E70, vu_b_015E78, vu_b_015EE0, vu_b_015F14, vu_b_015F18, vu_b_015F98, vu_b_015FE8, vu_b_015FF0, vu_b_016064, vu_b_016070, vu_b_0160B0, vu_b_0160E0, vu_b_0160EC, vu_b_016138, vu_b_0161A0, vu_b_0161D0, vu_b_0161D8, vu_b_016228, vu_b_01625C, vu_b_0162A8, vu_b_0162BC, vu_b_01635C, vu_b_016360, vu_b_016374, vu_b_016394};
-static const uint32_t vu_keys[2048] = {0x02D54F47u, 0x035657E6u, 0xFFFFFFFFu, 0x006E1B56u, 0x0015113Eu, 0x012E2F86u, 0x014E31E8u, 0x01F63E62u, 0x034D5756u, 0xFFFFFFFFu, 0x005F1AC6u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x019F387Eu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x0164332Au, 0xFFFFFFFFu, 0x00691B1Fu, 0x02E24FF9u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00A42245u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02A24B8Eu, 0xFFFFFFFFu, 0x01302FA8u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x03505778u, 0x01DC3D0Bu, 0x02374348u, 0x02DE4FC2u, 0x00D62762u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x034556E8u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00A822F7u, 0x00341504u, 0x02073FC6u, 0x029149DEu, 0x00B423E0u, 0xFFFFFFFFu, 0x01052C7Fu, 0x01262EE1u, 0x00301474u, 0x0287494Eu, 0x010F2D68u, 0x01322FCAu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x03385621u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02FD51B6u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00FC2BB8u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x001B1234u, 0xFFFFFFFFu, 0x033455EAu, 0x00982110u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02B54CBBu, 0x00291406u, 0x007F1E1Eu, 0x01FC3EC8u, 0x01653337u, 0x025345EEu, 0x028F49C9u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x0213409Au, 0x025F46D7u, 0xFFFFFFFFu, 0x000A1084u, 0xFFFFFFFFu, 0x016C3390u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01C03AB6u, 0x00731C6Eu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x019537C4u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00902012u, 0xFFFFFFFFu, 0x0234431Eu, 0x034C574Eu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02434407u, 0x00881F82u, 0x009E21E4u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x003314DAu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x023F43D0u, 0xFFFFFFFFu, 0x00161158u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x001D1241u, 0x00851EBBu, 0x01483172u, 0x007B1D42u, 0x00AB237Fu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01E43D5Cu, 0xFFFFFFFFu, 0x02E45013u, 0x02AF4C38u, 0x005419C0u, 0xFFFFFFFFu, 0x00CB263Au, 0xFFFFFFFFu, 0x002F146Cu, 0x021C4190u, 0x01923778u, 0x00501930u, 0xFFFFFFFFu, 0x014F3224u, 0x01FA3E9Eu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00D8277Cu, 0xFFFFFFFFu, 0x008B1FC6u, 0xFFFFFFFFu, 0x00431810u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x026F4796u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00831EA6u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00932078u, 0x014030CDu, 0xFFFFFFFFu, 0x02E34FFEu, 0x006B1B24u, 0x01162DDBu, 0x027B4848u, 0x02AE4C23u, 0x00A5224Au, 0x032354C2u, 0x005C1A94u, 0x024E4556u, 0x024043DDu, 0xFFFFFFFFu, 0x033F5694u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00861EC8u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00E929C9u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02194144u, 0x00A922FCu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00DB27C0u, 0xFFFFFFFFu, 0x013B305Fu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01EA3DC2u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00B9243Eu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x004918ADu, 0x00651B0Fu, 0x00F72B64u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00F32AD4u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x012F2F98u, 0x02B24C67u, 0x00DD27E2u, 0x00F02A44u, 0xFFFFFFFFu, 0x01DA3CFBu, 0xFFFFFFFFu, 0x02DC4FB2u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02964A5Eu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x017734B5u, 0x00021030u, 0x02D14F22u, 0xFFFFFFFFu, 0x00C42549u, 0xFFFFFFFFu, 0x036458AAu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x033155B8u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00E02804u, 0x03285528u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00C22512u, 0x00621AFAu, 0x00D72774u, 0x01CA3BA4u, 0x02EE50BDu, 0x01563275u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x006D1B53u, 0x01993822u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x001A1224u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x033355DAu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02EB5086u, 0xFFFFFFFFu, 0x019E387Bu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00681B1Cu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02F250DFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01E83D98u, 0x00E62968u, 0x01B239BDu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01BF3AA6u, 0xFFFFFFFFu, 0x028A4982u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x001811B6u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x012D2F6Eu, 0x02063FC3u, 0x0304527Au, 0x005519C5u, 0x01F23E4Au, 0x026246E9u, 0xFFFFFFFFu, 0x005D1AAEu, 0xFFFFFFFFu, 0x007A1D10u, 0xFFFFFFFFu, 0x025A4659u, 0x019C3866u, 0xFFFFFFFFu, 0x01C13AC8u, 0xFFFFFFFFu, 0x01AC394Fu, 0x02033F8Cu, 0x022041EEu, 0x028D49A4u, 0x01B73A38u, 0x02AD4C06u, 0xFFFFFFFFu, 0x02834914u, 0x005B1A77u, 0xFFFFFFFFu, 0x031F5415u, 0x020A3FE5u, 0x01CD3C0Au, 0x02804884u, 0x02E7503Au, 0xFFFFFFFFu, 0x015F32DBu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01EB3DDCu, 0x02944A56u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x024C4502u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00F82B7Eu, 0x033A5640u, 0xFFFFFFFFu, 0x005319B0u, 0xFFFFFFFFu, 0x015A32A4u, 0xFFFFFFFFu, 0x00F42AEEu, 0xFFFFFFFFu, 0x004F1920u, 0x00381545u, 0xFFFFFFFFu, 0x00DF27FCu, 0x00F22A5Eu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x017033E6u, 0x01EE3DFEu, 0x00A02218u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02234232u, 0xFFFFFFFFu, 0x005619D2u, 0xFFFFFFFFu, 0x0233431Bu, 0x01813528u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02B34CA3u, 0xFFFFFFFFu, 0x032A5542u, 0xFFFFFFFFu, 0x02BF4D8Cu, 0xFFFFFFFFu, 0x00671B14u, 0x025245D6u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02664718u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01112D94u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x010B2D04u, 0x035557C6u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x0248447Fu, 0x032454D4u, 0x036558AFu, 0xFFFFFFFFu, 0x02D84F80u, 0xFFFFFFFFu, 0x00791D08u, 0x024143EFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01EF3E0Bu, 0xFFFFFFFFu, 0x025D46AAu, 0x001911D0u, 0x0157327Au, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00DC27D2u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00601AC8u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00391574u, 0xFFFFFFFFu, 0x01A03880u, 0x024B44FAu, 0x030D52EDu, 0xFFFFFFFFu, 0x028E49BEu, 0x006A1B21u, 0x03395638u, 0x01152DD8u, 0x01B93A52u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x033055A8u, 0xFFFFFFFFu, 0x02C54DF2u, 0x02E85054u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00F12A56u, 0x018A36D0u, 0x01DD3D0Du, 0x01AB3932u, 0xFFFFFFFFu, 0x009A2127u, 0xFFFFFFFFu, 0x003A1596u, 0x01D53C7Du, 0x01543265u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02FA5196u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x033B565Au, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00F62B08u, 0x033255CAu, 0x0051193Au, 0x035B582Cu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x0216410Au, 0x029D4B22u, 0x0239436Cu, 0x01CB3BB6u, 0x00D92786u, 0x01723400u, 0x00EB29E8u, 0x02454455u, 0x02DF4FE6u, 0x00BF2494u, 0x0351579Cu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00FD2BBAu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01BE3A96u, 0xFFFFFFFFu, 0x00E428C8u, 0x01292F05u, 0x00992112u, 0x01823542u, 0x02894972u, 0x02BC4D4Du, 0x035E584Eu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x025445F0u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x026046D9u, 0x023242FEu, 0x03145353u, 0x00D32718u, 0x00781D00u, 0x01C83B48u, 0x02C64DFFu, 0x02E95061u, 0xFFFFFFFFu, 0x0091204Bu, 0x03275525u, 0xFFFFFFFFu, 0x01853564u, 0xFFFFFFFFu, 0x01122DAEu, 0x01B63A28u, 0xFFFFFFFFu, 0x02B94CDFu, 0x00811E42u, 0x00BD247Fu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x027E4874u, 0xFFFFFFFFu, 0x021440BEu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x034256C0u, 0x019D3878u, 0x02D04F0Au, 0xFFFFFFFFu, 0x01E13D3Cu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02F150DCu, 0xFFFFFFFFu, 0x002E144Cu, 0x017D34F6u, 0xFFFFFFFFu, 0x004E1910u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00DE27ECu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00A62298u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00E829BEu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x0004103Au, 0x0095208Fu, 0x01663346u, 0x025645FDu, 0x00F92B90u, 0xFFFFFFFFu, 0x00B323DAu, 0x00CC263Cu, 0x015C32B6u, 0x01D83CCEu, 0x009720E8u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00C725ACu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00B82433u, 0x003F1640u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x001110ECu, 0x00641B04u, 0x02023F89u, 0x008C1FC8u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02704798u, 0x01B039A5u, 0x02093FE2u, 0x02244244u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02654708u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x0094207Au, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x027C484Au, 0x00ED2A02u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02A44B95u, 0x010E2D4Du, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x03405696u, 0x002613C9u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x031953A4u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x035F5868u, 0x00EA29CBu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x017934CCu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x031D53FDu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x0174343Cu, 0x013C3061u, 0x01F43E54u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01C93B62u, 0x02A84BB7u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x013E30BAu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x0362588Au, 0xFFFFFFFFu, 0x0138302Au, 0xFFFFFFFFu, 0x002D1444u, 0x032F5598u, 0xFFFFFFFFu, 0x010D2D38u, 0x035757FAu, 0x01CF3C14u, 0x030652A6u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01DB3CFDu, 0x01AA3922u, 0xFFFFFFFFu, 0x0146316Cu, 0x03005216u, 0xFFFFFFFFu, 0x034356DAu, 0x01523255u, 0x02D24F24u, 0x00031032u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01E93DAFu, 0x01312FBCu, 0x035A581Cu, 0xFFFFFFFFu, 0x011E2E43u, 0x00922050u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x001010E4u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x034656FCu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00071054u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01BD3A86u, 0x02F55118u, 0xFFFFFFFFu, 0x01A9390Du, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x0021130Fu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x030B52EAu, 0x01FB3EBAu, 0x024A44F7u, 0x010A2CECu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00B023BDu, 0x00EC29FAu, 0x02CC4E7Fu, 0x023142EEu, 0x03635897u, 0xFFFFFFFFu, 0x00771CF0u, 0x016A3382u, 0x0037153Au, 0x01D13C21u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00711C60u, 0x00D02678u, 0xFFFFFFFFu, 0x02AA4BE6u, 0x0278480Bu, 0x02DD4FC1u, 0x02124055u, 0xFFFFFFFFu, 0x030F530Cu, 0x002A141Au, 0x01C53B01u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01F33E4Cu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x005E1AB0u, 0xFFFFFFFFu, 0x027447D4u, 0x016D33A4u, 0x020F401Eu, 0x009D21D6u, 0x02C74E11u, 0xFFFFFFFFu, 0x026A4744u, 0x01623314u, 0x003114CCu, 0x01AD3951u, 0x01E03D2Cu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x03475709u, 0x023042D9u, 0xFFFFFFFFu, 0x01913748u, 0xFFFFFFFFu, 0x004D1900u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01072CA0u, 0xFFFFFFFFu, 0x0288496Fu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02114040u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02854938u, 0x03135350u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x030752C0u, 0x002713CEu, 0x03265522u, 0x00721C6Du, 0x028C4991u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00AD2393u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01232E94u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x0257460Fu, 0xFFFFFFFFu, 0x00EF2A29u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01272EEDu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02184114u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02E14FF0u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01002C54u, 0x00441824u, 0x025E46C1u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x0169337Au, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00B5240Eu, 0x00CE2670u, 0x00701C58u, 0x03185394u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02B64CC7u, 0x01FD3ED4u, 0x029F4B4Eu, 0x032C5566u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x007C1D9Au, 0x02994ABEu, 0xFFFFFFFFu, 0x00471846u, 0x00C124C0u, 0x00F52AFDu, 0x01803515u, 0x01A838F0u, 0x024243F1u, 0x02D94F82u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02BE4D79u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x0137301Au, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x032E5588u, 0xFFFFFFFFu, 0x023E43BAu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x000F10B2u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00BA2452u, 0x013F30CCu, 0xFFFFFFFFu, 0x00C3253Bu, 0xFFFFFFFFu, 0x0303525Fu, 0x00B123C2u, 0x00C92624u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02A34B92u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00C62594u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02794810u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01553267u, 0x022F42BCu, 0x00BC2474u, 0x02B84CD4u, 0x01E53D68u, 0x01AE398Du, 0xFFFFFFFFu, 0x01192DFCu, 0x014D31D7u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02A74BB4u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01753492u, 0xFFFFFFFFu, 0x0352579Eu, 0xFFFFFFFFu, 0x02E04FE8u, 0xFFFFFFFFu, 0x01F03E1Au, 0x00AF23ADu, 0x0302524Au, 0x00A22234u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01CE3C11u, 0x0228424Eu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02EC509Au, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x018E3716u, 0x031B53E5u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x0024137Au, 0x00EE2A0Cu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x03595819u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01D23C33u, 0x011D2E40u, 0x0259464Bu, 0xFFFFFFFFu, 0x00741C72u, 0x00871ED4u, 0x02384359u, 0x02684734u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00C825FAu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02A04B68u, 0x010C2D20u, 0x004C18F0u, 0x02584614u, 0x02C34DCAu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01D93CE5u, 0xFFFFFFFFu, 0x000D10AAu, 0x01453154u, 0x02FF51FEu, 0x008A1F86u, 0x035D583Bu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02043FA0u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01593296u, 0x01FF3F10u, 0x03125340u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00361537u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x025045A6u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01222E84u, 0x01C43AFEu, 0x00D226CEu, 0x001F129Eu, 0x012C2F6Du, 0x00FA2B92u, 0x0198380Cu, 0x02D34F2Eu, 0x008F2001u, 0xFFFFFFFFu, 0x03155362u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x034156ADu, 0x009C21D3u, 0x01503228u, 0xFFFFFFFFu, 0x01092CD4u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02AC4C05u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00FF2C44u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02FC51B2u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x018835CCu, 0xFFFFFFFFu, 0x036758D8u, 0x013D3078u, 0x034E575Fu, 0x0236432Fu, 0x03175384u, 0x02A94BCEu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x001711A0u, 0xFFFFFFFFu, 0x032B5556u, 0x035357B8u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x006C1B28u, 0xFFFFFFFFu, 0x02474471u, 0xFFFFFFFFu, 0x034A5728u, 0x02844935u, 0x02A64B97u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01B439C9u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x029C4B07u, 0xFFFFFFFFu, 0x028B498Eu, 0xFFFFFFFFu, 0x021F41D8u, 0xFFFFFFFFu, 0x0136300Au, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x017A34CEu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x023D43AAu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x000B10A2u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00FE2BF8u, 0xFFFFFFFFu, 0x00591A2Au, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01413115u, 0x035857FCu, 0x00AA2322u, 0x03215421u, 0xFFFFFFFFu, 0x01F83E78u, 0x029B4AF2u, 0x036958E5u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00611ADCu, 0x0147316Eu, 0x01EC3DE8u, 0xFFFFFFFFu, 0x01533257u, 0x01D43C6Fu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x001E1296u, 0x01E33D58u, 0x026D4770u, 0x035457C5u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01252ED5u, 0x017F3512u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01D33C38u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02F95151u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x025145C0u, 0xFFFFFFFFu, 0x02444447u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01C63B18u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02F6511Au, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01102D7Eu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02B44CAFu, 0x030C52ECu, 0xFFFFFFFFu, 0x018D3706u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00141108u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02984AA6u, 0x01012C5Eu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x011C2E30u, 0x02CE4EDAu, 0x00D1267Au, 0x02F8513Cu, 0xFFFFFFFFu, 0x0149317Bu, 0x02AB4BE8u, 0x03355600u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01A338A1u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x004B18E0u, 0x00C5255Au, 0x02C24DBAu, 0x027D4866u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02C84E13u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00581A22u, 0x011F2E52u, 0x026B4746u, 0x01633316u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01132DC2u, 0x02CA4E6Cu, 0xFFFFFFFFu, 0x01583286u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02C44DDCu, 0x02934A01u, 0xFFFFFFFFu, 0x0226424Bu, 0x036858DDu, 0xFFFFFFFFu, 0x02BB4D4Cu, 0x034F5764u, 0xFFFFFFFFu, 0x027547F8u, 0x016E33C8u, 0x00E729B0u, 0x02954A5Au, 0xFFFFFFFFu, 0x01212E74u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x029049CAu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00E12890u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x022A426Du, 0x007E1DE8u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x0336560Du, 0x03015232u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00761CC8u, 0x026E478Au, 0x029249ECu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00E328B2u, 0xFFFFFFFFu, 0x004116E4u, 0x035C5838u, 0x00891F83u, 0x025B466Au, 0xFFFFFFFFu, 0x002813F2u, 0xFFFFFFFFu, 0x018C36FEu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00A3223Eu, 0x01A538D0u, 0x03485718u, 0x01C73B32u, 0x027147ACu, 0xFFFFFFFFu, 0x033D5688u, 0xFFFFFFFFu, 0x00B62410u, 0x02CD4ED2u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x012B2F11u, 0x0183354Eu, 0x02003F66u, 0xFFFFFFFFu, 0x01352FFAu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x023C439Au, 0x02E55014u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00251384u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02FE51E6u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00B72432u, 0x02CF4EF4u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x03115328u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x027F4880u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01062C9Au, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x022C429Cu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01172DDCu, 0xFFFFFFFFu, 0x00CA2626u, 0x01022C63u, 0xFFFFFFFFu, 0x017E3502u, 0x024F4557u, 0x027247B9u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x018B36D4u, 0x02BD4D66u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00061046u, 0xFFFFFFFFu, 0x01673352u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01BC3A78u, 0xFFFFFFFFu, 0x00E228AAu, 0x015D32C2u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01763494u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00661B10u, 0xFFFFFFFFu, 0x01733404u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02D64F5Au, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01B139B1u, 0x0035152Cu, 0xFFFFFFFFu, 0x019A3838u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x019437A8u, 0xFFFFFFFFu, 0x02ED509Cu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02C14DAAu, 0xFFFFFFFFu, 0x025545F4u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01032C70u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x03295529u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x014A318Du, 0x03605874u, 0x00AE239Au, 0x025C46A6u, 0x01D63C8Eu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x031E5409u, 0xFFFFFFFFu, 0x03055290u, 0xFFFFFFFFu, 0x029A4ADAu, 0x02BA4D3Cu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x000E10ACu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02104032u, 0x0151323Fu, 0x030A52E9u, 0x01C23ADEu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02053FA2u, 0x02214204u, 0x01142DD4u, 0x02CB4E7Eu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x021B4174u, 0xFFFFFFFFu, 0x01B339BEu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00CF2677u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x034456E6u, 0x009F220Cu, 0x01A2389Eu, 0x0005103Eu, 0x02D44F30u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x03165364u, 0x0286494Cu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x002012F9u, 0x020E401Du, 0xFFFFFFFFu, 0x028148BCu, 0x030852D4u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x001210F0u, 0x0337561Fu, 0xFFFFFFFFu, 0x01B83A39u, 0x02974A8Eu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01E63D84u, 0x03205416u, 0xFFFFFFFFu, 0x02254248u, 0x011B2E18u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01342FEAu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01C33AEBu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x023B438Au, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00451838u, 0x02D74F74u, 0x00091082u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x0229426Au, 0x019B3852u, 0x00571A0Au, 0xFFFFFFFFu, 0x031A53A8u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01B53A24u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x032D557Au, 0xFFFFFFFFu, 0x00751CC5u, 0xFFFFFFFFu, 0x00FB2BA1u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x026346F7u, 0x034B574Cu, 0x02DA4F96u, 0x000C10A4u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x003214D8u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x017C34F2u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01D03C18u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01ED3DEAu, 0x02774802u, 0x0322547Cu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x014C31C9u, 0x0222421Eu, 0x032554D5u, 0xFFFFFFFFu, 0x00461845u, 0x015B32B2u, 0x01A738EFu, 0x004016CCu, 0x01D73CCAu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01F93E9Cu, 0x003E163Cu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00631B00u, 0x014B3192u, 0x017133F4u, 0x027A4824u, 0x003C15ACu, 0x00A12226u, 0x00BE2488u, 0x01A438B8u, 0x018F373Fu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x033C5670u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01282EF9u, 0x02DB4FA3u, 0xFFFFFFFFu, 0x02C94E2Au, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01A13881u, 0x030E52EEu, 0x029E4B38u, 0x026C475Du, 0x02C04D9Au, 0xFFFFFFFFu, 0x019737F1u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00C024AAu, 0x01433124u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x020C4000u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02674726u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x009B2128u, 0xFFFFFFFFu, 0x00AC238Au, 0xFFFFFFFFu, 0x02B74CD3u, 0x00801E36u, 0x022E42BBu, 0x03105310u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00DA27BEu, 0xFFFFFFFFu, 0x01BB3A75u, 0x0249448Du, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x022B4284u, 0x01202E54u, 0x0000100Cu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01CC3BB7u, 0x019637DCu, 0xFFFFFFFFu, 0x02F050D0u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02A14B7Cu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x0227424Du, 0x02B14C65u, 0xFFFFFFFFu, 0x01082CA4u, 0xFFFFFFFFu, 0x012A2F06u, 0x021E41BDu, 0x00231320u, 0x016F33CAu, 0x027647FAu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x008D1FF3u, 0x02F350F2u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02EA5062u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01DE3D1Bu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x003B15A4u, 0xFFFFFFFFu, 0x01242E98u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01AF3999u, 0x02083FD6u, 0xFFFFFFFFu, 0x01F53E5Du, 0x00CD2652u, 0x021540BFu, 0x026446FCu, 0xFFFFFFFFu, 0x01933790u, 0x021D41A8u, 0x01332FDAu, 0xFFFFFFFFu, 0x030952E6u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x023A437Au, 0x01873587u, 0xFFFFFFFFu, 0x01F13E26u, 0x02464463u, 0x01893670u, 0xFFFFFFFFu, 0x01A638D2u, 0x00081072u, 0x0142311Cu, 0x01E73D96u, 0x020B3FF8u, 0x033E568Au, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x016032EEu, 0x02013F68u, 0x01843550u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01FE3ED8u, 0x00962090u, 0xFFFFFFFFu, 0x031C53F1u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x008E2000u, 0x01042C7Au, 0x0048184Au, 0x026146E7u, 0x0144313Eu, 0x00D42726u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x004217BAu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01863572u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x003D15B1u, 0xFFFFFFFFu, 0x00821E50u, 0x002C1438u, 0x021A415Cu, 0x01903744u, 0x02824912u, 0x02E65038u, 0xFFFFFFFFu, 0x036658D7u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x0235432Eu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00221318u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x022D429Eu, 0xFFFFFFFFu, 0x00011026u, 0x005A1A3Eu, 0x00E5291Au, 0x01E23D4Au, 0xFFFFFFFFu, 0x01182DDEu, 0x00B223C6u, 0x01393040u, 0x03495727u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02A54B96u, 0x016B338Bu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x007D1DE2u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02FB519Cu, 0x01683354u, 0xFFFFFFFFu, 0x02B04C48u, 0x011A2E00u, 0xFFFFFFFFu, 0x02F4510Cu, 0x015E32C4u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00D52733u, 0xFFFFFFFFu, 0x00521940u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x02174110u, 0xFFFFFFFFu, 0x004A18B0u, 0xFFFFFFFFu, 0x001310FAu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x017B34EFu, 0x024D4544u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x006F1B6Bu, 0xFFFFFFFFu, 0x01F73E77u, 0x02F7512Eu, 0x001C123Cu, 0x00841EB6u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x00BB2463u, 0x017834B8u, 0x00A722EAu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01BA3A65u, 0x013A304Du, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x027347C8u, 0xFFFFFFFFu, 0x020D4012u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0x01613308u, 0x01DF3D20u, 0x02694738u, 0xFFFFFFFFu, 0x03615876u, 0xFFFFFFFFu, 0x02EF50C0u, 0xFFFFFFFFu, 0x002B1430u};
 
 static vu_status vu_start(spu_context* ctx, MotorstormPvsState* s, uint32_t entry) {
     switch (entry) {
     case 0x04030u: return vu_b_004030(ctx, s);
-    default: return vu_bail(ctx, s, entry);
+    default:
+        s->bail_pc = entry & 0x3ffffu;   /* not an entry of the kernel: no exit state */
+        return VU_NONE;
     }
 }
 
 const MotorstormPvsExtent motorstorm_pvs_extents[1] = {{0x04030u}};
 const uint32_t motorstorm_pvs_extent_count = 1;
 
+/* Returns 1: the code left the kernel at depth 0. exit_kind tells how. RETURN, JUMP, INDIRECT and
+   DONE: ctx->pc and g_spu_trampoline_fn hold the state of the lifted path at that point. STOP:
+   the same at the point where the kernel stopped; bail_pc is ctx->pc there, and stop_reason
+   tells why. LIFTED (shadow mode): the kernel stopped before lifted code ran; bail_pc is the
+   address of that code. Returns 0: the kernel has no exit state. */
 int motorstorm_pvs_run(spu_context* ctx, MotorstormPvsState* s, uint32_t index) {
     if (index >= motorstorm_pvs_extent_count) return 0;
     s->bail_pc = 0;
-    s->dirty = 0;
     s->exit_kind = 0;
     s->depth = 0;
+    s->defer = 0;
+    s->stop_reason = 0;
+    s->leaves = 0;
+    s->follows = 0;
     s->ret = s->r0;
     g_spu_trampoline_fn = 0;     /* the lifted drain clears the trampoline before it calls the function */
     return vu_start(ctx, s, motorstorm_pvs_extents[index].entry) == VU_EXIT;

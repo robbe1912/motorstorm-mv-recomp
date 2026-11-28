@@ -13,13 +13,24 @@ enum {
     MOTORSTORM_PVS_EXIT_RETURN = 1u,    /* a return at depth 0: pc is the return address; the state of SPU_RET */
     MOTORSTORM_PVS_EXIT_JUMP = 2u,      /* a jump to lifted code: the lifted function is the trampoline */
     MOTORSTORM_PVS_EXIT_INDIRECT = 3u,  /* an int_enable jump to lifted code: spu_indirect_branch is the trampoline */
-    MOTORSTORM_PVS_EXIT_DONE = 4u       /* the code reached the return address of the drain: that drain returned */
+    MOTORSTORM_PVS_EXIT_DONE = 4u,      /* the code reached the return address of the drain: that drain returned */
+    MOTORSTORM_PVS_EXIT_STOP = 5u,      /* the kernel stopped and gave the code to the lifted drain: pc is that point; stop_reason tells why */
+    MOTORSTORM_PVS_EXIT_LIFTED = 6u     /* shadow mode: the kernel stopped before the first lifted code */
+};
+
+enum {
+    MOTORSTORM_PVS_STOP_INTERRUPT = 0,  /* an interrupt is pending at the target of a jump */
+    MOTORSTORM_PVS_STOP_DEFER = 1,      /* lifted code left the state of an interrupt: the kernel stops at the next jump */
+    MOTORSTORM_PVS_STOP_TEST = 2,       /* the test hook names the target of the jump */
+    MOTORSTORM_PVS_STOP_LIFTED = 3,     /* lifted code at depth 0 ended at a function that the kernel does not hold, or at an entry */
+    MOTORSTORM_PVS_STOP_STATE = 4,      /* lifted code at depth 0 did not end in a jump, or it changed the interrupt state or the stop state */
+    MOTORSTORM_PVS_STOP_COUNT = 5
 };
 
 enum {
     MOTORSTORM_PVS_REFERENCE = 0,       /* the lifted code runs */
     MOTORSTORM_PVS_NATIVE = 1,          /* the kernel runs */
-    MOTORSTORM_PVS_SHADOW = 2           /* the kernel and the lifted code run on two copies; the states must agree */
+    MOTORSTORM_PVS_SHADOW = 2           /* the kernel runs on a private copy of the context; the lifted code runs on the live context */
 };
 
 typedef struct {
@@ -33,19 +44,31 @@ typedef struct MotorstormPvsState {
     uint32_t host_depth0;               /* ctx->host_depth at the entry of the kernel */
     uint32_t depth;                     /* C call frames of the kernel */
     uint32_t exit_kind;                 /* MOTORSTORM_PVS_EXIT_* */
-    uint32_t bail_pc;                   /* address at which the kernel stopped; 0 when the code left the kernel */
-    uint8_t* saved;                     /* copy of each 4 KB page of the local store before its first store; 0: no copy */
-    uint64_t dirty;                     /* bit n: local store page n differs from its copy */
+    uint32_t bail_pc;                   /* STOP: ctx->pc at the point where the kernel stopped. LIFTED: the address of the lifted code. Else 0 */
+    uint32_t stop_reason;               /* STOP: MOTORSTORM_PVS_STOP_* */
+    uint32_t defer;                     /* kernel bookkeeping: lifted code left the state of an interrupt; the kernel stops at the next jump */
+    uint32_t test_stop;                 /* test hook: the kernel stops at the first jump to this address; 0: off */
+    uint32_t pure;                      /* shadow mode: the kernel stops before the first lifted code */
+    uint32_t leaves;                    /* lifted functions that the kernel ran at depth 0 after a jump with more than one exit */
+    uint32_t follows;                   /* the kernel went on natively after such a lifted function */
 } MotorstormPvsState;
 
 extern const MotorstormPvsExtent motorstorm_pvs_extents[];
 extern const uint32_t motorstorm_pvs_extent_count;
 
-/* The caller sets r0, owned and host_depth0 before the call. Returns 1 when the code left the
-   kernel at depth 0: exit_kind tells how, and ctx->pc and g_spu_trampoline_fn hold the state of
-   the lifted path at that point. Returns 0 when the kernel stopped: bail_pc is the address. The
-   caller then puts back the pages of `dirty` and runs the lifted entry. */
+/* The caller sets r0, owned and host_depth0 before the call. Returns 1: the code left the kernel
+   at depth 0. exit_kind tells how. RETURN, JUMP, INDIRECT and DONE: ctx->pc and g_spu_trampoline_fn
+   hold the state of the lifted path at that point. STOP: they hold the state of the lifted path
+   at the point where the kernel stopped. The lifted drain goes on from that state. The caller
+   must not run the entry again from its first statement: lifted code can have sent a DMA command
+   inside the kernel run. LIFTED: no lifted code ran in the kernel run. Returns 0: the kernel has
+   no exit state. */
 int motorstorm_pvs_run(spu_context* ctx, MotorstormPvsState* state, uint32_t index);
+
+/* 1: no overlay, no walk-in span and no interpreter span covers the job image in the local
+   store of `ctx`. The kernel holds the code of the plain image only. The adapter holds this
+   function. The kernel calls it before it goes on natively after lifted code. */
+int motorstorm_pvs_image_is_plain(const spu_context* ctx);
 
 /* The entries of the binding. pvs_kernel_adapter.cpp holds motorstorm_pvs_enter. */
 void motorstorm_pvs_enter(spu_context* ctx, uint32_t index);
@@ -54,10 +77,19 @@ void motorstorm_pvs_entry_00004030(spu_context* ctx);
 /* Test interface of the adapter. */
 void motorstorm_pvs_set_mode(uint32_t mode);      /* MOTORSTORM_PVS_*; the default comes from MS_NATIVE_PVS */
 uint32_t motorstorm_pvs_mode(void);
-/* calls, native runs, shadow comparisons, fallbacks (refusal or bail), bails */
-void motorstorm_pvs_counters(uint64_t out[5]);
-/* Kind of the last exit of the kernel (MOTORSTORM_PVS_EXIT_*), with the stop address of a bail. */
+/* Test hook of the binding check: the kernel stops at the first jump to `address` (exit STOP), one
+   time on each thread. The lifted drain then goes on at that address. 0: off. */
+void motorstorm_pvs_test_stop(uint32_t address);
+/* calls, kernel runs (native and shadow), shadow comparisons, fallbacks (a refusal), stops
+   (exit STOP), shadow mismatches, shadow stops before lifted code (exit LIFTED) */
+void motorstorm_pvs_counters(uint64_t out[7]);
+/* Kind of the last exit of the kernel on this thread (MOTORSTORM_PVS_EXIT_*), with the stop address. */
 uint32_t motorstorm_pvs_last_exit(uint32_t* bail_pc);
+/* Kernel runs by exit kind: index MOTORSTORM_PVS_EXIT_*. */
+void motorstorm_pvs_exit_counters(uint64_t out[7]);
+/* Sum over the kernel runs: leaves, follows (MotorstormPvsState), then the stops by reason
+   (index MOTORSTORM_PVS_STOP_*). */
+void motorstorm_pvs_leaf_counters(uint64_t out[2 + MOTORSTORM_PVS_STOP_COUNT]);
 
 #ifdef __cplusplus
 }
