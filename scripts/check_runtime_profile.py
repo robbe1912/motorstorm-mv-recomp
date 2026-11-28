@@ -524,6 +524,17 @@ class ExecutionProfileTests(unittest.TestCase):
     def test_pm_native_services_require_owned_jobs(self):
         self.rejected('Native policy services require --native-owned-jobs', '--pm-native-services')
 
+    def test_title_default_replaces_inherited_and_is_recorded(self):
+        with patch.dict(os.environ, {'PS3_TITLE': 'inherited'}):
+            record, env = self.launch()
+        self.assertEqual(env.get('PS3_TITLE'), 'ps3recomp')
+        self.assertEqual(record['environment'].get('PS3_TITLE'), 'ps3recomp')
+
+    def test_title_names_the_run(self):
+        record, env = self.launch('--title', 'HK H4 | task pool 4')
+        self.assertEqual(env.get('PS3_TITLE'), 'HK H4 | task pool 4')
+        self.assertEqual(record['environment'].get('PS3_TITLE'), 'HK H4 | task pool 4')
+
     def test_owned_image_requires_owned_jobs(self):
         self.rejected('requires --native-owned-jobs', '--native-owned-image', '210')
 
