@@ -25,7 +25,11 @@ __declspec(dllimport) void Sleep(unsigned long milliseconds);
 #endif
 /* PREFETCH_MODEL */
 #include "ps3emu/guest_read_sync.h"
+#include "rsx_read_sync_memo.h"
 
+/* The bind of the production tail marks the last coherent read (our branch).
+ * The model owns the memo; no test reads it. */
+static rsx_read_sync_memo s_cpu_surface_mark_memo;
 /* ---- Threads, the queue and the process memory of the model ---- */
 #define CLIENT 7u
 #define RENDERER 2u

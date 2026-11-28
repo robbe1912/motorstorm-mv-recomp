@@ -481,7 +481,9 @@ def audit(source, launcher, samplers):
     replay = balanced(frame, loop, "replay loop")
     assert frame.count(SIGN_CALL) == 1 and body.index(SIGN_CALL) < start, \
         "the signatures of the constant slots precede the start timestamp of the draw"
-    for call in ("IASetVertexBuffers(", "IASetIndexBuffer(", "IASetPrimitiveTopology(", "OMSetBlendFactor(",
+    # The main branch (#339) binds the vertex buffer again when a record has
+    # another stride. That call is part of the draw state, so it is not listed.
+    for call in ("IASetIndexBuffer(", "IASetPrimitiveTopology(", "OMSetBlendFactor(",
                  "SetGraphicsRootSignature("):
         assert call not in replay, "the replay loop issues no " + call
     issue = function(source, "gpu_pso_draw")
@@ -596,7 +598,7 @@ def main():
     store = "    s_sampler_table = h->tables[slot];\n"
     mutants = [
         source.replace(row_line, "", 1),
-        moved(source, row_line, "gpu_pso_draw(next_pso, dr->vertex_count, dr->vb_byte_offset / 256);\n"),
+        moved(source, row_line, "gpu_pso_draw(next_pso, dr->vertex_count, dr->vb_byte_offset / dr->vb_stride);\n"),
         moved(source, row_line, "phase_gpu_draw(is_small, 1);\n"),
         source.replace("                    row_flags |= PHASE_DRAW_SRV;\n", "", 1),
         source.replace("                    row_flags |= PHASE_DRAW_PSO;\n", "", 1),

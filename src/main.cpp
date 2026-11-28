@@ -46,6 +46,7 @@
 #if defined(MOTORSTORM_DEFORMATION_DEPTH_OBSERVER)
 #include "motorstorm/deformation_depth_observer.h"
 #endif
+#include "vm_watch.h"               /* opt-in guest write watch (PS3RECOMP_VM_WRITE_WATCH=1) */
 
 #include <stdint.h>
 #include <stdio.h>
@@ -343,8 +344,11 @@ static LONG WINAPI vm_commit_veh(EXCEPTION_POINTERS* ep)
         uintptr_t base  = (uintptr_t)vm_base;
         if (vm_base && fault >= base && fault < base + VM_SIZE) {
             void* page = (void*)(fault & ~(uintptr_t)0xFFFF);
-            if (VirtualAlloc(page, 0x10000, MEM_COMMIT, PAGE_READWRITE))
-                return EXCEPTION_CONTINUE_EXECUTION;
+            /* MEM_COMMIT makes every page of the block read-write, watched or not. */
+            vm_watch_change_begin(page, 0x10000);
+            void* committed = VirtualAlloc(page, 0x10000, MEM_COMMIT, PAGE_READWRITE);
+            vm_watch_change_end(page, 0x10000, committed != NULL);
+            if (committed) return EXCEPTION_CONTINUE_EXECUTION;
         }
     }
     return EXCEPTION_CONTINUE_SEARCH;
@@ -411,6 +415,8 @@ int main(int argc, char** argv)
         return 1;
     }
     if (loadtime_on()) loadtime_event("boot", "stage=vm_alloc");
+    /* After alloc_guest_vm: the watch's handler then runs before vm_commit_veh. */
+    vm_watch_enable();
 
     uint32_t entry = ppu_load_elf(argv[1]);
     if (!entry) {

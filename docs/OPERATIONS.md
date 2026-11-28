@@ -506,6 +506,19 @@ own width; that rule has no hardware cross-check yet. Game-free coverage:
 [check_rsx_texture_mips.py](../scripts/check_rsx_texture_mips.py); D3D12
 readback and per-level sampling: `check_rsx_texture_gpu.py` phase `mips-only`.
 
+`--texture-watch 0|1|verify` (default `0`, needs `--texture-retention 1`)
+sets `PS3RECOMP_VM_WRITE_WATCH=1` and `RSX_TEX_WATCH=1`: a held texture whose
+guest pages have not been written since its last hash or upload is reused
+without hashing it again. `verify` also sets `RSX_TEX_WATCH_VERIFY=1` and
+`PS3RECOMP_VM_WRITE_WATCH_STRICT=1`: every skipped hash is computed anyway,
+`[TEXWATCH] MISSED` reports one that changed, and an OS read into a watched
+page that was not announced is fatal. The launcher clears inherited watch
+selections and records them. The watch excludes pages used as OS write
+destinations. Textures that use those pages still need a hash.
+`RSX_TEX_WATCH_STATS=1` prints counts every 10 s. Game-free coverage:
+[check_rsx_texture_watch.py](../scripts/check_rsx_texture_watch.py); see
+`docs/VENDOR.md` for the runtime source and measured result.
+
 `--surface-prefetch 0|1` (default `0`) sets `RSX_CPU_SURFACE_PREFETCH` to
 MotorStorm's three race feedback surfaces: the 2048x2048 deformation surface
 (`01A80500`), a 1280x720 surface the game probes at varying points
@@ -519,6 +532,11 @@ ordinary copy. The launcher clears an inherited list and records the
 selection. `RSX_CPU_SURFACE_PREFETCH_LOG=1` prints used, waited, missed and
 copy counts. Game-free coverage:
 [check_cpu_surface_prefetch.py](../scripts/check_cpu_surface_prefetch.py).
+
+`RSX_CPU_SURFACE_FAST=1` lets a client thread serve reads of current surface
+copies when no recorded surface write waits for submission. The default uses
+the renderer queue. Game-free coverage:
+[check_cpu_surface_fast_read.py](../scripts/check_cpu_surface_fast_read.py).
 
 `--eager-surface-submit 0|1` (default `0`) sets `RSX_CPU_SURFACE_EAGER` to
 MotorStorm's 64x64 HDR exposure target (`02A30480`). The main thread reads it
@@ -541,11 +559,11 @@ offsets to the eager list of `--eager-surface-submit 1`. The default list
 holds only the 64x64 HDR exposure target (`02A30480`). The launcher clears an
 inherited list and records the selection.
 
-`--cpu-surface-fast 0|1` (default `1`) selects the coherent read fast path.
-A client read of a surface with no recorded write since its last copy is
-served on the calling thread from that copy. `0` queues every read for the
-renderer; use it only for a matched comparison on the same executable. A
-read that needs a copy still waits. Measured in a race: no gain (#326).
+`--cpu-surface-fast 0|1` (default `0`) selects the coherent read fast path.
+With `1` a client read of a surface with no recorded write since its last
+copy is served on the calling thread from that copy. The feature is opt-in,
+as on `main` (#358). `0` queues every read for the renderer. A read that
+needs a copy still waits. Measured in a race: no gain (#326).
 
 `--cpu-surface-snapshot-fast 0|1` (default `0`) serves a snapshot request on
 its calling thread when no recorded draw targets a range and each range lies
@@ -757,6 +775,11 @@ shortest wait; `0` writes a line for each call. The profile adds two clock
 reads per wait. Do not time a frame interval with it. Game-free coverage:
 [check_ppu_wait_profile.py](../scripts/check_ppu_wait_profile.py).
 
+`RSX_VP_COMPACT=1` lets the D3D12 VP path upload only the attribute slots
+that the vertex program reads when it can identify all of them. The default
+keeps all 16 slots so the fallback pipelines can still draw. See
+[Compact VP vertex layout](VENDOR.md#compact-vp-vertex-layout-339).
+
 `--submit-draws N` (default `0`, off) sets `RSX_SUBMIT_DRAWS`. The renderer then
 submits the batch at the first draw boundary where it already holds `N` or
 more draws, through the same nonpresenting capacity path. Smaller batches can
@@ -783,6 +806,24 @@ runs without the switch have a median of 85.5 to 91.0 ms and p95 of 130 to
 142 ms. p95 improves. The median gain is within the run-to-run spread. State
 the switch with each frame-time result. See the measured result in
 [VENDOR.md](VENDOR.md), section "Early submission for pending CPU reads".
+`--spurs-marker-wake 0|1` (default `0`) selects `SPURS_MARKER_WAKE=1`.
+A marker wait of the game reads the counters of its job list 64 times, then
+sleeps 100 us in a high-resolution timer. On the build machine Windows wakes
+the timer after 0.52 ms at least, so each cooperation is late by about
+0.4 ms. With the switch on, the runtime calls a host hook after each commit
+of a guest line. The job wait adapter keeps the lines of the waited job list
+and signals an event when one of these lines commits. The wait blocks on the
+event and on the timer. If another thread owns the event or event creation
+fails, the wait uses the timer. A value that is not `0` or `1` makes the
+adapter fall back to the guest wait and print an error
+line. Without the option the launcher clears an inherited value, because it
+does not clear the `SPURS_` prefix. The launch record names the key. In a
+race, one cooperation takes 0.52 to 0.59 ms for a due of 100 us, and a
+vehicle wait has 12 cooperations
+([#327](https://github.com/robbe1912/motorstorm-mv-recomp/issues/327)).
+Measured result (one machine, i7-12700K + RTX 4070 SUPER, exe `c45ff520ed9c4e4d`, idle-vehicle race, window 100 to 130 s, 6 interleaved races per arm): 859.2 presents per 30 s with the switch on against 815.5 off (+5.4 percent; every race with the switch above every race without). The vehicle wait drops from 8.49 to 7.48 ms per presented frame and the PVS wait from 5.13 to 4.79 ms; main thread CPU is unchanged. Runs and setup: [#327](https://github.com/robbe1912/motorstorm-mv-recomp/issues/327). Game-free coverage:
+[check_spurs_marker_wake.py](../scripts/check_spurs_marker_wake.py).
+
 
 Use identical cache targets, validation and profiling settings for comparisons.
 Retention validates every uploaded face with full XXH3; the reference retains

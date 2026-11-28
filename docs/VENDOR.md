@@ -340,8 +340,10 @@ CPU deformation buffer (#346).
 ## Coherent read fast path (#326)
 
 Fork draft PR robbe1912/ps3recomp#8, branch `codex/frame60-coherent-read-fastpath`
-(`622274a9`). Game `a65cb75`. Default on; `--cpu-surface-fast 0` queues every
-read.
+(`622274a9`). Game `a65cb75`. Opt-in after the merge of `main` (#358):
+`--cpu-surface-fast 1` enables the fast path, and the default queues every
+read. See "Caller-side reads of current surfaces (#326)" below for the
+reviewed design that this copy now uses.
 
 A client read of a surface with no recorded write since its last copy is
 served on the calling thread from that copy. The renderer keeps one view for
@@ -606,6 +608,31 @@ calls and overlapping owners. The policy service fixture also checks that a
 resident job can enter compiled code while its service stays interpreted.
 The Windows MRT fixture also aligns each readback placement to the D3D12
 placement requirement while preserving its pixel and blend checks.
+## Compact VP vertex layout (#339)
+
+Local to this vendor copy; there is no `combined` counterpart. The D3D12 VP
+path wrote every vertex as all 16 float4 attribute slots (256 bytes), while
+MotorStorm's race vertex programs read about 4. When `rsx_vp_analyze_inputs`
+knows a program's inputs exactly, the vertex shader is built with
+`rsx_vp_decompile_compact_ex`, the PSO input layout lists only those slots
+16 bytes apart, and the upload packs only them (`rsx_vp_layout.h`). Draws
+start at a multiple of their stride, records carry `vb_stride`, and replay
+rebinds the vertex buffer view when the stride changes. A compact record
+without its own guest fragment-program pipeline is skipped and logged,
+because the fallback pipelines read all 16 slots. The full layout is the
+default. `RSX_VP_COMPACT=1` enables compact uploads. The slot debug switches
+(`VP_BYPASS`, `VP_TESTTRI`, `RSX_DBG_VTX`, `RSX_DBG_SCALE`, `RSX_DBG_TRACK`,
+`VTX_DUMP`, `IDX_DBG`) force it. Game-free coverage: the vp_upload,
+indexed_strip, restart, triangle_capacity and depth_contract checks run the
+production code with compact layouts too.
+
+Measured result (26 Nov, i7-12700K + RTX 4070 SUPER, EXE
+`02692b17972dc56dfd6e5f942dfdc23e3c2ac92d930db7243026213aaa9fb7a0` on a local
+tree with #355-#358, one EXE, 8 races per arm, window t=100-130 s): compact
+860.1 presents per 30 s (842-883) vs `RSX_VP_COMPACT=0` 833.6 (791-870),
++0.88 fps +/- 0.38 SE, one-sided permutation p = 0.018; renderer CPU per
+present 25.2-25.8 ms vs 27.6-31.0 ms. 0 skipped draws. No 30 FPS, graphics
+parity or interpreter-removal acceptance is claimed.
 
 ## Native policy-module services (#327)
 
@@ -622,6 +649,35 @@ private compiled replay. The authored fixture builds the actual interpreter,
 drain and owned gate with lifter-emitted calls and service bodies. It checks
 full GPR/LS/status parity in eleven modes and rejects nine compiled mutants,
 including a jump at the purported call site. The fixture uses authored bytes.
+
+## Held textures validated by guest write watch (#332)
+
+The runtime uses own-fork commit
+[`f95dd6eb`](https://github.com/robbe1912/ps3recomp/commit/f95dd6eb3c07e2ba7b988e06132610df78cb9af7).
+It builds on sp00nznet/ps3recomp `e85647a3`
+([#727](https://github.com/sp00nznet/ps3recomp/pull/727),
+[#728](https://github.com/sp00nznet/ps3recomp/pull/728); MIT).
+
+The watch protects host pages and records the first guest write to each
+page. A protection change excludes its range from the watch until the
+platform call ends. The Windows demand-commit handler does this for the
+whole 64 KiB block. The watch runs before that handler. The PPU write
+guard excludes its block from the watch before it sets protection.
+The watch also excludes announced OS write destinations for the life of
+the VM. The kernel cannot run the user-space fault handler.
+
+`RSX_TEX_WATCH=1` with `RSX_TEXTURE_RETENTION=1` checks a watch for the
+same source span as the texture hash. The renderer arms the watch before
+a hash or an upload. It skips the next hash only if every page is clean.
+An upload that races a tracked write must upload again at the next
+validation. If the watch refuses a span, the renderer uses the hash. Verify mode
+hashes clean spans too and reports `[TEXWATCH] MISSED` on a difference.
+
+[check_rsx_texture_watch.py](../scripts/check_rsx_texture_watch.py) checks
+the write and protection paths, plus reuse, re-arming and hash fallback.
+It uses no game data. The author reported race results on the original
+implementation in [#332](https://github.com/robbe1912/motorstorm-mv-recomp/issues/332#issuecomment-7183145446).
+Those results do not measure the reviewed version.
 
 ## Coherent surface prefetch (#322)
 
@@ -652,6 +708,18 @@ actual coherent-copy/retirement functions after the added prefetch helpers.
 The feature remains opt-in. Original author measurements retain their stated
 revision and local-change qualifications. Current native-title visuals, matched
 performance, minimum 30 FPS and interpreter removal remain open.
+
+## Caller-side reads of current surfaces (#326)
+
+The original implementation is own-fork commit `622274a9cf` in
+robbe1912/ps3recomp#8. The order fix is on own-fork branch
+`codex/surface-fast-order`. The renderer publishes one view for each
+surface-pool slot. A client thread uses a view only when all overlapping
+surfaces are current, no recorded surface writes wait for submission, and
+the complete view table stays unchanged during the scan. If the view
+table cannot grow, all reads use the queue. `RSX_CPU_SURFACE_FAST=1` enables
+the fast path. A served read notes its surface for the prefetch refresh.
+Game-free coverage: `check_cpu_surface_fast_read.py`.
 
 ## Eager submission after writes to listed surfaces (#326)
 
@@ -704,6 +772,16 @@ Measured result (2026-11-26): one race run with the cap at 256 is slower than
 the three runs without the cap, so the cap stays off. The numbers are in the
 measured result paragraph of the section "Early submission for pending CPU
 reads (#321)".
+
+## Title-bar FPS
+
+Game-repository change to `rsx_d3d12_backend.c`; not ported to the runtime fork.
+The title-bar statistics run on every `render_frame()`, which also executes
+batches that do not present (capacity drains, CPU-read submits, offscreen-only
+batches). `FPS` now counts only calls that present, and `batches` shows the
+`render_frame()` rate the old number was. The `[FPS]` lines already counted
+presents and are unchanged. Display only. `check_title_fps.py` compiles the
+production block (six states, five mutants).
 
 ## Job dispatch log and depth-guard ring (#327)
 
@@ -3039,6 +3117,11 @@ rounding, operand encoding order, big-endian lanes, destination aliases and
 VSCR non-Java denormal handling. The module is copied exactly from canonical
 combined `3df23866`. Its focused regression was published modular `d8dfc805`
 and cherry-picked into that combined commit.
+After the merge of `main` (commit `57eda4b`, "perf(ppu): vectorize lifted VMX
+float ops") the lifter emits `ppu_vx_madd` and `ppu_vx_nmsub` for these two
+opcodes. They use separate multiply and add. `check_ppu_vmx_float.py` covers
+that emission. The fused helpers `vmx_vmaddfp` and `vmx_vnmsubfp` of
+`runtime/ppu/ppu_vmx.h` stay in the fork, but the lifter does not call them.
 
 The actual emitted instructions pass 2,304 authored vectors against an exact
 rational binary32 oracle under nearest-even rounding. Three mutations cover
@@ -3275,6 +3358,22 @@ of another link base, a sort before the header lands, a byte order that is
 turned, and a mode that is ignored. `python scripts/check_spu_jobmod_identity.py`
 passes on the new block.
 
+## SPURS marker wake (#327)
+
+Own-fork `combined` commit `79e7bb4c` includes the host line commit
+hook from `ab8da921`. The game uses the same hook without a fork change.
+
+`SPURS_MARKER_WAKE=1` lets a successful PUTLLC or PUTLLUC signal
+the waiting thread after it releases the coherence lock. One waiting
+thread owns the line filter and event. Other threads use the timer.
+The owner clears the filter when its wait ends. The timer remains
+active if an event does not arrive. The switch is off by default.
+
+`python scripts/check_spurs_marker_wake.py` compiles the adapter and
+checks the runtime hook, wait behavior, and launcher. The author
+reported timings for the original path in [#327](https://github.com/robbe1912/motorstorm-mv-recomp/issues/327).
+Those timings do not measure the reviewed version.
+
 ## Held SPU float controls (#338)
 
 Fork branch: `review/spu-float-held`,
@@ -3483,3 +3582,44 @@ Fork commit `f5757561` (max-end tree for overlapping tails) is not carried.
 Measured result with the regenerated tree: every run has 0 `unresolved
 indirect call` lines. The race frame time did not change against the first
 tree (exe `87f5f3c3ca97ca6e`, three runs, median 91.3 to 94.0 ms).
+## Whole-vector VMX float arithmetic in the curated lifter
+
+Game source commit: this branch. Not in the fork: `robbe1912/ps3recomp`
+emits `runtime/ppu/ppu_vmx.h` calls for VMX, with exact PowerPC results
+(fused multiply-add, NaN rules, VSCR[NJ]). This repository's curated lifter
+emits host single-precision operations instead. The vector path keeps this
+arithmetic. It does not guarantee the same payload for two NaN operands.
+
+`vaddfp`, `vsubfp`, `vmaddfp` and `vnmsubfp` were emitted as four
+byte-swapped scalar lanes each. They now call `ppu_vx_add`, `ppu_vx_sub`,
+`ppu_vx_madd` and `ppu_vx_nmsub` from the source preamble. With SSE2 each one
+loads, byte-swaps, computes and stores the whole vector: the same
+single-precision operations in the same order (the product is still rounded
+before the add or subtract) under the same MXCSR. Without SSE2, or with
+`PPU_VX_SCALAR`, the helpers are the old per-lane loops. A lift has to be
+regenerated to use them. `vrefp` and `vrsqrtefp` are unchanged.
+
+`scripts/check_ppu_vmx_float.py` compiles the lifter's output for
+hand-assembled instructions next to the previous output and compares every
+vector register, over random, special and near-cancellation operands, all
+four MXCSR rounding modes with and without FTZ/DAZ, and aliased registers.
+Every lane matches except, possibly, lanes where both operands of one
+operation are NaN: which NaN comes out there follows the compiler's operand
+order, in either form. With clang-cl 23 at the lifted code's flags (`-O1`,
+no contraction) those lanes match too (`--strict-nan`); with clang++ on the
+Linux runner at `-O1`, and at `-O2`, either form may return the other NaN.
+They are counted and reported. Default RelWithDebInfo builds without
+`PORT_OPTIMIZE_NATIVE` compile the lift at `/O2`. The per-lane fallback
+matches in every lane. Six mutants must differ in lanes that are not both NaN:
+the multiply-add addend, the multiply-subtract sign, the subtract order, the
+load and store byte swaps, and the emission's vB/vC order.
+
+Measured result (25 Nov, race scene, vehicle idle, 30 s windows, ABBA order,
+one warm-up each): a lift with this branch's output spliced into the working
+lift for these four instructions (23,888 sites), against the same lift without
+it, both built from 38b6c3a2 with `PORT_OPTIMIZE_NATIVE` and
+`PORT_OPTIMIZE_RUNTIME`. The unnamed PPU thread used 16.41 ms of CPU per
+presented frame against 18.40 ms (-2.0 ms, -11%; every run with the helpers
+was below every run without). Other threads were within noise. Frame rate was
+24.47 against 24.00 fps (5 runs each, sd 0.59 and 0.29), inside run-to-run
+noise. No launch exited early (12 of 12).

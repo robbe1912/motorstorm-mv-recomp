@@ -23,6 +23,7 @@ __declspec(dllimport) void Sleep(unsigned long milliseconds);
 /* PREFETCH_MODEL */
 #undef rsx_surface_readback_rows
 #include "ps3emu/guest_read_sync.h"
+#include "rsx_read_sync_memo.h"
 
 static int s_cpu_surface_recording;
 typedef struct {
@@ -32,6 +33,9 @@ typedef struct {
 static int rsx_surface_readback_rows(void *guest, size_t guest_bytes, unsigned guest_pitch,
                                      const void *gpu, size_t gpu_bytes, unsigned gpu_pitch,
                                      unsigned width, unsigned height, unsigned format);
+/* The bind of the production tail marks the last coherent read (our branch).
+ * The model owns the memo; no test reads it. */
+static rsx_read_sync_memo s_cpu_surface_mark_memo;
 /* PRODUCTION_REGION */
 /* PRODUCTION_TAIL */
 /* PREFETCH_HELPERS */
@@ -221,6 +225,15 @@ static void wait_for(atomic_int *flag) {
     yield_cpu();
 }
 static void stress(void) {
+  /* Start from the writer's pending view. The view left by section C serves
+   * the probe address, and the client can probe it before the writer runs. */
+  OffRT *r = &s_d3d.off_rt[0];
+  r->cpu_address = 0x1000;
+  r->gpu_generation = 1;
+  r->cpu_generation = 0;
+  cpu_surface_view_update(r);
+  REQUIRE(cpu_surface_view_probe(cpu_surface_view_entry(0), 0x1020, 4) == CPU_SURFACE_VIEW_PENDING,
+          "the stress starts from a pending view");
   REQUIRE(start_thread(stress_writer), "renderer thread");
   REQUIRE(start_thread(stress_reader), "client thread");
   wait_for(&stress_writer_done);
@@ -257,6 +270,11 @@ int main(void) {
   s_cpu_surface_profile = 1;
   s_cpu_surface_profile_frequency = 1000;
   client_served(inside, 4, "a surface without a recorded write");
+  s_cpu_surface_profile = 0;
+  cpu_surface_view_recorded(1);
+  client_queued(inside, 4, "a pending batch can write the ready surface");
+  cpu_surface_view_recorded(0);
+  s_cpu_surface_profile = 1;
   client_served(0x1000, 64, "the whole range of a surface");
   s_cpu_surface_profile = 0;
 
