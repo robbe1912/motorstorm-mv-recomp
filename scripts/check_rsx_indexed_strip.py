@@ -43,6 +43,9 @@ def main():
     else:
         cmd = [env.get('CC', 'cc'), '-std=c11', '-O2', '-I' + str(include), '-I' + str(VIDEO),
                '-o', str(exe), str(c), str(fetch), '-lm']
+    # The production position printer is gated by VTX_POS. The fixture counts
+    # fetched vertices through its stand-in for that printer, so enable it.
+    env['VTX_POS'] = '1'
     with (out / 'build.log').open('wb') as log:
         build = subprocess.run(cmd, env=env, stdout=log, stderr=subprocess.STDOUT, timeout=120)
     inputs = [source, fixture, fetch, VIDEO / 'rsx_vertex_fetch.h', VIDEO / 'rsx_commands.h',
@@ -54,7 +57,7 @@ def main():
         print((out / 'build.log').read_text(encoding='utf-8', errors='replace'))
     else:
         with (out / 'run.log').open('wb') as log:
-            run = subprocess.run([str(exe)], stdout=log, stderr=subprocess.STDOUT, timeout=30)
+            run = subprocess.run([str(exe)], env=env, stdout=log, stderr=subprocess.STDOUT, timeout=30)
         result['run_returncode'] = run.returncode
         result['exe_sha256'] = hashlib.sha256(exe.read_bytes()).hexdigest()
         print((out / 'run.log').read_text(encoding='utf-8', errors='replace'))

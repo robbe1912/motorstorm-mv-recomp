@@ -8420,6 +8420,15 @@ static void rsx_vertex_profile_finish(void)
 
 void rsx_vtx_pos_dbg(const rsx_state* state, const float* v, u32 n);
 
+/* VTX_POS=<N>: read once. Without it (N unset or 0) the position printer is
+ * never called, so the default path pays one test per fetched vertex. */
+static int vtx_pos_cap(void)
+{
+    static int v = -1;
+    if (v < 0) { const char* e = getenv("VTX_POS"); v = e ? atoi(e) : 0; }
+    return v;
+}
+
 /* Fill all 16 attribute slots for one vertex. The per-attribute work lives in
  * rsx_vertex_fetch.c so the Metal and null backends read guest vertices the
  * same way this one does, rather than each porting the logic again. */
@@ -8439,9 +8448,11 @@ static void read_vp_vertex(const rsx_state* state,
             rsx_fetch_attrib(state, i, vi, out16[i].v);
     if (s_vertex_profile_enabled)
         s_vertex_profile.fetch_seconds += perf_now() - started;
-    const rsx_vertex_attrib* a = &state->vertex_attribs[0];
-    u32 n = a->size ? a->size : 4; if (n > 4) n = 4;
-    rsx_vtx_pos_dbg(state, out16[0].v, n);
+    if (vtx_pos_cap() > 0) {
+        const rsx_vertex_attrib* a = &state->vertex_attribs[0];
+        u32 n = a->size ? a->size : 4; if (n > 4) n = 4;
+        rsx_vtx_pos_dbg(state, out16[0].v, n);
+    }
 }
 
 /* Fetch guest vertex vi as the current layout stores it: only its carried
@@ -8474,14 +8485,14 @@ static void vp_put_vertex(const rsx_state* state, const rsx_vertex_fetch_batch* 
     rsx_vp_layout_copy(&s_vp_layout, dst, packed);
 }
 
-/* VTX_POS=<N>: print the first fetched position of the first N draws. A guest
- * vertex array that resolves to the wrong memory reads as garbage/denormals, and
- * that is indistinguishable from "the shader is wrong" without seeing the input. */
+/* VTX_POS=<N>: print the first N fetched positions. A guest vertex array that
+ * resolves to the wrong memory reads as garbage/denormals, and that is
+ * indistinguishable from "the shader is wrong" without seeing the input. Only
+ * read_vp_vertex calls this, after the vtx_pos_cap() test. */
 void rsx_vtx_pos_dbg(const rsx_state* state, const float* v, u32 n)
 {
-    static int cap = -1, seen = 0;
-    if (cap < 0) { const char* e = getenv("VTX_POS"); cap = e ? atoi(e) : 0; }
-    if (!cap || seen >= cap) return;
+    static int seen = 0;
+    if (seen >= vtx_pos_cap()) return;
     seen++;
     const rsx_vertex_attrib* a = &state->vertex_attribs[0];
     fprintf(stderr, "[VTXPOS] a0 off=0x%X stride=%u size=%u type=%u -> (%g, %g, %g, %g)\n",
@@ -8723,16 +8734,29 @@ static u32 upload_strip_vp(const rsx_state* state, u32 first, u32 count, int fan
     return o;
 }
 
+/* Guest address of the index array. It is constant for a draw: resolve it
+ * once per (state, begin, address, dma) change instead of once per index. */
+static u32 index_array_base(const rsx_state* st)
+{
+    extern u32 cellGcmResolveLocated(int local, u32 offset);
+    static const rsx_state* owner;
+    static u32 epoch, address, dma, base;
+    if (owner != st || epoch != st->begin_epoch ||
+        address != st->index_array_offset || dma != st->index_array_dma) {
+        owner = st; epoch = st->begin_epoch;
+        address = st->index_array_offset; dma = st->index_array_dma;
+        base = cellGcmResolveLocated((dma & 0xF) == 0, address);
+    }
+    return base;
+}
+
 /* Fetch index k from the guest index array (SET_INDEX_ARRAY_ADDRESS/_DMA:
  * dma [3:0] = location (0 local, 1 main), [7:4] = type (0 u32, 1 u16)).
  * Indices are big-endian in guest memory. */
 static u32 read_guest_index(const rsx_state* st, u32 k)
 {
     extern uint8_t* vm_base;
-    extern u32 cellGcmResolveLocated(int local, u32 offset);
-    int local = ((st->index_array_dma & 0xF) == 0);
-    u32 base = cellGcmResolveLocated(local, st->index_array_offset);
-    const u8* p = vm_base + base;
+    const u8* p = vm_base + index_array_base(st);
     if (((st->index_array_dma >> 4) & 0xF) == 1) {
         p += (u64)k * 2;
         return ((u32)p[0] << 8) | p[1];
