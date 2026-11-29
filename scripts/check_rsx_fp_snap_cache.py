@@ -35,6 +35,9 @@ FIXTURE = r'''
 #include "ps3emu/ps3types.h"
 #include "rsx_fp_decompiler.h"
 #include "rsx_fp_snapshot.h"
+/* The backend constants that the ring text (rsx_fp_const_cache.h) needs. */
+#define VP_FPCB_STRIDE 2304
+#define VP_FPCB_MAX_CONSTS ((VP_FPCB_STRIDE / 16) - 1)
 #define CHECK(c) do{if(!(c)){fprintf(stderr,"FAIL line %d: %s\n",__LINE__,#c);exit(1);}}while(0)
 uint8_t* vm_base;
 u32 cellGcmResolveLocated(int local, u32 offset){(void)local;return offset;}
@@ -190,7 +193,7 @@ CONSUMERS = {
     'native depth decompile': ('backend', 'rsx_fp_decompile_buffered_native_depth(uc, VP_FP_UCODE_MAX, fp_ctrl, cube_mask, dr->depth_view,'),
     'decompile': ('backend', 'rsx_fp_decompile_buffered_ex(uc, VP_FP_UCODE_MAX, fp_ctrl, cube_mask,'),
     'FP_PICK': ('backend', 'rsx_fp_program_size(vm_base + off, VP_FP_UCODE_MAX)'),
-    'b1 constants': ('backend', 'rsx_fp_collect_constants(uc, VP_FP_UCODE_MAX, &blk)'),
+    'b1 constants': ('backend', 'VP_FP_UCODE_MAX, VP_FPCB_MAX_CONSTS, &blk,\n                                   rsx_fp_collect_constants, &fpk);'),
     'native depth texture mask': ('native_depth', 'rsx_fp_texture_units(uc ? uc : vm_base + off, VP_FP_UCODE_MAX)'),
 }
 
