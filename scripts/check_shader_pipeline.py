@@ -9,8 +9,15 @@ def function(text,name):
  while depth:depth+=(masked[end]=='{')-(masked[end]=='}');end+=1
  return text[start:end]
 def main():
- ap=argparse.ArgumentParser(description=__doc__);ap.add_argument('--cc',default='clang');ap.add_argument('--output',type=Path,default=ROOT/'temp/checks'/('shader-storage-'+str(time.time_ns())));a=ap.parse_args()
+ ap=argparse.ArgumentParser(description=__doc__);ap.add_argument('--cc',default=None);ap.add_argument('--output',type=Path,default=ROOT/'temp/checks'/('shader-storage-'+str(time.time_ns())));a=ap.parse_args()
  if os.name!='nt':raise SystemExit('These Windows/FXC checks require Windows.')
+ # The compiler of the native build and the sibling checks (clang-cl from the
+ # Visual Studio tools, the documented invocation `--cc clang-cl`).
+ env=None
+ if os.name=='nt':
+  from project import build_environment
+  env=build_environment()
+ a.cc=a.cc or (env['MV_CLANG'] if env else os.environ.get('CC','clang-cl'))
  out=a.output.resolve();out.mkdir(parents=True,exist_ok=False)
  consumer=(ROOT/'vendor/ps3recomp').is_dir();video=ROOT/('vendor/ps3recomp/libs/video' if consumer else 'libs/video');fixtures=ROOT/('scripts/fixtures' if consumer else 'tests/fixtures')
  sdk=video.parents[1];records=[];cl=Path(a.cc).stem.lower() in ('cl','clang-cl')

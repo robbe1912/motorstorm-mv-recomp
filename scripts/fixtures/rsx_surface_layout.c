@@ -5,6 +5,10 @@
 
 static struct { const rsx_state* current_rsx_state; u32 width, height; } s_d3d;
 int cellGcmOffsetIsDisplay(u32 offset) { return offset == 0xF0000; }
+/* rsx_deform_true_size of rsx_deform_surface.inc: 1 only when the deformation
+ * CPU buffer is on and lists the offset. This fixture has no CPU buffer, so the
+ * model is off and the answer is 0, as in production without RSX_DEFORM_BUFFER. */
+static int rsx_deform_true_size(u32 offset) { (void)offset; return 0; }
 
 /* PRODUCTION_TARGET_FUNCTION */
 

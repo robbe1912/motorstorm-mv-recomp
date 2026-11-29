@@ -75,6 +75,23 @@ static int vp_upload_retire(void *context);
 static int wait_for_gpu(void);
 static void render_frame(void);
 static void submit_record_capacity(void *context, int present);
+
+/* rsx_cpu_surface.inc measures each copy batch with the RSX_GPU_SCALE hooks of
+ * rsx_gpu_scale.h. This producer owns no timestamp heap, so the model is off:
+ * every hook takes the switch-off path of production, which does nothing. */
+static unsigned gpu_scale_begin(ID3D12GraphicsCommandList *list) {
+  (void)list;
+  return 0xFFu; /* RSX_GPU_SCALE_NONE of rsx_gpu_scale.h */
+}
+static void gpu_scale_end(ID3D12GraphicsCommandList *list, unsigned slot) {
+  (void)list;
+  (void)slot;
+}
+static void gpu_scale_submitted(unsigned slot, unsigned frame) {
+  (void)slot;
+  (void)frame;
+}
+static void gpu_scale_drained_all(void) {}
 // PRODUCTION_SURFACE
 // PRODUCTION_SUBMIT_RECORDS
 
