@@ -159,6 +159,8 @@ jobs:
         run: python scripts/check_graphics_review.py
       - name: Actual indexed vertex reuse regression
         run: python scripts/check_rsx_indexed_strip.py
+      - name: Indexed strip upload against the expanded path
+        run: python scripts/check_rsx_idx_strip.py
       - name: Named SPU extraction identities and rejections
         run: python scripts/check_spu_named_extract.py
       - name: Actual VP upload capacity preservation
@@ -413,6 +415,8 @@ jobs:
         run: python scripts/check_ppu_vmx_float.py
       - name: Actual indexed vertex reuse regression
         run: python scripts/check_rsx_indexed_strip.py
+      - name: Indexed strip upload against the expanded path
+        run: python scripts/check_rsx_idx_strip.py
       - name: Named SPU extraction identities and rejections
         run: python scripts/check_spu_named_extract.py
       - name: Actual VP upload capacity preservation
