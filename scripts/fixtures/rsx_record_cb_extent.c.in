@@ -1,0 +1,158 @@
+/* Production vp_record_cb and record layout; authored guest state, constant
+ * heap and record adapters. After each record the slot bytes are compared
+ * with a reference that the fixture builds itself (the state's whole constant
+ * bank, the viewport epilogue, the projection fallback where its rule says
+ * so), no other heap byte may change, and the constants copy must have the
+ * extent that the scenario states. BASELINE builds hold the whole-bank copy
+ * and print the same per-record digests for the script to compare. */
+#include "rsx_commands.h"
+#include "rsx_env_once.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#ifndef MAX_DRAWS
+#define MAX_DRAWS 8
+#endif
+#define VP_CB_STRIDE 8448
+#include "rsx_depth_sample.h"
+typedef struct { u32 address, filter, control0, border; } rsx_guest_sampler_regs;
+@RECORD@
+static void guest_sampler_record(D3D12DrawRecord* r){(void)r;}
+static void native_depth_clear(D3D12DrawRecord* r){(void)r;}
+static void vp_record_fp_b1(u32 slot, D3D12DrawRecord* r){(void)slot;r->fp_const_n=3;}
+static float s_lock_x, s_lock_y; static int s_lock_valid;
+static struct { void* vp_cb_mapped; u32 vp_parity; const rsx_state* current_rsx_state;
+                 int vp_vs_n, vp_uses_c03; struct { int uses_c03; } vp_vs[2];
+                 D3D12DrawRecord draws[MAX_DRAWS]; } s_d3d;
+static size_t copied;        /* bytes of the last constants copy */
+static void* counted_memcpy(void* d, const void* s, size_t n){copied=n;return memcpy(d,s,n);}
+#define memcpy counted_memcpy
+@RECORD_CB@
+#undef memcpy
+
+#define CHECK(c,m) do{if(!(c)){fprintf(stderr,"FAIL record %u line %d: %s\n",records,__LINE__,m);exit(1);}}while(0)
+#define CB_BYTES (RSX_MAX_VERTEX_CONSTANTS * 16 + 32)   /* what one record writes: vp_c[512] + epilogue */
+
+static rsx_state st;
+static u8 heap_a[MAX_DRAWS * 2 * VP_CB_STRIDE], heap_b[MAX_DRAWS * 2 * VP_CB_STRIDE], shadow[MAX_DRAWS * 2 * VP_CB_STRIDE];
+static u8* heap_now;
+static u8 expected[CB_BYTES];
+static unsigned records; static size_t total_copied;
+static int mode;             /* 0: defaults; 1: VP_FIXPROJ=1; 2: VP_NOFIXPROJ=1 */
+static u8 fill;              /* the byte the current heap was filled with */
+
+static u64 fnv(const void* p, size_t n){const u8* b=(const u8*)p;u64 h=1469598103934665603ull;
+    for(size_t i=0;i<n;i++){h^=b[i];h*=1099511628211ull;} return h;}
+
+/* The rsx_commands.c writer of one constant lane, dirty range included. */
+static void guest_write(u32 slot, u32 lane, float f){
+    if(slot>=RSX_MAX_VERTEX_CONSTANTS) return;
+    st.vertex_constants[slot][lane]=f;
+    if(!st.vertex_constants_dirty){st.vertex_constants_lo=slot;st.vertex_constants_hi=slot;st.vertex_constants_dirty=1;}
+    else{if(slot<st.vertex_constants_lo)st.vertex_constants_lo=slot;if(slot>st.vertex_constants_hi)st.vertex_constants_hi=slot;}
+}
+static void guest_write4(u32 slot, float base){for(u32 l=0;l<4;l++)guest_write(slot,l,base+(float)l*0.25f);}
+
+/* One record into `slot` of the current parity with VS slot `vs`. `want` is
+ * the constants copy extent the new path must show (whole bank = 8192 on a
+ * slot's first record of its heap). */
+static void record(u32 slot, int vs, u32 want){
+    D3D12DrawRecord rec; memset(&rec,0,sizeof rec); rec.vs_idx=vs; rec.cb_slot=slot;
+    float* ex=(float*)expected;
+    memset(expected,0,sizeof expected);
+    memcpy(expected,st.vertex_constants,RSX_MAX_VERTEX_CONSTANTS*16);
+    float* vpx=(float*)(expected+RSX_MAX_VERTEX_CONSTANTS*16);
+    vpx[0]=vpx[1]=vpx[3]=1.0f; vpx[4]=vpx[5]=vpx[7]=0.0f;
+    if(st.viewport_scale[2]!=0.0f){vpx[2]=st.viewport_scale[2];vpx[6]=st.viewport_offset[2];}
+    else{vpx[2]=1.0f;vpx[6]=0.0f;}
+    const int uses_c03=(vs>=0&&vs<s_d3d.vp_vs_n)?s_d3d.vp_vs[vs].uses_c03:s_d3d.vp_uses_c03;
+    int garbage=!(ex[0]>0.0f&&ex[0]<8.0f);
+    if(mode==2) garbage=0;
+    if((garbage&&uses_c03)||mode==1){
+        for(int i=0;i<16;i++) ex[i]=0.0f;
+        ex[0]=1.358f; ex[5]=2.414f; ex[11]=1.0f; ex[10]=1.0f/99.0f; ex[14]=-1.0f/99.0f;
+        vpx[2]=1.0f; vpx[6]=0.0f; }
+    u8* at=heap_now+((size_t)s_d3d.vp_parity*MAX_DRAWS+slot)*VP_CB_STRIDE;
+    memcpy(shadow,heap_now,sizeof shadow);
+    records++; copied=0;
+    s_d3d.current_rsx_state=&st; s_d3d.draws[slot]=rec;
+    vp_record_cb(slot,vs,&s_d3d.draws[slot]);
+    CHECK(!memcmp(at,expected,CB_BYTES),"slot bytes differ from the state bank, epilogue and fallback rule");
+    for(u32 i=CB_BYTES;i<VP_CB_STRIDE;i++) CHECK(at[i]==fill,"record wrote past the viewport epilogue");
+    for(size_t i=0;i<sizeof shadow;i++)
+        if(heap_now+i<at||heap_now+i>=at+CB_BYTES) CHECK(heap_now[i]==shadow[i],"record wrote outside its slot");
+#ifdef BASELINE
+    CHECK(copied==RSX_MAX_VERTEX_CONSTANTS*16,"baseline whole-bank copy");
+#else
+    CHECK(copied==(size_t)want,"constants copy extent");
+#endif
+    total_copied+=copied;
+    printf("REC %u par=%u slot=%u vs=%d slot=%016llx rec=%016llx\n",records,s_d3d.vp_parity,slot,vs,
+           (unsigned long long)fnv(at,VP_CB_STRIDE),(unsigned long long)fnv(&s_d3d.draws[slot],sizeof(D3D12DrawRecord)));
+}
+
+/* getenv() reads the C runtime's copy of the environment on Windows. */
+static void set_env(const char* name,const char* value){
+#ifdef _WIN32
+    _putenv_s(name,value);
+#else
+    setenv(name,value,1);
+#endif
+}
+
+int main(int argc,char**argv){
+    mode=argc>1?atoi(argv[1]):0; CHECK(mode>=0&&mode<=2,"mode");
+    if(mode==1) set_env("VP_FIXPROJ","1");
+    if(mode==2) set_env("VP_NOFIXPROJ","1");
+    s_d3d.vp_vs_n=2; s_d3d.vp_vs[0].uses_c03=0; s_d3d.vp_vs[1].uses_c03=1; s_d3d.vp_uses_c03=1;
+    /* A fresh heap holds anything: neither path may depend on its bytes. */
+    memset(heap_a,0xA5,sizeof heap_a); heap_now=heap_a; fill=0xA5; s_d3d.vp_cb_mapped=heap_a;
+    memset(&st,0,sizeof st);                         /* rsx_state_init: all zero */
+    s_d3d.vp_parity=0;
+    record(0,1,8192);   /* 1: no constant written (mark 1); garbage c00 with a c0..c3 VS: fallback */
+    record(0,0,256);    /* 2: same slot; c1..c15 must return to the state's zeros */
+    for(u32 r=0;r<4;r++) guest_write4(r,1.0f+(float)r);   CHECK(st.vertex_constants_hi==3,"hi 3");
+    record(1,1,8192);   /* 3: first record of slot 1 */
+    record(1,1,256);    /* 4: mark 4, floor 16 */
+    for(u32 r=0;r<48;r++) guest_write4(r,2.0f+(float)r);  CHECK(st.vertex_constants_hi==47,"hi 47");
+    record(2,0,8192);   /* 5: first record of slot 2 */
+    record(0,1,768);    /* 6: slot 0 again: 48 registers */
+    s_d3d.vp_parity=1;
+    record(0,0,8192);   /* 7: other parity: first record of (1,0) */
+    guest_write4(467,9.0f);                                CHECK(st.vertex_constants_hi==467,"hi 467");
+    record(3,0,8192);   /* 8: first record of slot 3 */
+    record(0,1,7488);   /* 9: c48..c467 arrive in a slot recorded before they were written */
+    st.viewport_scale[2]=0.5f; st.viewport_offset[2]=0.25f;
+    record(1,1,8192);   /* 10: first record of (1,1); z lane remap */
+    guest_write(0,0,0.0f);                                 /* c00 garbage again */
+    record(2,1,8192);   /* 11: first record of (1,2); fallback */
+    record(0,0,7488);   /* 12: garbage c00, VS without c0..c3: no fallback */
+    /* 13: the guest state is rebuilt while slots hold taller constants: the
+     * copy extent must not shrink below what the slots still carry. */
+    memset(st.vertex_constants,0,sizeof st.vertex_constants);
+    st.vertex_constants_dirty=0; guest_write(1,3,7.0f);    CHECK(st.vertex_constants_hi==1,"hi 1");
+    record(0,0,7488);
+    for(u32 r=0;r<48;r++) guest_write4(r,3.0f+(float)r);
+    record(4,1,8192);   /* 14: first record of (1,4) */
+    record(4,1,7488);   /* 15 */
+    /* 16: a new heap (backend re-init) with other bytes: every slot is new. */
+    memset(heap_b,0x5A,sizeof heap_b); heap_now=heap_b; fill=0x5A; s_d3d.vp_cb_mapped=heap_b;
+    record(0,0,8192);
+    record(0,1,7488);   /* 17 */
+    for(u32 r=0;r<RSX_MAX_VERTEX_CONSTANTS;r++) guest_write4(r,(float)r);  CHECK(st.vertex_constants_hi==511,"hi 511");
+    record(5,1,8192);   /* 18: all 512 registers written */
+    record(5,0,8192);   /* 19: mark 512: whole bank either way */
+    st.vertex_constants_hi=600;                            /* not a value the writer produces: clamped */
+    record(6,1,8192);   /* 20 */
+    record(6,1,8192);   /* 21: the same slot again: the mark stays at the bank size */
+    st.vertex_constants_hi=511;
+    record(7,7,8192);   /* 22: VS index out of range: the program-level c0..c3 flag */
+    record(7,7,8192);   /* 23 */
+    s_d3d.vp_parity=0;
+    record(7,0,8192);   /* 24: last first record of parity 0 */
+#ifndef BASELINE
+    CHECK(total_copied<(size_t)records*RSX_MAX_VERTEX_CONSTANTS*16,"records copy less than the whole bank");
+#endif
+    printf("TOTAL mode=%d records=%u copied=%zu\n",mode,records,total_copied);
+    puts("PASS vp_record_cb slot bytes equal the whole-bank reference; copy extent as stated");return 0;
+}

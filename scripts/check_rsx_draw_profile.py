@@ -546,9 +546,10 @@ def audit(source, launcher, samplers):
     assert text.count("#define PHASE_DRAW_B0_BYTES (RSX_MAX_VERTEX_CONSTANTS * 16 + 32)") == 1, \
         "b0 covers the vertex constants and the 8 floats of the viewport epilogue"
     record_cb = function(source, "vp_record_cb")
-    assert "memcpy(dst, st->vertex_constants, RSX_MAX_VERTEX_CONSTANTS * 16);" in record_cb and \
+    assert "u32 n = RSX_MAX_VERTEX_CONSTANTS;" in record_cb and "if (*w) n = mark < 16u ? 16u : mark;" in record_cb and \
+        "else *w = 1;" in record_cb and "memcpy(dst, st->vertex_constants, (size_t)n * 16u);" in record_cb and \
         "float* vpx = (float*)(dst + RSX_MAX_VERTEX_CONSTANTS * 16);" in record_cb, \
-        "vp_record_cb writes the vertex constants and the viewport epilogue of b0"
+        "vp_record_cb writes the vertex constants (whole bank on a slot's first record) and the viewport epilogue of b0"
     b1 = function(source, "vp_record_fp_b1")
     assert "if (n) memcpy(ks, fpk.values, (size_t)n * 16u);" in b1 and \
         "u32 shader_n = n ? n : 1u;" in b1 and "memcpy(ks + shader_n * 4u, &ref, 4);" in b1, \

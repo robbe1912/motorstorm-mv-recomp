@@ -5068,7 +5068,22 @@ static void vp_record_cb(u32 slot, int vs_idx, D3D12DrawRecord* dr)
     vp_record_fp_b1(slot, dr);
     char* dst = (char*)s_d3d.vp_cb_mapped
         + ((u64)s_d3d.vp_parity * MAX_DRAWS + slot) * VP_CB_STRIDE;
-    memcpy(dst, st->vertex_constants, RSX_MAX_VERTEX_CONSTANTS * 16);
+    /* Only the registers the guest has written reach the slot. The state is
+     * zero above vertex_constants_hi (SET_TRANSFORM_CONSTANT is its only
+     * writer), and the slot is zero above the mark as well: its first record
+     * copies the whole bank, the mark never decreases, and the projection
+     * fallback below rewrites c0..c15 only. A new heap has no whole-copied
+     * slot. Render path is single-threaded. */
+    { static u8 whole[MAX_DRAWS * 2]; static u32 mark; static void* heap;
+      const u32 top = st->vertex_constants_hi < RSX_MAX_VERTEX_CONSTANTS
+                   ? st->vertex_constants_hi + 1u : RSX_MAX_VERTEX_CONSTANTS;
+      if (mark < top) mark = top;
+      if (heap != s_d3d.vp_cb_mapped) { heap = s_d3d.vp_cb_mapped; memset(whole, 0, sizeof whole); }
+      u8* w = &whole[s_d3d.vp_parity * MAX_DRAWS + slot];
+      u32 n = RSX_MAX_VERTEX_CONSTANTS;
+      if (*w) n = mark < 16u ? 16u : mark;
+      else *w = 1;
+      memcpy(dst, st->vertex_constants, (size_t)n * 16u); }
     /* VP_MVP=<N>: the constant bank as the shader will see it, for the first N
      * draws. A snapshot taken from a stale rsx_state looks exactly like a broken
      * vertex program from the outside -- both give zero fragments. */
