@@ -138,6 +138,10 @@ unsigned spu_workload_count(void) { return s_registry_count; }
 #define SPU_STAGE_PROBE_MAX 16
 #endif
 
+#if SPU_STAGE_PROBE_MAX > 32
+#error "SPU_STAGE_PROBE_MAX must stay at or below 32: the window mask is 32 bits"
+#endif
+
 typedef struct {
     uint64_t    fp;         /* FNV-1a-64 over the primary PT_LOAD file bytes */
     int         image_id;   /* lifted image whose function table resolves it */
@@ -152,10 +156,30 @@ typedef struct {
      * with the same implied base dispatch without re-hashing. A re-staged
      * image rewrites pristine bytes, so a fresh hash still matches. */
     uint8_t     hit_once;
+    /* Bit i set: probe i hashes the same LS window against the same fp as
+     * this probe (same fp, entry, seg_vaddr and seg_size). Own bit is set. */
+    uint32_t    same_win;
 } spu_stage_probe;
 
 static spu_stage_probe s_probes[SPU_STAGE_PROBE_MAX];
 static unsigned        s_probe_count = 0;
+
+/* Same hashed window for a given pc: same fp, entry and segment. */
+static int spu_probe_same_window(const spu_stage_probe* a, const spu_stage_probe* b)
+{
+    return a->fp == b->fp && a->entry == b->entry &&
+           a->seg_vaddr == b->seg_vaddr && a->seg_size == b->seg_size;
+}
+
+static void spu_probe_link_windows(void)
+{
+    for (unsigned i = 0; i < s_probe_count; i++) {
+        uint32_t mask = 0;
+        for (unsigned j = 0; j < s_probe_count; j++)
+            if (spu_probe_same_window(&s_probes[i], &s_probes[j])) mask |= 1u << j;
+        s_probes[i].same_win = mask;
+    }
+}
 
 void spu_workload_register_stage_probe(uint64_t fingerprint, int image_id,
                                        uint32_t lift_base, uint32_t entry,
@@ -173,6 +197,7 @@ void spu_workload_register_stage_probe(uint64_t fingerprint, int image_id,
             s_probes[i].seg_vaddr = seg_vaddr;
             s_probes[i].seg_size  = seg_size;
             s_probes[i].name      = name;
+            spu_probe_link_windows();
             return;
         }
     }
@@ -190,6 +215,7 @@ void spu_workload_register_stage_probe(uint64_t fingerprint, int image_id,
     s_probes[s_probe_count].name      = name;
     s_probes[s_probe_count].hit_once  = 0;
     s_probe_count++;
+    spu_probe_link_windows();
 }
 
 int spu_workload_stage_probe(const uint8_t* ls, uint32_t pc,
@@ -197,6 +223,9 @@ int spu_workload_stage_probe(const uint8_t* ls, uint32_t pc,
                              uint32_t* lift_base_out, uint32_t* span_out)
 {
     if (!ls) return 0;
+    /* Bit i: probe i's window was hashed and missed in this call. Every probe
+     * in that window's mask misses too. */
+    uint32_t missed = 0;
     /* Two passes: a link-base lift (lift_base != 0) compiled AT the implied
      * staging base dispatches with rel = 0; prefer it over any earlier
      * content-matching probe (per-base codec lifts share one fingerprint, and
@@ -211,9 +240,14 @@ int spu_workload_stage_probe(const uint8_t* ls, uint32_t pc,
         if ((uint64_t)base + p->seg_vaddr + p->seg_size > SPU_LS_SIZE)
             continue;                              /* window off the end */
         if (pass == 0 && base != p->lift_base) continue;
+        /* Pure common subexpression: this probe in pass 0, or any probe of
+         * the same window, hashed these same LS bytes against the same fp
+         * and missed. Hashing again gives the same miss, so skip it.
+         * Decisions and outputs stay identical; only the hash count drops. */
+        if (missed & p->same_win) continue;
         int hit = p->hit_once && pass == 0 && base == p->lift_base;
         if (hit || spu_workload_fingerprint(ls + base + p->seg_vaddr,
-                                     p->seg_size) == p->fp) {
+                                            p->seg_size) == p->fp) {
             ((spu_stage_probe*)p)->hit_once = 1;
             if (base_out)      *base_out      = base;
             if (image_id_out)  *image_id_out  = p->image_id;
@@ -221,6 +255,7 @@ int spu_workload_stage_probe(const uint8_t* ls, uint32_t pc,
             if (span_out)      *span_out      = p->seg_vaddr + p->seg_size;
             return 1;
         }
+        missed |= 1u << i;
     }
     }
     return 0;
