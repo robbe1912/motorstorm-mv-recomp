@@ -117,7 +117,10 @@ void rsx_fetch_vertex_prepared(const rsx_vertex_fetch_batch* batch, u32 vi,
             rsx_fetch_attrib(batch->state, (int)i, vi, out[i].v);
         return;
     }
-    memcpy(out, batch->constants, sizeof(batch->constants));
+    /* 16 inline slot copies: clang-cl does not inline a 256-byte memcpy, and
+     * this runs once per fetched vertex. */
+    for (u32 i = 0; i < 16; ++i)
+        memcpy(&out[i], &batch->constants[i], sizeof out[i]);
     if (!vm_base) return;          /* every slot keeps its constant register */
     for (u32 i = 0; i < batch->count; ++i) {
         const rsx_vertex_fetch_slot* s = &batch->slots[i];

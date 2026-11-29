@@ -76,7 +76,7 @@ if a.mutants:
     DECODE_PARITY=('exhaustive normalized decode parity','exact scalar format/default/index parity','next draw refreshed declarations/constants')
     mutants=[('narrow-type','s->type = a->type;','s->type = (u8)a->type;','next draw refreshed declarations/constants'),('historical-all-slots',loop,'    for (u32 i = 0; i < 16; ++i)\n        rsx_fetch_attrib(batch->state, (int)i, vi, out[i].v);\n    return;\n'+loop,'constant-only slots fetched individually'),
         ('cached-translation',resolve,page_cache,'per-element address resolution changed'),
-        ('lost-defaults','memcpy(out, batch->constants, sizeof(batch->constants));','memset(out, 0, sizeof(batch->constants));','initial defaults and arrays'),
+        ('lost-defaults','memcpy(&out[i], &batch->constants[i], sizeof out[i]);','memset(&out[i], 0, sizeof out[i]);','initial defaults and arrays'),
         ('cached-live-data',signature,signature+'\n    static rsx_vertex_value saved[16]; static int valid;\n    if(valid) { memcpy(out,saved,sizeof saved);return; }', 'live vertex edits lost'),
         ('slot-fetch-skips-first','        if (k >= 0) fetch_slot(batch, s, vi, out[k].v);','        if (k > 0) fetch_slot(batch, s, vi, out[k].v);','slot fetch parity'),
         ('slot-fetch-all-arrays','        if (k >= 0) fetch_slot(batch, s, vi, out[k].v);','        if (k >= 0) fetch_slot(batch, s, vi, out[k].v); else { float t_[4]; fetch_slot(batch, s, vi, t_); }','per-element address resolution changed'),
