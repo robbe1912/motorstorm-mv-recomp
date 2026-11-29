@@ -44,10 +44,36 @@ static NOINLINE int original(const u8*l,const u8*b,u32 size,u32 cap,u64 hash){
     u64 h=rsx_fp_structural_hash(l,cap,0);
     return h==hash && memcmp(l,b,size)!=0 ? RSX_FP_SNAPSHOT_REFRESH:RSX_FP_SNAPSHOT_KEEP;
 }
-static NOINLINE int candidate(const u8*l,const u8*b,u32 size,u32 cap,u64 hash){return rsx_fp_snapshot_check(l,b,size,cap,hash);}
+static NOINLINE int candidate(const u8*l,const u8*b,u32 size,u32 cap,u64 hash){return rsx_fp_snapshot_check(l,b,size,cap,hash,NULL);}
 static void parity(u32 size,u64 hash,int expected,const char*message){
     CHECK(original(live,bound,size,4096,hash)==expected,"original authored decision");
     CHECK(candidate(live,bound,size,4096,hash)==expected,message);
+}
+/* Mismatch memo: the walk's verdict repeats for identical live bytes against
+ * the same snapshot identity; any other input walks again. */
+static void memo_cases(void){
+    static rsx_fp_snapshot_memo memo,none;static u8 held[4096];memo.bytes=held;
+    u32 size=program(24,1);u64 hash=rsx_fp_structural_hash(bound,4096,0);
+    memcpy(live,bound,sizeof live);live[4*32+1]|=1;         /* END at instruction 4: a shorter program at the address */
+    hash_calls=0;
+    CHECK(rsx_fp_snapshot_check(live,bound,size,4096,hash,&memo)==RSX_FP_SNAPSHOT_KEEP&&hash_calls==1,"first mismatch walks");
+    hash_calls=0;
+    CHECK(rsx_fp_snapshot_check(live,bound,size,4096,hash,&memo)==RSX_FP_SNAPSHOT_KEEP,"identical mismatch keeps the verdict");
+    CHECK(hash_calls==0,"identical mismatch takes no hash");
+    hash_calls=0;
+    CHECK(rsx_fp_snapshot_check(live,bound,size,4096,hash,NULL)==RSX_FP_SNAPSHOT_KEEP&&hash_calls==1,"no memo walks");
+    CHECK(rsx_fp_snapshot_check(live,bound,size,4096,hash,&none)==RSX_FP_SNAPSHOT_KEEP&&hash_calls==2,"memo without storage walks");
+    live[16]^=1;                                            /* a constant of the shorter program, inside the first 64 bytes */
+    hash_calls=0;
+    CHECK(rsx_fp_snapshot_check(live,bound,size,4096,hash,&memo)==RSX_FP_SNAPSHOT_KEEP&&hash_calls==1,"other live bytes walk again");
+    live[4*32+1]&=(u8)~1u;                                  /* the bound structure again, one constant other than the bound's */
+    hash_calls=0;
+    CHECK(rsx_fp_snapshot_check(live,bound,size,4096,hash,&memo)==RSX_FP_SNAPSHOT_REFRESH&&hash_calls==1,"structural return to the bound refreshes");
+    hash_calls=0;
+    CHECK(rsx_fp_snapshot_check(live,bound,size,4096,hash,&memo)==RSX_FP_SNAPSHOT_REFRESH&&hash_calls==0,"identical refresh takes no hash");
+    bound[8*32+1]|=1;u32 other=rsx_fp_program_size(bound,4096);u64 other_hash=rsx_fp_structural_hash(bound,4096,0);   /* the snapshot storage holds another identity */
+    hash_calls=0;
+    CHECK(rsx_fp_snapshot_check(live,bound,other,4096,other_hash,&memo)==RSX_FP_SNAPSHOT_KEEP&&hash_calls==1,"new snapshot identity is a new judgment");
 }
 static double now(void){
 #ifdef _WIN32
@@ -134,6 +160,7 @@ int main(int argc,char**argv){
         memcpy(live,bound,sizeof live);if(size<4096)live[size]^=0x55;parity(size,hash,0,"bytes after actual program ignored");
     }
     guarded_extent();
+    memo_cases();
     CHECK(candidate(NULL,bound,16,4096,1)==-1 && candidate(live,NULL,16,4096,1)==-1 && candidate(live,bound,0,4096,1)==-1 && candidate(live,bound,4097,4096,1)==-1 && candidate(live,bound,16,4096,0)==-1,"invalid snapshot metadata admission");
     puts("PASS actual FP snapshot helper and original decisions; mutations/constants/recycled/malformed/extent cases");return 0;
 }

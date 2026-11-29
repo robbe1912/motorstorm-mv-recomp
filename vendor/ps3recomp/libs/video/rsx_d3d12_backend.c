@@ -3366,6 +3366,11 @@ static u32 vp_fp_snap_take(u32 off)
     return idx + 1;
 }
 
+/* Last mismatch of vp_fp_snap_for: live bytes, snapshot identity and verdict
+ * (rsx_fp_snapshot.h). One guest address serves several programs per frame;
+ * the byte compare stays the guard, the structural walk runs for new bytes. */
+static u8 s_fp_snap_memo_bytes[VP_FP_UCODE_MAX];
+static rsx_fp_snapshot_memo s_fp_snap_memo = { NULL, 0, 0, 0, s_fp_snap_memo_bytes };
 /* Snapshot serving a draw of `prog`: the SET-time bytes when the window has
  * structurally moved on (address recycled), refreshed bytes when only the
  * inline constants were edited in place, or a fresh record-time read when no
@@ -3382,7 +3387,7 @@ static u32 vp_fp_snap_for(u32 prog)
         VPFP_snap* s = &s_fp_snap[cur - 1];
         if (s->off == off && s->hash) {
             const u8* win = vm_base + off;
-            int action = rsx_fp_snapshot_check(win, s->bytes, s->size, VP_FP_UCODE_MAX, s->hash);
+            int action = rsx_fp_snapshot_check(win, s->bytes, s->size, VP_FP_UCODE_MAX, s->hash, &s_fp_snap_memo);
             if (action == RSX_FP_SNAPSHOT_INVALID) {
                 fprintf(stderr, "[FP_SNAPSHOT_ERROR] invalid admitted snapshot metadata\n");
                 abort();
