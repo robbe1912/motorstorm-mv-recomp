@@ -26,10 +26,13 @@ def profile_block(text):
 
 def uploader(text):
     # The uploader copies each vertex through vp_put_vertex of main (#339).
+    # PR #360 fetches a compact vertex through read_vp_vertex_packed.
+    start = text.index("static void read_vp_vertex_packed(")
+    packed = text[start:text.index("\n}\n", start) + 3]
     start = text.index("static void vp_put_vertex(")
     put = text[start:text.index("\n}\n", start) + 3]
     start = text.index("static u32 upload_strip_vp_indexed(")
-    return put + "\n" + text[start:text.index("\n}\n", start) + 3]
+    return packed + "\n" + put + "\n" + text[start:text.index("\n}\n", start) + 3]
 
 
 def compile_fixture(compiler, source, environment, name):
@@ -99,7 +102,7 @@ def main():
     source.write_text(fixture.replace("@VERTEX_PROFILE_BLOCK@", profile_block(text))
                       .replace("@INDEXED_STRIP_FUNCTION@", uploader(text)), encoding="utf-8")
     binary, command = compile_fixture(compiler, source, environment, "actual")
-    records = dict(game_inputs=False, production_functions=["read_vp_vertex", "vp_put_vertex", "upload_strip_vp_indexed"],
+    records = dict(game_inputs=False, production_functions=["read_vp_vertex", "read_vp_vertex_packed", "vp_put_vertex", "upload_strip_vp_indexed"],
                    source_sha256={str(path): hashlib.sha256(path.read_bytes()).hexdigest()
                                   for path in (BACKEND, FETCH, TEMPLATE, Path(__file__))},
                    compiler=compiler, command=command)

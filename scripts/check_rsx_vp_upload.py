@@ -89,6 +89,8 @@ def main():
         bodies = '\n'.join(function(text, 'static u32 '+name+'(') for name in NAMES)
         if 'vp_put_vertex' in bodies:
             bodies = function(text, 'static void vp_put_vertex(') + '\n' + bodies
+        if 'read_vp_vertex_packed' in bodies:
+            bodies = function(text, 'static void read_vp_vertex_packed(') + '\n' + bodies
         if 's_vertex_profile' in bodies:
             # The opt-in vertex counters (RSX_VERTEX_PROFILE=1) are file statics
             # next to the uploader. Carry their production declarations, disabled,
