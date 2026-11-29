@@ -2176,13 +2176,16 @@ Set `RSX_VERTEX_PROFILE=1` to print one `[VTXPROFILE]` line per frame. The
 line counts fetches, fetch output bytes and time, indexed uploader calls,
 cache hits and misses, direct output bytes, and cache copy bytes and time.
 Fetch bytes are converted output bytes, not guest input bytes. Copy bytes
-include only copies from the indexed cache to the D3D12 upload buffer. The
+include only copies from the indexed cache to the D3D12 upload buffer. With
+a compact layout (`RSX_VP_COMPACT=1`) the copy bytes and the direct output
+bytes use the layout stride, 16 bytes per carried slot. The
 default path does not read the profile clock and keeps the same rendering
 result.
 
 Fork `tests/check_rsx_vertex_profile.py` compares exact output bytes and
-rejects nine mutants. Game `scripts/check_rsx_vertex_profile.py` rejects ten
-mutants, including direct output bytes. Both cover disabled mode, frame reset,
+rejects nine mutants. Game `scripts/check_rsx_vertex_profile.py` rejects twelve
+mutants, including direct output bytes and the byte counts of a compact
+layout. Both cover disabled mode, frame reset,
 changed guest bytes and repeated ranges. The existing indexed-strip check also
 passes against the fork and vendor backends.
 

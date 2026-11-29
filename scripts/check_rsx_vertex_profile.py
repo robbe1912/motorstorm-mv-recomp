@@ -124,20 +124,37 @@ def main():
         direct = dict(fetches="3", fetch_bytes="768", fetch_ms="0.003", draws="1",
                       repeats="0", hits="0", misses="0", direct_bytes="768",
                       copy_bytes="0", copy_ms="0.000", clock=6)
+        # A compact layout (RSX_VP_COMPACT=1) carries fewer slots. The fetch
+        # output stays 16 slots. The copied and the direct output bytes use
+        # the layout stride, 16 bytes per carried slot.
+        compact = dict(fetches="4", fetch_bytes="1024", fetch_ms="0.004", draws="1",
+                       repeats="0", hits="2", misses="4", direct_bytes="0",
+                       copy_bytes="96", copy_ms="0.006", clock=20)
+        compact_direct = dict(fetches="3", fetch_bytes="768", fetch_ms="0.003", draws="1",
+                              repeats="0", hits="0", misses="0", direct_bytes="48",
+                              copy_bytes="0", copy_ms="0.000", clock=6)
         expect(run(binary, environment, "single"), single)
         expect(run(binary, environment, "repeat", scenario="repeat"), repeat)
         expect(run(binary, environment, "direct", scenario="direct"), direct)
+        expect(run(binary, environment, "compact", scenario="compact"), compact)
+        expect(run(binary, environment, "compact-direct", scenario="compact-direct"), compact_direct)
         mutants = {
             "fetch count": ("++s_vertex_profile.fetches;", ";"),
             "fetch bytes": ("sizeof(out16[0]) * 16", "sizeof(out16[0]) * 15"),
             "fetch time": ("s_vertex_profile.fetch_seconds += perf_now() - started;", ";"),
             "cache hit": ("++s_vertex_profile.cache_hits;", ";"),
             "cache miss": ("++s_vertex_profile.cache_misses;", ";"),
-            "copy bytes": ("s_vertex_profile.copy_bytes += sizeof cached_vertices[set][way];", ";"),
+            "copy bytes": ("s_vertex_profile.copy_bytes += s_vp_layout.stride;", ";"),
             "copy time": ("s_vertex_profile.copy_seconds += perf_now() - started;", ";"),
             "draw count": ("++s_vertex_profile.draws;", ";"),
             "repeat count": ("++s_vertex_profile.repeats;", ";"),
-            "direct bytes": ("s_vertex_profile.direct_bytes += 3u * VP_VERT_STRIDE;", ";"),
+            "direct bytes": ("s_vertex_profile.direct_bytes += 3u * s_vp_layout.stride;", ";"),
+            # The forms before the stride fix count 256 bytes per vertex in a
+            # compact layout too.
+            "compact copy bytes": ("s_vertex_profile.copy_bytes += s_vp_layout.stride;",
+                                   "s_vertex_profile.copy_bytes += sizeof cached_vertices[set][way];"),
+            "compact direct bytes": ("s_vertex_profile.direct_bytes += 3u * s_vp_layout.stride;",
+                                     "s_vertex_profile.direct_bytes += 3u * VP_VERT_STRIDE;"),
         }
         for name, (before, after) in mutants.items():
             assert text.count(before) == 1, (name, text.count(before))
@@ -147,16 +164,17 @@ def main():
                                      .replace("@INDEXED_STRIP_FUNCTION@", uploader(mutant_text)), encoding="utf-8")
             mutant_binary, _ = compile_fixture(compiler, mutant_source, environment,
                                                 "mutant-" + name.replace(" ", "-"))
-            scenario, expected = (("repeat", repeat) if name == "repeat count"
-                                  else ("direct", direct) if name == "direct bytes"
-                                  else ("single", single))
+            scenarios = {"repeat count": ("repeat", repeat), "direct bytes": ("direct", direct),
+                         "compact copy bytes": ("compact", compact),
+                         "compact direct bytes": ("compact", compact_direct)}
+            scenario, expected = scenarios.get(name, ("single", single))
             try:
                 expect(run(mutant_binary, environment, "mutant", scenario=scenario), expected)
             except (AssertionError, IndexError):
                 print("PASS rejected mutant:", name)
             else:
                 raise AssertionError("mutant passed: " + name)
-        print("PASS: opt-in vertex counters, byte parity, repeat ranges, cache accounting, clocks and reset")
+        print("PASS: opt-in vertex counters, byte parity, repeat ranges, cache accounting, clocks, reset and compact layout bytes")
     finally:
         (OUT / "result.json").write_text(json.dumps(records, indent=2), encoding="utf-8")
         print("Evidence:", OUT)

@@ -66,8 +66,11 @@ int main(int argc, char** argv)
     s_d3d.vp_vb_mapped = malloc(4096 * VP_VERT_STRIDE);
     CHECK(s_d3d.vp_vb_mapped);
     const int repeat = argc > 1 && !strcmp(argv[1], "repeat");
-    const int direct = argc > 1 && !strcmp(argv[1], "direct");
+    const int compact = argc > 1 && (!strcmp(argv[1], "compact") || !strcmp(argv[1], "compact-direct"));
+    const int direct = argc > 1 && (!strcmp(argv[1], "direct") || !strcmp(argv[1], "compact-direct"));
     const int calls = repeat ? 3 : 1;
+    /* The compact scenarios carry slot 0 only: 16 bytes per vertex. */
+    if (compact) rsx_vp_layout_init(&s_vp_layout, 0x0001u);
     for (int call = 0; call < calls; ++call) {
         if (call) ++state.begin_epoch;
         if (call) for (u32 vertex = 0; vertex < 256; ++vertex) {
@@ -82,8 +85,10 @@ int main(int argc, char** argv)
         for (u32 vertex = 0; vertex < emitted; ++vertex) {
             VPSlot expected[16];
             reference_vertex(&state, order[vertex], expected);
-            CHECK(!memcmp((u8*)s_d3d.vp_vb_mapped + vertex * VP_VERT_STRIDE,
-                          expected, sizeof expected));
+            /* Compare the carried slots at their layout offsets. */
+            const u8* actual = (const u8*)s_d3d.vp_vb_mapped + vertex * s_vp_layout.stride;
+            for (u32 k = 0; k < s_vp_layout.count; ++k)
+                CHECK(!memcmp(actual + RSX_VP_SLOT_BYTES * k, &expected[s_vp_layout.slot[k]], 16));
         }
     }
     if (argc > 1 && !strcmp(argv[1], "reset")) rsx_vertex_profile_finish();

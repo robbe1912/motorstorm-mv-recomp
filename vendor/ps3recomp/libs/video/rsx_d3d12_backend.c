@@ -8776,7 +8776,7 @@ static u32 upload_strip_vp_indexed(const rsx_state* state, u32 first, u32 count,
         /* A fresh single triangle has no shared work to amortize a cache. */
         if (!use_cache) {
             if (s_vertex_profile_enabled)
-                s_vertex_profile.direct_bytes += 3u * VP_VERT_STRIDE;
+                s_vertex_profile.direct_bytes += 3u * s_vp_layout.stride;
             for (u32 v = 0; v < 3; ++v)
                 vp_put_vertex(state, &fetch_batch, triangle[v], out, o++);
             continue;
@@ -8802,7 +8802,7 @@ static u32 upload_strip_vp_indexed(const rsx_state* state, u32 first, u32 count,
             rsx_vp_layout_pack(&s_vp_layout, rsx_vp_layout_at(&s_vp_layout, out, o),
                                cached_vertices[set][way]);
             if (s_vertex_profile_enabled) {
-                s_vertex_profile.copy_bytes += sizeof cached_vertices[set][way];
+                s_vertex_profile.copy_bytes += s_vp_layout.stride;
                 s_vertex_profile.copy_seconds += perf_now() - started;
             }
             ++o;
