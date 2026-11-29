@@ -36,9 +36,11 @@ def run(exe,folder,arguments=None,expected=None):
 exe,folder=build('actual');run(exe,folder);print('PASS actual FP snapshot decisions and unchanged-path hash count')
 if args.mutants:
     source=header.read_text(encoding='utf-8')
-    mutants=[('eager-hash','    if (memcmp(live, bound, size) == 0)\n        return RSX_FP_SNAPSHOT_KEEP;\n    return rsx_fp_structural_hash(live, capacity, 0) == hash\n        ? RSX_FP_SNAPSHOT_REFRESH : RSX_FP_SNAPSHOT_KEEP;','    return rsx_fp_structural_hash(live, capacity, 0) == hash && memcmp(live, bound, size) != 0 ? RSX_FP_SNAPSHOT_REFRESH : RSX_FP_SNAPSHOT_KEEP;', 'unchanged snapshot redundantly rehashed'),
-             ('blind-reuse','    return rsx_fp_structural_hash(live, capacity, 0) == hash\n        ? RSX_FP_SNAPSHOT_REFRESH : RSX_FP_SNAPSHOT_KEEP;','    return RSX_FP_SNAPSHOT_KEEP;', 'inline constant refresh'),
-             ('refresh-recycled','? RSX_FP_SNAPSHOT_REFRESH : RSX_FP_SNAPSHOT_KEEP;','? RSX_FP_SNAPSHOT_REFRESH : RSX_FP_SNAPSHOT_REFRESH;', 'recycled structural program stays bound')]
+    mutants=[('eager-hash','    if (memcmp(live, bound, size) == 0)\n        return RSX_FP_SNAPSHOT_KEEP;\n    return rsx_fp_structural_hash(live, size, 0) == hash\n        ? RSX_FP_SNAPSHOT_REFRESH : RSX_FP_SNAPSHOT_KEEP;','    return rsx_fp_structural_hash(live, size, 0) == hash && memcmp(live, bound, size) != 0 ? RSX_FP_SNAPSHOT_REFRESH : RSX_FP_SNAPSHOT_KEEP;', 'unchanged snapshot redundantly rehashed'),
+             ('blind-reuse','    return rsx_fp_structural_hash(live, size, 0) == hash\n        ? RSX_FP_SNAPSHOT_REFRESH : RSX_FP_SNAPSHOT_KEEP;','    return RSX_FP_SNAPSHOT_KEEP;', 'inline constant refresh'),
+             ('refresh-recycled','? RSX_FP_SNAPSHOT_REFRESH : RSX_FP_SNAPSHOT_KEEP;','? RSX_FP_SNAPSHOT_REFRESH : RSX_FP_SNAPSHOT_REFRESH;', 'recycled structural program stays bound'),
+             ('hash-past-extent','rsx_fp_structural_hash(live, size, 0) == hash','rsx_fp_structural_hash(live, capacity, 0) == hash', 'read past the compared extent'),
+             ('hash-short-walk','rsx_fp_structural_hash(live, size, 0) == hash','rsx_fp_structural_hash(live, size > 16 ? size - 16 : 0, 0) == hash', 'inline constant refresh')]
     for name,before,after,failure in mutants:
         assert source.count(before)==1
         folder=out/name;folder.mkdir(exist_ok=True);mutated=folder/header.name;mutated.write_text(source.replace(before,after),encoding='utf-8')

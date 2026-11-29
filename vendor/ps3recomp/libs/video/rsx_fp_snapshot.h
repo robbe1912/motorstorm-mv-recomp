@@ -2,6 +2,8 @@
  * Bound bytes/hash must come from one admitted valid program (seed zero).
  * A structurally recycled live address keeps the previously bound program;
  * inline-constant edits refresh it. No cross-draw live-memory cache is assumed.
+ * The structural walk stops at `size`: the stored hash walked exactly the
+ * bound copy's `size` bytes, so bytes past the compared extent decide nothing.
  */
 #ifndef PS3RECOMP_RSX_FP_SNAPSHOT_H
 #define PS3RECOMP_RSX_FP_SNAPSHOT_H
@@ -19,7 +21,7 @@ static inline int rsx_fp_snapshot_check(const u8* live, const u8* bound,
         return RSX_FP_SNAPSHOT_INVALID;
     if (memcmp(live, bound, size) == 0)
         return RSX_FP_SNAPSHOT_KEEP;
-    return rsx_fp_structural_hash(live, capacity, 0) == hash
+    return rsx_fp_structural_hash(live, size, 0) == hash
         ? RSX_FP_SNAPSHOT_REFRESH : RSX_FP_SNAPSHOT_KEEP;
 }
 #endif

@@ -8,6 +8,9 @@
 #include <windows.h>
 #else
 #include <time.h>
+#include <signal.h>
+#include <sys/mman.h>
+#include <unistd.h>
 #endif
 static unsigned hash_calls;
 #ifdef FP_SNAPSHOT_VERIFY_COUNTS
@@ -61,6 +64,44 @@ static double cpu_now(void){
     struct timespec t;CHECK(clock_gettime(CLOCK_PROCESS_CPUTIME_ID,&t)==0,"self process CPU timer");return t.tv_sec+t.tv_nsec*1e-9;
 #endif
 }
+/* The hash walk must stop at `size`: a guard page follows the compared extent
+ * of a live program that differs from the bound one. */
+static volatile int guard_fault;
+#ifdef _WIN32
+static LONG WINAPI guard_fault_handler(EXCEPTION_POINTERS* e){
+    if(e->ExceptionRecord->ExceptionCode!=EXCEPTION_ACCESS_VIOLATION)return EXCEPTION_CONTINUE_SEARCH;
+    guard_fault=1;fputs("FAIL read past the compared extent\n",stderr);fflush(stderr);ExitProcess(2);
+}
+#else
+static void guard_fault_handler(int s){(void)s;guard_fault=1;
+    static const char message[]="FAIL read past the compared extent\n";write(2,message,sizeof message-1);_exit(2);}
+#endif
+static void guarded_extent(void){
+#ifdef _WIN32
+    SYSTEM_INFO si;GetSystemInfo(&si);const u32 page=(u32)si.dwPageSize;
+    u8* block=(u8*)VirtualAlloc(NULL,page*2,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE);
+    CHECK(block,"guard pages");DWORD old;CHECK(VirtualProtect(block+page,page,PAGE_NOACCESS,&old),"guard page protection");
+    AddVectoredExceptionHandler(1,guard_fault_handler);
+#else
+    const u32 page=(u32)sysconf(_SC_PAGESIZE);
+    u8* block=mmap(NULL,page*2,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+    CHECK(block!=MAP_FAILED,"guard pages");CHECK(mprotect(block+page,page,PROT_NONE)==0,"guard page protection");
+    CHECK(signal(SIGSEGV,guard_fault_handler)!=SIG_ERR,"guard page handler");
+#endif
+    u32 size=program(9,1);u64 hash=rsx_fp_structural_hash(bound,4096,0);
+    u8* at=block+page-size;                    /* the last instruction ends at the guard page */
+    memcpy(at,bound,size);at[16]^=1;
+    CHECK(candidate(at,bound,size,4096,hash)==RSX_FP_SNAPSHOT_REFRESH && !guard_fault,"constant edit: walk ends at END on the guard page");
+    memcpy(at,bound,size);for(u32 k=0;k<size;k+=32)at[k+1]&=(u8)~1u;   /* END cleared in every instruction */
+    CHECK(candidate(at,bound,size,4096,hash)==RSX_FP_SNAPSHOT_KEEP && !guard_fault,"no END inside the compared extent keeps the bound without a read past it");
+    memcpy(at,bound,size);at[size-32]^=1;      /* last instruction word with END kept */
+    CHECK(candidate(at,bound,size,4096,hash)==RSX_FP_SNAPSHOT_KEEP && !guard_fault,"structural edit keeps the bound without a read past the extent");
+#ifdef _WIN32
+    RemoveVectoredExceptionHandler(guard_fault_handler);CHECK(VirtualFree(block,0,MEM_RELEASE),"guard pages release");
+#else
+    CHECK(munmap(block,page*2)==0,"guard pages release");
+#endif
+}
 int main(int argc,char**argv){
     if(argc==5){
         unsigned n=(unsigned)strtoul(argv[2],NULL,10),iterations=(unsigned)strtoul(argv[3],NULL,10);int edit=atoi(argv[4]);
@@ -92,6 +133,7 @@ int main(int argc,char**argv){
         memset(live,0,sizeof live);parity(size,hash,0,"malformed live code stays bound");
         memcpy(live,bound,sizeof live);if(size<4096)live[size]^=0x55;parity(size,hash,0,"bytes after actual program ignored");
     }
+    guarded_extent();
     CHECK(candidate(NULL,bound,16,4096,1)==-1 && candidate(live,NULL,16,4096,1)==-1 && candidate(live,bound,0,4096,1)==-1 && candidate(live,bound,4097,4096,1)==-1 && candidate(live,bound,16,4096,0)==-1,"invalid snapshot metadata admission");
     puts("PASS actual FP snapshot helper and original decisions; mutations/constants/recycled/malformed/extent cases");return 0;
 }
