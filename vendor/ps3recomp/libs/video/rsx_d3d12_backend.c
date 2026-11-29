@@ -119,6 +119,11 @@ typedef struct {
     u32 vb_byte_offset; /* offset into vb_mapped where this draw's verts live */
     u32 vb_stride;      /* VP path: bytes per vertex (rsx_vp_layout stride) */
     u32 vertex_count;
+    /* RSX_VP_IDXBUF index range of the record: byte offsets in its parity
+     * half, like vb_byte_offset. index_count 0: the record is an expanded
+     * vertex list and the replay draws vertex_count vertices. Else the
+     * index_count indices (index_bytes each) select the stored vertices. */
+    u32 index_offset, index_count, index_bytes;
     u32 topology;       /* rsx_topology (NOT a D3D value; see topo_to_d3d) */
     int textured;       /* 1 = sample the bound font/atlas texture (dbgfont) */
     int is_vp;          /* 1 = real VP path: vb_byte_offset indexes vp_vb (float4) */
@@ -803,7 +808,8 @@ static void phase_gpu_end(void)
 #define PHASE_DRAW_CMD_DEPTHCLEAR 16u  /* the first use of a depth surface, its clear, sits before the draw */
 typedef struct {
     u32 draw;         /* record index in the batch */
-    u32 verts;        /* VertexCount of DrawInstanced */
+    u32 verts;        /* vertex_count of the record: the vertices it stores */
+    u32 idx;          /* index_count of the record: 0 = DrawInstanced of verts, else DrawIndexedInstanced of idx */
     u32 prim;         /* rsx_topology of the record */
     u32 rt[4];        /* rt_off, rt_mrt[0..2]; 0 = display target */
     u32 zeta;         /* zeta_off */
@@ -969,7 +975,7 @@ static void phase_draw_row(const D3D12DrawRecord* dr, u32 draw, u32 flags, u32 b
 {
     if (!phase_draw_csv_on() || !s_phase_query_n || s_draw_rows_n >= MAX_DRAWS) return;
     PhaseDrawRow* row = &s_draw_rows[s_draw_rows_n++];
-    row->draw = draw; row->verts = dr->vertex_count; row->prim = dr->topology;
+    row->draw = draw; row->verts = dr->vertex_count; row->idx = dr->index_count; row->prim = dr->topology;
     row->rt[0] = dr->rt_off; row->rt[1] = dr->rt_mrt[0];
     row->rt[2] = dr->rt_mrt[1]; row->rt[3] = dr->rt_mrt[2];
     row->zeta = dr->zeta_off; row->vp_w = dr->vp_w; row->vp_h = dr->vp_h;
@@ -989,9 +995,11 @@ static void phase_draw_row(const D3D12DrawRecord* dr, u32 draw, u32 flags, u32 b
  * the draw: target, viewport and pipeline changes and the offscreen target
  * transitions, barriers - 2 * depth of them. gpu_us holds the depth
  * transitions around the draw and the draw itself. The first draw of a batch
- * starts at the batch timestamp. idx is always 0: gpu_pso_draw issues
- * DrawInstanced, and guest index lists are expanded to vertices at record
- * time.
+ * starts at the batch timestamp. idx is 0 when gpu_pso_draw issues
+ * DrawInstanced of verts vertices (RSX_VP_IDXBUF off: guest index lists are
+ * expanded to vertices at record time). An indexed record (idx > 0) draws
+ * its idx indices through its own index buffer view; that view is data the
+ * draw reads, not a state flag.
  *
  * cmd: 1 = the mid-batch snapshot and its target rebind, 2 = a clear record,
  * 4 = another sampler table, 8 = another stencil reference, 16 = the first
@@ -1037,9 +1045,9 @@ static void phase_draw_rows_write(const u64* ticks, u32 query_n, u64 batch, u64 
         const PhaseDrawRow* prior = i ? &s_draw_rows[i - 1] : NULL;
         int same = prior && !row->flags && !row->cmds &&
                    row->vc_sig == prior->vc_sig && row->fc_sig == prior->fc_sig;
-        fprintf(s_draw_csv, "%llu,%u,%u,0,%u,%08X,%08X,%08X,%08X,%08X,%u,%u,%d,%08X,%08X,%u,%u,%u,%u,%u,%u,%u,%.3f,%.3f,"
+        fprintf(s_draw_csv, "%llu,%u,%u,%u,%u,%08X,%08X,%08X,%08X,%08X,%u,%u,%d,%08X,%08X,%u,%u,%u,%u,%u,%u,%u,%.3f,%.3f,"
             "%u,%016llX,%016llX,%u\n",
-            (unsigned long long)batch, row->draw, row->verts, row->prim,
+            (unsigned long long)batch, row->draw, row->verts, row->idx, row->prim,
             row->rt[0], row->rt[1], row->rt[2], row->rt[3], row->zeta, row->vp_w, row->vp_h,
             row->vs, row->vs_hash, row->fp, row->fp_snap,
             (row->flags & PHASE_DRAW_TARGETS) != 0, (row->flags & PHASE_DRAW_VIEWPORT) != 0,
@@ -2138,6 +2146,44 @@ static void gpu_pso_draw(ID3D12PipelineState* pso, u32 count, u32 first)
         abort();
     }
     s_d3d.cmd_list->lpVtbl->DrawInstanced(s_d3d.cmd_list, count, 1, first, 0);
+}
+/* RSX_VP_IDXBUF=1: indexed strips and fans store each vertex once and an
+ * index buffer, in place of the expanded triangle list. Off by default. */
+static int vp_idxbuf_on(void)
+{
+    const char* value = rsx_env_once("RSX_VP_IDXBUF");
+    return value && value[0] == '1' && !value[1];
+}
+/* Indexed strip draws of the submitted batch, for the [VPIDX] line of
+ * render_frame. wide counts the draws with 32-bit indices; lines and
+ * wide_lines count the lines already printed. */
+static u32 s_vp_idx_draws, s_vp_idx_wide, s_vp_idx_lines, s_vp_idx_wide_lines;
+static u64 s_vp_idx_vertices, s_vp_idx_indices;
+
+/* RSX_VP_IDXBUF: the indexed twin of gpu_pso_draw, for a record with an
+ * index range. The indices are numbers of the vertices of the record, so the
+ * base vertex is the first vertex of the record. half is the GPU address of
+ * the parity half that holds the upload of the record. bound is the index
+ * buffer view of the command list (all zero: none bound); a view that is
+ * already bound is not bound again. */
+static void gpu_pso_draw_indexed(ID3D12PipelineState* pso, const D3D12DrawRecord* dr,
+                                 D3D12_GPU_VIRTUAL_ADDRESS half, D3D12_INDEX_BUFFER_VIEW* bound)
+{
+    if (!rsx_gpu_reference_hold(&s_gpu_pso_refs, pso, &s_gpu_pso_ops)) {
+        fprintf(stderr, "[D3D12] Recorded PSO reference capacity exceeded or invalid pipeline\n");
+        abort();
+    }
+    D3D12_INDEX_BUFFER_VIEW view;
+    view.BufferLocation = half + dr->index_offset;
+    view.SizeInBytes = dr->index_count * dr->index_bytes;
+    view.Format = dr->index_bytes == 4u ? DXGI_FORMAT_R32_UINT : DXGI_FORMAT_R16_UINT;
+    if (bound->BufferLocation != view.BufferLocation || bound->SizeInBytes != view.SizeInBytes ||
+        bound->Format != view.Format) {
+        s_d3d.cmd_list->lpVtbl->IASetIndexBuffer(s_d3d.cmd_list, &view);
+        *bound = view;
+    }
+    s_d3d.cmd_list->lpVtbl->DrawIndexedInstanced(s_d3d.cmd_list, dr->index_count, 1, 0,
+                                                 dr->vb_byte_offset / dr->vb_stride, 0);
 }
 static void gpu_pso_retire(void)
 {
@@ -6930,6 +6976,9 @@ static void render_frame(void)
             if (bind_reuse_on()) bound_pso->lpVtbl->AddRef(bound_pso);
             u64 bound_srv = gh.ptr;
             u32 bound_depth_slot = UINT32_MAX;   /* force the first bind */
+            /* RSX_VP_IDXBUF: the index buffer view of the command list. All
+             * zero: none is bound in this pass. */
+            D3D12_INDEX_BUFFER_VIEW bound_ibv = {0, 0, 0};
             phase_draw_batch_begin();
             for (u32 d = 0; d < s_d3d.draw_count && d < MAX_DRAWS; d++) {
                 const D3D12DrawRecord* dr = &s_d3d.draws[d];
@@ -7355,7 +7404,10 @@ static void render_frame(void)
                     s_d3d.cmd_list->lpVtbl->IASetVertexBuffers(s_d3d.cmd_list, 0, 1, &vbv);
                     bound_vb_stride = dr->vb_stride;
                 }
-                gpu_pso_draw(next_pso, dr->vertex_count, dr->vb_byte_offset / dr->vb_stride);
+                if (dr->index_count)
+                    gpu_pso_draw_indexed(next_pso, dr, vbv.BufferLocation, &bound_ibv);
+                else
+                    gpu_pso_draw(next_pso, dr->vertex_count, dr->vb_byte_offset / dr->vb_stride);
                 native_depth_end(dr);
                 if (dr->rt_off == 0) rsx_record_batch_display_write(&s_record_batch);
                 phase_gpu_draw(is_small, 1);
@@ -7442,6 +7494,17 @@ static void render_frame(void)
                 (unsigned long long)s_req_verts, (unsigned long long)s_req_draws,
                 MAX_VERTICES, (unsigned long long)s_drop_draws, 10); }
       s_req_verts = 0; s_req_draws = 0; s_drop_draws = 0; }
+    /* RSX_VP_IDXBUF: the indexed strip draws of the batch. The first lines
+     * prove that the switch is active; later lines report 32-bit index
+     * buffers, which need a draw of more than 21845 indices. */
+    if (s_vp_idx_draws && (s_vp_idx_lines < 4 || (s_vp_idx_wide && s_vp_idx_wide_lines < 8))) {
+        ++s_vp_idx_lines;
+        s_vp_idx_wide_lines += s_vp_idx_wide != 0;
+        fprintf(stderr, "[VPIDX] batch %u: %u indexed strip draws, %llu stored vertices, %llu indices, %u with 32-bit indices\n",
+                s_vp_idx_lines, s_vp_idx_draws, (unsigned long long)s_vp_idx_vertices,
+                (unsigned long long)s_vp_idx_indices, s_vp_idx_wide);
+    }
+    s_vp_idx_draws = 0; s_vp_idx_vertices = 0; s_vp_idx_indices = 0; s_vp_idx_wide = 0;
 
     { static int dt = -1;
       if (dt < 0) { const char* e = getenv("RSX_DBG_TRACK"); dt = e ? atoi(e) : 0; }
@@ -9129,10 +9192,106 @@ static u32 upload_strip_vp_indexed(const rsx_state* state, u32 first, u32 count,
     return o;
 }
 
+/* Indexed TRIANGLE_STRIP / TRIANGLE_FAN with an index buffer: the
+ * RSX_VP_IDXBUF=1 form of upload_strip_vp_indexed, with the same strip
+ * cursor and restart rules. Each guest vertex of the callback is fetched and
+ * stored once; each triangle writes three indices. The index data sits at
+ * the upload offset and the vertices follow at the next stride multiple, so
+ * the vertex start stays stride-aligned. The cache is the one of the
+ * expanded path (64 entries, two-way on the guest index, this callback only,
+ * LRU per set), but an entry holds the number of the stored vertex in place
+ * of its bytes: a hit writes an index, a miss stores the vertex and takes
+ * the next number. Returns NULL when the callback stores nothing. */
+static const rsx_vp_index_upload* upload_strip_vp_idxbuf(const rsx_state* state, u32 first, u32 count, int fan)
+{
+    extern uint8_t* vm_base;
+    static rsx_index_strip cursor;
+    static const rsx_state* owner;
+    static u32 epoch;
+    static int previous_fan;
+    static rsx_vp_index_upload upload;
+    if (!state || !vm_base || !s_d3d.vp_vb_mapped) return NULL;
+    if (!state->vertex_attribs[0].enabled) return NULL;
+    rsx_vertex_fetch_batch fetch_batch;
+    rsx_vertex_fetch_prepare(&fetch_batch, state);
+    if (s_vertex_profile_enabled) {
+        /* Counters of the whole callback, after the loop: one fetch per
+         * stored vertex, one index per corner, the stored bytes in place of
+         * the cache copies of the expanded path. */
+        s_vertex_profile.draws += 1u;
+        s_vertex_profile.repeats += s_vertex_profile.draws > 1u;
+    }
+    if (owner != state || epoch != state->begin_epoch || previous_fan != fan) {
+        memset(&cursor, 0, sizeof cursor);
+        owner = state; epoch = state->begin_epoch; previous_fan = fan;
+    }
+    /* The worst case of the expanded path, three new vertices per triangle,
+     * and the index data before the vertices. */
+    u64 bytes = 0;
+    if (!rsx_vp_index_layout(s_d3d.vp_vb_offset, count, rsx_vp_index_bytes(count), s_vp_layout.stride,
+                             &upload, &bytes)) {
+        fprintf(stderr, "[D3D12] indexed strip index buffer offset exceeds 32 bits\n");
+        abort();
+    }
+    vp_upload_reserve((bytes + s_vp_layout.stride - 1) / s_vp_layout.stride);
+    u32 maxv = (u32)(((u64)s_d3d.vp_capacity * VP_VERT_STRIDE - upload.vertex_offset) / s_vp_layout.stride);
+    u8* half = (u8*)s_d3d.vp_vb_mapped + (u64)s_d3d.vp_parity * s_d3d.vp_capacity * VP_VERT_STRIDE;
+    VPSlot* out = (VPSlot*)(half + upload.vertex_offset);
+    u8* index_data = half + upload.index_offset;
+    const u32 index_bytes = upload.index_bytes;
+    u32 o = 0, n = 0;
+    enum { VP_STRIP_SETS = 32 };
+    u32 cached_indices[VP_STRIP_SETS][2], cached_numbers[VP_STRIP_SETS][2];
+    u8 cached_state[VP_STRIP_SETS];   /* bit w: way w valid; bit 2: way to evict */
+    memset(cached_state, 0, sizeof cached_state);
+    for (u32 k = 0; k < count; k++) {
+        u32 triangle[3];
+        if (!rsx_index_strip_push(&cursor, read_guest_index(state, first + k), fan,
+                state->restart_index_enable, state->restart_index,
+                ((state->index_array_dma >> 4) & 15u) != 1, triangle)) continue;
+        if (maxv - o < 3) {
+            fprintf(stderr, "[D3D12] indexed strip/fan vertex buffer exhausted\n");
+            abort();
+        }
+        for (u32 v = 0; v < 3; v++) {
+            const u32 set = triangle[v] & (VP_STRIP_SETS - 1);
+            u32 bits = cached_state[set], way, number;
+            if ((bits & 1u) && cached_indices[set][0] == triangle[v]) {
+                way = 0; number = cached_numbers[set][0];
+            } else if ((bits & 2u) && cached_indices[set][1] == triangle[v]) {
+                way = 1; number = cached_numbers[set][1];
+            } else {
+                /* An invalid way first, else the one the last hit left. */
+                way = !(bits & 1u) ? 0u : !(bits & 2u) ? 1u : (bits >> 2) & 1u;
+                vp_put_vertex(state, &fetch_batch, triangle[v], out, o);
+                number = o++;
+                cached_indices[set][way] = triangle[v];
+                cached_numbers[set][way] = number;
+                bits |= 1u << way;
+            }
+            /* Keep the way in use; evict the other one next time. */
+            cached_state[set] = (u8)((bits & 3u) | ((way ^ 1u) << 2));
+            if (index_bytes == 2u) ((uint16_t*)index_data)[n] = (uint16_t)number;
+            else ((uint32_t*)index_data)[n] = number;
+            ++n;
+        }
+    }
+    if (s_vertex_profile_enabled) {
+        s_vertex_profile.cache_misses += o;
+        s_vertex_profile.cache_hits += n - o;
+        s_vertex_profile.copy_bytes += (u64)o * s_vp_layout.stride;
+    }
+    if (!n) return NULL;
+    upload.vertices = o;
+    upload.index_count = n;
+    s_d3d.vp_vb_offset = upload.vertex_offset + o * s_vp_layout.stride;
+    return &upload;
+}
+
 /* A compatible TRIANGLES continuation consumes no new record slot. Decide
  * before a capacity drain can discard the unfinished primitive tail. Keep the
  * predicate shared with the post-upload merge so reservation and merge agree. */
-static int vp_triangle_can_merge(u32 primitive, u32 first, u32 rec, int check_control)
+static int vp_triangle_can_merge(u32 primitive, u32 first, u32 rec, int check_control, u32 index_count)
 {
     if (primitive != RSX_PRIMITIVE_TRIANGLES || !s_d3d.merge_prev_draw ||
         !s_d3d.draw_count || s_d3d.merge_first_end != first ||
@@ -9144,6 +9303,11 @@ static int vp_triangle_can_merge(u32 primitive, u32 first, u32 rec, int check_co
     if (pv->zeta_off != (state ? state->surface_zeta_offset : 0)) return 0;
     if (check_control && (pv->fp_ctrl != (state ? state->shader_control : 0) ||
         pv->alpha_ctl != alpha || pv->alpha_ref_raw != (state ? state->alpha_ref : 0))) return 0;
+    /* RSX_VP_IDXBUF: a merge appends vertices to the previous record, so
+     * both records must be expanded vertex lists. The index range of an
+     * indexed record is fixed, and the indices of the new draw would not
+     * reach the vertices of the previous record. */
+    if (pv->index_count || index_count) return 0;
     return pv->is_vp && pv->topology == RSX_TOPOLOGY_TRIANGLES &&
         pv->fp_addr == (state ? state->shader_program : 0) &&
         guest_sampler_matches(pv) &&
@@ -9179,7 +9343,7 @@ static void d3d12_draw_arrays(void* ud, u32 primitive, u32 first, u32 count)
 
     if (!s_d3d.pipeline_ready || !s_d3d.vb_mapped) return;
     if (count == 0 || count > MAX_VERTICES) return;
-    if (!(s_d3d.current_rsx_state && s_d3d.current_rsx_state->vp_ucode_bytes >= 16 && vp_triangle_can_merge(primitive, first, s_d3d.vp_vb_offset, 1)))
+    if (!(s_d3d.current_rsx_state && s_d3d.current_rsx_state->vp_ucode_bytes >= 16 && vp_triangle_can_merge(primitive, first, s_d3d.vp_vb_offset, 1, 0)))
         ensure_draw_record_capacity();
 
     /* QUADS (prim 8) have no D3D12 topology; expand to a triangle list.
@@ -9202,6 +9366,7 @@ static void d3d12_draw_arrays(void* ud, u32 primitive, u32 first, u32 count)
                 D3D12DrawRecord* dr = &s_d3d.draws[s_d3d.draw_count];
                 dr->vb_byte_offset = rec;
                 dr->vertex_count   = emitted;
+                dr->index_count = 0;   /* record slots persist across frames */
                 dr->topology       = RSX_TOPOLOGY_TRIANGLES;
                 dr->textured       = s_d3d.tex_bound;
                 dr->is_vp          = 1;
@@ -9274,6 +9439,7 @@ static void d3d12_draw_arrays(void* ud, u32 primitive, u32 first, u32 count)
         if (s_d3d.draw_count < MAX_DRAWS) {
             s_d3d.draws[s_d3d.draw_count].vb_byte_offset = record_offset;
             s_d3d.draws[s_d3d.draw_count].vertex_count   = emitted;
+            s_d3d.draws[s_d3d.draw_count].index_count = 0;
             s_d3d.draws[s_d3d.draw_count].topology       = RSX_TOPOLOGY_TRIANGLES;
             s_d3d.draws[s_d3d.draw_count].textured       = s_d3d.tex_bound;
             s_d3d.draws[s_d3d.draw_count].is_vp          = 0;
@@ -9314,7 +9480,7 @@ static void d3d12_draw_arrays(void* ud, u32 primitive, u32 first, u32 count)
          * rendered as spike triangles with a zero texcoord along the tub rim.
          * The batches land contiguously in the vertex buffer, so extending the
          * previous record is all that is needed to restore the stream. */
-        if (emitted && vp_triangle_can_merge(primitive, first, rec, 1)) {
+        if (emitted && vp_triangle_can_merge(primitive, first, rec, 1, 0)) {
             s_d3d.draws[s_d3d.draw_count - 1].vertex_count += emitted;
             s_d3d.merge_first_end = first + count;
             vp_vs_unref(vs_idx);
@@ -9324,6 +9490,7 @@ static void d3d12_draw_arrays(void* ud, u32 primitive, u32 first, u32 count)
             D3D12DrawRecord* dr = &s_d3d.draws[s_d3d.draw_count];
             dr->vb_byte_offset = rec;
             dr->vertex_count   = emitted;
+            dr->index_count = 0;
             dr->topology       = RSX_TOPOLOGY_TRIANGLES;
             dr->textured       = s_d3d.tex_bound;
             dr->is_vp          = 1;
@@ -9419,6 +9586,7 @@ static void d3d12_draw_arrays(void* ud, u32 primitive, u32 first, u32 count)
     if (s_d3d.draw_count < MAX_DRAWS) {
         s_d3d.draws[s_d3d.draw_count].vb_byte_offset = record_offset;
         s_d3d.draws[s_d3d.draw_count].vertex_count   = actual_count;
+        s_d3d.draws[s_d3d.draw_count].index_count = 0;
         s_d3d.draws[s_d3d.draw_count].topology       = topo;
         s_d3d.draws[s_d3d.draw_count].textured       = 0;
         s_d3d.draws[s_d3d.draw_count].is_vp          = 0;
@@ -9447,7 +9615,8 @@ static void d3d12_draw_indexed(void* ud, u32 primitive, u32 first, u32 count)
     if (!s_d3d.pipeline_ready) return;
     if (count == 0 || count > MAX_VERTICES) return;
     if (!s_d3d.vp_vb_mapped || !s_d3d.vp_root_sig) return;
-    if (!vp_triangle_can_merge(primitive, first, s_d3d.vp_vb_offset, 0))
+    /* The TRIANGLES upload is an expanded list: its index count is 0. */
+    if (!vp_triangle_can_merge(primitive, first, s_d3d.vp_vb_offset, 0, 0))
         ensure_draw_record_capacity();
 
     /* Expand through the VP path (indices resolved CPU-side): QUADS -> two
@@ -9464,14 +9633,27 @@ static void d3d12_draw_indexed(void* ud, u32 primitive, u32 first, u32 count)
     int vs_idx = vp_get_vs(s_d3d.current_rsx_state);
     vp_layout_begin(vs_idx);
     u32 rec = s_d3d.vp_vb_offset;
+    /* RSX_VP_IDXBUF strips and fans store their vertices after their index data. */
+    const rsx_vp_index_upload* range = NULL;
     if (primitive == RSX_PRIMITIVE_QUADS)             emitted = upload_quads_vp_indexed(s_d3d.current_rsx_state, first, count);
     else if (primitive == RSX_PRIMITIVE_TRIANGLES)    emitted = upload_tris_vp_indexed(s_d3d.current_rsx_state, first, count);
+    else if (vp_idxbuf_on()) {
+        range = upload_strip_vp_idxbuf(s_d3d.current_rsx_state, first, count, primitive == RSX_PRIMITIVE_TRIANGLE_FAN);
+        if (range) {
+            rec = range->vertex_offset;
+            emitted = range->vertices;
+            ++s_vp_idx_draws;
+            s_vp_idx_vertices += emitted;
+            s_vp_idx_indices += range->index_count;
+            s_vp_idx_wide += range->index_bytes == 4u;
+        }
+    }
     else if (primitive == RSX_PRIMITIVE_TRIANGLE_STRIP) emitted = upload_strip_vp_indexed(s_d3d.current_rsx_state, first, count, 0);
     else                                              emitted = upload_strip_vp_indexed(s_d3d.current_rsx_state, first, count, 1);
     /* Same BEGIN/END batch concatenation as the non-indexed path: this title's
      * fluid arrives as ~3000 DRAW_INDEX_ARRAY batches of 256, and 256 is not a
      * multiple of 3, so every batch after the first assembled out of phase. */
-    if (emitted && vp_triangle_can_merge(primitive, first, rec, 0)) {
+    if (emitted && vp_triangle_can_merge(primitive, first, rec, 0, range ? range->index_count : 0)) {
         s_d3d.draws[s_d3d.draw_count - 1].vertex_count += emitted;
         s_d3d.merge_first_end = first + count;
         vp_vs_unref(vs_idx);
@@ -9481,6 +9663,9 @@ static void d3d12_draw_indexed(void* ud, u32 primitive, u32 first, u32 count)
         D3D12DrawRecord* dr = &s_d3d.draws[s_d3d.draw_count];
         dr->vb_byte_offset = rec;
         dr->vertex_count   = emitted;
+        dr->index_offset   = range ? range->index_offset : 0;
+        dr->index_count    = range ? range->index_count : 0;
+        dr->index_bytes    = range ? range->index_bytes : 0;
         dr->topology       = RSX_TOPOLOGY_TRIANGLES;
         dr->textured       = s_d3d.tex_bound;
         dr->is_vp          = 1;

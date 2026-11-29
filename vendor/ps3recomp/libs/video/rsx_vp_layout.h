@@ -117,4 +117,49 @@ static int rsx_vp_layout_reserve(rsx_upload_buffer* buffer, uint32_t used_bytes,
     return rsx_upload_reserve(buffer, (uint32_t)(used_units * RSX_VP_UNIT_BYTES),
                               end_units - used_units, RSX_VP_UNIT_BYTES, ops);
 }
+
+/* Index range of an indexed strip upload (RSX_VP_IDXBUF=1). The offsets are
+ * bytes in the parity half of the upload buffer, like the vertex offset of a
+ * draw record. index_count 0: no index data. */
+typedef struct rsx_vp_index_upload {
+    uint32_t vertex_offset;  /* first stored vertex of the draw */
+    uint32_t vertices;       /* stored vertices */
+    uint32_t index_offset;   /* first index of the draw */
+    uint32_t index_count;    /* indices: three per triangle */
+    uint32_t index_bytes;    /* bytes per index: 2 or 4 */
+} rsx_vp_index_upload;
+
+/* Bytes per index for a draw of `indices` guest indices. The 64-entry
+ * cache stores a guest index again after an eviction, so the only bound
+ * on the stored vertices is the worst case: three per triangle, and at
+ * most `indices` triangles per draw (the strip cursor holds two corners
+ * at most). A 16-bit index holds 0..65535; a draw that can store more
+ * takes 32-bit indices. */
+static uint32_t rsx_vp_index_bytes(uint32_t indices)
+{
+    return (uint64_t)indices * 3u > 65536u ? 4u : 2u;
+}
+
+/* Place an indexed strip upload at byte `offset` of a parity half: the index
+ * data first, at the next multiple of 4 (an index store needs its width),
+ * then the vertices, at the next multiple of the stride. The reserve
+ * (*bytes, from `offset`) takes three stored vertices per guest index as the
+ * worst case, so it holds every index pattern. Fills *upload except its
+ * counts. Returns 0 when the vertex offset does not fit a 32-bit buffer
+ * offset. */
+static int rsx_vp_index_layout(uint32_t offset, uint32_t indices, uint32_t index_bytes,
+                               uint32_t stride, rsx_vp_index_upload* upload, uint64_t* bytes)
+{
+    uint64_t index_offset = ((uint64_t)offset + 3u) & ~(uint64_t)3u;
+    uint64_t index_data = (uint64_t)indices * 3u * index_bytes;
+    uint64_t vertex_offset = (index_offset + index_data + stride - 1) / stride * stride;
+    if (!stride || vertex_offset > UINT32_MAX) return 0;
+    upload->vertex_offset = (uint32_t)vertex_offset;
+    upload->vertices = 0;
+    upload->index_offset = (uint32_t)index_offset;
+    upload->index_count = 0;
+    upload->index_bytes = index_bytes;
+    *bytes = vertex_offset - offset + (uint64_t)indices * 3u * stride;
+    return 1;
+}
 #endif

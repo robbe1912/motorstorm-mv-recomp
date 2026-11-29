@@ -37,7 +37,7 @@ RESET_ROWS = "u32 row_flags = 0, row_barriers = s_rt_barriers;"
 SIGN_CALL = "                phase_draw_sign(dr);\n"
 SAMPLER_CALL = "                phase_draw_samplers(s_sampler_table);\n"
 STENCIL_CALL = "                    phase_draw_stencil(dr->stencil_ref);\n"
-LIMIT = 17
+LIMIT = 18
 FNV_OFFSET, FNV_PRIME = 1469598103934665603, 1099511628211
 
 FIXTURE = r'''
@@ -56,7 +56,7 @@ typedef unsigned long long u64;
 #define VP_FPCB_STRIDE 2304u
 #define VP_FPCB_MAX_CONSTS ((VP_FPCB_STRIDE / 16) - 1)
 typedef struct {
-    u32 vertex_count, topology, rt_off, zeta_off, rt_mrt[3], vp_w, vp_h, fp_addr, fp_snap;
+    u32 vertex_count, index_count, topology, rt_off, zeta_off, rt_mrt[3], vp_w, vp_h, fp_addr, fp_snap;
     int vs_idx;
     u32 depth_sample_mask;
     u8 depth_sampled_slot[16];
@@ -164,6 +164,15 @@ static void row_h(void)
     phase_draw_sign(&dr);
     phase_draw_row(&dr, 11, 0, 0);
 }
+/* Draw I: an indexed record (RSX_VP_IDXBUF): five stored vertices, six
+ * indices. The idx column tells it from an expanded list. */
+static void row_indexed(void)
+{
+    D3D12DrawRecord dr = record(0, 5);
+    dr.index_count = 6;
+    phase_draw_sign(&dr);
+    phase_draw_row(&dr, 13, 0, 0);
+}
 /* A row with the bytes of slot 0 (slot 6). main sets row_flags and
  * row_barriers before the draw. */
 static u32 row_flags, row_barriers;
@@ -198,10 +207,10 @@ int main(int argc, char** argv)
     memcpy(slot_b1 + 3 * B1_WORDS, slot_b1, B1_WORDS * sizeof slot_b1[0]);
     memcpy(slot_b1 + 6 * B1_WORDS, slot_b1, B1_WORDS * sizeof slot_b1[0]);
     /* Microseconds. Index 0 is the batch timestamp, then one pair per draw. */
-    u64 ticks[34];
+    u64 ticks[36];
     ticks[0] = 1000;
-    for (u32 k = 0; k < 16; k++) { ticks[1 + 2 * k] = 1100 + 200 * k; ticks[2 + 2 * k] = 1200 + 200 * k; }
-    ticks[33] = 4300;
+    for (u32 k = 0; k < 17; k++) { ticks[1 + 2 * k] = 1100 + 200 * k; ticks[2 + 2 * k] = 1200 + 200 * k; }
+    ticks[35] = 4500;
     if (strcmp(mode, "off") == 0) {
         check(phase_draw_csv_on() == 0, "no record without per-draw timestamps");
         s_phase_query_n = 1;
@@ -249,10 +258,11 @@ int main(int argc, char** argv)
         s_d3d.vp_fpcb_mapped = slot_b1;
         draw(row_b, 1);                                        /* flags: 0 */
         draw(row_c, 1);                                        /* flags: 0 */
+        draw(row_indexed, 1);                                  /* an indexed record: idx 6 */
         draw(row_a, 0);
-        check(s_draw_rows_n == 17, "seventeen rows held");
-        phase_draw_rows_write(ticks, 34, 7, 1000000);
-        check(s_draw_rows_n == 0 && s_draw_csv_rows == 16, "sixteen rows written, the seventeenth has no end timestamp");
+        check(s_draw_rows_n == 18, "eighteen rows held");
+        phase_draw_rows_write(ticks, 36, 7, 1000000);
+        check(s_draw_rows_n == 0 && s_draw_csv_rows == 17, "seventeen rows written, the eighteenth has no end timestamp");
         /* Equal bytes give one signature. */
         {
             const unsigned char* b0 = (const unsigned char*)slot_b0;
@@ -275,7 +285,7 @@ int main(int argc, char** argv)
         s_phase_query_n = 1;
         draw(row_h, 1);
         phase_draw_rows_write(NULL, 4, 8, 1000000);
-        check(s_draw_rows_n == 0 && s_draw_csv_rows == 16, "failed readback drops the rows");
+        check(s_draw_rows_n == 0 && s_draw_csv_rows == 17, "failed readback drops the rows");
         /* Batch 8 writes again. Its first row has the bytes that slot 0 held
          * for the dropped batch: the batch reset must forget that slot. */
         phase_draw_batch_begin();
@@ -325,12 +335,14 @@ def line(batch, draw, record, state, cmd, vc, fc, same):
     return "%u,%u,%s,%s,100.000,100.000,%u,%s,%s,%u" % (batch, draw, record, state, cmd, vc, fc, same)
 
 
-def record(verts):
-    return "%u,0,4,01BE0000,0000AB00,00000000,00000000,0C000000,1280,720,2,11223344,036CC2C1,9" % verts
+def record(verts, idx=0):
+    """The row facts of a fixture record: its vertices, its index count (0 = expanded)."""
+    return "%u,%u,4,01BE0000,0000AB00,00000000,00000000,0C000000,1280,720,2,11223344,036CC2C1,9" % (verts, idx)
 
 
 A = record(12)
 D = record(7)
+I = record(5, 6)
 SAME_STATE = "0,0,0,0,0,0"
 EXPECTED = [
     HEADER,
@@ -352,6 +364,7 @@ EXPECTED = [
          "1,0,1,0,7,2", 0, VB, FB, 0),                        # flags with other constants
     line(7, 5, "6,0,4,00000000,00000000,00000000,00000000,00000000,0,0,9,00000000,00000000,0",
          "0,1,0,1,0,0", 0, VK, FK, 0),
+    line(7, 13, I, SAME_STATE, 0, VC, FC, 0),                  # an indexed record: idx 6
     line(8, 11, record(11), SAME_STATE, 0, fnv(0xABCDEF00 + word for word in range(B0_WORDS)),
          fnv(0xABCDEF00 + word for word in range(4)), 0),      # first row of a batch
 ]
@@ -489,6 +502,21 @@ def audit(source, launcher, samplers):
     issue = function(source, "gpu_pso_draw")
     assert issue.count("->DrawInstanced(s_d3d.cmd_list, count, 1, first, 0);") == 1, \
         "one draw per record with instance count 1 and the first vertex of the record"
+    # RSX_VP_IDXBUF: an indexed record binds its index buffer view through the
+    # twin of gpu_pso_draw, never in the loop body, and only when the view
+    # of the command list differs from the view of the record.
+    indexed = function(source, "gpu_pso_draw_indexed")
+    ibv_guard = ("if (bound->BufferLocation != view.BufferLocation || bound->SizeInBytes != view.SizeInBytes ||\n"
+                 "        bound->Format != view.Format) {")
+    indexed_issue = ("if (dr->index_count)\n"
+                     "                    gpu_pso_draw_indexed(next_pso, dr, vbv.BufferLocation, &bound_ibv);\n"
+                     "                else\n")
+    assert source.count("->IASetIndexBuffer(") == 1 and "->IASetIndexBuffer(s_d3d.cmd_list, &view);" in indexed, \
+        "only gpu_pso_draw_indexed binds an index buffer"
+    assert source.count("->DrawIndexedInstanced(") == 1 and "->DrawIndexedInstanced(" in indexed, \
+        "gpu_pso_draw_indexed issues the one indexed draw"
+    assert ibv_guard in indexed, "gpu_pso_draw_indexed binds the index buffer view only when it changed"
+    assert indexed_issue in replay, "the replay loop draws an indexed record through gpu_pso_draw_indexed"
     capture = ("                        s_d3d.cmd_list->lpVtbl->OMSetRenderTargets(\n"
                "                            s_d3d.cmd_list, 1, &rtv_handle, FALSE, dsv);\n"
                "                        s_draw_cmds |= PHASE_DRAW_CMD_CAPTURE;\n")
@@ -527,6 +555,11 @@ def audit(source, launcher, samplers):
     assert writer.count(SAME) == 1, "state_eq needs no flag, no command and the constants of the previous row"
     assert writer.count('"%u,%016llX,%016llX,%u\\n",') == 1 and \
         "(unsigned long long)row->fc_sig, same != 0);" in writer, "the row writes cmd, the signatures and state_eq"
+    # RSX_VP_IDXBUF: idx is the index count of the record, 0 for an expanded list.
+    assert "row->idx = dr->index_count;" in row_function, "the row takes the index count of its record"
+    assert writer.count('"%llu,%u,%u,%u,%u,%08X,%08X,%08X,%08X,%08X,%u,%u,%d,%08X,%08X,%u,%u,%u,%u,%u,%u,%u,%.3f,%.3f,"') == 1 and \
+        "(unsigned long long)batch, row->draw, row->verts, row->idx, row->prim," in writer, \
+        "the row writes its vertices and its index count"
     sign = function(text, "phase_draw_sign")
     assert sign.count("if (!phase_draw_csv_on() || !s_phase_query_n) return;") == 1, \
         "no signature when the record is off"
@@ -629,6 +662,12 @@ def main():
         moved(source, STENCIL_CALL, "row_flags |= PHASE_DRAW_PSO;\n"),
         without(source, "count, 1, first, 0);", "count, 2, first, 0);"),
         without(source, 'gpu_us,cmd,vc_sig,fc_sig,state_eq\\n");', 'gpu_us\\n");'),
+        without(source, "row->idx = dr->index_count;"),
+        without(source, "row->verts, row->idx, row->prim,", "row->verts, 0, row->prim,"),
+        without(source, "if (bound->BufferLocation != view.BufferLocation || bound->SizeInBytes != view.SizeInBytes ||\n"
+                 "        bound->Format != view.Format) {", "if (1) {"),
+        without(source, "if (dr->index_count)\n                    gpu_pso_draw_indexed(",
+                "if (0)\n                    gpu_pso_draw_indexed("),
     ]
     mutants += [without(source, phrase) for phrase in RULE]
     mutants += [
@@ -782,6 +821,7 @@ def main():
             (without(code, "    s_draw_previous[0] = s_draw_previous[1] = NULL;\n"), "the slots of the previous batch stay"),
             (without(code, "if (!phase_draw_csv_on() || !s_phase_query_n) return;\n    const unsigned char* b0",
                       "const unsigned char* b0"), "signature when off"),
+            (without(code, "row->idx = dr->index_count;"), "the index count of the record is lost"),
         ]
         for index, (changed, label) in enumerate(controls):
             name = "control%d.exe" if os.name == "nt" else "control%d"

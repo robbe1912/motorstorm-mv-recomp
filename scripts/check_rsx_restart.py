@@ -1,8 +1,10 @@
-"""Game-free contract for the actual D3D12 indexed strip/fan upload helper.
+"""Game-free contract for the actual D3D12 indexed strip/fan upload helpers.
 
-Compile the production function with synthetic index/vertex adapters, not a
+Compile the production functions with synthetic index/vertex adapters, not a
 second implementation. Native command decoding and GPU pixels require the
 separate runtime loop; this contract checks assembly and sentinel fetches.
+Both strip forms run from one build: the expanded triangle list (default)
+and the index buffer form of RSX_VP_IDXBUF=1 (argument "indexed").
 """
 import argparse
 import datetime
@@ -34,15 +36,42 @@ static u32 read_guest_index(const rsx_state*s,u32 k){(void)s;return indices[k];}
 static void read_vp_vertex(const rsx_state*s,u32 i,VPSlot*out){out[0].v[0]=(float)i;if(s->restart_index_enable&&((s->index_array_dma>>4)!=1||s->restart_index<=65535)&&i==s->restart_index)markers_fetched++;}
 '''
 CHECK = r'''
-int main(void){rsx_state s={0};s.vertex_attribs[0].enabled=1;s.index_array_dma=16;s.begin_epoch=1;s.restart_index_enable=1;s.restart_index=65535;
-u32 input[]={0,1,2,65535,3,4,5};indices=input;u32 n=upload_strip_vp_indexed(&s,0,7,0);printf("enabled strip emitted=%u marker_fetches=%u\n",n,markers_fetched);if(n!=6||markers_fetched)return 1;
-s.begin_epoch++;s_d3d.vp_vb_offset=0;u32 split=upload_strip_vp_indexed(&s,0,2,0);split+=upload_strip_vp_indexed(&s,2,2,0);split+=upload_strip_vp_indexed(&s,4,3,0);if(split!=6||markers_fetched)return 2;
-s.begin_epoch++;s_d3d.vp_vb_offset=0;s.restart_index_enable=0;if(upload_strip_vp_indexed(&s,0,7,0)!=15)return 3;
-s.begin_epoch++;s_d3d.vp_vb_offset=0;s.restart_index_enable=1;s.restart_index=0xffffffff;if(upload_strip_vp_indexed(&s,0,7,0)!=15)return 4;
-s.begin_epoch++;s_d3d.vp_vb_offset=0;s.index_array_dma=0;u32 wide[]={0,1,2,0xffffffff,3,4,5};indices=wide;if(upload_strip_vp_indexed(&s,0,7,0)!=6||markers_fetched)return 5;
-s.begin_epoch++;s_d3d.vp_vb_offset=0;s.index_array_dma=16;s.restart_index=65535;indices=input;if(upload_strip_vp_indexed(&s,0,7,1)!=6)return 6;
-s.begin_epoch++;s_d3d.vp_vb_offset=0;u32 plain[]={0,1,2,3};indices=plain;if(upload_strip_vp_indexed(&s,0,4,0)!=6)return 7;if(buffer[3*16].v[0]!=2||buffer[4*16].v[0]!=1)return 8;
-puts("PASS real indexed upload: restart, split batches, disabled/width rules, fan, winding");return 0;}
+/* Argument "indexed": the index buffer form of RSX_VP_IDXBUF=1. */
+static int indexed;
+static rsx_vp_index_upload last;
+/* One strip callback in the selected form: the corners (expanded) or the
+ * distinct vertices (indexed) that it stores. */
+static u32 strip(const rsx_state*s,u32 first,u32 count,int fan)
+{
+    last.index_count=0;last.vertex_offset=s_d3d.vp_vb_offset;
+    if(!indexed)return upload_strip_vp_indexed(s,first,count,fan);
+    const rsx_vp_index_upload*r=upload_strip_vp_idxbuf(s,first,count,fan);
+    if(!r)return 0;
+    last=*r;return r->vertices;
+}
+/* Guest index of corner c of the last strip call (read_vp_vertex stores it in v[0]). */
+static u32 corner(u32 c)
+{
+    if(!indexed)return (u32)buffer[last.vertex_offset/VP_VERT_STRIDE*16+c*16].v[0];
+    u32 number=last.index_bytes==2?((const uint16_t*)((const u8*)buffer+last.index_offset))[c]:((const uint32_t*)((const u8*)buffer+last.index_offset))[c];
+    return (u32)buffer[last.vertex_offset/VP_VERT_STRIDE*16+number*16].v[0];
+}
+static int corners(const u32* want,u32 n){for(u32 c=0;c<n;++c)if(corner(c)!=want[c])return 0;return 1;}
+int main(int argc,char**argv){indexed=argc>1&&!strcmp(argv[1],"indexed");rsx_state s={0};s.vertex_attribs[0].enabled=1;s.index_array_dma=16;s.begin_epoch=1;s.restart_index_enable=1;s.restart_index=65535;
+const u32 two[]={0,1,2,3,4,5};
+u32 input[]={0,1,2,65535,3,4,5};indices=input;u32 n=strip(&s,0,7,0);printf("%s strip emitted=%u marker_fetches=%u\n",indexed?"indexed":"enabled",n,markers_fetched);
+if(n!=6||markers_fetched||!corners(two,6))return 1;if(indexed&&(last.index_count!=6||last.index_bytes!=2))return 1;
+s.begin_epoch++;s_d3d.vp_vb_offset=0;u32 split=strip(&s,0,2,0);split+=strip(&s,2,2,0);split+=strip(&s,4,3,0);
+/* Three callbacks: nothing, (0,1,2) then the restart, then (3,4,5). */
+if(split!=6||markers_fetched)return 2;
+{static const u32 want[]={3,4,5};if(!corners(want,3))return 2;}
+s.begin_epoch++;s_d3d.vp_vb_offset=0;s.restart_index_enable=0;if(strip(&s,0,7,0)!=(indexed?7u:15u))return 3;if(indexed&&last.index_count!=15)return 3;
+s.begin_epoch++;s_d3d.vp_vb_offset=0;s.restart_index_enable=1;s.restart_index=0xffffffff;if(strip(&s,0,7,0)!=(indexed?7u:15u))return 4;
+s.begin_epoch++;s_d3d.vp_vb_offset=0;s.index_array_dma=0;u32 wide[]={0,1,2,0xffffffff,3,4,5};indices=wide;if(strip(&s,0,7,0)!=6||markers_fetched||!corners(two,6))return 5;
+s.begin_epoch++;s_d3d.vp_vb_offset=0;s.index_array_dma=16;s.restart_index=65535;indices=input;if(strip(&s,0,7,1)!=6||!corners(two,6))return 6;
+s.begin_epoch++;s_d3d.vp_vb_offset=0;u32 plain[]={0,1,2,3};indices=plain;if(strip(&s,0,4,0)!=(indexed?4u:6u))return 7;if(indexed&&last.index_count!=6)return 7;
+if(corner(3)!=2||corner(4)!=1)return 8;
+printf("PASS real indexed upload (%s): restart, split batches, disabled/width rules, fan, winding\n",indexed?"index buffer":"expanded");return 0;}
 '''
 
 
@@ -55,6 +84,9 @@ def main():
     a = text.index('static u32 upload_strip_vp_indexed(')
     b = text.index('\nstatic ', a + 1)
     body = text[a:b]
+    # The index buffer form of the strip (RSX_VP_IDXBUF=1) joins the build.
+    ib = text.index('static const rsx_vp_index_upload* upload_strip_vp_idxbuf(')
+    body += '\n' + text[ib:text.index('\n}\n', ib) + 3]
     header = source.with_name('rsx_index_strip.h')
     include = '#include "' + header.as_posix() + '"\n' if 'rsx_index_strip_push' in body else ''
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%S.%fZ')
@@ -104,16 +136,21 @@ def main():
     inputs = [source] + ([header] if include else []) + ([vertex_source, vertex_header, source.with_name('rsx_commands.h')] if prepared else [])
     result = dict(source_hashes={str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in inputs},
                   build_returncode=build.returncode, game_inputs=False,
-                  production_function='upload_strip_vp_indexed', synthetic_adapters=True)
+                  production_functions=['upload_strip_vp_indexed', 'upload_strip_vp_idxbuf'], synthetic_adapters=True,
+                  runs=[])
     if build.returncode == 0:
-        with (out / 'run.log').open('wb') as log:
-            run = subprocess.run([str(exe)], stdout=log, stderr=subprocess.STDOUT, timeout=30)
-        result['run_returncode'] = run.returncode
         result['exe_sha256'] = hashlib.sha256(exe.read_bytes()).hexdigest()
-        print((out / 'run.log').read_text())
+        # No inherited form switch: the fixture selects the form by its argument.
+        env.pop('RSX_VP_IDXBUF', None)
+        for mode, argument in (('expanded', []), ('indexed', ['indexed'])):
+            with (out / ('run-' + mode + '.log')).open('wb') as log:
+                run = subprocess.run([str(exe), *argument], env=env, stdout=log, stderr=subprocess.STDOUT, timeout=30)
+            result['runs'].append(dict(mode=mode, command=[str(exe), *argument], returncode=run.returncode))
+            print(mode + ':')
+            print((out / ('run-' + mode + '.log')).read_text())
     (out / 'result.json').write_text(json.dumps(result, indent=2))
     print('Evidence:', out)
-    return build.returncode or result.get('run_returncode', 1)
+    return build.returncode or any(run['returncode'] for run in result['runs'])
 
 
 if __name__ == '__main__':

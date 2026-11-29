@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 VIDEO = ROOT / 'vendor/ps3recomp/libs/video'
 NAMES = ('upload_quads_vp', 'upload_tris_vp', 'upload_strip_vp',
          'upload_quads_vp_indexed', 'upload_tris_vp_indexed', 'upload_strip_vp_indexed')
+IDXBUF = 'static const rsx_vp_index_upload* upload_strip_vp_idxbuf('
 
 
 def function(text, signature):
@@ -56,7 +57,7 @@ def main():
         if key.startswith(('RSX_', 'VP_', 'VTX_', 'IDX')) or key in ('VBFULL', 'MVP_BASE'):
             env.pop(key)
     result = dict(game_inputs=False, gpu_execution=False, source=str(source),
-                  compiler=compiler, checks=[], production_functions=list(NAMES)+['vp_upload_retire', 'rsx_upload_reserve'])
+                  compiler=compiler, checks=[], production_functions=list(NAMES)+['upload_strip_vp_idxbuf', 'vp_upload_retire', 'rsx_upload_reserve'])
     paths = [source, video/'rsx_upload_buffer.h', video/'rsx_vp_layout.h', video/'rsx_index_strip.h',
              fixtures/'rsx_vp_upload.c.in', fixtures/'rsx_vp_retire.c.in', fixtures/'rsx_upload_buffer.c', Path(__file__)]
     result['source_sha256'] = {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in paths}
@@ -86,19 +87,28 @@ def main():
 
     try:
         template = (fixtures / 'rsx_vp_upload.c.in').read_text(encoding='utf-8')
-        bodies = '\n'.join(function(text, 'static u32 '+name+'(') for name in NAMES)
-        if 'vp_put_vertex' in bodies:
-            bodies = function(text, 'static void vp_put_vertex(') + '\n' + bodies
-        if 'read_vp_vertex_packed' in bodies:
-            bodies = function(text, 'static void read_vp_vertex_packed(') + '\n' + bodies
-        if 's_vertex_profile' in bodies:
-            # The opt-in vertex counters (RSX_VERTEX_PROFILE=1) are file statics
-            # next to the uploader. Carry their production declarations, disabled,
-            # so the extracted functions compile unchanged.
-            profile_start = text.index('/* RSX_VERTEX_PROFILE=1:')
-            bodies = (text[profile_start:text.index('static void rsx_vertex_profile_finish(', profile_start)]
-                      + bodies)
-        build_run('all-uploads', template.replace('@UPLOAD_FUNCTIONS@', bodies))
+
+        def upload_bodies(source_text, index_buffer):
+            bodies = '\n'.join(function(source_text, 'static u32 '+name+'(') for name in NAMES)
+            if index_buffer:
+                # The index buffer form of the strip (RSX_VP_IDXBUF=1) runs in
+                # the same build: kinds 8 and 9 of the fixture call it next to
+                # the expanded form.
+                bodies += '\n' + function(source_text, IDXBUF)
+            if 'vp_put_vertex' in bodies:
+                bodies = function(source_text, 'static void vp_put_vertex(') + '\n' + bodies
+            if 'read_vp_vertex_packed' in bodies:
+                bodies = function(source_text, 'static void read_vp_vertex_packed(') + '\n' + bodies
+            if 's_vertex_profile' in bodies:
+                # The opt-in vertex counters (RSX_VERTEX_PROFILE=1) are file statics
+                # next to the uploader. Carry their production declarations, disabled,
+                # so the extracted functions compile unchanged.
+                profile_start = source_text.index('/* RSX_VERTEX_PROFILE=1:')
+                bodies = (source_text[profile_start:source_text.index('static void rsx_vertex_profile_finish(', profile_start)]
+                          + bodies)
+            return bodies
+
+        build_run('all-uploads', template.replace('@UPLOAD_FUNCTIONS@', upload_bodies(text, True)))
         buffer = (fixtures / 'rsx_upload_buffer.c').read_text(encoding='utf-8')
         build_run('buffer', buffer)
         retire_template = (fixtures / 'rsx_vp_retire.c.in').read_text(encoding='utf-8')
@@ -116,10 +126,13 @@ def main():
         build_run('retirement-mutant', retire_template.replace('@RETIRE_FUNCTION@', unchecked),
                   expected=1, diagnostic='retirement gate frame=0 mode=1')
         if args.baseline:
-            old = subprocess.check_output(['git', '-C', str(ROOT), 'show',
-                args.baseline+':vendor/ps3recomp/libs/video/rsx_d3d12_backend.c']).decode('utf-8')
-            old_bodies = '\n'.join(function(old, 'static u32 '+name+'(') for name in NAMES)
-            baseline_template = template
+            # The baseline is the old backend with the fixture of the same
+            # revision: that fixture knows no index buffer form.
+            def shown(path):
+                return subprocess.check_output(['git', '-C', str(ROOT), 'show', args.baseline+':'+path]).decode('utf-8')
+            old = shown('vendor/ps3recomp/libs/video/rsx_d3d12_backend.c')
+            old_bodies = upload_bodies(old, False)
+            baseline_template = shown('scripts/fixtures/rsx_vp_upload.c.in')
             if 'rsx_vertex_fetch_prepare' not in old_bodies:
                 baseline_template = baseline_template.replace(
                     'const rsx_vertex_fetch_batch* b, u32 k, VPSlot* out)\n{ if (b->state != s) abort();',
