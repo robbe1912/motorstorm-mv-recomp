@@ -181,6 +181,119 @@ static void spu_probe_link_windows(void)
     }
 }
 
+/* ---- stage-probe miss memo ---------------------------------------------- */
+/* Exact common subexpression across CALLS: a window that hashed to a miss
+ * hashes to the same miss while none of its bytes changed. Each thread (every
+ * SPU lane has its own local store) keeps, per probe and per implied base, an
+ * owned copy of the window of its last miss; a byte-identical window skips
+ * the hash. memcmp equality is byte equality, so verdict, outputs and
+ * hit_once stay the original ones. Two ways per probe: two alternating branch
+ * targets at different implied bases each keep their copy. */
+#define SPU_PROBE_MEMO_WAYS 2
+typedef struct {
+    uint8_t* bytes;      /* owned copy, seg_size bytes; NULL until the first store */
+    uint64_t fp;         /* the fp the window missed against */
+    uint32_t base, seg_vaddr, seg_size;   /* implied module base and window extent */
+} spu_probe_memo;
+typedef struct {
+    spu_probe_memo m[SPU_STAGE_PROBE_MAX][SPU_PROBE_MEMO_WAYS];
+    uint8_t next[SPU_STAGE_PROBE_MAX];     /* way a store of a new base replaces */
+} spu_probe_memo_set;
+
+static void spu_probe_memo_free(void* value)
+{
+    spu_probe_memo_set* set = (spu_probe_memo_set*)value;
+    if (!set) return;
+    for (unsigned i = 0; i < SPU_STAGE_PROBE_MAX; i++)
+        for (unsigned w = 0; w < SPU_PROBE_MEMO_WAYS; w++) free(set->m[i][w].bytes);
+    free(set);
+}
+
+#ifdef _WIN32
+static DWORD spu_probe_memo_key = FLS_OUT_OF_INDEXES;
+static INIT_ONCE spu_probe_memo_once = INIT_ONCE_STATIC_INIT;
+static VOID CALLBACK spu_probe_memo_destructor(PVOID p) { spu_probe_memo_free(p); }
+static BOOL CALLBACK spu_probe_memo_make_key(PINIT_ONCE once, PVOID arg, PVOID* context)
+{
+    (void)once; (void)arg; (void)context;
+    spu_probe_memo_key = FlsAlloc(spu_probe_memo_destructor);
+    return TRUE;
+}
+#else
+static pthread_key_t spu_probe_memo_key;
+static pthread_once_t spu_probe_memo_once = PTHREAD_ONCE_INIT;
+static void spu_probe_memo_make_key(void) { pthread_key_create(&spu_probe_memo_key, spu_probe_memo_free); }
+#endif
+
+/* The calling thread's set, or NULL while it has none (or when the thread key
+ * failed: then every miss hashes, as before). */
+static spu_probe_memo_set* spu_probe_memo_get(void)
+{
+#ifdef _WIN32
+    if (!InitOnceExecuteOnce(&spu_probe_memo_once, spu_probe_memo_make_key, NULL, NULL)) return NULL;
+    if (spu_probe_memo_key == FLS_OUT_OF_INDEXES) return NULL;
+    return (spu_probe_memo_set*)FlsGetValue(spu_probe_memo_key);
+#else
+    if (pthread_once(&spu_probe_memo_once, spu_probe_memo_make_key)) return NULL;
+    return (spu_probe_memo_set*)pthread_getspecific(spu_probe_memo_key);
+#endif
+}
+
+static spu_probe_memo_set* spu_probe_memo_create(void)
+{
+    spu_probe_memo_set* set = spu_probe_memo_get();
+    if (set) return set;
+    set = (spu_probe_memo_set*)calloc(1, sizeof(*set));
+    if (!set) return NULL;
+#ifdef _WIN32
+    if (spu_probe_memo_key == FLS_OUT_OF_INDEXES || !FlsSetValue(spu_probe_memo_key, set)) {
+#else
+    if (pthread_setspecific(spu_probe_memo_key, set) != 0) {
+#endif
+        free(set);
+        return NULL;
+    }
+    return set;
+}
+
+/* The copy answers for this probe's window only while the probe, the
+ * window address and its extent are what it was taken for. */
+static int spu_probe_memo_key_eq(const spu_probe_memo* m, const spu_stage_probe* p, uint32_t base)
+{
+    return m->fp == p->fp && m->base == base &&
+           m->seg_vaddr == p->seg_vaddr && m->seg_size == p->seg_size;
+}
+
+static int spu_probe_memo_same(const spu_probe_memo_set* set, unsigned i,
+                               const spu_stage_probe* p, uint32_t base,
+                               const uint8_t* window)
+{
+    if (!set) return 0;
+    for (unsigned w = 0; w < SPU_PROBE_MEMO_WAYS; w++) {
+        const spu_probe_memo* m = &set->m[i][w];
+        if (m->bytes && spu_probe_memo_key_eq(m, p, base) &&
+            memcmp(window, m->bytes, p->seg_size) == 0) return 1;
+    }
+    return 0;
+}
+
+/* Called after the window hashed to a miss: the round-robin way is replaced,
+ * so a window that alternates between two contents or two implied bases keeps
+ * both. Allocation failure leaves the way empty. */
+static void spu_probe_memo_store(spu_probe_memo_set* set, unsigned i,
+                                 const spu_stage_probe* p, uint32_t base,
+                                 const uint8_t* window)
+{
+    spu_probe_memo* m = &set->m[i][set->next[i]];
+    set->next[i] = (uint8_t)((set->next[i] + 1) % SPU_PROBE_MEMO_WAYS);
+    if (m->bytes && m->seg_size != p->seg_size) { free(m->bytes); m->bytes = NULL; }
+    if (!m->bytes) m->bytes = (uint8_t*)malloc(p->seg_size);
+    if (!m->bytes) return;
+    memcpy(m->bytes, window, p->seg_size);
+    m->fp = p->fp; m->base = base;
+    m->seg_vaddr = p->seg_vaddr; m->seg_size = p->seg_size;
+}
+
 void spu_workload_register_stage_probe(uint64_t fingerprint, int image_id,
                                        uint32_t lift_base, uint32_t entry,
                                        uint32_t seg_vaddr, uint32_t seg_size,
@@ -223,9 +336,10 @@ int spu_workload_stage_probe(const uint8_t* ls, uint32_t pc,
                              uint32_t* lift_base_out, uint32_t* span_out)
 {
     if (!ls) return 0;
-    /* Bit i: probe i's window was hashed and missed in this call. Every probe
+    /* Bit i: probe i's window missed in this call without a hash. Every probe
      * in that window's mask misses too. */
     uint32_t missed = 0;
+    spu_probe_memo_set* memo = spu_probe_memo_get();
     /* Two passes: a link-base lift (lift_base != 0) compiled AT the implied
      * staging base dispatches with rel = 0; prefer it over any earlier
      * content-matching probe (per-base codec lifts share one fingerprint, and
@@ -240,14 +354,19 @@ int spu_workload_stage_probe(const uint8_t* ls, uint32_t pc,
         if ((uint64_t)base + p->seg_vaddr + p->seg_size > SPU_LS_SIZE)
             continue;                              /* window off the end */
         if (pass == 0 && base != p->lift_base) continue;
-        /* Pure common subexpression: this probe in pass 0, or any probe of
-         * the same window, hashed these same LS bytes against the same fp
-         * and missed. Hashing again gives the same miss, so skip it.
-         * Decisions and outputs stay identical; only the hash count drops. */
-        if (missed & p->same_win) continue;
         int hit = p->hit_once && pass == 0 && base == p->lift_base;
-        if (hit || spu_workload_fingerprint(ls + base + p->seg_vaddr,
-                                            p->seg_size) == p->fp) {
+        int miss = 0;
+        if (!hit) {
+            /* Common subexpression in this call: this probe in pass 0, or any
+             * probe of the same window, hashed these same LS bytes against
+             * the same fp and missed. Hashing again gives the same miss. */
+            if (missed & p->same_win) miss = 1;
+            /* Common subexpression across calls (see spu_probe_memo_*): the
+             * window is byte-identical to the copy of an earlier miss. */
+            else if (spu_probe_memo_same(memo, i, p, base, ls + base + p->seg_vaddr)) miss = 1;
+        }
+        if (hit || (!miss && spu_workload_fingerprint(ls + base + p->seg_vaddr,
+                                                    p->seg_size) == p->fp)) {
             ((spu_stage_probe*)p)->hit_once = 1;
             if (base_out)      *base_out      = base;
             if (image_id_out)  *image_id_out  = p->image_id;
@@ -256,6 +375,8 @@ int spu_workload_stage_probe(const uint8_t* ls, uint32_t pc,
             return 1;
         }
         missed |= 1u << i;
+        if (!miss && (memo || (memo = spu_probe_memo_create()) != NULL))
+            spu_probe_memo_store(memo, i, p, base, ls + base + p->seg_vaddr);
     }
     }
     return 0;
