@@ -26,7 +26,18 @@ static int wait_for_gpu(void) { ++waits; return 1; }   /* main: returns whether 
 #include "rsx_d3d12_guest_sampler.h"
 /* The fields of the production D3D12DrawRecord the sampler owner reads. */
 typedef struct { struct { int set; } tex[16]; rsx_guest_sampler_regs sampler[16]; rsx_depth_sample_view depth_view[16]; u32 fp_snap; } D3D12DrawRecord;
+/* The memory of the table owners: a freed block keeps its bytes, so a bind that
+ * uses an owner after its shutdown fails a check instead of crashing. */
+#define MAX_OWNERS 64
+static void* owner_blocks[MAX_OWNERS];
+static unsigned owner_n;
+static void* owner_calloc(size_t n, size_t s) { void* p = calloc(n, s); if (p && owner_n < MAX_OWNERS) owner_blocks[owner_n++] = p; return p; }
+static void owner_free(void* p) { (void)p; }
+#define calloc owner_calloc
+#define free owner_free
 #include "rsx_d3d12_sampler_tables.inc"
+#undef calloc
+#undef free
 
 static unsigned failures, checks;
 static void check(int ok, const char* name)
@@ -240,6 +251,66 @@ static void mask_checks(void)
     state.textures[15].address = dr.sampler[15].address;
 }
 
+/* ---- the previous-bind memo ---------------------------------------------- */
+static unsigned fill_overflow(void);
+static D3D12_SAMPLER_DESC expected_table[16];
+
+/* Binds, then checks that the bound table is the decode of the bind's inputs. */
+static void bind_expect(D3D12DrawRecord* dr, unsigned mask, const char* name)
+{
+    int set[16];
+    for (unsigned u = 0; u < 16; ++u) set[u] = dr->tex[u].set;
+    rsx_guest_sampler_table(dr->sampler, set, mask, mask ? dr->depth_view : NULL, expected_table);
+    guest_sampler_bind(dr, mask);
+    check(s_sampler_table && !memcmp(s_sampler_table, expected_table, sizeof expected_table), name);
+}
+static void memo_checks(void)
+{
+    const u32 on = 0x80000000u | (3072u << 7), clamp = 0x00030303u;
+    fill_overflow(); frame_complete();
+    check(guest_sampler_retire() == 1 && s_sampler_base->count == 0, "memo checks start at base slot 0");
+    D3D12DrawRecord a, b;
+    draw_init(&a, 7);
+    unsigned u0 = s_sampler_guest_units;
+    bind_expect(&a, 1u, "the first table after a retirement");
+    const UINT64 first = last_table, u1 = s_sampler_guest_units; const unsigned made = s_sampler_tables_made;
+    bind_expect(&a, 1u, "the same inputs bind the same table");
+    check(last_table == first && s_sampler_tables_made == made && s_sampler_guest_units - u1 == u1 - u0,
+          "a repeated bind creates no table and counts the same units");
+    draw_init(&b, 9);
+    bind_expect(&b, 1u, "other inputs bind their table");
+    check(last_table != first, "other inputs bind another slot");
+    bind_expect(&a, 1u, "the first table again after other inputs");
+    check(last_table == first, "the first table keeps its slot");
+    /* The depth views: the record is the same object, so only their contents differ. */
+    rsx_depth_sample_view_init(&a.depth_view[3], 0x90, 1024, 1024, 1, 0, 0, (1u << 28) | clamp, 0x02020000u, on, 2048, 2048);
+    a.sampler[3].address = (1u << 28) | clamp;
+    bind_expect(&a, 1u << 3, "a compare view reaches the table");
+    a.depth_view[3].compare = 0;
+    bind_expect(&a, 1u << 3, "a changed depth view is not served from the memo");
+    a.depth_view[3].func = 5;
+    bind_expect(&a, 1u << 3, "a changed comparison function is not served from the memo");
+    bind_expect(&a, 0u, "the fallback mask is not served from the memo");
+    bind_expect(&a, 1u << 3, "the sampled mask again");
+    a.tex[3].set = 0;
+    bind_expect(&a, 1u << 3, "a cleared unit is not served from the memo");
+    a.tex[3].set = 1;
+    a.sampler[15].border ^= 1u;
+    bind_expect(&a, 1u << 3, "a changed register of an unsampled unit is not served from the memo");
+    /* A retirement that restarts the base heap: slot 0 holds another table then. */
+    fill_overflow();
+    bind_expect(&a, 1u << 3, "the table is found again");
+    frame_complete();
+    check(guest_sampler_retire() == 1 && s_sampler_base->count == 0, "the base heap restarts at slot 0");
+    /* The memo still holds the inputs of a: they must bind a table of the new heap contents. */
+    const unsigned made_before = s_sampler_tables_made;
+    bind_expect(&a, 1u << 3, "a retirement clears the memo");
+    const UINT64 taken = last_table;
+    D3D12DrawRecord n; draw_init(&n, 0); n.sampler[0].border = 0x01000000u; n.sampler[0].address = 0x00040404u;
+    bind_expect(&n, 1u, "the next table after a retirement takes the next slot");
+    check(last_table == taken + 16u * 32u && s_sampler_tables_made == made_before + 2,
+          "the table is created again at slot 0 after a retirement");
+}
 /* ---- checked retirement: P1 --------------------------------------------- */
 static unsigned fill_overflow(void)
 {
@@ -296,6 +367,15 @@ static void shutdown_checks(int fail)
     guest_sampler_bind(&dr, 1u);
     check(s_sampler_base && s_sampler_base->heap->owner == &devices[1] && set_heaps[1]->owner == &devices[1],
           "re-initialized renderer binds a heap of the new device");
+    /* The memo does not outlive a shutdown: the same inputs bind a heap of the
+     * device that is current then, not the released heap of the old device. */
+    guest_sampler_bind(&dr, 1u);
+    frame_complete();
+    guest_sampler_shutdown();
+    s_d3d.device = &devices[0]; fence.value = 0; s_d3d.fence_values[0] = s_d3d.fence_values[1] = 0;
+    guest_sampler_bind(&dr, 1u);
+    check(set_heaps[1] && set_heaps[1]->owner == &devices[0] && set_heaps[1]->refs == 1,
+          "shutdown clears the previous-bind memo");
 }
 
 int main(int argc, char** argv)
@@ -309,6 +389,7 @@ int main(int argc, char** argv)
     decoder_checks();
     depth_checks();
     mask_checks();
+    memo_checks();
     if (mode && !strcmp(mode, "shutdown-failed")) shutdown_checks(1);
     else {
         retire_checks(mode);

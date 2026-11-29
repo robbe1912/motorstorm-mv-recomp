@@ -5,7 +5,8 @@ rsx_d3d12_sampler_tables.inc, plus vp_upload_retire extracted from the backend,
 against authored owner-tagged COM objects (scripts/fixtures). Covers checked
 retirement (device error, incomplete fence, removed sentinel), shutdown and
 re-initialization on a new device, the compiled pixel-shader sampler mask for
-tables and draw merging, and live mutants of each fix.
+tables and draw merging, the previous-bind memo (same inputs, same table; the
+memo dies with a retirement and with a shutdown), and live mutants of each fix.
 """
 import os
 from pathlib import Path
@@ -117,6 +118,20 @@ def main():
             ('shutdown-releases-unchecked', '            if (retired && h->heap) h->heap->lpVtbl->Release(h->heap);',
              '            if (h->heap) h->heap->lpVtbl->Release(h->heap);', ['shutdown-failed'],
              'failed shutdown retirement never releases heaps'),
+            ('memo-ignores-depth',
+             '        (!mask || !memcmp(s_sampler_memo.depth, dr->depth_view, sizeof s_sampler_memo.depth))) {',
+             '        1) {', [], 'a changed depth view is not served from the memo'),
+            ('memo-ignores-mask', 's_sampler_memo.valid && s_sampler_memo.mask == mask &&', 's_sampler_memo.valid &&',
+             [], 'the fallback mask is not served from the memo'),
+            ('memo-ignores-set', '        !memcmp(s_sampler_memo.set, set, sizeof set) &&\n', '', [],
+             'a cleared unit is not served from the memo'),
+            ('memo-ignores-registers',
+             '        !memcmp(s_sampler_memo.sampler, dr->sampler, sizeof s_sampler_memo.sampler) &&\n', '', [],
+             'sampled unit change is kept'),
+            ('memo-outlives-retirement', '    s_sampler_memo.valid = 0;   /* the base heap can restart at slot 0 */\n',
+             '', [], 'the table is created again at slot 0 after a retirement'),
+            ('memo-outlives-shutdown', '    s_sampler_memo.valid = 0;\n    s_sampler_guest_units = s_sampler_tables_made = 0;',
+             '    s_sampler_guest_units = s_sampler_tables_made = 0;', [], 'shutdown clears the previous-bind memo'),
         ]
         for name, before, after, args, failure in mutants:
             assert inc.count(before) == 1, name

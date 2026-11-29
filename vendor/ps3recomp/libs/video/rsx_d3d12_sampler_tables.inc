@@ -26,6 +26,21 @@ static const D3D12_SAMPLER_DESC* s_sampler_table;   /* table of the last bind; t
 static unsigned s_sampler_guest_units, s_sampler_tables_made;
 /* Sampled-unit masks by FP structural hash (filled by vp_get_fp_pso). */
 static rsx_guest_sampler_mask_slot s_sampler_masks[RSX_GUEST_SAMPLER_MASKS];
+/* The inputs and the result of the previous bind. Consecutive draws repeat one
+ * table. The decoder is a function of the sampler registers, the set flags,
+ * the mask and the depth views, and between two retirements a table is never
+ * moved or rewritten, so the same inputs give the same heap, slot and unit
+ * count. A retirement can rewrite the base heap from slot 0, and a shutdown
+ * frees the heaps: both clear this. */
+static struct {
+    rsx_guest_sampler_regs sampler[16];
+    int set[16];
+    unsigned mask;
+    rsx_depth_sample_view depth[16];
+    GuestSamplerHeap* heap;
+    unsigned slot, units, inc;
+    int valid;
+} s_sampler_memo;
 
 static void guest_sampler_fail(const char* message)
 {
@@ -130,6 +145,7 @@ static int guest_sampler_retire(void)
             fprintf(stderr, "[RSXSAMPLER] GPU retirement failed; sampler tables preserved\n");
         return 0;
     }
+    s_sampler_memo.valid = 0;   /* the base heap can restart at slot 0 */
     int overflowed = s_sampler_overflow != NULL;
     while (s_sampler_overflow) {
         GuestSamplerHeap* h = s_sampler_overflow;
@@ -161,6 +177,7 @@ static void guest_sampler_shutdown(void)
         }
     s_sampler_base = s_sampler_overflow = NULL;
     s_sampler_bound = NULL;
+    s_sampler_memo.valid = 0;
     s_sampler_guest_units = s_sampler_tables_made = 0;
     memset(s_sampler_masks, 0, sizeof(s_sampler_masks));
 }
@@ -183,41 +200,57 @@ static int guest_sampler_bind(const D3D12DrawRecord* dr, unsigned mask)
     D3D12_SAMPLER_DESC desc[16];
     int set[16];
     for (unsigned u = 0; u < 16; ++u) set[u] = dr->tex[u].set;
-    s_sampler_guest_units += rsx_guest_sampler_table(dr->sampler, set, mask,
-        mask ? dr->depth_view : NULL, desc);
-
-    if (!s_sampler_base) s_sampler_base = guest_sampler_heap_new();
-    unsigned long long hash = guest_sampler_hash(desc);
-    unsigned slot = 0;
-    GuestSamplerHeap* h = guest_sampler_find(s_sampler_base, hash, desc, &slot);
-    if (!h) h = guest_sampler_find(s_sampler_overflow, hash, desc, &slot);
-    UINT inc = s_d3d.device->lpVtbl->GetDescriptorHandleIncrementSize(
-        s_d3d.device, D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER);
-    if (!h) {
-        h = s_sampler_base;
-        if (h->count == GUEST_SAMPLER_TABLES) {
-            h = s_sampler_overflow;
-            if (!h || h->count == GUEST_SAMPLER_TABLES) {
-                static unsigned logged;
-                if (logged++ < 8)
-                    fprintf(stderr, "[RSXSAMPLER] overflow heap: frame needs more than %u tables\n",
-                            GUEST_SAMPLER_TABLES);
-                h = guest_sampler_heap_new();
-                h->next = s_sampler_overflow; s_sampler_overflow = h;
+    GuestSamplerHeap* h;
+    unsigned slot = 0, units;
+    UINT inc;
+    if (s_sampler_memo.valid && s_sampler_memo.mask == mask &&
+        !memcmp(s_sampler_memo.sampler, dr->sampler, sizeof s_sampler_memo.sampler) &&
+        !memcmp(s_sampler_memo.set, set, sizeof set) &&
+        (!mask || !memcmp(s_sampler_memo.depth, dr->depth_view, sizeof s_sampler_memo.depth))) {
+        h = s_sampler_memo.heap; slot = s_sampler_memo.slot;
+        units = s_sampler_memo.units; inc = s_sampler_memo.inc;
+    } else {
+        units = rsx_guest_sampler_table(dr->sampler, set, mask, mask ? dr->depth_view : NULL, desc);
+        if (!s_sampler_base) s_sampler_base = guest_sampler_heap_new();
+        unsigned long long hash = guest_sampler_hash(desc);
+        h = guest_sampler_find(s_sampler_base, hash, desc, &slot);
+        if (!h) h = guest_sampler_find(s_sampler_overflow, hash, desc, &slot);
+        inc = s_d3d.device->lpVtbl->GetDescriptorHandleIncrementSize(
+            s_d3d.device, D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER);
+        if (!h) {
+            h = s_sampler_base;
+            if (h->count == GUEST_SAMPLER_TABLES) {
+                h = s_sampler_overflow;
+                if (!h || h->count == GUEST_SAMPLER_TABLES) {
+                    static unsigned logged;
+                    if (logged++ < 8)
+                        fprintf(stderr, "[RSXSAMPLER] overflow heap: frame needs more than %u tables\n",
+                                GUEST_SAMPLER_TABLES);
+                    h = guest_sampler_heap_new();
+                    h->next = s_sampler_overflow; s_sampler_overflow = h;
+                }
             }
+            slot = h->count++;
+            h->hash[slot] = hash;
+            memcpy(h->tables[slot], desc, sizeof(desc));
+            D3D12_CPU_DESCRIPTOR_HANDLE cpu;
+            h->heap->lpVtbl->GetCPUDescriptorHandleForHeapStart(h->heap, &cpu);
+            cpu.ptr += (SIZE_T)slot * 16 * inc;
+            for (unsigned u = 0; u < 16; ++u) {
+                s_d3d.device->lpVtbl->CreateSampler(s_d3d.device, &desc[u], cpu);
+                cpu.ptr += inc;
+            }
+            s_sampler_tables_made++;
         }
-        slot = h->count++;
-        h->hash[slot] = hash;
-        memcpy(h->tables[slot], desc, sizeof(desc));
-        D3D12_CPU_DESCRIPTOR_HANDLE cpu;
-        h->heap->lpVtbl->GetCPUDescriptorHandleForHeapStart(h->heap, &cpu);
-        cpu.ptr += (SIZE_T)slot * 16 * inc;
-        for (unsigned u = 0; u < 16; ++u) {
-            s_d3d.device->lpVtbl->CreateSampler(s_d3d.device, &desc[u], cpu);
-            cpu.ptr += inc;
-        }
-        s_sampler_tables_made++;
+        memcpy(s_sampler_memo.sampler, dr->sampler, sizeof s_sampler_memo.sampler);
+        memcpy(s_sampler_memo.set, set, sizeof set);
+        memcpy(s_sampler_memo.depth, dr->depth_view, sizeof s_sampler_memo.depth);
+        s_sampler_memo.mask = mask;
+        s_sampler_memo.heap = h; s_sampler_memo.slot = slot;
+        s_sampler_memo.units = units; s_sampler_memo.inc = inc;
+        s_sampler_memo.valid = 1;
     }
+    s_sampler_guest_units += units;
     s_sampler_table = h->tables[slot];
     int changed = s_sampler_bound != h->heap;
     if (changed) {
