@@ -12,21 +12,21 @@
 u8* vm_base;
 u64 test_fetch_calls;
 static unsigned resolves;
-static u64 resolve_trace;
-static u8 memory[0x80000];
+/* Page-table model of cellGcmSys.c: linear inside one 1 MiB page, pages
+ * mapped non-contiguously (3*page + location + map_shift, mod 4). A test
+ * changes map_shift between draws to catch a base kept across prepares. */
+static u8 memory[5u<<20];   /* four mapped pages with distinct bytes, then a spill page a base used past its page reads */
+static u32 map_shift;
 static rsx_state state;
 static volatile u64 sink;
 u32 cellGcmResolveOffset(u32 off) { (void)off; abort(); }
 u32 cellGcmResolveLocated(int location,u32 off) {
-#ifdef VERTEX_VERIFY_COUNTS
-    resolves++; resolve_trace=resolve_trace*0x100000001b3ULL ^ ((u64)(unsigned)location<<32) ^ off;
-#endif
-    return (location ? 0x40000u : 0x10000u) +
-        ((((off >> 12) ^ (off >> 16)) & 15u) << 12) + (off & 4095u);
+    resolves++;
+    return ((((off>>20)*3u+(location?1u:0u)+map_shift)&3u)<<20)+(off&0xFFFFFu);
 }
 static void setup(unsigned active,unsigned type) {
     memset(&state,0,sizeof state); vm_base=memory;
-    for(unsigned i=0;i<sizeof memory;i++) memory[i]=(u8)(i*31u+(i>>8)*17u);
+    for(unsigned i=0;i<sizeof memory;i++) memory[i]=i<(4u<<20)?(u8)(i*31u+(i>>8)*17u+(i>>20)*0x5Bu):0xC3u;
     for(unsigned i=0;i<16;i++) {
         for(unsigned k=0;k<4;k++) { u32 v=(i%4==0?0x7fc00000u:i%4==1?0x80000000u:0x3f000000u)+i*0x100u+k;
             memcpy(&state.vertex_data4f[i][k],&v,4); }
@@ -40,21 +40,26 @@ static void setup(unsigned active,unsigned type) {
 static void original(u32 vi,rsx_vertex_value out[16]) {
     for(int i=0;i<16;i++)rsx_fetch_attrib(&state,i,vi,out[i].v);
 }
-/* The slot fetch returns out[slot[k]] of the full fetch for each carried k,
- * and resolves only the carried arrays, in the scalar fetch's order. */
+/* The slot fetch returns out[slot[k]] of the full fetch for each carried k.
+ * Inside its first page a carried array needs no per-element resolve; an
+ * unrecognised type takes the scalar fetch once per carried slot. */
 static void slot_parity(rsx_vertex_fetch_batch* b,u32 vi,const rsx_vertex_value full[16]) {
     static const u32 masks[]={0x0001u,0x8000u,0x0109u,0xCF8Fu,0x7FFEu,0xFFFFu,0x0000u,0x00F0u};
     for(unsigned m=0;m<sizeof masks/sizeof masks[0];m++){
-        u8 slot[16];s8 index_of[16];u32 n=0;rsx_vertex_value c[16],r[16];unsigned rr;u64 rt;
+        u8 slot[16];s8 index_of[16];u32 n=0;rsx_vertex_value c[16],r[16];
         for(u32 a=0;a<16;a++){index_of[a]=-1;if(masks[m]>>a&1u){index_of[a]=(s8)n;slot[n++]=(u8)a;}}
-        resolves=0;resolve_trace=0;
         for(u32 k=0;k<n;k++)rsx_fetch_attrib(&state,(int)slot[k],vi,r[k].v);
-        rr=resolves;rt=resolve_trace;
-        memset(c,0xA5,sizeof c);resolves=0;resolve_trace=0;
+        memset(c,0xA5,sizeof c);resolves=0;test_fetch_calls=0;
         rsx_fetch_vertex_slots(b,vi,slot,index_of,n,c);
         for(u32 k=0;k<n;k++)CHECK(memcmp(&c[k],&full[slot[k]],sizeof c[k])==0&&memcmp(&c[k],&r[k],sizeof c[k])==0,"slot fetch parity");
         for(u32 k=n;k<16;k++){u8 g[sizeof c[k]];memset(g,0xA5,sizeof g);CHECK(memcmp(&c[k],g,sizeof g)==0,"slot fetch wrote past its slots");}
-        CHECK(resolves==rr&&resolve_trace==rt,"per-element address resolution changed");
+#ifdef VERTEX_VERIFY_COUNTS
+        u64 carried_active=0,carried_unknown=0;
+        for(u32 k=0;k<n;k++){const rsx_vertex_attrib* a=&state.vertex_attribs[slot[k]];
+            int act=a->enabled&&a->stride;carried_active+=act;carried_unknown+=act&&!(a->type>=1&&a->type<=7);}
+        CHECK(test_fetch_calls==(b->count>8?n:vm_base?carried_unknown:0),"arrays nobody reads are not decoded");
+        CHECK(resolves==(b->count>8?carried_active:carried_unknown)*(vm_base!=NULL),"per-vertex address resolution");
+#endif
     }
 }
 /* Every table entry equals the division the scalar fetch performs. */
@@ -83,18 +88,40 @@ static void exhaustive_decode(void) {
         }
     }
 }
+/* An element past the array's first page resolves its own offset: the next
+ * page maps elsewhere in the model, so a base used past the page reads other
+ * bytes. Both arrays have stride 24 and start near a page end. */
+static void page_crossing(void) {
+    const u32 starts[]={0xFFFFD0u,0xFFFFF0u,0xFFFFFFE8u},inside[]={2u,1u,1u};
+    for(unsigned s=0;s<sizeof starts/sizeof starts[0];s++){
+        rsx_vertex_fetch_batch b;rsx_vertex_value a[16],c[16];
+        setup(2,2);
+        state.vertex_attribs[0].offset=starts[s];               /* LOCAL */
+        state.vertex_attribs[1].offset=0x80000000u|starts[s];     /* MAIN */
+        state.vertex_attribs[1].size=4;                         /* every component from the array */
+        rsx_vertex_fetch_prepare(&b,&state);
+        for(u32 vi=0;vi<6;vi++){
+            original(vi,a);
+            resolves=0;rsx_fetch_vertex_prepared(&b,vi,c);
+            CHECK(memcmp(a,c,2*sizeof a[0])==0,"page-crossing element parity");   /* the two arrays only */
+            CHECK(resolves==(vi<inside[s]?0u:2u),"page-crossing element resolve");
+        }
+    }
+}
 static void parity(rsx_vertex_fetch_batch* b,u32 vi,const char* why) {
-    rsx_vertex_value a[16],c[16]; unsigned ra,rc;u64 ta,tc;
-    resolves=0;resolve_trace=0; original(vi,a); ra=resolves;ta=resolve_trace;
-    resolves=0;resolve_trace=0; test_fetch_calls=0; rsx_fetch_vertex_prepared(b,vi,c);rc=resolves;tc=resolve_trace;
-    CHECK(memcmp(a,c,sizeof a)==0,why); CHECK(ra==rc && ta==tc,"per-element address resolution changed");
+    rsx_vertex_value a[16],c[16];
+    resolves=0;test_fetch_calls=0; original(vi,a);
+    resolves=0;test_fetch_calls=0; rsx_fetch_vertex_prepared(b,vi,c);
+    CHECK(memcmp(a,c,sizeof a)==0,why);
 #ifdef VERTEX_VERIFY_COUNTS
-    /* Prepared draws decode types 1..7 inline and call the scalar fetch only
-     * for other types; dense draws (>8 arrays) stay fully scalar. */
+    /* Prepared draws decode types 1..7 inline without a per-element resolve
+     * inside the array's first page; other types take the scalar fetch, once
+     * per active slot. Dense draws (>8 arrays) stay fully scalar. */
     u64 scalar=0;
     if(b->count>8)scalar=16;
     else if(vm_base)for(u32 i=0;i<b->count;i++){u32 t=state.vertex_attribs[b->active[i]].type;scalar+=!(t>=1&&t<=7);}
     CHECK(test_fetch_calls==scalar,"constant-only slots fetched individually");
+    if(b->count<=8)CHECK(resolves==(vm_base?scalar:0),"per-vertex address resolution");
 #endif
     slot_parity(b,vi,c);
 }
@@ -140,6 +167,7 @@ int main(int argc,char**argv) {
         CHECK(sink==expected*draws,"timed real work checksum");
         printf("{\"side\":\"%s\",\"active\":%u,\"vertices\":%u,\"draws\":%u,\"checksum\":%llu,\"seconds\":%.9f,\"cpu_seconds\":%.9f}\n",argv[1],active,n,draws,(unsigned long long)sink,elapsed,cpu);return 0;
     }
+    page_crossing();   /* first: a base used past its page must fail here, not fault below */
     rsx_vertex_fetch_batch b;setup(4,7);rsx_vertex_fetch_prepare(&b,&state);
     parity(&b,0,"initial defaults and arrays");
     memory[cellGcmResolveLocated(1,state.vertex_attribs[0].offset)]^=1;
@@ -155,8 +183,12 @@ int main(int argc,char**argv) {
         for(unsigned j=0;j<6;j++){parity(&b,indices[j],"exact scalar format/default/index parity");cases++;}
         vm_base=NULL;parity(&b,17,"missing VM constant parity");vm_base=memory;
         state.vertex_data4f[15][2]=-0.0f;state.vertex_attribs[15].enabled=1;
+        /* Next draw: array 1 is rebound to other bytes and the page table
+         * changed; a fresh prepare must see both. */
+        state.vertex_attribs[1].offset=(state.vertex_attribs[1].offset&0x80000000u)+((state.vertex_attribs[1].offset&0x7FFFFFFFu)+0x1000u);
+        map_shift^=1u;
         rsx_vertex_fetch_prepare(&b,&state);parity(&b,3,"next draw refreshed declarations/constants");
     }
     table_parity();exhaustive_decode();
-    printf("PASS actual prepared/scalar vertex fetch: %u cases; live bytes/mapping/frequencies/defaults\n",cases);return 0;
+    printf("PASS actual prepared/scalar vertex fetch: %u cases; live bytes/mapping/frequencies/defaults; page-crossing resolves\n",cases);return 0;
 }

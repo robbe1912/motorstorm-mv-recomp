@@ -69,22 +69,24 @@ float rsx_rd_half_be(const u8* p);  /* 2-byte IEEE half -> float  */
 void rsx_fetch_attrib(const rsx_state* st, int idx, u32 vi, float out[4]);
 
 /* A draw owns immutable attribute declarations/current registers while it
- * expands vertices. Prepare those constants and enabled slots once; guest
- * array bytes and address translation remain live for every vertex. The
+ * expands vertices. Prepare those constants, the enabled slots and their
+ * array bases once; the guest array bytes remain live for every vertex. The
  * output keeps all sixteen float4 slots and the scalar format/diagnostics.
  * Dense layouts (>8 arrays) retain scalar expansion to avoid redundant
  * constant copying. Reprepare after any declaration/current-register change.
  * No guest vertex data cache.
  *
  * Each active array's declaration (offset, location, stride, size, type,
- * frequency mode) is decoded once here as well, so the per-vertex loop only
- * computes the element offset, resolves it and converts the components. The
- * resolve itself stays per element and in the same order as the scalar path;
- * an unrecognised type falls back to rsx_fetch_attrib for that slot. */
+ * frequency mode) is decoded once here as well, and its offset is resolved
+ * once per prepare: cellGcmResolveLocated is linear inside one 1 MiB page
+ * (cellGcmSys.c), so an element in the array's first page adds its byte
+ * offset to that base and only one past it resolves its own offset, as the
+ * scalar path does. An unrecognised type falls back to rsx_fetch_attrib. */
 typedef struct rsx_vertex_value { float v[4]; } rsx_vertex_value;
 
 typedef struct rsx_vertex_fetch_slot {
     u32 offset;      /* array offset without the context-DMA bit */
+    u32 base;        /* cellGcmResolveLocated(location, offset): element 0's guest address */
     u32 stride;
     u32 frequency;   /* > 1: instanced (divide or modulo) */
     u32 type;        /* preserve unknown types for scalar fallback */
@@ -110,9 +112,10 @@ void rsx_fetch_vertex_prepared(const rsx_vertex_fetch_batch* batch, u32 vi,
  * vertex program reads: out[k] receives attribute slot[k] (k < n), bit for bit
  * what out[slot[k]] of the full fetch holds. index_of[a] is the k that carries
  * attribute a, or -1 if none does; `slot` and `index_of` describe the same
- * set. Arrays nobody reads are neither resolved nor decoded; the carried ones
- * resolve per element in the same order as the full fetch. Saves copying all
- * sixteen constant registers per vertex when a program reads a few. */
+ * set. Arrays nobody reads are not decoded: prepare resolved them once, and
+ * the carried ones resolve an element only past their first page, as the
+ * full fetch does. Saves copying all sixteen constant registers per vertex
+ * when a program reads a few. */
 void rsx_fetch_vertex_slots(const rsx_vertex_fetch_batch* batch, u32 vi,
                             const u8* slot, const s8* index_of, u32 n,
                             rsx_vertex_value* out);

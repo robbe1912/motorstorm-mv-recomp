@@ -57,6 +57,7 @@ void rsx_vertex_fetch_prepare(rsx_vertex_fetch_batch* batch, const rsx_state* st
         u32 n = a->size ? a->size : 4; if (n > 4) n = 4;
         s->offset = a->offset & 0x7FFFFFFFu;
         s->location = (a->offset & 0x80000000u) ? 0 : 1;   /* MAIN : LOCAL */
+        s->base = cellGcmResolveLocated(s->location, s->offset);
         s->stride = a->stride;
         s->frequency = a->frequency;
         s->modulo = (st->frequency_divider_op & (1u << batch->active[i])) ? 1 : 0;
@@ -84,7 +85,12 @@ static RSX_VTX_INLINE void fetch_slot(const rsx_vertex_fetch_batch* batch,
     u32 ei = vi;
     if (s->frequency > 1 && !batch->nofreq)
         ei = s->modulo ? (vi % s->frequency) : (vi / s->frequency);
-    const u8* p = vm_base + cellGcmResolveLocated(s->location, s->offset + ei * s->stride);
+    /* The resolve is linear inside one 1 MiB page: an element in the array's
+     * first page adds its offset to the prepared base, one past it resolves
+     * its own offset, as rsx_fetch_attrib does. */
+    u32 d = ei * s->stride;
+    const u8* p = vm_base + (((s->offset ^ (s->offset + d)) & 0xFFF00000u)
+        ? cellGcmResolveLocated(s->location, s->offset + d) : s->base + d);
     u32 n = s->n;
     switch (s->type) {
     case 2: for (u32 k = 0; k < n; k++) o[k] = rd_bef(p + k * 4); break;
