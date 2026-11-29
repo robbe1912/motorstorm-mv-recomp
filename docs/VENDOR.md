@@ -578,6 +578,46 @@ the changed adapter. Both pass.
 
 Measured result: none. No run yet.
 
+## Slower-GPU completion model (RSX_GPU_SCALE)
+
+Game-repository change to `libs/video`: new `rsx_gpu_scale.h`, used by
+`rsx_d3d12_backend.c` and `rsx_cpu_surface.inc`. A user session cannot slow
+the host GPU (no administrator rights for `nvidia-smi -lgc`), so
+`RSX_GPU_SCALE=<float>` (opt-in; a decimal float greater than `1.0`; unset,
+empty, `1` or `1.0` is off and any other value is reported once and left off)
+models a GPU that needs `<float>` times the host GPU time. The GPU is not
+slowed. With the switch on, every submitted command list (frame batch, CPU
+surface copy, surface prefetch) carries a start/end timestamp pair in a
+private query heap and a four-entry readback ring. The RSX thread reads a
+pair only after its private fence target completes, so the ring never stalls
+the thread the way the phase readback does. Each batch is ready at submit +
+GPU ms * scale: first from the mean of the last four measured batches, then
+from its own measurement. A ready time never moves earlier. After each real
+fence wait the RSX thread sleeps on a high-resolution waitable timer:
+`wait_for_gpu` and the buffer reuse in `move_to_next_frame` until the ready
+time of the frame index that the wait used, the CPU surface copy and the
+prefetch take and retire (they drain the queue) until the latest ready time
+of all buffers. Before `Present` it waits for the batch presented `N - 1`
+presents ago (`N` = `FRAME_COUNT`, the buffer count of the swap chain as
+created). `[GPUSCALE] scale=<s> batches=<n> measured_ms=<sum>
+waited_ms=<sum> estimate_ms=<e>` is one stderr line per second. Off by
+default: one cached test per hook, no query, no timer.
+
+Limits of the model: it scales the measured command-list time only. Memory
+bandwidth, cache effects and GPU contention from other processes are not
+modeled. The first batches run on the estimate of the last four measured
+values, so the model is one batch behind. `Present` stays vsynced and the
+real GPU still finishes early.
+
+Coverage: `check_rsx_gpu_scale.py` compiles the production header with a
+plain C fixture (off by default, refused values, scale 4 with a measured
+10 ms gives ready = submit + 40 ms, the estimate path, later-only ready
+times, a ring slot frees only at collect, a zero due wait, the two- and
+three-buffer present chain; five mutants), audits the hooks in both files
+(two removed-hook controls) and syntax-compiles the backend with
+`clang-cl /Zs`. No GPU execution or game input.
+Measured result: none. No run yet.
+
 ## Image-scoped native job admission (#219)
 
 The existing fork carries the selector on `codex/native-owned-image-scope`

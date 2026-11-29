@@ -1828,6 +1828,8 @@ static int init_d3d12(u32 width, u32 height)
  * Frame sync helpers
  * -----------------------------------------------------------------------*/
 
+/* RSX_GPU_SCALE: the modeled rest of a real GPU wait (defined below). */
+static void gpu_scale_drained(unsigned frame);
 static int wait_for_gpu(void)
 {
     const u32 fi = s_d3d.frame_index;
@@ -1835,7 +1837,7 @@ static int wait_for_gpu(void)
     HRESULT hr = s_d3d.cmd_queue->lpVtbl->Signal(s_d3d.cmd_queue,s_d3d.fence,target);
     if (FAILED(hr)) { fprintf(stderr,"[D3D12] Fence Signal failed: 0x%08lX\n",(unsigned long)hr);return 0; }
     u64 completed = s_d3d.fence->lpVtbl->GetCompletedValue(s_d3d.fence);
-    if (completed != ~(u64)0 && completed >= target) return 1;
+    if (completed != ~(u64)0 && completed >= target) { gpu_scale_drained(fi); return 1; }
     hr = s_d3d.fence->lpVtbl->SetEventOnCompletion(s_d3d.fence,target,s_d3d.fence_event);
     if (FAILED(hr)) { fprintf(stderr,"[D3D12] Fence event registration failed: 0x%08lX\n",(unsigned long)hr);return 0; }
     const ULONGLONG start = GetTickCount64();
@@ -1845,7 +1847,7 @@ static int wait_for_gpu(void)
         if (completed == ~(u64)0 || FAILED(removed)) {
             fprintf(stderr,"[D3D12] Fence retirement device failure: 0x%08lX\n",(unsigned long)removed);return 0;
         }
-        if (completed >= target) return 1;
+        if (completed >= target) { gpu_scale_drained(fi); return 1; }
         const ULONGLONG elapsed = GetTickCount64()-start;
         if (elapsed >= 6000) return 0;
         const DWORD remaining = (DWORD)(6000-elapsed);
@@ -1905,6 +1907,209 @@ static int vp_upload_retire(void* context)
         completed >= s_d3d.fence_values[fi];
 }
 #include "rsx_slot_pool.h"
+#include "rsx_gpu_scale.h"
+/* RSX_GPU_SCALE=<float>: the completion times of a GPU that needs <float>
+ * times the host GPU time. The GPU itself is not slowed. Every command list
+ * gets a start/end timestamp pair in a private heap and readback ring
+ * (s_phase_readback stalls this thread at its Map). After each real fence
+ * wait the thread sleeps on a high-resolution timer until the modeled
+ * completion of the work that wait covers, so the game sees the waits of a
+ * slower GPU. The arithmetic is in rsx_gpu_scale.h; the calls are here. */
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+#endif
+static rsx_gpu_scale s_gscale;
+static ID3D12QueryHeap* s_gscale_heap;
+static ID3D12Resource* s_gscale_readback;
+static ID3D12Fence* s_gscale_fence;
+static HANDLE s_gscale_event, s_gscale_timer;
+static u64 s_gscale_fence_value, s_gscale_gpu_hz, s_gscale_hz;
+static double s_gscale_scale, s_gscale_report_at;
+static int s_gscale_state = -1;   /* -1 unread, 0 off, 1 on */
+static int gpu_scale_create(void)
+{
+    D3D12_QUERY_HEAP_DESC q = {0};
+    D3D12_HEAP_PROPERTIES hp = {0}; hp.Type = D3D12_HEAP_TYPE_READBACK;
+    D3D12_RESOURCE_DESC rd = {0};
+    LARGE_INTEGER f;
+    u64 hz = 0;
+    q.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP; q.Count = RSX_GPU_SCALE_SLOTS * 2;
+    rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; rd.Width = RSX_GPU_SCALE_SLOTS * 16;
+    rd.Height = 1; rd.DepthOrArraySize = 1; rd.MipLevels = 1;
+    rd.SampleDesc.Count = 1; rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    if (FAILED(s_d3d.device->lpVtbl->CreateQueryHeap(s_d3d.device, &q,
+            &IID_ID3D12QueryHeap, (void**)&s_gscale_heap)) ||
+        FAILED(s_d3d.device->lpVtbl->CreateCommittedResource(s_d3d.device,
+            &hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_COPY_DEST,
+            NULL, &IID_ID3D12Resource, (void**)&s_gscale_readback)) ||
+        FAILED(s_d3d.device->lpVtbl->CreateFence(s_d3d.device, 0,
+            D3D12_FENCE_FLAG_NONE, &IID_ID3D12Fence, (void**)&s_gscale_fence)) ||
+        FAILED(s_d3d.cmd_queue->lpVtbl->GetTimestampFrequency(
+            s_d3d.cmd_queue, &hz)) || !hz ||
+        !QueryPerformanceFrequency(&f) || f.QuadPart <= 0)
+        return 0;
+    s_gscale_event = CreateEventW(NULL, FALSE, FALSE, NULL);
+    s_gscale_timer = CreateWaitableTimerExW(NULL, NULL,
+        CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+    if (!s_gscale_event || !s_gscale_timer) return 0;
+    s_gscale_gpu_hz = hz; s_gscale_hz = (u64)f.QuadPart;
+    rsx_gpu_scale_init(&s_gscale, s_gscale_scale, s_gscale_hz, FRAME_COUNT);
+    return 1;
+}
+static void gpu_scale_fail(const char* what)
+{
+    fprintf(stderr, "[GPUSCALE] %s; the model is off\n", what);
+    s_gscale_state = 0;
+}
+/* Read once: unset, empty, 1 or 1.0 is off and costs this one test per hook. */
+static int gpu_scale_on(void)
+{
+    if (s_gscale_state < 0) {
+        int parsed = rsx_gpu_scale_parse(rsx_env_once("RSX_GPU_SCALE"), &s_gscale_scale);
+        s_gscale_state = 0;
+        if (parsed < 0)
+            fprintf(stderr, "[GPUSCALE] RSX_GPU_SCALE must be a decimal float greater than 1.0; the model is off\n");
+        else if (parsed > 0 && gpu_scale_create()) s_gscale_state = 1;
+        else if (parsed > 0)
+            fprintf(stderr, "[GPUSCALE] GPU timestamps, fence or high-resolution timer unavailable; the model is off\n");
+    }
+    return s_gscale_state == 1;
+}
+static u64 gpu_scale_now(void)
+{
+    LARGE_INTEGER c; QueryPerformanceCounter(&c); return (u64)c.QuadPart;
+}
+/* Reads the finished pairs without blocking. `block` also waits for the
+ * oldest one, which only a full ring needs. */
+static void gpu_scale_collect(int block)
+{
+    for (;;) {
+        unsigned slot = rsx_gpu_scale_oldest(&s_gscale);
+        if (slot == RSX_GPU_SCALE_NONE) return;
+        u64 target = s_gscale.batch[slot].target;
+        if (s_gscale_fence->lpVtbl->GetCompletedValue(s_gscale_fence) < target) {
+            if (!block) return;
+            if (FAILED(s_gscale_fence->lpVtbl->SetEventOnCompletion(s_gscale_fence, target, s_gscale_event)) ||
+                WaitForSingleObject(s_gscale_event, 6000) != WAIT_OBJECT_0) {
+                gpu_scale_fail("the oldest measured batch did not complete"); return;
+            }
+            continue;
+        }
+        u64* ticks = NULL;
+        D3D12_RANGE r = {(SIZE_T)slot * 16, (SIZE_T)slot * 16 + 16};
+        if (FAILED(s_gscale_readback->lpVtbl->Map(s_gscale_readback, 0, &r, (void**)&ticks)) || !ticks) {
+            gpu_scale_fail("timestamp readback map"); return;
+        }
+        double ms = (double)(ticks[1] - ticks[0]) * 1000.0 / (double)s_gscale_gpu_hz;
+        D3D12_RANGE no_write = {0, 0};
+        s_gscale_readback->lpVtbl->Unmap(s_gscale_readback, 0, &no_write);
+        /* Above a minute the pair is a lost readback (a removed device), not a GPU time. */
+        if (!(ms >= 0.0) || ms > 60000.0) { gpu_scale_fail("implausible GPU timestamp pair"); return; }
+        rsx_gpu_scale_collect(&s_gscale, slot, ms);
+    }
+}
+/* One stderr line per second of batches, from the first hook of a batch after
+ * its collect: the sums include the pairs just read. */
+static void gpu_scale_report(void)
+{
+    if (!gpu_scale_on()) return;
+    double now = perf_now();
+    if (s_gscale_report_at == 0.0) s_gscale_report_at = now;
+    if (now - s_gscale_report_at < 1.0) return;
+    fprintf(stderr, "[GPUSCALE] scale=%g batches=%llu measured_ms=%.3f waited_ms=%.3f estimate_ms=%.3f\n",
+        s_gscale.scale, (unsigned long long)s_gscale.batches, s_gscale.measured_ms,
+        s_gscale.waited_ms, rsx_gpu_scale_estimate(&s_gscale));
+    s_gscale_report_at = now;
+    rsx_gpu_scale_report_reset(&s_gscale);
+}
+/* First command of the list: the start timestamp. Returns the ring slot. */
+static unsigned gpu_scale_begin(ID3D12GraphicsCommandList* list)
+{
+    if (!gpu_scale_on()) return RSX_GPU_SCALE_NONE;
+    gpu_scale_collect(0);
+    gpu_scale_report();   /* the per-second line, at the first hook of a batch */
+    unsigned slot = rsx_gpu_scale_take(&s_gscale);
+    if (slot == RSX_GPU_SCALE_NONE) { gpu_scale_collect(1); slot = rsx_gpu_scale_take(&s_gscale); }
+    if (slot == RSX_GPU_SCALE_NONE) { gpu_scale_fail("ring full without a submitted batch"); return RSX_GPU_SCALE_NONE; }
+    list->lpVtbl->EndQuery(list, s_gscale_heap, D3D12_QUERY_TYPE_TIMESTAMP, slot * 2);
+    return slot;
+}
+/* Last commands of the list: the end timestamp and its resolve. */
+static void gpu_scale_end(ID3D12GraphicsCommandList* list, unsigned slot)
+{
+    if (slot == RSX_GPU_SCALE_NONE) return;
+    list->lpVtbl->EndQuery(list, s_gscale_heap, D3D12_QUERY_TYPE_TIMESTAMP, slot * 2 + 1);
+    list->lpVtbl->ResolveQueryData(list, s_gscale_heap, D3D12_QUERY_TYPE_TIMESTAMP,
+        slot * 2, 2, s_gscale_readback, slot * 16);
+}
+/* After ExecuteCommandLists: the fence target that makes the pair readable,
+ * the submit tick and the estimated ready time. */
+static void gpu_scale_submitted(unsigned slot, unsigned frame)
+{
+    if (slot == RSX_GPU_SCALE_NONE) return;
+    u64 target = ++s_gscale_fence_value;
+    if (FAILED(s_d3d.cmd_queue->lpVtbl->Signal(s_d3d.cmd_queue, s_gscale_fence, target))) {
+        gpu_scale_fail("fence signal"); return;
+    }
+    rsx_gpu_scale_submit(&s_gscale, slot, target, gpu_scale_now(), frame);
+}
+/* Sleeps until the `due` tick. The timer is armed again from a fresh clock
+ * reading after each wake: only the clock ends the wait. */
+static void gpu_scale_sleep(u64 due)
+{
+    u64 start = gpu_scale_now();
+    for (;;) {
+        u64 now = gpu_scale_now();
+        if (now >= due) break;
+        LARGE_INTEGER t;
+        t.QuadPart = -(LONGLONG)((double)(due - now) / (double)s_gscale_hz * 10000000.0 + 0.5);
+        if (!t.QuadPart) t.QuadPart = -1;
+        if (!SetWaitableTimer(s_gscale_timer, &t, 0, NULL, NULL, FALSE) ||
+            WaitForSingleObject(s_gscale_timer, INFINITE) != WAIT_OBJECT_0) {
+            gpu_scale_fail("high-resolution timer"); return;
+        }
+    }
+    rsx_gpu_scale_waited(&s_gscale, (double)(gpu_scale_now() - start) / (double)s_gscale_hz * 1000.0);
+}
+/* After the real wait for buffer `frame`: the rest of its modeled time. */
+static void gpu_scale_drained(unsigned frame)
+{
+    if (!gpu_scale_on()) return;
+    gpu_scale_collect(0);
+    u64 now = gpu_scale_now();
+    gpu_scale_sleep(now + rsx_gpu_scale_due(&s_gscale, frame, now));
+}
+/* After a real wait that drained the queue (a CPU surface copy): every batch. */
+static void gpu_scale_drained_all(void)
+{
+    if (!gpu_scale_on()) return;
+    gpu_scale_collect(0);
+    u64 now = gpu_scale_now();
+    gpu_scale_sleep(now + rsx_gpu_scale_due_all(&s_gscale, now));
+}
+/* Before Present: a chain of N buffers holds the N-th present until the batch
+ * presented N-1 presents ago left its buffer. */
+static void gpu_scale_present_wait(void)
+{
+    if (!gpu_scale_on()) return;
+    gpu_scale_collect(0);
+    u64 now = gpu_scale_now();
+    gpu_scale_sleep(now + rsx_gpu_scale_present_due(&s_gscale, now));
+}
+static void gpu_scale_presented(unsigned frame)
+{
+    if (gpu_scale_on()) rsx_gpu_scale_presented(&s_gscale, frame);
+}
+static void gpu_scale_shutdown(void)
+{
+    if (s_gscale_heap) { s_gscale_heap->lpVtbl->Release(s_gscale_heap); s_gscale_heap = NULL; }
+    if (s_gscale_readback) { s_gscale_readback->lpVtbl->Release(s_gscale_readback); s_gscale_readback = NULL; }
+    if (s_gscale_fence) { s_gscale_fence->lpVtbl->Release(s_gscale_fence); s_gscale_fence = NULL; }
+    if (s_gscale_event) CloseHandle(s_gscale_event);
+    if (s_gscale_timer) CloseHandle(s_gscale_timer);
+    s_gscale_event = s_gscale_timer = NULL;
+    s_gscale_state = -1; s_gscale_report_at = 0.0;
+}
 /* Command lists borrow PSOs: cache eviction must not destroy a recorded draw's
  * pipeline before execution. One normal PSO per record plus the optional debug
  * triangle's fallback PSO bounds the submission's distinct references. */
@@ -2010,6 +2215,7 @@ static void move_to_next_frame(void)
         }
     }
 
+    gpu_scale_drained(s_d3d.frame_index);   /* RSX_GPU_SCALE: the reused buffer */
     s_d3d.fence_values[s_d3d.frame_index] = current_fence + 1;
 }
 
@@ -6025,6 +6231,7 @@ static void render_frame(void)
     s_d3d.cmd_allocators[fi]->lpVtbl->Reset(s_d3d.cmd_allocators[fi]);
     s_cpu_surface_recording=1;
     s_d3d.cmd_list->lpVtbl->Reset(s_d3d.cmd_list, s_d3d.cmd_allocators[fi], NULL);
+    unsigned gscale = gpu_scale_begin(s_d3d.cmd_list);
     phase_gpu_begin();
 
     /* Upload the bound font atlas into an R8_UNORM texture and create its SRV.
@@ -7387,8 +7594,10 @@ skip_dump_consider: ;
     }
 
     phase_gpu_end();
+    gpu_scale_end(s_d3d.cmd_list, gscale);
     /* Close and execute */
     submit_recorded_commands();
+    gpu_scale_submitted(gscale, fi);
     s_cpu_surface_recording=0;
 
     /* D3D12_IQ=1: drain the debug layer's message queue after submitting the
@@ -7600,12 +7809,14 @@ skip_dump_consider: ;
 
     /* Present */
     if (s_present_this_frame) {
+        gpu_scale_present_wait();
         HRESULT present_hr = s_d3d.swap_chain->lpVtbl->Present(s_d3d.swap_chain, 1, 0);
         if (FAILED(present_hr)) {
             fprintf(stderr, "[D3D12] Present failed: 0x%08X\n", (unsigned)present_hr);
             abort();
         }
         rsx_record_batch_presented(&s_record_batch);
+        gpu_scale_presented(fi);
         /* FPS_STATS=1: stamp AFTER the (vsync-blocking) Present so the frame
          * delta measures the real on-screen cadence, not submit time. */
         rsx_fps_stats_on_present();
@@ -9640,6 +9851,7 @@ void rsx_d3d12_backend_shutdown(void)
     /* Release D3D12 resources */
     if (s_phase_queries) { s_phase_queries->lpVtbl->Release(s_phase_queries); s_phase_queries = NULL; }
     if (s_phase_readback) { s_phase_readback->lpVtbl->Release(s_phase_readback); s_phase_readback = NULL; }
+    gpu_scale_shutdown();
     s_phase_query_n = 0; s_phase_last_end = s_phase_report_start = 0;
     memset(&s_phase_sum, 0, sizeof s_phase_sum);
     if (s_phase_csv) { fclose(s_phase_csv); s_phase_csv = NULL; }

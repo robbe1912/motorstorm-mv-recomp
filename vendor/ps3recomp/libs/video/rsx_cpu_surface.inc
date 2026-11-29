@@ -374,6 +374,7 @@ static int cpu_surface_prefetch_take(OffRT *r) {
     if(!cpu_surface_fence_reached(s_cpu_surface_prefetch_fence,e->fence)) {
         e->waited++;cpu_surface_fence_block(s_cpu_surface_prefetch_fence,s_cpu_surface_prefetch_event,e->fence,"prefetch GPU fence wait");
     }
+    gpu_scale_drained_all();   /* RSX_GPU_SCALE: the modeled time of the copy and of the batches it runs behind */
     D3D12_RANGE range={0,(SIZE_T)e->readback_bytes};void *mapped=NULL;
     CPU_SURFACE_HR(e->readback->lpVtbl->Map(e->readback,0,&range,&mapped));
     if(!mapped || rsx_surface_readback_rows(vm_base+r->cpu_address,(size_t)((u64)r->cpu_pitch*r->h),r->cpu_pitch,
@@ -398,6 +399,7 @@ static OffRT *cpu_surface_prefetch_track(CpuSurfacePrefetch *e) {
 static void cpu_surface_prefetch_issue(CpuSurfacePrefetch **entries,OffRT **surfaces,unsigned count) {
     CPU_SURFACE_HR(s_cpu_surface_prefetch_alloc->lpVtbl->Reset(s_cpu_surface_prefetch_alloc));
     CPU_SURFACE_HR(s_cpu_surface_prefetch_list->lpVtbl->Reset(s_cpu_surface_prefetch_list,s_cpu_surface_prefetch_alloc,NULL));
+    unsigned gscale=gpu_scale_begin(s_cpu_surface_prefetch_list);
     for(unsigned i=0;i<count;i++) {
         CpuSurfacePrefetch *e=entries[i];OffRT *r=surfaces[i];
         u32 pitch=rsx_surface_readback_host_pitch(r->w,r->cpu_format,D3D12_TEXTURE_DATA_PITCH_ALIGNMENT);
@@ -429,9 +431,11 @@ static void cpu_surface_prefetch_issue(CpuSurfacePrefetch **entries,OffRT **surf
             s_cpu_surface_prefetch_list->lpVtbl->ResourceBarrier(s_cpu_surface_prefetch_list,1,&barrier);
         }
     }
+    gpu_scale_end(s_cpu_surface_prefetch_list,gscale);
     CPU_SURFACE_HR(s_cpu_surface_prefetch_list->lpVtbl->Close(s_cpu_surface_prefetch_list));
     ID3D12CommandList *lists[]={(ID3D12CommandList *)s_cpu_surface_prefetch_list};
     s_d3d.cmd_queue->lpVtbl->ExecuteCommandLists(s_d3d.cmd_queue,1,lists);
+    gpu_scale_submitted(gscale,s_d3d.frame_index);
     CPU_SURFACE_HR(s_d3d.cmd_queue->lpVtbl->Signal(s_d3d.cmd_queue,s_cpu_surface_prefetch_fence,++s_cpu_surface_prefetch_fence_value));
 }
 static void cpu_surface_prefetch_print(void) {
@@ -470,6 +474,7 @@ static void cpu_surface_prefetch_retire(OffRT *r) {
     CpuSurfacePrefetch *e=cpu_surface_prefetch_entry(r);
     if(!e)return;
     if(e->generation)cpu_surface_fence_block(s_cpu_surface_prefetch_fence,s_cpu_surface_prefetch_event,e->fence,"prefetch GPU fence wait");
+    if(e->generation)gpu_scale_drained_all();   /* RSX_GPU_SCALE: the modeled time of the copy and of the batches before it */
     cpu_surface_prefetch_untrack(e);
 }
 static void cpu_surface_prefetch_init(void) {
@@ -530,10 +535,12 @@ static void cpu_surface_copy(OffRT *r) {
     if(s_cpu_surface_profile_active)s_cpu_surface_profile_active->allocation+=cpu_surface_tick()-profile_begin;
     profile_begin=cpu_surface_tick();
     cpu_surface_fence_wait();
+    gpu_scale_drained_all();   /* RSX_GPU_SCALE: the rest of the modeled time of every submitted batch */
     if(s_cpu_surface_profile_active)s_cpu_surface_profile_active->prior_fence+=cpu_surface_tick()-profile_begin;
     profile_begin=cpu_surface_tick();
     CPU_SURFACE_HR(s_cpu_surface_alloc->lpVtbl->Reset(s_cpu_surface_alloc));
     CPU_SURFACE_HR(s_cpu_surface_list->lpVtbl->Reset(s_cpu_surface_list,s_cpu_surface_alloc,NULL));
+    unsigned gscale=gpu_scale_begin(s_cpu_surface_list);
     D3D12_RESOURCE_BARRIER barrier={0};barrier.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
     barrier.Transition.pResource=r->res;barrier.Transition.Subresource=D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
     barrier.Transition.StateBefore=r->st;barrier.Transition.StateAfter=D3D12_RESOURCE_STATE_COPY_SOURCE;
@@ -548,12 +555,15 @@ static void cpu_surface_copy(OffRT *r) {
         barrier.Transition.StateBefore=D3D12_RESOURCE_STATE_COPY_SOURCE;barrier.Transition.StateAfter=r->st;
         s_cpu_surface_list->lpVtbl->ResourceBarrier(s_cpu_surface_list,1,&barrier);
     }
+    gpu_scale_end(s_cpu_surface_list,gscale);
     CPU_SURFACE_HR(s_cpu_surface_list->lpVtbl->Close(s_cpu_surface_list));
     ID3D12CommandList *lists[]={(ID3D12CommandList *)s_cpu_surface_list};
     s_d3d.cmd_queue->lpVtbl->ExecuteCommandLists(s_d3d.cmd_queue,1,lists);
+    gpu_scale_submitted(gscale,s_d3d.frame_index);
     if(s_cpu_surface_profile_active)s_cpu_surface_profile_active->commands+=cpu_surface_tick()-profile_begin;
     profile_begin=cpu_surface_tick();
     cpu_surface_fence_wait();
+    gpu_scale_drained_all();   /* RSX_GPU_SCALE: the modeled time of the copy */
     if(s_cpu_surface_profile_active)s_cpu_surface_profile_active->copy_fence+=cpu_surface_tick()-profile_begin;
     profile_begin=cpu_surface_tick();
     D3D12_RANGE range={0,(SIZE_T)bytes};void *mapped=NULL;
