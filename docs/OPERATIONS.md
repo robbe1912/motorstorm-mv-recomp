@@ -785,8 +785,8 @@ submits the batch at the first draw boundary where it already holds `N` or
 more draws, through the same nonpresenting capacity path. Smaller batches can
 reduce the work that remains when a CPU read requests a recorded surface.
 Reads stay coherent, and each extra batch costs one `render_frame` and one GPU
-retirement. `N` is 16 up to the build's draw-record capacity (`PORT_RSX_MAX_DRAWS`,
-default 2048); the runtime reports anything else once and leaves the cap off.
+`N` is 16 up to the draw-record capacity in force (default 2048; see
+`RSX_DRAWS` below); the runtime reports anything else once and leaves the cap off.
 The launcher does not know that capacity, so it still records an `N` above it;
 check stderr for `the cap is off`. Measured result (2026-11-26): one race run
 with `N=256` is slower. It has a median of 94.8 ms and p95 of 152.3 ms. The
@@ -806,6 +806,22 @@ runs without the switch have a median of 85.5 to 91.0 ms and p95 of 130 to
 142 ms. p95 improves. The median gain is within the run-to-run spread. State
 the switch with each frame-time result. See the measured result in
 [VENDOR.md](VENDOR.md), section "Early submission for pending CPU reads".
+
+`--rsx-switch RSX_DRAWS=N` sets the draw-record capacity of one batch
+(default 2048, the build value `PORT_RSX_MAX_DRAWS`). A full batch submits
+through the capacity path. With the default, a race frame fills the batch two
+or three times, and each fill costs one `render_frame` and one GPU retirement.
+`N` is a power of two from 16 up to the build ceiling (`RSX_DRAWS_LIMIT`,
+default 8192). The runtime reports anything else once and keeps the default
+capacity. Unset, the switch changes nothing: the default path keeps the
+2048-record batch and its allocations. The per-draw constant upload grows with
+`N`: 8192 asks for about 176 MB against 44 MB. A larger batch delays the
+read back of a CPU surface by up to `N` draws. Reads stay coherent.
+`--submit-draws` stays in record units. Its upper bound is the capacity in
+force. Game-free coverage:
+[check_rsx_record_capacity.py](../scripts/check_rsx_record_capacity.py) and
+[check_rsx_record_sizing.py](../scripts/check_rsx_record_sizing.py).
+
 `--spurs-marker-wake 0|1` (default `0`) selects `SPURS_MARKER_WAKE=1`.
 A marker wait of the game reads the counters of its job list 64 times, then
 sleeps 100 us in a high-resolution timer. On the build machine Windows wakes

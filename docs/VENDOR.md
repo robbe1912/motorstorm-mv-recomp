@@ -846,6 +846,31 @@ the three runs without the cap, so the cap stays off. The numbers are in the
 measured result paragraph of the section "Early submission for pending CPU
 reads (#321)".
 
+## Draw-record capacity (`RSX_DRAWS`)
+
+`RSX_DRAWS=<n>` (opt-in; a power of two in 16..`RSX_DRAWS_LIMIT`, default
+ceiling 8192; any other value is reported once and keeps the default) sets
+how many draw records one batch holds. `ensure_draw_record_capacity()` then
+submits the batch through `submit_record_capacity()`. The backend reads the
+switch once at init, before it sizes the per-draw constant uploads and the
+SRV heap. `RSX_MAX_DRAWS` stays the build default (`PORT_RSX_MAX_DRAWS`,
+2048). `MAX_DRAWS` is the capacity in force (`s_record_capacity`). An array
+with a static extent holds the ceiling `RSX_DRAWS_LIMIT`: the record array,
+the draw-CSV rows, the per-draw descriptor tables with their dedup hash, the
+vertex-shader cache, the PSO reference list and the debug keep/move arrays.
+Every other consumer follows the runtime value: the capacity helper, the
+parity strides of the per-draw constant buffers, the texture pool and
+offscreen-target limits, the SRV heap size and the phase query heap. `run.py
+--rsx-switch RSX_DRAWS=8192` sets it, and the launcher clears an inherited
+value. `RSX_SUBMIT_DRAWS` stays in record units. Its upper bound is the
+capacity in force. Measured result: none yet. Game-free coverage:
+`check_rsx_record_capacity.py` compiles the production parser (9 accepted
+and 20 rejected values, 8 header mutants). `check_rsx_record_sizing.py` runs
+the production state clear and the descriptor-table dedup at four
+capacities, and rejects a fixed-size consumer that does not use the ceiling
+(10 mutants).
+
+
 ## Submission reason counters (`RSX_RETIRE_STATS`)
 
 `RSX_RETIRE_STATS=1` (opt-in; only the exact value `1` turns it on; the
