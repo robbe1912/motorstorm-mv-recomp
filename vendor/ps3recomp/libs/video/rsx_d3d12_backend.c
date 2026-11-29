@@ -5375,7 +5375,10 @@ static DXGI_FORMAT rsx_surface_dxgi(u32 fmt)
  * lowest slot wins an offset. It is rebuilt on the next lookup after any
  * change to a slot's res or off (off_rt_changed, called right after each such
  * write in off_rt_get) and whenever the pool array or its capacity differs
- * from the one it was built over. Without memory for the index the scan runs. */
+ * from the one it was built over. Without memory for the index the scan runs.
+ * The lookup also keeps the answer of the previous lookup: draws repeat one
+ * offset (a target over consecutive records, a texture on the next unit), and
+ * over a fresh index the answer is a function of the offset alone. */
 static struct {
     const OffRT* pool;     /* the pool and capacity it was built over */
     int          cap;
@@ -5383,9 +5386,11 @@ static struct {
     unsigned     mask;     /* size - 1, a power of two at least twice cap */
     u32*         key;      /* RSX offset; 0 = empty */
     int*         slot;
-} s_off_rt_index = {NULL, 0, 1, 0, NULL, NULL};
+    u32          last_off;  /* the previous lookup over a fresh index, 0 = none */
+    int          last_slot; /* what it answered */
+} s_off_rt_index = {NULL, 0, 1, 0, NULL, NULL, 0, 0};
 
-static void off_rt_changed(void) { s_off_rt_index.stale = 1; }
+static void off_rt_changed(void) { s_off_rt_index.stale = 1; }   /* the rebuild clears the memo */
 
 static unsigned off_rt_index_home(u32 off)
 {
@@ -5416,6 +5421,7 @@ static int off_rt_index_build(void)
     s_off_rt_index.pool = s_d3d.off_rt;
     s_off_rt_index.cap = cap;
     s_off_rt_index.stale = 0;
+    s_off_rt_index.last_off = 0;
     return 1;
 }
 
@@ -5428,8 +5434,17 @@ static int off_rt_find(u32 off)
             if (s_d3d.off_rt[i].res && s_d3d.off_rt[i].off == off) return i;
         return -1;
     }
+    /* Draws repeat one offset: a target over consecutive records, a texture on
+     * the next unit. Over a fresh index the answer is a function of the offset
+     * alone, so the previous answer holds. off_rt_changed and the build clear it. */
+    if (off == s_off_rt_index.last_off) return s_off_rt_index.last_slot;
+    s_off_rt_index.last_off = off;
+    s_off_rt_index.last_slot = -1;
     for (unsigned h = off_rt_index_home(off); s_off_rt_index.key[h]; h = (h + 1u) & s_off_rt_index.mask)
-        if (s_off_rt_index.key[h] == off) return s_off_rt_index.slot[h];
+        if (s_off_rt_index.key[h] == off) {
+            s_off_rt_index.last_slot = s_off_rt_index.slot[h];
+            return s_off_rt_index.slot[h];
+        }
     return -1;
 }
 
