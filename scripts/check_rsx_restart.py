@@ -78,7 +78,15 @@ def main():
         put = text[put_start:text.index('\n}\n', put_start) + 3]
         layout = ('#include "' + source.with_name('rsx_vp_layout.h').as_posix() + '"\n'
                   'static rsx_vp_layout s_vp_layout = RSX_VP_LAYOUT_FULL;\n' + put)
-    c.write_text(prefix + layout + include + body + CHECK, encoding='utf-8')
+    profile = ''
+    if 's_vertex_profile' in body:
+        # The opt-in vertex counters (RSX_VERTEX_PROFILE=1) are file statics
+        # next to the uploader. Carry their production declarations, disabled,
+        # so the extracted function compiles unchanged.
+        profile_start = text.index('/* RSX_VERTEX_PROFILE=1:')
+        profile = text[profile_start:text.index('static void rsx_vertex_profile_finish(', profile_start)]
+        profile += 'static double perf_now(void) { return 0.0; }\n'
+    c.write_text(prefix + layout + profile + include + body + CHECK, encoding='utf-8')
     env = os.environ.copy()
     if os.name == 'nt' and not env.get('CC'):
         from project import build_environment

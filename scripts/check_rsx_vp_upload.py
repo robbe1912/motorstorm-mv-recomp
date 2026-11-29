@@ -89,6 +89,13 @@ def main():
         bodies = '\n'.join(function(text, 'static u32 '+name+'(') for name in NAMES)
         if 'vp_put_vertex' in bodies:
             bodies = function(text, 'static void vp_put_vertex(') + '\n' + bodies
+        if 's_vertex_profile' in bodies:
+            # The opt-in vertex counters (RSX_VERTEX_PROFILE=1) are file statics
+            # next to the uploader. Carry their production declarations, disabled,
+            # so the extracted functions compile unchanged.
+            profile_start = text.index('/* RSX_VERTEX_PROFILE=1:')
+            bodies = (text[profile_start:text.index('static void rsx_vertex_profile_finish(', profile_start)]
+                      + bodies)
         build_run('all-uploads', template.replace('@UPLOAD_FUNCTIONS@', bodies))
         buffer = (fixtures / 'rsx_upload_buffer.c').read_text(encoding='utf-8')
         build_run('buffer', buffer)
