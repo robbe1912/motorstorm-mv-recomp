@@ -78,20 +78,22 @@ static LONGLONG tsc_per_qpc(void)
 void lv2_spin_usec(uint64_t usec)
 {
     ensure_qpc_init();
-    LARGE_INTEGER qpc_start;
-    QueryPerformanceCounter(&qpc_start);
     const unsigned __int64 qpc_ticks = (usec * (uint64_t)s_qpc_freq.QuadPart) / 1000000ULL;
     const LONGLONG ratio = tsc_per_qpc();
     if (ratio > 0) {
-        /* Rounded up, and anchored after the QPC read: never done early. */
+        /* Invariant TSC: this path reads no QPC (the start read fed only the
+         * fallback below). Rounded up, and anchored at the first TSC read:
+         * never done early. */
         const unsigned __int64 ticks = qpc_ticks * (unsigned __int64)(ratio >> 32) +
             ((qpc_ticks * (ratio & 0xFFFFFFFFULL) + 0xFFFFFFFFULL) >> 32);
         const unsigned __int64 deadline = __rdtsc() + ticks;
         while ((long long)(__rdtsc() - deadline) < 0) YieldProcessor();
         return;
     }
+    /* No invariant TSC: poll QPC to a QPC deadline. */
     LARGE_INTEGER qpc_now;
-    const int64_t qpc_deadline = qpc_start.QuadPart + (int64_t)qpc_ticks;
+    QueryPerformanceCounter(&qpc_now);
+    const int64_t qpc_deadline = qpc_now.QuadPart + (int64_t)qpc_ticks;
     unsigned spin_n = 0;
     do {
         if ((++spin_n & 31u) == 0) SwitchToThread();
