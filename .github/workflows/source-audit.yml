@@ -133,6 +133,7 @@ jobs:
       - name: Ordered record batches and retirement controls
         run: |
           python scripts/check_rsx_record_batch.py
+          python scripts/check_rsx_record_capacity.py
           python scripts/check_rsx_record_retire.py
           python scripts/check_rsx_submit_draws.py
           python scripts/check_rsx_triangle_capacity.py
@@ -403,6 +404,7 @@ jobs:
       - name: Ordered record batches and retirement controls
         run: |
           python scripts/check_rsx_record_batch.py
+          python scripts/check_rsx_record_capacity.py
           python scripts/check_rsx_record_retire.py
           python scripts/check_rsx_submit_draws.py
           python scripts/check_rsx_triangle_capacity.py
