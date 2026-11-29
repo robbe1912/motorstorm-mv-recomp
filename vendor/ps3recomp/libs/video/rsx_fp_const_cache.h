@@ -48,20 +48,20 @@ static inline void rsx_fp_const_cache_resolve(
 {
     if (entry && entry->valid) {
         out->count = entry->count;
-        out->values = entry->values;
+        out->values = &entry->values[0][0];
         return;
     }
     const int got = collect(bytes, max_bytes, scratch);
     out->count = got > 0 ? (u32)got : 0u;
     if (!entry) {
-        out->values = scratch->values;
+        out->values = &scratch->values[0][0];
         return;
     }
     entry->count = out->count;
     if (out->count && out->count <= max_constants)
         memcpy(entry->values, scratch->values, (size_t)out->count * 16u);
     entry->valid = 1;
-    out->values = entry->values;
+        out->values = &entry->values[0][0];
 }
 
 #endif

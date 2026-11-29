@@ -249,7 +249,8 @@ def run(out, label, backend, decompiler):
                str(d / 'check.c'), str(d / 'rsx_fp_decompiler.c'), str(bound_fixture), '/Fe' + str(exe), '/Fo' + str(d) + os.sep, '/link', 'd3dcompiler.lib']
     else:
         # The fixture builds with -Werror; the production decompiler keeps its
-        # own (warning-tolerant) settings and is linked as an object.
+        # own (warning-tolerant) settings and is linked as an object. A mutant
+        # can leave the storage of the ring unreferenced; gcc alone rejects that.
         cc = env.get('CC') or shutil.which('cc')
         obj = d / 'rsx_fp_decompiler.o'
         pre = subprocess.run([cc, '-std=gnu11', '-O2', '-UNDEBUG', *('-I' + str(p) for p in inc), '-c',
@@ -257,7 +258,8 @@ def run(out, label, backend, decompiler):
                              text=True, timeout=180)
         if pre.returncode:
             return dict(build=pre.returncode, log=(pre.stdout + pre.stderr)[-2500:])
-        cmd = [cc, '-std=gnu11', '-O2', '-UNDEBUG', '-Wall', '-Werror', '-Wno-unused-function',
+        unused = ['-Wno-unused-variable'] if label.startswith('mutant-') else []
+        cmd = [cc, '-std=gnu11', '-O2', '-UNDEBUG', '-Wall', '-Werror', '-Wno-unused-function', *unused,
                *('-I' + str(p) for p in inc), '-o', str(exe), str(d / 'check.c'), str(bound_fixture), str(obj), '-lm']
     b = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=180)
     if b.returncode:
