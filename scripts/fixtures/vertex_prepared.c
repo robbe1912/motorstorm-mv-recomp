@@ -8,6 +8,9 @@
 #else
 #include <time.h>
 #endif
+#if defined(__x86_64__) && (defined(__clang__) || defined(__GNUC__))
+#include <cpuid.h>
+#endif
 #define CHECK(x,m) do { if (!(x)) { fprintf(stderr,"FAIL %s\n",m); exit(2); } } while (0)
 u8* vm_base;
 u64 test_fetch_calls;
@@ -88,6 +91,64 @@ static void exhaustive_decode(void) {
         }
     }
 }
+/* Does this host give the production decode the F16C path? Same test as the
+ * production cache: CPUID leaf 1 F16C and OSXSAVE bits, XCR0 XMM and YMM. */
+static int host_f16c(void) {
+#if defined(__x86_64__) && (defined(__clang__) || defined(__GNUC__))
+    unsigned int a,b,c,d;
+    if(!__get_cpuid(1,&a,&b,&c,&d)||!(c&(1u<<29))||!(c&(1u<<27))) return 0;
+    u32 lo,hi; __asm__("xgetbv" : "=a"(lo), "=d"(hi) : "c"(0));
+    return ((((u64)hi<<32)|lo)&6u)==6u;
+#else
+    return 0;
+#endif
+}
+/* VERTEX_TEST_F16C: the script injects a call before the production cache is
+ * read, pinning the decode to the hardware (1) or the model (0). */
+#ifdef VERTEX_TEST_F16C
+void vertex_test_f16c(int* choice) { *choice=VERTEX_TEST_F16C; }
+#endif
+/* Half decode model. rd_half_be returns a signed zero for every subnormal
+ * and keeps a NaN payload as written; the hardware returns the subnormal's
+ * value and quiets a signalling NaN. */
+static u32 half_model(u32 h,int f16c) {
+    u32 sign=(h&0x8000u)<<16,e=(h>>10)&31u,m=h&0x3FFu;
+    if(!e) {
+        if(!m||!f16c) return sign;
+        float v=(float)m*0x1p-24f; if(sign) v=-v; u32 bits; memcpy(&bits,&v,4); return bits;
+    }
+    if(e==31u) { if(f16c&&m) m|=512u; return sign|0x7F800000u|(m<<13); }
+    return sign|((e-15u+127u)<<23)|(m<<13);
+}
+/* Every half through the production decode of a half-float array, for array
+ * sizes 1..4 (four convert at once), in the prepared and the scalar fetch;
+ * then the exported software decode against the model with the hardware
+ * off. The other three components of the element are 1, -1 and -0. */
+static void half_decode(int f16c) {
+    rsx_vertex_fetch_batch b;
+    setup(1,3);
+    u8* p=memory+cellGcmResolveLocated(1,state.vertex_attribs[0].offset&0x7FFFFFFFu);
+    for(u32 size=1;size<=4;size++) {
+        state.vertex_attribs[0].size=(u8)size;
+        rsx_vertex_fetch_prepare(&b,&state);
+        for(u32 h=0;h<65536u;h++) {
+            const u32 halves[4]={h,0x3C00u,0xBC00u,0x8000u};
+            for(u32 k=0;k<4;k++) { p[2*k]=(u8)(halves[k]>>8); p[2*k+1]=(u8)halves[k]; }
+            rsx_vertex_value out[16]; rsx_fetch_vertex_prepared(&b,0,out);
+            float scalar[4]; rsx_fetch_attrib(&state,0,0,scalar);
+            for(u32 k=0;k<4;k++) {
+                u32 want; memcpy(&want,&state.vertex_data4f[0][k],4);   /* past the array size: the constant register */
+                if(k<size) want=half_model(halves[k],f16c);
+                CHECK(memcmp(&out[0].v[k],&want,4)==0,"half decode value");
+                CHECK(memcmp(&scalar[k],&want,4)==0,"half decode value");
+            }
+        }
+    }
+    for(u32 h=0;h<65536u;h++) {
+        u8 q[2]={(u8)(h>>8),(u8)h}; float got=rsx_rd_half_be(q); u32 want=half_model(h,0);
+        CHECK(memcmp(&got,&want,4)==0,"software half model");
+    }
+}
 /* An element past the array's first page resolves its own offset: the next
  * page maps elsewhere in the model, so a base used past the page reads other
  * bytes. Both arrays have stride 24 and start near a page end. */
@@ -156,6 +217,7 @@ static NOINLINE u64 new_draw(unsigned n) {
     rsx_vertex_value out[16];u64 sum=0;for(u32 i=0;i<n;i++){rsx_fetch_vertex_prepared(&batch,i,out);sum+=checksum(out,i);}return sum;
 }
 int main(int argc,char**argv) {
+    if(argc==2&&!strcmp(argv[1],"--host-f16c")) { printf("%d\n",host_f16c()); return 0; }
     if(argc==5) {
         unsigned active=(unsigned)strtoul(argv[2],NULL,10),n=(unsigned)strtoul(argv[3],NULL,10),draws=(unsigned)strtoul(argv[4],NULL,10);
         CHECK(active<=16 && n && n<=4096 && draws,"benchmark args");setup(active,2);
@@ -189,6 +251,11 @@ int main(int argc,char**argv) {
         map_shift^=1u;
         rsx_vertex_fetch_prepare(&b,&state);parity(&b,3,"next draw refreshed declarations/constants");
     }
+#ifdef VERTEX_TEST_F16C
+    half_decode(VERTEX_TEST_F16C);   /* the script pins the production choice */
+#else
+    half_decode(host_f16c());        /* the production choice on this host */
+#endif
     table_parity();exhaustive_decode();
-    printf("PASS actual prepared/scalar vertex fetch: %u cases; live bytes/mapping/frequencies/defaults; page-crossing resolves\n",cases);return 0;
+    printf("PASS actual prepared/scalar vertex fetch: %u cases; live bytes/mapping/frequencies/defaults; page-crossing resolves; every half decoded\n",cases);return 0;
 }

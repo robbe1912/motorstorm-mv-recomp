@@ -8,6 +8,17 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* x86-64 clang/GCC: hardware half decode (F16C) through inline asm. The build
+ * enables no -mf16c, and asm is the only form that inlines into a function
+ * compiled without the f16c target. */
+#if defined(__x86_64__) && (defined(__clang__) || defined(__GNUC__))
+#define RSX_F16C 1
+#include <cpuid.h>
+typedef float rsx_f32x4 __attribute__((vector_size(16)));
+#else
+#define RSX_F16C 0
+#endif
+
 static inline float rd_bef(const u8* p)
 {
     u32 w; memcpy(&w, p, 4);
@@ -35,6 +46,27 @@ static int vertex_nofreq(void)
     static _Thread_local int nofreq = -1;
     if (nofreq < 0) nofreq = getenv("VP_NOFREQ") ? 1 : 0;
     return nofreq;
+}
+
+/* F16C support, cached once per calling thread: CPUID leaf 1 reports F16C and
+ * OSXSAVE, and XCR0 enables the XMM and YMM state the VEX form needs. */
+static int vertex_f16c(void)
+{
+    static _Thread_local int f16c = -1;
+    if (f16c < 0) {
+#if RSX_F16C
+        unsigned int a, b, c, d;
+        f16c = 0;
+        if (__get_cpuid(1, &a, &b, &c, &d) && (c & (1u << 29)) && (c & (1u << 27))) {
+            u32 lo, hi;
+            __asm__("xgetbv" : "=a"(lo), "=d"(hi) : "c"(0));
+            f16c = ((((u64)hi << 32) | lo) & 6u) == 6u;
+        }
+#else
+        f16c = 0;
+#endif
+    }
+    return f16c;
 }
 
 /* Types the prepared loop decodes itself; any other type goes through
@@ -75,6 +107,43 @@ void rsx_vertex_fetch_prepare(rsx_vertex_fetch_batch* batch, const rsx_state* st
 #else
 #define RSX_VTX_INLINE inline __attribute__((always_inline))
 #endif
+
+/* Callers test vertex_f16c() first: without F16C these instructions fault. */
+#if RSX_F16C
+static RSX_VTX_INLINE float rd_half_f16c(u32 h)
+{
+    rsx_f32x4 v;
+    __asm__("vmovd %1, %0\n\tvcvtph2ps %0, %0" : "=x"(v) : "r"(h));
+    return v[0];
+}
+
+static RSX_VTX_INLINE void rd_half4_f16c(const u8* p, float* o)
+{
+    u64 x; rsx_f32x4 v;
+    memcpy(&x, p, 8);
+    x = ((x >> 8) & 0x00FF00FF00FF00FFull) | ((x & 0x00FF00FF00FF00FFull) << 8);
+    __asm__("vmovq %1, %0\n\tvcvtph2ps %0, %0" : "=x"(v) : "r"(x));
+    memcpy(o, &v, 16);
+}
+#endif
+
+/* n big-endian halves at p to n floats at o: hardware when the CPU has F16C,
+ * else the model in rd_half_be. The hardware path differs on two inputs: a
+ * subnormal decodes to its value (the model returns a signed zero) and a
+ * signalling NaN comes out quiet. */
+static RSX_VTX_INLINE void rd_half_n(const u8* p, u32 n, float* o)
+{
+#if RSX_F16C
+    if (vertex_f16c()) {
+        if (n == 4) rd_half4_f16c(p, o);
+        else for (u32 k = 0; k < n; k++)
+            o[k] = rd_half_f16c((u32)p[k * 2] << 8 | p[k * 2 + 1]);
+        return;
+    }
+#endif
+    for (u32 k = 0; k < n; k++) o[k] = rd_half_be(p + k * 2);
+}
+
 static RSX_VTX_INLINE void fetch_slot(const rsx_vertex_fetch_batch* batch,
                               const rsx_vertex_fetch_slot* s, u32 vi, float* o)
 {
@@ -94,7 +163,7 @@ static RSX_VTX_INLINE void fetch_slot(const rsx_vertex_fetch_batch* batch,
     u32 n = s->n;
     switch (s->type) {
     case 2: for (u32 k = 0; k < n; k++) o[k] = rd_bef(p + k * 4); break;
-    case 3: for (u32 k = 0; k < n; k++) o[k] = rd_half_be(p + k * 2); break;
+    case 3: rd_half_n(p, n, o); break;
     case 4: for (u32 k = 0; k < n; k++) o[k] = rsx_vtx_ub_unorm.f[p[k]]; break;
     case 1:
         for (u32 k = 0; k < n; k++) {
@@ -204,7 +273,7 @@ void rsx_fetch_attrib(const rsx_state* st, int idx, u32 vi, float out[4])
         for (u32 k = 0; k < n; k++) out[k] = rsx_rd_bef(p + k * 4);
         break;
     case 3: /* SF: half float BE */
-        for (u32 k = 0; k < n; k++) out[k] = rsx_rd_half_be(p + k * 2);
+        rd_half_n(p, n, out);
         break;
     case 4: /* UB: u8 normalized [0,1] */
         for (u32 k = 0; k < n; k++) out[k] = p[k] / 255.0f;
