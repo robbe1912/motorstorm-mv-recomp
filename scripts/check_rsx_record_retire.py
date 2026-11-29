@@ -30,7 +30,7 @@ def compile_c(source, exe, include, cwd):
     subprocess.run(command, cwd=cwd, env=env, check=True, timeout=60)
 def main():
     source=(VIDEO/'rsx_d3d12_backend.c').read_text(encoding='utf-8')
-    bodies='\n'.join(function(source, 'static void '+name+'(') for name in ('record_batch_retire','submit_record_capacity','ensure_draw_record_capacity'))
+    bodies='\n'.join(function(source, 'static void '+name+'(') for name in ('record_batch_retire','submit_record_capacity','submit_record_capacity_full','ensure_draw_record_capacity'))
     bodies=function(source,'static void wait_for_gpu_required(')+'\n'+bodies
     with tempfile.TemporaryDirectory(prefix='record-retire-') as directory:
         out=Path(directory); unit=out/'test.c'; exe=out/('test.exe' if os.name=='nt' else 'test')

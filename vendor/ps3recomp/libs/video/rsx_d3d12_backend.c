@@ -30,6 +30,7 @@
 #include "rsx_capture_event.h"
 #include "rsx_texture_capture.h"
 #include "rsx_env_once.h"   /* read-once debug switches on hot paths */
+#include "rsx_retire_stats.h"   /* RSX_RETIRE_STATS=1: submission reasons per batch */
 #include "rsx_texture_watch.h"   /* RSX_TEX_WATCH: skip re-hashing unwritten held textures */
 #include <stdio.h>
 #include <string.h>
@@ -7719,6 +7720,7 @@ skip_dump_consider: ;
     cpu_surface_frame_complete();
     rsx_deform_batch_end();
     if (perf_on()) perf_batch_finish(_rf0);
+    rsx_retire_stats_frame_end();
 }
 
 /* ---------------------------------------------------------------------------
@@ -7823,24 +7825,38 @@ static void submit_record_capacity(void* context, int present)
     if (!drain_overlap()) record_batch_retire();
     s_present_this_frame = saved;
 }
+/* rsx_record_batch_room callback: the record array is full. */
+static void submit_record_capacity_full(void* context, int present)
+{
+    rsx_retire_stats_submit(RSX_RETIRE_CAP);
+    submit_record_capacity(context, present);
+}
 /* A queued CPU read needs a recorded, unsubmitted write, or a listed eager
  * surface was written: submit the batch now (same path as a capacity drain)
- * so the read is served at its completion. */
+ * so the read is served at its completion. RSX_RETIRE_STATS=1 attributes the
+ * submission to the reason that asked. The checks keep their order and their
+ * side effects: the eager check runs only when no read asked. */
 static void cpu_surface_flush_recorded(int at_pump)
 {
-    if ((cpu_surface_flush_wanted(at_pump) || cpu_surface_eager_wanted(at_pump)) &&
-        s_d3d.initialized && s_d3d.draw_count)
+    int reason = 0;
+    if (cpu_surface_flush_wanted(at_pump)) reason = RSX_RETIRE_READ;
+    else if (cpu_surface_eager_wanted(at_pump)) reason = RSX_RETIRE_EAGER;
+    if (reason && s_d3d.initialized && s_d3d.draw_count) {
+        rsx_retire_stats_submit(reason);
         submit_record_capacity(NULL, 0);
+    }
 }
 static void ensure_draw_record_capacity(void)
 {
     cpu_surface_flush_recorded(0);
     {
         u32 cap = submit_draws_cap();
-        if (cap && s_d3d.initialized && s_d3d.draw_count >= cap)
+        if (cap && s_d3d.initialized && s_d3d.draw_count >= cap) {
+            rsx_retire_stats_submit(RSX_RETIRE_SUBMITCAP);
             submit_record_capacity(NULL, 0);
+        }
     }
-    if (!rsx_record_batch_room(&s_d3d.draw_count, MAX_DRAWS, NULL, submit_record_capacity)) {
+    if (!rsx_record_batch_room(&s_d3d.draw_count, MAX_DRAWS, NULL, submit_record_capacity_full)) {
         fprintf(stderr, "[D3D12] Record capacity drain failed (count=%u)\n", s_d3d.draw_count);
         abort();
     }
@@ -7868,8 +7884,10 @@ static void d3d12_present(void* ud, u32 buffer_id)
             break;
         }
 
-    if (s_d3d.initialized && flip_has_display)
+    if (s_d3d.initialized && flip_has_display) {
+        rsx_retire_stats_submit(RSX_RETIRE_PRESENT);
         render_frame();
+    }
 
     /* FPS tracking */
     ULONGLONG now = GetTickCount64();
@@ -8000,6 +8018,7 @@ static void d3d12_clear(void* ud, u32 flags, u32 color, float depth, u8 stencil)
         if (blink_dbg())
             printf("[CLEAR] presenting %u accumulated draws at frame boundary\n",
                    s_d3d.draw_count);
+        rsx_retire_stats_submit(RSX_RETIRE_FRAME_END);
         render_frame();
         s_clear_presents++;
     }
@@ -9589,6 +9608,7 @@ int rsx_d3d12_backend_init(u32 width, u32 height, const char* title)
 
     cpu_surface_init();
     rsx_deform_init();
+    rsx_retire_stats_init();
     rsx_set_backend(&s_d3d12_backend);
 
     s_d3d.initialized = 1;
@@ -9759,6 +9779,7 @@ void rsx_d3d12_backend_present(void)
           if (remap < 0) { const char* e = getenv("TEX_REMAP"); remap = e ? atoi(e) : 0; }
           if (remap) rsx_reset_upload_claims(); }
         s_present_this_frame = has_display;
+        rsx_retire_stats_submit(RSX_RETIRE_PRESENT);
         render_frame();
         s_present_this_frame = 1;
     }

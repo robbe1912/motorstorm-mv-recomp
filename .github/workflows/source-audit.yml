@@ -53,6 +53,8 @@ jobs:
 
       - name: Read-once renderer switches and hot-path getenv audit
         run: python scripts/check_rsx_env_once.py
+      - name: RSX_RETIRE_STATS submission reason counters
+        run: python scripts/check_rsx_retire_stats.py
       - name: Fragment-program snapshot identity reuse
         run: python scripts/check_rsx_fp_snap_cache.py
       - name: Prompt flip completion (GCM_FLIP_PROMPT, GCM_FLIP_AT_TAKE)
@@ -461,6 +463,8 @@ jobs:
 
       - name: Read-once renderer switches and hot-path getenv audit
         run: python scripts/check_rsx_env_once.py
+      - name: RSX_RETIRE_STATS submission reason counters
+        run: python scripts/check_rsx_retire_stats.py
       - name: Fragment-program snapshot identity reuse
         run: python scripts/check_rsx_fp_snap_cache.py
       - name: Prompt flip completion (GCM_FLIP_PROMPT, GCM_FLIP_AT_TAKE)

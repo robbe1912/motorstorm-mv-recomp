@@ -730,8 +730,10 @@ static int cpu_surface_snapshot_boundary(void *opaque) {
     /* Completed records use normal nonpresenting capacity submission after
      * primitive closure. */
     if(s_d3d.current_rsx_state &&
-        !s_d3d.current_rsx_state->in_begin_end && s_d3d.draw_count)
+        !s_d3d.current_rsx_state->in_begin_end && s_d3d.draw_count) {
+        rsx_retire_stats_submit(RSX_RETIRE_READ);   /* a snapshot is a queued CPU read */
         submit_record_capacity(NULL, 0);
+    }
     cpu_surface_service(1);return 1;
 }
 static int cpu_surface_snapshot_pending(void) {

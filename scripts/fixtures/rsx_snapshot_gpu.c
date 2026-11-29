@@ -11,6 +11,7 @@
 #include <string.h>
 #include <windows.h>
 #include "rsx_env_once.h"
+#include "rsx_retire_stats.h"
 
 typedef uint32_t u32;
 typedef uint64_t u64;

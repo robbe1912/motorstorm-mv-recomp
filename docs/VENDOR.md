@@ -806,6 +806,27 @@ the three runs without the cap, so the cap stays off. The numbers are in the
 measured result paragraph of the section "Early submission for pending CPU
 reads (#321)".
 
+## Submission reason counters (`RSX_RETIRE_STATS`)
+
+`RSX_RETIRE_STATS=1` (opt-in; only the exact value `1` turns it on; the
+switch is read once at backend init) counts each batch submission by the
+reason that caused it: `cap` (the record array is full), `submitcap`
+(`RSX_SUBMIT_DRAWS`), `read` (a queued CPU read, including a snapshot FIFO
+boundary), `eager` (a listed eager surface), `present` (the guest flip and
+the host ticker) and `frameend` (the display-clear frame boundary). Every 300
+`render_frame()` calls the backend prints one stderr line with the counts of
+the window that just ended, for example
+`[RETIRE] frames=300 cap=12 submitcap=0 read=40 eager=3 present=2 frameend=243 total=600 contexts=1`.
+The reason counters reset after each line. `frames` is the sum of the window
+counts and is 300 on every production line; `total` is the number of
+submissions since backend init. `contexts` is the number of command lists per
+submission, which is one. With the switch off each hook compares one flag and
+does no other work: no clock read and no allocation. `run.py --rsx-switch
+RSX_RETIRE_STATS=1` sets it, and the launcher clears an inherited value.
+`check_rsx_retire_stats.py` compiles the production decision bodies with the
+production header (four switch values, nineteen mutants) and runs the
+launcher contract.
+
 ## Title-bar FPS
 
 Game-repository change to `rsx_d3d12_backend.c`; not ported to the runtime fork.
