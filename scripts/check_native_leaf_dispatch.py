@@ -27,12 +27,18 @@ config=out/'owned-config-boundary.c'
 config.write_text('#include "spu_native_owned.h"\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <limits.h>\n'+channels[a:b]+
     'void spu_native_owned_interpret(spu_context* ctx) { (void)ctx; fputs("Unexpected owned adapter in disabled-mode leaf fixture\\n",stderr); abort(); }\n'+'int g_spu_pm_svc_on=0;int spu_pm_svc_can_run(const spu_context* c,uint32_t pc){(void)c;(void)pc;fputs("unexpected policy service\\n",stderr);abort();}void spu_pm_svc_drain_done(spu_context* c,uint32_t r){(void)c;(void)r;fputs("unexpected policy service\\n",stderr);abort();}'+'\n',encoding='utf-8')
 (out/'owned-config-boundary.json').write_text(json.dumps({'channels_sha256':hashlib.sha256(channels.encode()).hexdigest(),'readers_sha256':hashlib.sha256(channels[a:b].encode()).hexdigest(),'scope':'Actual option readers; aborting unexercised owned adapter, no owned-mode acceptance'},indent=2),encoding='utf-8')
+# Link the actual job dump body too. The gate of spu_native_owned.h calls its
+# probe, and the body is the include-only unit of spu_channels.c; the harness
+# scripts/fixtures/spu_job_dump_harness.c includes it the same way. Without the
+# switch SPU_JOB_DUMP the first probe call turns the dump off.
+dump=out/'owned-job-dump.c'
+dump.write_text('#include "spu_context.h"\n#include "spu_native_owned.h"\n#include "spu_job_dump.inc"\n',encoding='utf-8')
 
 def build(name, source, baseline=False):
     directory=out/name
     directory.mkdir(exist_ok=True)
     exe=directory/('fixture.exe' if os.name=='nt' else 'fixture')
-    command=[args.compiler, str(source), str(root/'scripts/fixtures/native_leaf_dispatch.c'), str(spu/'spu_drain.c'), str(spu/'spu_float_simd.c'),str(config)]
+    command=[args.compiler, str(source), str(root/'scripts/fixtures/native_leaf_dispatch.c'), str(spu/'spu_drain.c'), str(spu/'spu_float_simd.c'),str(config),str(dump)]
     if os.name=='nt':
         command+=['/nologo','/std:c17','/Gy','/Gw','/O2','/UNDEBUG','/D_CRT_SECURE_NO_WARNINGS',
                   '/I'+str(root/'vendor/ps3recomp/include'),'/I'+str(spu),'/Fo'+str(directory)+os.sep,'/Fe'+str(exe),'/link','/OPT:REF']

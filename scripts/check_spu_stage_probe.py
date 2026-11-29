@@ -255,7 +255,7 @@ static uint32_t rnd(void)
     rng_state ^= rng_state << 13; rng_state ^= rng_state >> 7; rng_state ^= rng_state << 17;
     return (uint32_t)(rng_state >> 16);
 }
-static unsigned failures, calls;
+static unsigned calls;
 static unsigned long long ref_bytes, m1_bytes, m2_bytes, prod_bytes;
 static int expect_memo;       /* default: 1; failalloc: 0 */
 
@@ -494,7 +494,7 @@ static void run_table(void)
     if (s_probe_count != 12 || Rn != 12) { printf("FAIL: run table registration\n"); exit(1); }
     static const uint32_t pcs[] = { 0x3C50, 0x43D0, 0x2F010, 0x2F340, 0x2F618, 0x2F8B0, 0x2FD10, 0x32910, 0x33910 };
     for (unsigned k = 0; k < sizeof pcs / sizeof *pcs; k++) {
-        uint32_t rb, pb; int ri, pi; uint32_t rl, pl, rs, ps;
+        uint32_t rb; int ri, pi; uint32_t rl, rs;
         unsigned long long rb_bytes = 0, mb_bytes = 0;
         ref_run(0, LS, pcs[k], &rb, &ri, &rl, &rs, &rb_bytes);
         ref_run(1, LS, pcs[k], &rb, &ri, &rl, &rs, &mb_bytes);
@@ -532,7 +532,7 @@ int main(int argc, char** argv)
 '''
 
 
-def compile_fixture(text, out):
+def compile_fixture(text, out, mutant=False):
     raw = extract(text, 'static uint64_t spu_workload_fingerprint_raw(const void* data, size_t n)',
                   '/* ---- registry ')
     raw = raw[:raw.index('\n}\n') + 3]          # the hash function only
@@ -548,7 +548,10 @@ def compile_fixture(text, out):
         command = [compiler, '/nologo', '/TC', '/O2', '/UNDEBUG', '/D_CRT_SECURE_NO_WARNINGS',
                    str(out / 'fixture.c'), '/Fo' + str(out / 'fixture.obj'), '/Fe:' + str(exe)]
     else:
-        command = [compiler, '-std=c11', '-O2', '-UNDEBUG', '-Wall', '-Wextra', '-Werror',
+        # A mutant can remove the only call of a static helper of the harness; gcc
+        # alone rejects that. The source build and all other warnings stay strict.
+        unused = ['-Wno-unused-function'] if mutant else []
+        command = [compiler, '-std=c11', '-O2', '-UNDEBUG', '-Wall', '-Wextra', '-Werror', *unused,
                    str(out / 'fixture.c'), '-o', str(exe)]
     result = subprocess.run(command, text=True, capture_output=True)
     (out / 'build.log').write_text(result.stdout + result.stderr)
@@ -565,7 +568,7 @@ def run_check(text, label, iterations):
         from project import build_environment
         os.environ.update(build_environment())
     out = root / 'temp/checks' / ('stage-probe-' + label + '-' + str(time.time_ns()))
-    exe = compile_fixture(text, out)
+    exe = compile_fixture(text, out, mutant=label != 'source')
     output = ''
     code = 0
     for mode in ('default', 'failalloc'):

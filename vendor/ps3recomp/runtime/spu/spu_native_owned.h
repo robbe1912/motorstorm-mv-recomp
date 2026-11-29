@@ -149,6 +149,8 @@ static inline int spu_native_owned_stop_reason(const spu_context* ctx, uint32_t 
 #include <string.h>
 #ifdef _WIN32
 #include "../platform/win32_compat.h"
+#else
+#include <time.h>   /* clock_gettime of spu_miss_ms */
 #endif
 #define SPU_MISS_NO_ENTRY SPU_STOP_COUNT   /* target without a lifted entry */
 #define SPU_MISS_CAUSES (SPU_STOP_COUNT + 1)

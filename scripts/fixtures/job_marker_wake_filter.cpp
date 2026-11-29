@@ -135,7 +135,8 @@ void pause() { YieldProcessor(); }
 // Scenario "race": the first commit comes 0 to 12 us after the reset and the second 0 to 42 us
 // after the first, so that the second commit lands in the polls, at the entry of the step or
 // in the window between the waiting flag and the wait of the step. The assertions are: no
-// wait is lost, every wait completes, and with the filter no wait has a second step.
+// wait is lost, every wait completes, and with the filter at most 1 % of the waits of each
+// set have a second step.
 void scenario_concurrent(bool apart) {
     const double turns = turns_per_ns();
     std::atomic<unsigned> lost{0}, extra{0}, polls_total{0}, bad{0};
