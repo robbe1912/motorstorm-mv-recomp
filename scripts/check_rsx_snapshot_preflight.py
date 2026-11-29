@@ -38,10 +38,12 @@ fixture = r"""
 #endif
 #include "rsx_cpu_surface_snapshot.h"
 typedef uint32_t u32;
+typedef uint64_t u64;
 #define CPU_SURFACE_CAPACITY 2
 #define E_FAIL 1
 typedef struct {
     void *res;
+    u32 off;                          /* raw RSX offset of the surface */
     u32 cpu_address, cpu_pitch, h;
     uint64_t gpu_generation, cpu_generation;
 } OffRT;
@@ -53,6 +55,14 @@ static struct {
     const State *current_rsx_state;
 } s_d3d;
 static int s_cpu_surface_recording;
+/* Hooks of rsx_deform_surface.inc, the CPU buffer of a paint target. They
+ * are NULL while that file is not in the build, or until its init runs:
+ * then every path below is as it was. */
+static struct {
+    int (*serve)(u32 address,u32 bytes);   /* 1: the CPU buffer holds every byte of the range */
+    int (*owned)(u32 rsx_offset);          /* 1: level 0 of a listed surface, buffer mode on   */
+    u64 (*sequence)(void);                 /* sum of the paint sequence numbers               */
+} s_cpu_surface_deform;
 static struct { unsigned matched; } *s_cpu_surface_profile_active;
 static uint8_t memory[0x2000];
 uint8_t *vm_base = memory;
@@ -94,7 +104,10 @@ int main(int argc, char **argv) {
     _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
 #endif
     (void)argv;
-    s_d3d.off_rt[0] = (OffRT){memory, 0x1000, 8, 3, 2, 1};
+    /* off is the raw RSX offset of the surface: production reads it only through
+     * the deform hooks, which stay NULL in this model. cpu_address is the guest
+     * address of the CPU readback buffer, a different value from off. */
+    s_d3d.off_rt[0] = (OffRT){memory, 0x1F00, 0x1000, 8, 3, 2, 1};
     s_d3d.current_rsx_state = &state;
     if (argc > 1) {
         const VmReadSnapshotRange range = {0x1007, 2, 0};
