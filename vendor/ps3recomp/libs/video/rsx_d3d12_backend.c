@@ -32,6 +32,7 @@
 #include "rsx_env_once.h"   /* read-once debug switches on hot paths */
 #include "rsx_retire_stats.h"   /* RSX_RETIRE_STATS=1: submission reasons per batch */
 #include "rsx_texture_watch.h"   /* RSX_TEX_WATCH: skip re-hashing unwritten held textures */
+#include "rsx_record_capacity.h"   /* RSX_DRAWS=<n>: records per batch before a capacity drain */
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -82,14 +83,28 @@ static u32 rsx_record_color_masks(const rsx_state* state)
  * or three times per frame and each capacity drain waits for the GPU.
  * Build with RSX_MAX_DRAWS=<n> (a power of two, 1024..8192) to measure a
  * larger batch; 4096 doubles the upload allocations (~69 MB for the VP
- * constants). Default stays 2048. */
+ * constants). Default stays 2048.
+ *
+ * RSX_DRAWS=<n> (opt-in; a power of two, 16..RSX_DRAWS_LIMIT) sets the same
+ * capacity of one process (rsx_record_capacity.h). MAX_DRAWS is that runtime
+ * value: the upload heaps, the descriptor heap, the query heap and every
+ * loop or guard over the records of a batch read it. A static array that a
+ * record or a per-draw slot can index is an extent and uses the ceiling
+ * RSX_DRAWS_LIMIT; its pages are touched only as far as a batch records. */
 #ifndef RSX_MAX_DRAWS
 #define RSX_MAX_DRAWS     2048
 #endif
 #if RSX_MAX_DRAWS < 1024 || RSX_MAX_DRAWS > 8192 || (RSX_MAX_DRAWS & (RSX_MAX_DRAWS - 1))
 #error "RSX_MAX_DRAWS must be a power of two in 1024..8192"
 #endif
-#define MAX_DRAWS         RSX_MAX_DRAWS
+/* Ceiling of RSX_DRAWS: a power of two, RSX_MAX_DRAWS..16384. */
+#ifndef RSX_DRAWS_LIMIT
+#define RSX_DRAWS_LIMIT   8192
+#endif
+#if RSX_DRAWS_LIMIT < RSX_MAX_DRAWS || RSX_DRAWS_LIMIT > 16384 || (RSX_DRAWS_LIMIT & (RSX_DRAWS_LIMIT - 1))
+#error "RSX_DRAWS_LIMIT must be a power of two in RSX_MAX_DRAWS..16384"
+#endif
+#define MAX_DRAWS         (s_record_capacity)
 /* Per-draw VP constant-buffer slot: vp_c[512] + posscale + posoffset
  * (514 vec4 = 8224 B) rounded up to D3D12's 256-byte CBV alignment.
  * Constants are snapshotted at RECORD time -- wave's passes each set their
@@ -323,12 +338,13 @@ typedef struct {
 } VPVSEntry;
 /* Bounded by the worst case, not a tuned guess: vp_get_vs runs once per
  * recorded draw, so at most MAX_DRAWS distinct programs can be referenced
- * at once and a free slot always exists. Slots never reindex -- eviction
+ * at once and a free slot always exists (the cache holds RSX_DRAWS_LIMIT,
+ * the ceiling of MAX_DRAWS). Slots never reindex -- eviction
  * replaces one entry in place, so recorded vs_idx values stay valid from
  * record through replay; refs drop when the frame's draw buffer resets.
  * Sixteen slots thrashed every frame and the memmove eviction shifted every
  * slot under recorded draws (wrong vertex program; PSO_MISS vs_idx/vs_hash). */
-#define VP_VS_CACHE MAX_DRAWS
+#define VP_VS_CACHE RSX_DRAWS_LIMIT
 
 /* Compiled guest-FP pipeline cache: decompiled VS (by cache slot) + decompiled
  * PS (fragment ucode at fp_addr). */
@@ -505,7 +521,7 @@ typedef struct {
     /* Per-frame draw recording */
     int                   frame_recording; /* 1 if cmd list is open for recording */
     u32                   draw_count;      /* draws this frame */
-    D3D12DrawRecord       draws[MAX_DRAWS];
+    D3D12DrawRecord       draws[RSX_DRAWS_LIMIT];   /* the first draw_count of a batch are in use */
 
     /* Pointer to current RSX state (set before draw calls) */
     const rsx_state*      current_rsx_state;
@@ -697,7 +713,7 @@ static ID3D12Resource* s_phase_readback;
 static u64 s_phase_frequency;
 static u32 s_phase_query_n;
 static int s_phase_gpu_draws;
-static u8 s_phase_small[MAX_DRAWS];
+static u8 s_phase_small[RSX_DRAWS_LIMIT];
 static FILE* s_phase_csv;
 static int s_phase_csv_checked;
 static u64 s_phase_gpu_frame, s_phase_gpu_result_frame;
@@ -826,7 +842,7 @@ typedef struct {
     u64 vc_sig;      /* signature of the b0 slot: vertex constants and viewport epilogue */
     u64 fc_sig;      /* signature of the b1 slot that the fragment shader reads; 0 = no b1 buffer */
 } PhaseDrawRow;
-static PhaseDrawRow s_draw_rows[MAX_DRAWS];
+static PhaseDrawRow s_draw_rows[RSX_DRAWS_LIMIT];
 static u32 s_draw_rows_n;
 static FILE* s_draw_csv;
 static int s_draw_csv_checked, s_draw_csv_stopped;
@@ -1809,8 +1825,8 @@ static int init_d3d12(u32 width, u32 height)
         /* A failure here is silent and catastrophic: vp_record_cb returns early,
          * every draw loses its constants, and the whole scene transforms by
          * zeros -- indistinguishable from a broken vertex program. Say so. */
-        fprintf(stderr, "[VPCB] per-draw constant buffer: %llu MB (%d draws)%c",
-                (unsigned long long)(bd.Width >> 20), MAX_DRAWS, 10);
+        fprintf(stderr, "[VPCB] per-draw constant buffer: %llu MB (%u draws)%c",
+                (unsigned long long)(bd.Width >> 20), (unsigned)MAX_DRAWS, 10);
         if (SUCCEEDED(s_d3d.device->lpVtbl->CreateCommittedResource(s_d3d.device, &hp,
                 D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_GENERIC_READ, NULL,
                 &IID_ID3D12Resource, (void**)&s_d3d.vp_cb)))
@@ -2119,9 +2135,10 @@ static void gpu_scale_shutdown(void)
     s_gscale_state = -1; s_gscale_report_at = 0.0;
 }
 /* Command lists borrow PSOs: cache eviction must not destroy a recorded draw's
- * pipeline before execution. One normal PSO per record plus the optional debug
- * triangle's fallback PSO bounds the submission's distinct references. */
-#define RSX_GPU_REFERENCES_MAX (MAX_DRAWS + 1)
+ * pipeline before execution. One normal PSO per record of the ceiling plus
+ * the optional debug triangle's fallback PSO bounds the submission's
+ * distinct references. */
+#define RSX_GPU_REFERENCES_MAX (RSX_DRAWS_LIMIT + 1)
 #include "rsx_gpu_references.h"
 static rsx_gpu_references s_gpu_pso_refs;
 static void gpu_pso_add(void* context, void* object)
@@ -2951,8 +2968,9 @@ static int vp_get_vs(const rsx_state* st)
     }
     /* In-place eviction only: never shift slots -- recorded vs_idx values
      * must keep pointing at the bytecode they were captured with. Capacity
-     * is MAX_DRAWS, so one frame can never hold more distinct referenced
-     * programs than slots; the guard stays loud in case that bound breaks. */
+ * is VP_VS_CACHE (RSX_DRAWS_LIMIT, the ceiling of MAX_DRAWS), so one batch
+ * can never hold more distinct referenced programs than slots; the guard
+ * stays loud in case that bound breaks. */
     int slot = -1;
     if (s_d3d.vp_vs_n < VP_VS_CACHE) slot = s_d3d.vp_vs_n++;
     else {
@@ -5125,7 +5143,7 @@ static void vp_record_cb(u32 slot, int vs_idx, D3D12DrawRecord* dr)
      * copies the whole bank, the mark never decreases, and the projection
      * fallback below rewrites c0..c15 only. A new heap has no whole-copied
      * slot. Render path is single-threaded. */
-    { static u8 whole[MAX_DRAWS * 2]; static u32 mark; static void* heap;
+    { static u8 whole[RSX_DRAWS_LIMIT * 2]; static u32 mark; static void* heap;
       const u32 top = st->vertex_constants_hi < RSX_MAX_VERTEX_CONSTANTS
                    ? st->vertex_constants_hi + 1u : RSX_MAX_VERTEX_CONSTANTS;
       if (mark < top) mark = top;
@@ -5593,9 +5611,14 @@ typedef struct {
     UINT mapping;
     int cube;
 } DrawSRV;
-static DrawSRV s_draw_srv[MAX_DRAWS][16];
-static u32 s_draw_srv_base[MAX_DRAWS];
-static u32 s_srv_table_hash[4096]; /* draw index + 1; zero is empty */
+static DrawSRV s_draw_srv[RSX_DRAWS_LIMIT][16];
+static u32 s_draw_srv_base[RSX_DRAWS_LIMIT];
+/* Descriptor-table dedup hash of a batch: draw index + 1, zero is empty. Two
+ * entries per record of the capacity in force, so the table is never full
+ * (MAX_DRAWS is a power of two). The array holds the ceiling; a batch clears
+ * and probes only its own entries. */
+#define SRV_TABLE_HASH_MASK (MAX_DRAWS * 2u - 1u)
+static u32 s_srv_table_hash[RSX_DRAWS_LIMIT * 2];
 static int s_srv_collect = 0;
 static u32 s_srv_created = 0, s_srv_tables_reused = 0, s_pso_binds = 0, s_srv_binds = 0;
 
@@ -5653,7 +5676,7 @@ static void srv_finish_table(u32 d)
         hash ^= k->mapping; hash *= 1099511628211ull;
         hash ^= k->cube; hash *= 1099511628211ull;
     }
-    u32 slot = (u32)hash & 4095u;
+    u32 slot = (u32)hash & SRV_TABLE_HASH_MASK;
     while (s_srv_table_hash[slot]) {
         u32 other = s_srv_table_hash[slot] - 1;
         int equal = 1;
@@ -5669,7 +5692,7 @@ static void srv_finish_table(u32 d)
             s_srv_tables_reused++;
             return;
         }
-        slot = (slot + 1) & 4095u;
+        slot = (slot + 1) & SRV_TABLE_HASH_MASK;
     }
     s_srv_table_hash[slot] = d + 1;
     for (u32 u = 0; u < 16; u++) {
@@ -6482,7 +6505,7 @@ static void render_frame(void)
          * wipes the isolated geometry; dropping the clears entirely (noclr)
          * leaves stale DEPTH that rejects most of its fragments. Neither shows
          * the object properly -- clear, then draw, does. */
-        static D3D12DrawRecord kept[MAX_DRAWS];
+        static D3D12DrawRecord kept[RSX_DRAWS_LIMIT];
         u32 nk = 0;
         if (!noclr)
             for (u32 _d = 0; _d < s_d3d.draw_count && _d < MAX_DRAWS; _d++)
@@ -6505,7 +6528,7 @@ static void render_frame(void)
       if (lt == (const char*)1) lt = getenv("DRAW_LAST_TEX");
       want = draw_filter_tex(lt);
       if (want && s_d3d.draw_count > 1) {
-        static D3D12DrawRecord moved[MAX_DRAWS];
+        static D3D12DrawRecord moved[RSX_DRAWS_LIMIT];
         u32 nm = 0, keep = 0;
         for (u32 _d = 0; _d < s_d3d.draw_count && _d < MAX_DRAWS; _d++) {
             if (!s_d3d.draws[_d].is_clear && s_d3d.draws[_d].tex[0].raw == want) {
@@ -6557,7 +6580,7 @@ static void render_frame(void)
      * resource transitions. PSO lookup normally occurs once during replay. */
     double _pre0 = perf_on() ? perf_now() : 0.0;
     /* Pins cleared only after checked GPU retirement above. */
-    memset(s_srv_table_hash, 0, sizeof s_srv_table_hash);
+    memset(s_srv_table_hash, 0, (size_t)MAX_DRAWS * 2u * sizeof s_srv_table_hash[0]);
     s_srv_created = s_srv_tables_reused = s_pso_binds = s_srv_binds = 0;
     int shader_prefetch_pass=shader_pool_on();
     if(shader_prefetch_pass){
@@ -9988,7 +10011,21 @@ static rsx_backend s_d3d12_backend = {0};
 
 int rsx_d3d12_backend_init(u32 width, u32 height, const char* title)
 {
-    memset(&s_d3d, 0, sizeof(s_d3d));
+    /* The record capacity comes first: the state clear below and every
+     * allocation in init_d3d12 follow it. */
+    rsx_record_capacity_init(RSX_MAX_DRAWS, RSX_DRAWS_LIMIT);
+
+    /* The record array is sized by RSX_DRAWS_LIMIT. Clear the head of the
+     * state, the records the capacity in force can hold, and the tail: the
+     * records above the capacity stay untouched, so an unset RSX_DRAWS
+     * commits the bytes of the former whole-state clear. */
+    {
+        const size_t head = offsetof(D3D12State, draws);
+        const size_t held = head + (size_t)MAX_DRAWS * sizeof s_d3d.draws[0];
+        const size_t full = head + (size_t)RSX_DRAWS_LIMIT * sizeof s_d3d.draws[0];
+        memset(&s_d3d, 0, held);
+        memset((u8*)&s_d3d + full, 0, sizeof s_d3d - full);
+    }
     s_d3d.width = width;
     s_d3d.height = height;
     s_d3d.clear_color[0] = 0.0f;

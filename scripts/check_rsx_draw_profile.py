@@ -745,9 +745,11 @@ def main():
         def build(name, changed):
             c.write_text(changed)
             if Path(compiler).stem.lower() in ("cl", "clang-cl"):
-                command = [compiler, "/nologo", "/W4", "/WX", "/std:c11", str(c), "/Fe" + str(path / name)]
+                command = [compiler, "/nologo", "/W4", "/WX", "/std:c11", "/DRSX_DRAWS_LIMIT=64", str(c),
+                           "/Fe" + str(path / name)]
             else:
-                command = [compiler, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", str(c), "-o", str(path / name)]
+                command = [compiler, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-DRSX_DRAWS_LIMIT=64",
+                           str(c), "-o", str(path / name)]
             built = subprocess.run(command, cwd=path, env=environment, capture_output=True, text=True,
                                    errors="replace", timeout=180)
             assert built.returncode == 0, built.stdout + built.stderr

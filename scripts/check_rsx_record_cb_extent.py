@@ -56,11 +56,11 @@ def build(out, cc, env, name, text):
     src.write_text(text)
     if Path(cc).name.lower() in ('clang-cl', 'clang-cl.exe', 'cl', 'cl.exe'):
         command = [cc, '/nologo', '/std:c11', '/I' + str(ROOT / 'vendor/ps3recomp/include'),
-                   '/I' + str(ROOT / 'vendor/ps3recomp/libs/video'), '/DMAX_DRAWS=8', *(['/DBASELINE'] if name in ('baseline', 'whole-bank') else []),
+                   '/I' + str(ROOT / 'vendor/ps3recomp/libs/video'), '/DMAX_DRAWS=8', '/DRSX_DRAWS_LIMIT=8', *(['/DBASELINE'] if name in ('baseline', 'whole-bank') else []),
                    str(src), '/Fe' + str(exe), '/Fo' + str(out / (name + '.obj'))]
     else:
         command = [cc, '-std=gnu11', '-I' + str(ROOT / 'vendor/ps3recomp/include'),
-                   '/I' + str(ROOT / 'vendor/ps3recomp/libs/video'), '-DMAX_DRAWS=8', *(['-DBASELINE'] if name in ('baseline', 'whole-bank') else []),
+                   '/I' + str(ROOT / 'vendor/ps3recomp/libs/video'), '-DMAX_DRAWS=8', '-DRSX_DRAWS_LIMIT=8', *(['-DBASELINE'] if name in ('baseline', 'whole-bank') else []),
                    str(src), '-o', str(exe)]
     result = subprocess.run(command, cwd=out, env=env, capture_output=True, text=True, timeout=120)
     if result.returncode:

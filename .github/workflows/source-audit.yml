@@ -135,6 +135,7 @@ jobs:
           python scripts/check_rsx_record_batch.py
           python scripts/check_rsx_record_capacity.py
           python scripts/check_rsx_record_retire.py
+          python scripts/check_rsx_record_sizing.py
           python scripts/check_rsx_submit_draws.py
           python scripts/check_rsx_triangle_capacity.py
           python scripts/check_title_fps.py
@@ -407,6 +408,7 @@ jobs:
           python scripts/check_rsx_record_capacity.py
           python scripts/check_rsx_record_retire.py
           python scripts/check_rsx_submit_draws.py
+          python scripts/check_rsx_record_sizing.py
           python scripts/check_rsx_triangle_capacity.py
           python scripts/check_title_fps.py
       - name: Actual indexed strip restart regression
