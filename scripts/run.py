@@ -84,12 +84,13 @@ def main():
     ap.add_argument('--spurs-kernel-notify',choices=('0','1'),default='0',help='Wake the SPURS coordinator when the game publishes job demand, instead of its periodic poll (default 0)')
     ap.add_argument('--spurs-wait-priority',choices=('0','1'),default='0',help='Give a free SPU lane first to the workload of the job list that a marker wait of the game needs (default 0)')
     ap.add_argument('--spurs-marker-wake',choices=('0','1'),default='0',help='End a marker wait of the game when a job list commits, in place of its 100 us timer step (default 0)')
-    ap.add_argument('--spurs-lanes',choices=('0','1','2','3','4','5','6'),default='0',help='Lane count for each SPURS instance in place of the count of the game; 0 keeps the count of the game (default 0)')
+    ap.add_argument('--spurs-lanes',choices=('0','1','2','3','4','5','6'),default='0',help='Lane count for each SPURS instance that requests more than one lane, in place of the count of the game; 0 keeps the count of the game (default 0)')
     ap.add_argument('--rsx-switch',action='append',default=[],metavar='KEY=VALUE',help='Set one RSX_* switch of the runtime (repeatable); the launch record names each switch')
     ap.add_argument('--fastmem-spin-detector',choices=('0','1'),default='1',help='1: the fast memory spin detector runs (default); 0: PPU_FM_SPINDET=0 turns it off')
     ap.add_argument('--fastmem-gate',choices=('0','1'),default='1',help='1: the PPU fast memory paths run (default); 0: PPU_FM=0 sends each guest memory access of the lifted code through the out-of-line family')
     ap.add_argument('--fastmem-count',choices=('0','1'),default='0',help='1: PPU_FM_COUNT=1 turns on the call counter of the PPU fast memory accessors (a diagnostic: it costs speed); 0: default')
     ap.add_argument('--submit-draws',type=int,default=0,help='Submit the batch at the first draw boundary holding this many draws (0 = off, the default; otherwise 16 up to the build draw-record capacity)')
+    ap.add_argument('--spu-task-pool',choices=('0','1'),default='0',help='Run async SPU tasks on reused host threads instead of a new thread per task (default 0)')
     ap.add_argument('--cpu-surface-prompt',choices=('default','0','1'),default='default',help='Prompt disjoint CPU surface reads; default preserves backend policy, 0 uses batch-end service')
     ap.add_argument('--cpu-surface-flush',choices=('default','0','1'),default='default',help='Submit recorded writes needed by queued CPU reads at the next draw boundary or idle pump')
     ap.add_argument('--prompt-flip',action='store_true',help='Deliver the drained frame completion at take and wake its guest waiter at the original refresh limit')
@@ -254,6 +255,8 @@ def main():
     if args.jobmod_header_fnv:env['SPU_JOBMOD_HEADER_FNV']='1'
     if args.job_dump is not None: env['SPU_JOB_DUMP']=args.job_dump
     if args.pm_native_services:env['SPU_PM_NATIVE_SVC']='1'
+    env.pop('PS3RECOMP_SPU_TASK_POOL',None)
+    if args.spu_task_pool=='1':env['PS3RECOMP_SPU_TASK_POOL']='1'
     env['PS3_KEYS_FILE']=str(c.get('keys',ROOT/'game/private_keys')/'keys.json')
     if args.trace_task_lifecycle:
         env['SPU_TASK_LIFECYCLE_TRACE']=str(args.trace_task_lifecycle)
@@ -371,6 +374,7 @@ def main():
     record['spu_simd']=admitted['build_identity'].get('spu_simd')
     record['spu_float_fast']=admitted['build_identity'].get('spu_float_fast')
     if 'SPU_JOB_DUMP' in env:record['environment']['SPU_JOB_DUMP']=env['SPU_JOB_DUMP']
+    if 'PS3RECOMP_SPU_TASK_POOL' in env:record['environment']['PS3RECOMP_SPU_TASK_POOL']=env['PS3RECOMP_SPU_TASK_POOL']
     record['resource_limits']=resource_policy
     record['target']=budget.record if budget else None
     record['resource_breach']=None

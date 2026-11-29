@@ -522,25 +522,6 @@ as the texture and as the render target of the draw. The painter
 accumulated the paints of the draw. `756d9f0e` applies the same
 rule as the GPU. It has no run.
 
-## SPURS lane count override (#327)
-
-Fork branch `codex/spurs-lane-count` on `combined` `79e7bb4c`: `d3067667`
-(code), `e8dcbfda` (check). Game `9c978b4008`, `91ed55ecd3`. The launcher
-lines of `--spurs-lanes` and their three tests are in `8078679`, committed
-together with the Havok thread switch. Default off.
-
-`SPURS_LANES=N` with `N` in 1..6 replaces the lane count that the game
-requests. `spurs_initialize_common` applies it after its validity check and
-writes the effective count to the instance. The log line of the
-initialization shows `nSpus=<effective> requested=<game>`.
-
-Checks: `python tests/check_spurs_lane_count.py` in the fork rejects 6 header
-mutants and 6 source mutants. `python scripts/check_spurs_lane_count.py` here
-rejects 6 header, 6 source and 5 launcher mutants, and compiles `cellSpurs.c`
-syntax-only. Both pass.
-
-Measured result: none. No run yet.
-
 ## SPURS wait priority (#327)
 
 Fork branch `codex/spurs-wait-priority` on `combined` `79e7bb4c`: `a84237da`
@@ -608,6 +589,28 @@ calls and overlapping owners. The policy service fixture also checks that a
 resident job can enter compiled code while its service stays interpreted.
 The Windows MRT fixture also aligns each readback placement to the D3D12
 placement requirement while preserving its pixel and blend checks.
+## SPURS lane count override (#327)
+
+Fork branch `codex/spurs-lane-count` on `combined` `79e7bb4c`: `d3067667`
+(code), `e8dcbfda` (check), open as robbe1912/ps3recomp#13. Here: the code and
+the check carried from `9c978b40` and `91ed55ec`, plus one change: a SPURS
+instance that requests one lane keeps it, because a race creates a one-lane
+instance beside the five-lane job instance and the override raised both.
+Default off.
+
+`SPURS_LANES=N` with `N` in 1..6 replaces the lane count that the game
+requests for an instance that requests more than one lane.
+`spurs_initialize_common` applies it after its validity check and writes the
+effective count to the instance. The log line of the initialization shows
+`nSpus=<effective> requested=<game>`.
+
+Checks: `python scripts/check_spurs_lane_count.py` rejects 6 header, 8 source
+and 5 launcher mutants (the source mutants include a one-lane instance that
+takes the override), and compiles `cellSpurs.c` syntax-only.
+
+Measured result: see `--spurs-lanes` in [OPERATIONS.md](OPERATIONS.md):
++1.56 fps +/- 0.40 SE at the start of a race, 8 races per arm.
+
 ## Compact VP vertex layout (#339)
 
 Local to this vendor copy; there is no `combined` counterpart. The D3D12 VP
@@ -3410,6 +3413,22 @@ active if an event does not arrive. The switch is off by default.
 checks the runtime hook, wait behavior, and launcher. The author
 reported timings for the original path in [#327](https://github.com/robbe1912/motorstorm-mv-recomp/issues/327).
 Those timings do not measure the reviewed version.
+
+## Async SPU task thread pool
+
+`runtime/spu/spu_task_pool.h` carries the POSIX pool from
+sp00nznet/ps3recomp#733 (`6f88eec1`, MIT) and adds a Windows half with an
+SRW lock, a condition variable and `CreateThread` (stack reserved, not
+committed). `spu_workload.c` uses it on both platforms when
+`PS3RECOMP_SPU_TASK_POOL=1`; otherwise each async task keeps its own new
+thread. The no-queue rule is #733's: a task is handed to the pool only when
+more pool threads are idle than tasks are queued, so a task that waits for
+another can never be queued behind it. Pool threads carry thread-local state
+from one task into the next, which is why the pool is opt-in.
+
+`python scripts/check_spu_task_pool.py` audits the wiring and the launcher,
+then compiles and runs #733's reuse, no-queue, stress and retirement cases on
+the host platform, with header mutants that must fail.
 
 ## Held SPU float controls (#338)
 
