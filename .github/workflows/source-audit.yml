@@ -21,7 +21,8 @@ jobs:
       - name: Explicit native resource budgets
         run: python scripts/check_native_resource_guard.py
       - name: Native mode admission
-        run: python scripts/check_native_mode_guard.py
+        run: |
+          python scripts/check_native_mode_guard.py
           python scripts/check_menu_luminance_gate.py
       - name: Runtime execution profile admission (issue 149)
         run: python scripts/check_runtime_profile.py --fetch-historical
@@ -398,7 +399,8 @@ jobs:
       - name: Explicit native resource budgets
         run: python scripts/check_native_resource_guard.py
       - name: Native mode admission
-        run: python scripts/check_native_mode_guard.py
+        run: |
+          python scripts/check_native_mode_guard.py
           python scripts/check_menu_luminance_gate.py
       - name: Runtime execution profile admission (issue 149)
         run: python scripts/check_runtime_profile.py --fetch-historical
