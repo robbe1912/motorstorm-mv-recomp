@@ -570,13 +570,34 @@ after a successful PUTLLC or PUTLLUC, after the coherence lock is released.
 The line filter and the event are shared by all threads. A second waiting
 thread gets the wake-ups of the first and the timer as its fallback.
 
+`SPURS_MARKER_WAKE=2` adds a filter on the committing thread. The wait
+publishes its marker with the lines of its job list. The hook reads taken
+and the six lane counters of that list with `vm_read16` and signals only when
+the predicate of the wait holds on that read: taken and all lanes at or above
+the marker. A commit that does not complete the marker does not signal. The
+hook is a hint: the waiter reads the predicate again after each signal and
+after the timer, so a wrong "no" costs one timer step and a wrong "yes" costs
+one poll. The adapter counts the steps that a signal ends and prints the
+count as `wakes=` on its `completed=` log line.
+
 Checks: `python scripts/check_spurs_marker_wake.py` here rejects 5 source
 mutants of `spu_channels.c`, 2 adapter audit mutants, 12 adapter mutants and
 5 launcher mutants. It builds the adapter with the wait core and compiles
 `spu_channels.c` syntax-only. `scripts/check_native_job_wait.py` passes with
 the changed adapter. Both pass.
 
-Measured result: none. No run yet.
+Measured result for value `1` alone (second host, exe `af9167f5`, run
+`20261129T211942` against control `20261129T203206`, Session Y options): no
+change of the race medians within 1.1 ms (73.1 / 49.6 / 47.9 ms against 72.3
+/ 50.7 / 47.9 ms). The steps of the marker waits rise from about 30 to about
+150 per race frame, because each job of the waited list wakes the wait. The
+run with the wait priority together (102.8 ms median against 89.6 to 94.7)
+is worse by 10 ms; the two switches were not separated. Value `2` has no
+timing run.
+`python scripts/check_spurs_marker_wake_filter.py` rejects 2 launcher, 3
+adapter audit and 16 adapter mutants. It builds the adapter with a fixture
+that runs 20000 waits against a committing thread: no lost wait, no second
+step with value `2`.
 
 ## Slower-GPU completion model (RSX_GPU_SCALE)
 
@@ -3493,7 +3514,9 @@ hook from `ab8da921`. The game uses the same hook without a fork change.
 the waiting thread after it releases the coherence lock. One waiting
 thread owns the line filter and event. Other threads use the timer.
 The owner clears the filter when its wait ends. The timer remains
-active if an event does not arrive. The switch is off by default.
+active if an event does not arrive. `SPURS_MARKER_WAKE=2` signals only when
+the committing thread reads the waited marker complete. The switch is off by
+default.
 
 `python scripts/check_spurs_marker_wake.py` compiles the adapter and
 checks the runtime hook, wait behavior, and launcher. The author

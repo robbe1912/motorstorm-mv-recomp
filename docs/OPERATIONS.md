@@ -669,15 +669,17 @@ One run counts 114,616 waits and 96,657 boosted jobs (run `20261124T101255`).
 Game-free coverage:
 [check_spurs_wait_priority.py](../scripts/check_spurs_wait_priority.py).
 
-`--spurs-marker-wake 0|1` (default `0`) selects `SPURS_MARKER_WAKE=1`.
+`--spurs-marker-wake 0|1|2` (default `0`) selects `SPURS_MARKER_WAKE=1` or `2`.
 A marker wait of the game reads the counters of its job list 64 times, then
 sleeps 100 us in a high-resolution timer. On the build machine Windows wakes
 the timer after 0.52 ms at least, so each cooperation is late by about
 0.4 ms. With the switch on, the runtime calls a host hook after each commit
 of a guest line. The job wait adapter keeps the lines of the waited job list
 and signals an event when one of these lines commits. The wait blocks on the
-event and on the timer, so a lost wake-up cannot hang. A value that is not
-`0` or `1` makes the adapter fall back to the guest wait and print an error
+event and on the timer, so a lost wake-up cannot hang. Value `2` signals only
+when the committing thread reads the waited marker complete; a commit that
+does not complete the marker does not wake the wait. A value that is not
+`0`, `1` or `2` makes the adapter fall back to the guest wait and print an error
 line. Without the option the launcher clears an inherited value, because it
 does not clear the `SPURS_` prefix. The launch record names the key. In a
 race, one cooperation takes 0.52 to 0.59 ms for a due of 100 us, and a
@@ -687,9 +689,15 @@ Measured result (exe `62fadf7802bd24e4`, clean run with the switch on, the
 wait priority on and the CPU deformation buffer on, run `20261124T102359`,
 same race frames): no gain. Frames 1100 to 1400: median 106.1 ms, p95
 131.6 ms. Frames 1500 to 1800: median 105.3 ms, p95 169.9 ms; 30 of 300
-frames take more than 150 ms. The marker wake has no run without the wait
-priority. Game-free coverage:
-[check_spurs_marker_wake.py](../scripts/check_spurs_marker_wake.py).
+frames take more than 150 ms. That run has the wait priority on. Measured
+alone (value `1`, exe `af9167f5`, run `20261129T211942` against the control
+`20261129T203206` fifty minutes before, same options): race medians 73.1 /
+49.6 / 47.9 ms against 72.3 / 50.7 / 47.9 ms at race 5:20, 20:35 and 35:50,
+no change within 1.1 ms. The steps of the marker waits (the `cooperations`
+count of the log line) rise from about 30 to about 150 per race frame: each
+commit of a job of the waited list wakes the wait. Game-free coverage:
+[check_spurs_marker_wake.py](../scripts/check_spurs_marker_wake.py) and, for
+value `2`, [check_spurs_marker_wake_filter.py](../scripts/check_spurs_marker_wake_filter.py).
 
 `--rsx-switch KEY=VALUE` (repeatable) sets one `RSX_*` switch of the runtime
 that has no launcher option. Use it for a diagnostic arm. The key must start
@@ -822,7 +830,7 @@ force. Game-free coverage:
 [check_rsx_record_capacity.py](../scripts/check_rsx_record_capacity.py) and
 [check_rsx_record_sizing.py](../scripts/check_rsx_record_sizing.py).
 
-`--spurs-marker-wake 0|1` (default `0`) selects `SPURS_MARKER_WAKE=1`.
+`--spurs-marker-wake 0|1|2` (default `0`) selects `SPURS_MARKER_WAKE=1` or `2`.
 A marker wait of the game reads the counters of its job list 64 times, then
 sleeps 100 us in a high-resolution timer. On the build machine Windows wakes
 the timer after 0.52 ms at least, so each cooperation is late by about
@@ -830,7 +838,9 @@ the timer after 0.52 ms at least, so each cooperation is late by about
 of a guest line. The job wait adapter keeps the lines of the waited job list
 and signals an event when one of these lines commits. The wait blocks on the
 event and on the timer. If another thread owns the event or event creation
-fails, the wait uses the timer. A value that is not `0` or `1` makes the
+fails, the wait uses the timer. Value `2` signals only when the committing
+thread reads the waited marker complete; a commit that does not complete the
+marker does not wake the wait. A value that is not `0`, `1` or `2` makes the
 adapter fall back to the guest wait and print an error
 line. Without the option the launcher clears an inherited value, because it
 does not clear the `SPURS_` prefix. The launch record names the key. In a
@@ -838,6 +848,7 @@ race, one cooperation takes 0.52 to 0.59 ms for a due of 100 us, and a
 vehicle wait has 12 cooperations
 ([#327](https://github.com/robbe1912/motorstorm-mv-recomp/issues/327)).
 Measured result (one machine, i7-12700K + RTX 4070 SUPER, exe `c45ff520ed9c4e4d`, idle-vehicle race, window 100 to 130 s, 6 interleaved races per arm): 859.2 presents per 30 s with the switch on against 815.5 off (+5.4 percent; every race with the switch above every race without). The vehicle wait drops from 8.49 to 7.48 ms per presented frame and the PVS wait from 5.13 to 4.79 ms; main thread CPU is unchanged. Runs and setup: [#327](https://github.com/robbe1912/motorstorm-mv-recomp/issues/327). Game-free coverage:
+Measured alone on a second host (value `1`, exe `af9167f5`, run `20261129T211942` against the control `20261129T203206` fifty minutes before, same options): race medians 73.1 / 49.6 / 47.9 ms against 72.3 / 50.7 / 47.9 ms at race 5:20, 20:35 and 35:50, no change within 1.1 ms. The steps of the marker waits rise from about 30 to about 150 per race frame. Game-free coverage of value `2`: [check_spurs_marker_wake_filter.py](../scripts/check_spurs_marker_wake_filter.py).
 [check_spurs_marker_wake.py](../scripts/check_spurs_marker_wake.py).
 
 `--spurs-lanes N` (default `0`) sets `SPURS_LANES=N` with `N` from 1 to 6. It

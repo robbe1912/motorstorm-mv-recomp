@@ -408,7 +408,7 @@ class ExecutionProfileTests(unittest.TestCase):
     def check_spurs_marker_wake(self, mode):
         with patch.dict(os.environ, {'SPURS_MARKER_WAKE': '1'}):
             record, env = self.launch('--spurs-marker-wake', mode)
-        expected = '1' if mode == '1' else None
+        expected = mode if mode in ('1', '2') else None
         self.assertEqual(env.get('SPURS_MARKER_WAKE'), expected)
         self.assertEqual(record['environment'].get('SPURS_MARKER_WAKE'), expected)
 
@@ -417,6 +417,9 @@ class ExecutionProfileTests(unittest.TestCase):
 
     def test_spurs_marker_wake_enabled(self):
         self.check_spurs_marker_wake('1')
+
+    def test_spurs_marker_wake_filtered(self):
+        self.check_spurs_marker_wake('2')
 
     def test_spurs_kernel_notify_default_clears_inherited_switch(self):
         self.check_spurs_kernel_notify('0')
@@ -590,7 +593,7 @@ class ExecutionProfileTests(unittest.TestCase):
     def check_spurs_marker_wake(self, mode):
         with patch.dict(os.environ, {'SPURS_MARKER_WAKE': '1'}):
             record, env = self.launch('--spurs-marker-wake', mode)
-        expected = '1' if mode == '1' else None
+        expected = mode if mode in ('1', '2') else None
         self.assertEqual(env.get('SPURS_MARKER_WAKE'), expected)
         self.assertEqual(record['environment'].get('SPURS_MARKER_WAKE'), expected)
 
@@ -599,6 +602,9 @@ class ExecutionProfileTests(unittest.TestCase):
 
     def test_spurs_marker_wake_enabled(self):
         self.check_spurs_marker_wake('1')
+
+    def test_spurs_marker_wake_filtered(self):
+        self.check_spurs_marker_wake('2')
 
     def check_spurs_lanes(self, lanes, expected):
         with patch.dict(os.environ, {'SPURS_LANES': '6'}):
