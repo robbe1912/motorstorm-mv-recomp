@@ -6,6 +6,7 @@
 #include "rsx_surface_readback.h"
 #include <stdio.h>
 #include <string.h>
+/* PRODUCTION_MARK_HOOKS */
 static unsigned char memory[0x30000];
 uint8_t *vm_base=memory;uint32_t ppu_vm_size=sizeof memory,ppu_hle_inject_base=0;
 volatile uint32_t ppu_fm_slow=0;unsigned char ppu_fm_kind[1u<<20];/* fast paths on; no page marked */
@@ -56,6 +57,9 @@ static int check_b8(void) {
     return 0;
 }
 int main(void){
+#if PPU_FM4
+    vm_read_sync_set_mark_hook(ppu_fm_mark_sync);vm_read_sync_set_edge_hook(ppu_fm_mark_sync_edge);/* ppu_fm_arm installs both */
+#endif
     vm_read_sync_set_handler(device_sync,NULL);
     REQUIRE(vm_read_sync_mark_range(0x20120,8)==0,"register surface");
     REQUIRE(ppu_fm_read16(0x20120)==0x3c00,"fast guest half read sees device 1.0");

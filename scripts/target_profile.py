@@ -14,9 +14,11 @@ the GPU memory in use, and `--profile-renderer` gives GPU time per frame.
 """
 import ctypes
 import ctypes.wintypes as wt
+import os
 import psutil
 
-kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+if os.name == 'nt':  # Windows APIs. The module imports on each host.
+    kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
 
 RELATIONSHIP_PROCESSOR_CORE = 0
 INFO_CLASS_EXTENDED_LIMITS = 9
@@ -63,12 +65,13 @@ def _api(name, arguments, result):
     return function
 
 
-GetLogicalProcessorInformationEx = _api('GetLogicalProcessorInformationEx', [wt.DWORD, ctypes.c_void_p, ctypes.POINTER(wt.DWORD)], wt.BOOL)
-OpenProcess = _api('OpenProcess', [wt.DWORD, wt.BOOL, wt.DWORD], wt.HANDLE)
-CreateJobObject = _api('CreateJobObjectW', [ctypes.c_void_p, wt.LPCWSTR], wt.HANDLE)
-SetInformationJobObject = _api('SetInformationJobObject', [wt.HANDLE, ctypes.c_int, ctypes.c_void_p, wt.DWORD], wt.BOOL)
-AssignProcessToJobObject = _api('AssignProcessToJobObject', [wt.HANDLE, wt.HANDLE], wt.BOOL)
-CloseHandle = _api('CloseHandle', [wt.HANDLE], wt.BOOL)
+if os.name == 'nt':
+    GetLogicalProcessorInformationEx = _api('GetLogicalProcessorInformationEx', [wt.DWORD, ctypes.c_void_p, ctypes.POINTER(wt.DWORD)], wt.BOOL)
+    OpenProcess = _api('OpenProcess', [wt.DWORD, wt.BOOL, wt.DWORD], wt.HANDLE)
+    CreateJobObject = _api('CreateJobObjectW', [ctypes.c_void_p, wt.LPCWSTR], wt.HANDLE)
+    SetInformationJobObject = _api('SetInformationJobObject', [wt.HANDLE, ctypes.c_int, ctypes.c_void_p, wt.DWORD], wt.BOOL)
+    AssignProcessToJobObject = _api('AssignProcessToJobObject', [wt.HANDLE, wt.HANDLE], wt.BOOL)
+    CloseHandle = _api('CloseHandle', [wt.HANDLE], wt.BOOL)
 
 
 def _fail(action):
@@ -206,7 +209,6 @@ class DeckBudget:
 PDH_MORE_DATA = ctypes.c_long(0x800007D2).value
 PDH_NO_DATA = ctypes.c_long(0x800007D5).value
 PDH_FMT_LARGE = 0x400
-pdh = ctypes.WinDLL('pdh', use_last_error=True)
 
 
 def _pdh(name, arguments):
@@ -216,11 +218,13 @@ def _pdh(name, arguments):
     return function
 
 
-PdhOpenQueryW = _pdh('PdhOpenQueryW', [ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_void_p)])
-PdhAddEnglishCounterW = _pdh('PdhAddEnglishCounterW', [ctypes.c_void_p, wt.LPCWSTR, ctypes.c_size_t, ctypes.POINTER(ctypes.c_void_p)])
-PdhCollectQueryData = _pdh('PdhCollectQueryData', [ctypes.c_void_p])
-PdhGetFormattedCounterArrayW = _pdh('PdhGetFormattedCounterArrayW', [ctypes.c_void_p, wt.DWORD, ctypes.POINTER(wt.DWORD), ctypes.POINTER(wt.DWORD), ctypes.c_void_p])
-PdhCloseQuery = _pdh('PdhCloseQuery', [ctypes.c_void_p])
+if os.name == 'nt':
+    pdh = ctypes.WinDLL('pdh', use_last_error=True)
+    PdhOpenQueryW = _pdh('PdhOpenQueryW', [ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_void_p)])
+    PdhAddEnglishCounterW = _pdh('PdhAddEnglishCounterW', [ctypes.c_void_p, wt.LPCWSTR, ctypes.c_size_t, ctypes.POINTER(ctypes.c_void_p)])
+    PdhCollectQueryData = _pdh('PdhCollectQueryData', [ctypes.c_void_p])
+    PdhGetFormattedCounterArrayW = _pdh('PdhGetFormattedCounterArrayW', [ctypes.c_void_p, wt.DWORD, ctypes.POINTER(wt.DWORD), ctypes.POINTER(wt.DWORD), ctypes.c_void_p])
+    PdhCloseQuery = _pdh('PdhCloseQuery', [ctypes.c_void_p])
 
 
 def gpu_memory_bytes(pid):
