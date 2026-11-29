@@ -9,6 +9,9 @@
 #include <stdlib.h>   /* getenv -- an implicit decl returns int, truncating the pointer */
 #include <string.h>
 #include <stdlib.h>
+#ifdef _WIN32
+#include <intrin.h>   /* __rdtsc, __cpuid */
+#endif
 /* RD_PROBE_THREADSTATES: blocked-on tagging (sys_ppu_thread.c) */
 extern void ppu_thread_wait_begin(ppu_context* ctx, const char* kind, uint64_t a, uint64_t b);
 extern void ppu_thread_wait_end(ppu_context* ctx);
@@ -44,6 +47,57 @@ int lv2_deadline_passed(int64_t deadline)
     LARGE_INTEGER now;
     QueryPerformanceCounter(&now);
     return now.QuadPart >= deadline;
+}
+
+/* TSC ticks per QPC tick, Q32. 0 until the first spin calibrates it, -1 on a
+ * CPU without the invariant TSC (the spin then polls QPC). */
+static volatile LONGLONG s_tsc_per_qpc = 0;
+
+static LONGLONG tsc_per_qpc(void)
+{
+    LONGLONG ratio = s_tsc_per_qpc;
+    if (ratio) return ratio;
+    int info[4];
+    __cpuid(info, 0x80000007);
+    if (!(info[3] & (1 << 8))) return s_tsc_per_qpc = -1;
+    /* TSC read before QPC at the start, QPC before TSC at the end: the
+     * quotient is never below the true ratio, so a TSC deadline is never
+     * early. Two milliseconds give a relative error of 5e-5. */
+    const unsigned __int64 tsc_start = __rdtsc();
+    LARGE_INTEGER qpc_start, qpc_now;
+    QueryPerformanceCounter(&qpc_start);
+    do { QueryPerformanceCounter(&qpc_now); }
+    while (qpc_now.QuadPart - qpc_start.QuadPart < s_qpc_freq.QuadPart / 500 + 1);
+    const unsigned __int64 tsc = __rdtsc() - tsc_start;
+    const unsigned __int64 qpc = (unsigned __int64)(qpc_now.QuadPart - qpc_start.QuadPart);
+    ratio = (LONGLONG)(((tsc / qpc) << 32) + (((tsc % qpc) << 32) + qpc - 1) / qpc);
+    s_tsc_per_qpc = ratio;
+    return ratio;
+}
+
+void lv2_spin_usec(uint64_t usec)
+{
+    ensure_qpc_init();
+    LARGE_INTEGER qpc_start;
+    QueryPerformanceCounter(&qpc_start);
+    const unsigned __int64 qpc_ticks = (usec * (uint64_t)s_qpc_freq.QuadPart) / 1000000ULL;
+    const LONGLONG ratio = tsc_per_qpc();
+    if (ratio > 0) {
+        /* Rounded up, and anchored after the QPC read: never done early. */
+        const unsigned __int64 ticks = qpc_ticks * (unsigned __int64)(ratio >> 32) +
+            ((qpc_ticks * (ratio & 0xFFFFFFFFULL) + 0xFFFFFFFFULL) >> 32);
+        const unsigned __int64 deadline = __rdtsc() + ticks;
+        while ((long long)(__rdtsc() - deadline) < 0) YieldProcessor();
+        return;
+    }
+    LARGE_INTEGER qpc_now;
+    const int64_t qpc_deadline = qpc_start.QuadPart + (int64_t)qpc_ticks;
+    unsigned spin_n = 0;
+    do {
+        if ((++spin_n & 31u) == 0) SwitchToThread();
+        else YieldProcessor();
+        QueryPerformanceCounter(&qpc_now);
+    } while (qpc_now.QuadPart < qpc_deadline);
 }
 #endif
 
@@ -241,30 +295,13 @@ static int64_t sys_timer_usleep_untraced(ppu_context* ctx)
             Sleep((DWORD)(usec / 1000));
         }
     } else if (usec > 0) {
-        /* Sub-millisecond sleep. Sleep()/waitable timers round up to the
-         * ~0.5-1 ms scheduler quantum, far too coarse for a guest that relies
-         * on accurate microsecond pacing -- a short usleep() spin waiting on
-         * another thread to make progress otherwise collapses to a single yield
-         * and busy-spins at full speed (so the wait is effectively a no-op).
-         * Busy-wait to a precise QPC deadline, yielding inside the spin
-         * (SwitchToThread) so a sibling host thread the guest may be waiting on
-         * still gets the core. Mirrors RPCS3's "Usleep Only" TSC busy-tail. */
-        ensure_qpc_init();
-        LARGE_INTEGER qpc_start, qpc_now;
-        QueryPerformanceCounter(&qpc_start);
-        const int64_t qpc_deadline = qpc_start.QuadPart +
-            (int64_t)((usec * (uint64_t)s_qpc_freq.QuadPart) / 1000000ULL);
-        unsigned spin_n = 0;
-        do {
-            /* [MOD] Yield the core only every 32nd poll: SwitchToThread
-             * costs ~5-15us when a sibling guest thread is runnable, which
-             * is what inflated the observed 30us frame-clock sleeps to
-             * ~35-36us. Pause-spin between yields keeps the deadline tight
-             * (~1-2us) while staying cooperative. */
-            if ((++spin_n & 31u) == 0) SwitchToThread();
-            else YieldProcessor();
-            QueryPerformanceCounter(&qpc_now);
-        } while (qpc_now.QuadPart < qpc_deadline);
+        /* Sleep()/waitable timers round up to the ~0.5-1 ms scheduler
+         * quantum, far too coarse for a guest that relies on accurate
+         * microsecond pacing -- a short usleep() spin waiting on another
+         * thread to make progress otherwise collapses to a single yield and
+         * busy-spins at full speed (so the wait is effectively a no-op).
+         * Busy-wait instead. Mirrors RPCS3's "Usleep Only" TSC busy-tail. */
+        lv2_spin_usec(usec);
     }
 #else
     if (usec > 0) {
