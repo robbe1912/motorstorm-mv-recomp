@@ -8,13 +8,16 @@
  * So a second mark of a range writes only values that are set, with one
  * exception: the hook gives the page before the range only PPU_FM_K_READ, and
  * ppu_fm_window_end can clear that bit. When that page is inside a marked
- * range, the bit stays too. The hook is installed before the first mark
+ * range, the bit stays too. The hooks are installed before the first mark
  * (ppu_fm_arm at boot), as ps3emu/guest_read_sync.h asks.
  *
  * A bind runs for each draw that uses a surface, so the second and later
- * marks of one surface repeated in each frame. The memo holds the ranges that
+ * marks of one surface repeat in each frame. The memo holds the ranges that
  * one instance marked. A range is skipped when the memo holds it and the page
- * before it is inside a marked range. Another range can take the slot of a
+ * before it is inside a marked range, or when vm_read_sync_mark_edge set the
+ * bit of that page again (the edge hook of the PPU is installed). Without
+ * the edge hook, a page before the range that is not inside a marked range
+ * makes the bind mark the range again. Another range can take the slot of a
  * range; then the next bind marks again, as without the memo.
  *
  * One instance belongs to one thread. Nothing clears an instance. */
@@ -71,7 +74,8 @@ static int rsx_read_sync_memo_mark(rsx_read_sync_memo *memo, uint32_t address, u
     const uint32_t first = address >> 12;
     rsx_read_sync_memo_entry *slot = &memo->entry[rsx_read_sync_memo_slot(first)];
     if (slot->address == address && slot->bytes == bytes && slot->bytes
-        && (!first || rsx_read_sync_memo_inside(memo, first - 1u)))
+        && (!first || rsx_read_sync_memo_inside(memo, first - 1u)
+            || vm_read_sync_mark_edge(first)))
         return 0;
     const int result = vm_read_sync_mark_range(address, bytes);
     if (!result) rsx_read_sync_memo_record(memo, address, bytes);

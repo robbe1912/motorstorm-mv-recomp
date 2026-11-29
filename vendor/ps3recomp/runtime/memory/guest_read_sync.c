@@ -9,6 +9,17 @@ static vm_read_sync_mark_hook s_mark_hook;
 void vm_read_sync_set_mark_hook(vm_read_sync_mark_hook hook) {
     s_mark_hook=hook;
 }
+static vm_read_sync_edge_hook s_edge_hook;
+void vm_read_sync_set_edge_hook(vm_read_sync_edge_hook hook) {
+    s_edge_hook=hook;
+}
+int vm_read_sync_mark_edge(unsigned first_page) {
+    /* Without the mark hook the page bytes of the range are not set, so the
+     * edge of the range is not refreshed either: the caller marks again. */
+    if(!first_page||!s_mark_hook||!s_edge_hook) return 0;
+    s_edge_hook(first_page);
+    return 1;
+}
 void vm_read_sync_set_handler(vm_read_sync_handler handler, void *opaque) {
     if(handler) s_opaque=opaque;
 #if defined(_MSC_VER) && !defined(__clang__)

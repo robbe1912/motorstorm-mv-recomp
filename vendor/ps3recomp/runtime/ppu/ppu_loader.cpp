@@ -1874,6 +1874,17 @@ static void ppu_fm_mark_sync(unsigned first, unsigned last)
         ppu_fm_page_or(p, (unsigned char)(PPU_FM_K_READ | PPU_FM_K_SYNC));
 }
 
+/* PPU_FM4: the page before a range that the read sync marked already. The
+ * pages of the range keep their bits (PPU_FM_K_SYNC), but the alias table
+ * can clear the read bit of the page before the range (ppu_fm_window_end),
+ * so each mark of the range sets it again. vm_read_sync_mark_edge calls
+ * this hook for a mark that the caller skips. */
+static void ppu_fm_mark_sync_edge(unsigned first)
+{
+    if (!first) return;   /* the runtime does not call the hook for page 0 */
+    ppu_fm_page_or(first - 1u, (unsigned char)PPU_FM_K_READ);
+}
+
 /* PPU_FM4: the page byte of a page of the alias window. The alias table
  * (runtime/syscalls/spu_ea_alias.c) calls the two functions when it
  * computes the page answer of a page: begin, then it stores the answer,
@@ -1940,6 +1951,7 @@ extern "C" void ppu_fm_arm(void)
     const char* atom;
 #if PPU_FM4
     vm_read_sync_set_mark_hook(ppu_fm_mark_sync);
+    vm_read_sync_set_edge_hook(ppu_fm_mark_sync_edge);
 #endif
     ppu_fm_refpoll_page = refpoll;
     for (uint32_t p = 0; p < PPU_FM_PAGES; p++) {
