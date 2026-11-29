@@ -3318,11 +3318,12 @@ static DXGI_FORMAT dr_rt_dxgi(const D3D12DrawRecord* dr)
  * it is frame-transient storage (see VPVSEntry) while vs_hash is the stable
  * semantic identity of the vertex program -- the same program re-lands in a
  * different slot after an unreferenced eviction and must not miss. */
-static int vp_fp_entry_matches(const VPFPEntry* q, u32 fp_addr, u32 vs_hash,
-                               u32 blend, int nrt, u32 rtfmt, int exp32,
-                               u64 ucode_hash, u32 cmask, u32 cull, u64 bias_key, u32 alpha_key,
-                               u32 unnorm_key, u32 cube_mask, u64 ds_key, u64 alias_key,
-                               u64 native_depth_key)
+/* The fields of one lookup key. The match, the hash and the store lookup take
+ * the same list, so the three cannot drift apart. */
+#define VP_FP_KEY_PARAMS u32 fp_addr, u32 vs_hash, u32 blend, int nrt, u32 rtfmt, int exp32, \
+                         u64 ucode_hash, u32 cmask, u32 cull, u64 bias_key, u32 alpha_key, \
+                         u32 unnorm_key, u32 cube_mask, u64 ds_key, u64 alias_key, u64 native_depth_key
+static int vp_fp_entry_matches(const VPFPEntry* q, VP_FP_KEY_PARAMS)
 {
     return q->fp_addr == fp_addr && q->vs_hash == vs_hash &&
            q->gen == s_d3d.vp_gen && q->blend == blend && q->nrt == nrt &&
@@ -3331,6 +3332,52 @@ static int vp_fp_entry_matches(const VPFPEntry* q, u32 fp_addr, u32 vs_hash,
            q->alpha_key == alpha_key && q->unnorm_key == unnorm_key && q->alias_key == alias_key &&
            q->cube_mask == cube_mask && q->ds_key == ds_key &&
            q->native_depth_key == native_depth_key;
+}
+
+/* Bucket of a lookup key: every field vp_fp_entry_matches compares, each with
+ * its own odd factor, so equal values in two fields do not cancel. The bucket
+ * only pre-checks: a collision, a replaced entry or a changed field list sends
+ * the lookup to the scan. */
+#define VP_FP_INDEX_SIZE 4096u   /* one bucket per entry at VP_FP_CACHE_LIMIT */
+static u32 s_vp_fp_index[VP_FP_INDEX_SIZE];   /* entry index + 1, 0 = none */
+static u32 vp_fp_key_hash(VP_FP_KEY_PARAMS)
+{
+    u64 h = (u64)fp_addr * 0x9E3779B1u ^ (u64)vs_hash * 0x85EBCA77u ^ (u64)s_d3d.vp_gen * 0xC2B2AE3Du ^
+            (u64)blend * 0x27D4EB2Fu ^ (u64)(u32)nrt * 0x165667B1u ^ (u64)rtfmt * 0x8CBBAE3Du ^
+            (u64)(u32)exp32 * 0x6C8E9CF5u ^ ucode_hash * 0x9E3779B97F4A7C15ull ^ (u64)cmask * 0xC2B2AE3D27D4EB4Full ^
+            (u64)cull * 0x165667B19E3779F9ull ^ bias_key * 0x27D4EB2F165667C5ull ^ (u64)alpha_key * 0x85EBCA6Bu ^
+            (u64)unnorm_key * 0xC2B2AE3C9E3779B9u ^ (u64)cube_mask * 0x27D4EB2A165667C5ull ^ ds_key * 0x9E3779B17F4A7C15ull ^
+            alias_key * 0xBF58476D1CE4E5B9ull ^ native_depth_key * 0x94D049BB133111EBull;
+    h ^= h >> 31; h *= 0xBF58476D1CE4E5B9ull;
+    return (u32)(h ^ (h >> 32));
+}
+#define VP_FP_BUCKET(...) (vp_fp_key_hash(__VA_ARGS__) & (VP_FP_INDEX_SIZE - 1u))
+
+/* Index of the first store entry that matches the key, -1 when none does. The
+ * bucket answers only after the same match the scan makes, and a miss runs the
+ * scan, which puts the entry it finds into the bucket. A replaced entry (FIFO
+ * at the cap), a cleared store and a collision cost a scan, never a wrong
+ * pipeline. */
+static int vp_fp_store_find(VP_FP_KEY_PARAMS)
+{
+    const u32 bucket = VP_FP_BUCKET(fp_addr, vs_hash, blend, nrt, rtfmt, exp32, ucode_hash, cmask, cull,
+                                    bias_key, alpha_key, unnorm_key, cube_mask, ds_key, alias_key, native_depth_key);
+    const u32 cand = s_vp_fp_index[bucket];
+    if (cand && cand <= s_d3d.vp_fp_store.count) {
+        const VPFPEntry* q = &s_d3d.vp_fp[cand - 1u];
+        if (q->fp_addr == fp_addr &&
+            vp_fp_entry_matches(q, fp_addr, vs_hash, blend, nrt, rtfmt, exp32, ucode_hash, cmask, cull,
+                                bias_key, alpha_key, unnorm_key, cube_mask, ds_key, alias_key, native_depth_key))
+            return (int)(cand - 1u);
+    }
+    for (int i = 0; i < (int)s_d3d.vp_fp_store.count; i++)
+        if (s_d3d.vp_fp[i].fp_addr == fp_addr &&
+            vp_fp_entry_matches(&s_d3d.vp_fp[i], fp_addr, vs_hash, blend, nrt, rtfmt, exp32, ucode_hash, cmask, cull,
+                                bias_key, alpha_key, unnorm_key, cube_mask, ds_key, alias_key, native_depth_key)) {
+            s_vp_fp_index[bucket] = (u32)i + 1u;
+            return i;
+        }
+    return -1;
 }
 
 static VPFPEntry* vp_fp_cache_acquire(void)
@@ -3348,7 +3395,11 @@ static VPFPEntry* vp_fp_cache_acquire(void)
 }
 static void vp_fp_cache_put(const VPFPEntry* e)
 {
-    *vp_fp_cache_acquire() = *e;
+    VPFPEntry* slot = vp_fp_cache_acquire();
+    *slot = *e;
+    s_vp_fp_index[VP_FP_BUCKET(e->fp_addr, e->vs_hash, e->blend, e->nrt, e->rtfmt, e->exp32, e->ucode_hash,
+                               e->cmask, e->cull, e->bias_key, e->alpha_key, e->unnorm_key, e->cube_mask,
+                               e->ds_key, e->alias_key, e->native_depth_key)] = (u32)(slot - s_d3d.vp_fp) + 1u;
 }
 
 
@@ -3552,27 +3603,24 @@ static ID3D12PipelineState* vp_get_fp_pso(int vs_idx, u32 fp_addr, u32 blend, in
 
     s_perf_pso_calls++;
     if (phase_on()) s_phase.pso_calls++;
-    for (int i = 0; i < (int)s_d3d.vp_fp_store.count; i++)
-        if (s_d3d.vp_fp[i].fp_addr != fp_addr) continue;   /* cheap reject first */
-        else if (vp_fp_entry_matches(&s_d3d.vp_fp[i], fp_addr, vs_hash, blend, nrt,
-                                     (u32)rtfmt, exp32, uhash, cmask, cull, bias_key,
-                                     alpha_key, unnorm_key, cube_mask, ds_key, alias_key, native_depth_key)) {
-            if (out_fpc_n) *out_fpc_n = s_d3d.vp_fp[i].fpc_n;
-            s_pso_sampler_mask = s_d3d.vp_fp[i].pso ? s_d3d.vp_fp[i].sampler_mask : 0;
-            /* Publish this entry's build-time constants for the serve
-             * fallback (see vp_serve_pso_consts): the guest may recycle the
-             * ucode address after the build, so records can no longer
-             * re-collect what the compiled shader expects. */
-            if (s_d3d.vp_fp[i].pso &&
-                s_d3d.vp_fp[i].fpc_n <= VP_FPCB_MAX_CONSTS) {
-                s_pso_k_n = s_d3d.vp_fp[i].fpc_n;
-                memcpy(s_pso_k, s_d3d.vp_fp[i].k,
-                       (size_t)s_pso_k_n * 16u);
-            } else {
-                s_pso_k_n = 0;
-            }
-            return s_d3d.vp_fp[i].pso;   /* may be NULL: negative entry */
+    const int hit = vp_fp_store_find(fp_addr, vs_hash, blend, nrt, (u32)rtfmt, exp32, uhash, cmask, cull, bias_key,
+                                     alpha_key, unnorm_key, cube_mask, ds_key, alias_key, native_depth_key);
+    if (hit >= 0) {
+        const VPFPEntry* e = &s_d3d.vp_fp[hit];
+        if (out_fpc_n) *out_fpc_n = e->fpc_n;
+        s_pso_sampler_mask = e->pso ? e->sampler_mask : 0;
+        /* Publish this entry's build-time constants for the serve
+         * fallback (see vp_serve_pso_consts): the guest may recycle the
+         * ucode address after the build, so records can no longer
+         * re-collect what the compiled shader expects. */
+        if (e->pso && e->fpc_n <= VP_FPCB_MAX_CONSTS) {
+            s_pso_k_n = e->fpc_n;
+            memcpy(s_pso_k, e->k, (size_t)s_pso_k_n * 16u);
+        } else {
+            s_pso_k_n = 0;
         }
+        return e->pso;   /* may be NULL: negative entry */
+    }
     if(shader_prefetch_active){
         struct {u32 address,control,cube,alpha,unnorm,mask,cull,blend,alias_mask;int nrt;u32 format;u64 depth,alias,bias;u32 dims[16][2],remap[16];} recipe;
         memset(&recipe,0,sizeof(recipe));recipe.address=fp_addr;recipe.control=fp_ctrl;recipe.cube=cube_mask;

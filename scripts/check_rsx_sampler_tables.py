@@ -47,7 +47,7 @@ def source_checks(source):
     pso = source[start:source.index('\n}\n', start)]   # char literals defeat brace matching
     assert 'key.sampler_mask = rsx_guest_sampler_mask(hlsl);' in pso
     assert 'guest_sampler_note_mask(key.ucode_hash, key.sampler_mask);' in pso
-    assert 's_pso_sampler_mask = s_d3d.vp_fp[i].pso ? s_d3d.vp_fp[i].sampler_mask : 0;' in pso
+    assert 's_pso_sampler_mask = e->pso ? e->sampler_mask : 0;' in pso
     merge = function(source, 'static int vp_triangle_can_merge(')
     assert 'guest_sampler_matches(pv)' in merge
     assert 'rsx_guest_sampler_regs sampler[16];' in source and 'u32 fp_snap;' in source
