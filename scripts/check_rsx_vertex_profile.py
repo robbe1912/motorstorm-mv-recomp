@@ -26,7 +26,9 @@ def profile_block(text):
 
 def uploader(text):
     # The uploader copies each vertex through vp_put_vertex of main (#339).
-    # PR #360 fetches a compact vertex through read_vp_vertex_packed.
+    # PR #360 fetches a compact vertex through read_vp_vertex_packed. That
+    # fetch goes through the slot fetch, which has no profile counters.
+    # The compact scenarios below expect that.
     start = text.index("static void read_vp_vertex_packed(")
     packed = text[start:text.index("\n}\n", start) + 3]
     start = text.index("static void vp_put_vertex(")
@@ -127,15 +129,18 @@ def main():
         direct = dict(fetches="3", fetch_bytes="768", fetch_ms="0.003", draws="1",
                       repeats="0", hits="0", misses="0", direct_bytes="768",
                       copy_bytes="0", copy_ms="0.000", clock=6)
-        # A compact layout (RSX_VP_COMPACT=1) carries fewer slots. The fetch
-        # output stays 16 slots. The copied and the direct output bytes use
-        # the layout stride, 16 bytes per carried slot.
-        compact = dict(fetches="4", fetch_bytes="1024", fetch_ms="0.004", draws="1",
+        # A compact layout (RSX_VP_COMPACT=1) carries fewer slots. The copied
+        # and the direct output bytes use the layout stride, 16 bytes per
+        # carried slot. A compact vertex goes through the slot fetch
+        # (rsx_fetch_vertex_slots). That path has no profile counters and
+        # reads no clock, so the fetch count, the fetch bytes and the fetch
+        # time are zero.
+        compact = dict(fetches="0", fetch_bytes="0", fetch_ms="0.000", draws="1",
                        repeats="0", hits="2", misses="4", direct_bytes="0",
-                       copy_bytes="96", copy_ms="0.006", clock=20)
-        compact_direct = dict(fetches="3", fetch_bytes="768", fetch_ms="0.003", draws="1",
+                       copy_bytes="96", copy_ms="0.006", clock=12)
+        compact_direct = dict(fetches="0", fetch_bytes="0", fetch_ms="0.000", draws="1",
                               repeats="0", hits="0", misses="0", direct_bytes="48",
-                              copy_bytes="0", copy_ms="0.000", clock=6)
+                              copy_bytes="0", copy_ms="0.000", clock=0)
         expect(run(binary, environment, "single"), single)
         expect(run(binary, environment, "repeat", scenario="repeat"), repeat)
         expect(run(binary, environment, "direct", scenario="direct"), direct)

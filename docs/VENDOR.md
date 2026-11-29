@@ -2208,7 +2208,9 @@ cache hits and misses, direct output bytes, and cache copy bytes and time.
 Fetch bytes are converted output bytes, not guest input bytes. Copy bytes
 include only copies from the indexed cache to the D3D12 upload buffer. With
 a compact layout (`RSX_VP_COMPACT=1`) the copy bytes and the direct output
-bytes use the layout stride, 16 bytes per carried slot. The
+bytes use the layout stride, 16 bytes per carried slot. With a compact
+layout the fetch goes through the slot fetch (#360), which has no counters:
+`fetches`, `fetch_bytes` and `fetch_ms` are 0. The
 default path does not read the profile clock and keeps the same rendering
 result.
 
