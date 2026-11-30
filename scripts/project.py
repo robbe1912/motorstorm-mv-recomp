@@ -88,6 +88,8 @@ def main():
                    help='Build the verified native particle command kernel of SPU image 213 (default off)')
     b.add_argument('--native-pvs',action=argparse.BooleanOptionalAction,default=False,
                    help='Build the native kernel of the PVS job main of SPU image 210 (default off)')
+    b.add_argument('--native-compressor-block',action=argparse.BooleanOptionalAction,default=False,
+                   help='Build the native leaf of the mstream compressor block loop of SPU image 20 (default off)')
     b.add_argument('--native-particle-thresholds',action=argparse.BooleanOptionalAction,default=False,
                    help='Bind the verified particle scan (default off; runtime reference/shadow/native policy remains explicit)')
     b.add_argument('--depth-observer',action='store_true',
@@ -183,6 +185,7 @@ def main():
                         f'-DPORT_NATIVE_VEHICLE_UPDATE={"ON" if args.native_vehicle_update else "OFF"}',
                         f'-DPORT_NATIVE_PARTICLE_KERNEL={"ON" if args.native_particle_kernel else "OFF"}',
                         f'-DPORT_NATIVE_PVS={"ON" if args.native_pvs else "OFF"}',
+                        f'-DPORT_NATIVE_COMPRESSOR_BLOCK={"ON" if args.native_compressor_block else "OFF"}',
                         f'-DPORT_DEFORMATION_DEPTH_OBSERVER={"ON" if args.depth_observer else "OFF"}',
                         f'-DPORT_HAVOK_THREADS={"ON" if havok_threads else "OFF"}',
                         f'-DPORT_TARGET_ELF={c["elf"]}'])
@@ -210,6 +213,7 @@ def main():
         identity['native_vehicle_update']=args.native_vehicle_update
         identity['native_particle_kernel']=args.native_particle_kernel
         identity['native_pvs']=args.native_pvs
+        identity['native_compressor_block']=args.native_compressor_block
         identity['menu_boot']=menu_boot
         identity['native_job_wait_profile']=args.native_job_wait
         identity['job_capture']=args.capture_jobs
@@ -247,7 +251,7 @@ def main():
             identity['native_world_binding']=json.loads((binary/'native-world-binding.json').read_text())
             identity['native_world_sources_sha256']={str(p.relative_to(ROOT)):hashlib.sha256(p.read_bytes()).hexdigest()
                 for p in sorted((ROOT/'src/motorstorm').glob('*')) if p.is_file()}
-        elif args.native_particle_thresholds or args.native_particle_collisions or args.native_visibility_batch or args.native_particle_random or args.native_vehicle_update or args.native_particle_kernel or args.native_pvs:
+        elif args.native_particle_thresholds or args.native_particle_collisions or args.native_visibility_batch or args.native_particle_random or args.native_vehicle_update or args.native_particle_kernel or args.native_pvs or args.native_compressor_block:
             identity['native_world_sources_sha256']={str(p.relative_to(ROOT)):hashlib.sha256(p.read_bytes()).hexdigest()
                 for p in sorted((ROOT/'src/motorstorm').glob('*')) if p.is_file()}
         (binary/'build_identity.json').write_text(json.dumps(identity,indent=2)); print('Build identity:',identity['sha256'])

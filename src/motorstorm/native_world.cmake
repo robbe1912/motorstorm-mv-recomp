@@ -11,6 +11,7 @@ option(PORT_NATIVE_PARTICLE_THRESHOLDS "Bind verified native particle threshold 
 option(PORT_NATIVE_VEHICLE_UPDATE "Build the verified native vehicle update kernel (SPU image 219)" OFF)
 option(PORT_NATIVE_PARTICLE_KERNEL "Build the verified native particle command kernel (SPU image 213)" OFF)
 option(PORT_NATIVE_PVS "Build the native kernel of the PVS job main (SPU image 210)" OFF)
+option(PORT_NATIVE_COMPRESSOR_BLOCK "Build the native leaf of the mstream compressor block loop (SPU image 20)" OFF)
 option(PORT_DEFORMATION_DEPTH_OBSERVER "Build opt-in fallback-only depth observer" OFF)
 option(PORT_NATIVE_MENU_BOOT "Bind verified direct-menu startup policy" OFF)
 option(PORT_QUEUE_CALL_OBSERVATION "Observe verified queue lifecycle calls" OFF)
@@ -170,7 +171,7 @@ function(motorstorm_configure_world_transforms target)
                 COMPILE_OPTIONS "-O2;-ffp-contract=off;-frounding-math")
         endif()
     endif()
-    if(NOT PORT_NATIVE_WORLD_TRANSFORMS AND NOT PORT_NATIVE_JOB_WAIT AND NOT PORT_NATIVE_VISIBILITY AND NOT PORT_NATIVE_PARTICLE_THRESHOLDS AND NOT PORT_NATIVE_PCM_CUBIC AND NOT PORT_NATIVE_VEHICLE_UPDATE AND NOT PORT_NATIVE_PARTICLE_KERNEL AND NOT PORT_NATIVE_PVS AND NOT PORT_DEFORMATION_DEPTH_OBSERVER AND NOT PORT_QUEUE_CALL_OBSERVATION AND NOT PORT_NATIVE_MENU_BOOT AND NOT PORT_HAVOK_THREADS)
+    if(NOT PORT_NATIVE_WORLD_TRANSFORMS AND NOT PORT_NATIVE_COMPRESSOR_BLOCK AND NOT PORT_NATIVE_JOB_WAIT AND NOT PORT_NATIVE_VISIBILITY AND NOT PORT_NATIVE_PARTICLE_THRESHOLDS AND NOT PORT_NATIVE_PCM_CUBIC AND NOT PORT_NATIVE_VEHICLE_UPDATE AND NOT PORT_NATIVE_PARTICLE_KERNEL AND NOT PORT_NATIVE_PVS AND NOT PORT_DEFORMATION_DEPTH_OBSERVER AND NOT PORT_QUEUE_CALL_OBSERVATION AND NOT PORT_NATIVE_MENU_BOOT AND NOT PORT_HAVOK_THREADS)
         return()
     endif()
     set(adapter "${MOTORSTORM_NATIVE_SOURCE_DIR}/scene_hierarchy.cpp")
@@ -241,6 +242,13 @@ function(motorstorm_configure_world_transforms target)
         set(pvs_adapter "${MOTORSTORM_NATIVE_SOURCE_DIR}/pvs_kernel_adapter.cpp")
         list(APPEND baseline_sources "${pvs_kernel}" "${pvs_adapter}")
         set_source_files_properties("${pvs_kernel}" "${pvs_adapter}" PROPERTIES
+            INCLUDE_DIRECTORIES "${PS3RECOMP_DIR}/runtime/spu")
+    endif()
+    if(PORT_NATIVE_COMPRESSOR_BLOCK)
+        set(compressor_leaf "${MOTORSTORM_NATIVE_SOURCE_DIR}/compressor_block_leaf.c")
+        set(compressor_adapter "${MOTORSTORM_NATIVE_SOURCE_DIR}/compressor_block_adapter.cpp")
+        list(APPEND baseline_sources "${compressor_leaf}" "${compressor_adapter}")
+        set_source_files_properties("${compressor_leaf}" "${compressor_adapter}" PROPERTIES
             INCLUDE_DIRECTORIES "${PS3RECOMP_DIR}/runtime/spu")
     endif()
     if(PORT_DEFORMATION_DEPTH_OBSERVER)
@@ -322,6 +330,21 @@ function(motorstorm_configure_world_transforms target)
     elseif(PORT_NATIVE_PVS)
         set_source_files_properties("${pvs_kernel}" "${pvs_adapter}" PROPERTIES
             COMPILE_OPTIONS "-O2;-fexceptions;-frounding-math")
+    endif()
+    if(PORT_NATIVE_COMPRESSOR_BLOCK AND MSVC)
+        # Same options as the lifted unit: the leaf is C code with the inline float helpers of the
+        # interpreter. scripts/check_compressor_block.py compiles both sides with these options.
+        set_source_files_properties("${compressor_leaf}" PROPERTIES
+            COMPILE_OPTIONS "/O2;/Ob2;/arch:AVX2;/w;/bigobj")
+        set_source_files_properties("${compressor_adapter}" PROPERTIES
+            COMPILE_OPTIONS "/O2;/Ob2;/EHsc")
+        if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+            set_property(SOURCE "${compressor_leaf}" APPEND PROPERTY COMPILE_OPTIONS "/clang:-O2;/clang:-mssse3")
+            set_property(SOURCE "${compressor_adapter}" APPEND PROPERTY COMPILE_OPTIONS "/clang:-O2")
+        endif()
+    elseif(PORT_NATIVE_COMPRESSOR_BLOCK)
+        set_source_files_properties("${compressor_leaf}" "${compressor_adapter}" PROPERTIES
+            COMPILE_OPTIONS "-O2;-ffp-contract=off;-frounding-math")
     endif()
     # This scan needs baseline x86-64 only. Its comparisons preserve caller FP
     # state and must retain strict semantics independently of other math units.

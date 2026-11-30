@@ -819,3 +819,64 @@ for a comparison run. The launch record holds `spu_float_fast` (`0` or `1`).
 `python scripts/check_spu_float_fast.py` runs the oracle.
 
 Measured result: none. No run yet.
+
+## Compressor block loop leaf (SPU image 20)
+
+The mstream DSP compressor (`mstream_dsp_dbg_compressor`, SPU lift image 20) has a
+block loop that the interpreter runs when a stage-probe miss ends lifted dispatch.
+The loop is LS `0x2F078..0x2F340` of the staged image (image base `0x2EF80`, module
+offset `0xF8`). `compressor_block_leaf.c` runs it as one native leaf through the seam
+of the particle threshold scan (`vendor/ps3recomp/runtime/spu/spu_native_leaf.h`).
+The leaf covers the 32 iterations of one block (90 instructions each) and the exit
+block (87 instructions). The call `bi $r0` at `0x2F338` stays with the dispatcher:
+the leaf sets the resume pc from the link register.
+
+Identity: the module is the private capture `mstream_dsp_dbg_compressor.pic` (sha256
+`d12836c68f68a920f151dd45a4e1af1ec91db61d7547a0529d73e57711d0bb25`). Its PT_LOAD of
+3328 bytes at LS `0x2F000` has FNV-1a-64 `0x3F57764801E41780`, the registered
+stage-probe fingerprint of image 20. The extent is 712 bytes with FNV-1a-64
+`0x27428AB310A9FC48`. The leaf computes this hash of LS `0x2F078..0x2F340` at every
+call and declines on any other byte. The repository holds no guest bytes:
+`compressor_block_body.inc` is the C transcription of the extent that
+`scripts/spu/transcribe_spu_leaf.py` makes from the private image.
+
+The guard declines, and the interpreter keeps the step, when the mode is reference,
+the pc is not `0x2F078`, an interrupt return is pending, the link register points
+inside the extent, the code identity differs, the loop counter r36 is not on the
+lattice of 8 below 256 (the loop then never ends), a store of the loop would write
+into the extent, or the step count exceeds the instruction budget. The dispatcher
+declines before the guard on a channel stall, a pending unmasked interrupt, a stop pc
+inside the extent or an active trace option.
+
+Build: `python scripts/project.py build --native-compressor-block` sets
+`PORT_NATIVE_COMPRESSOR_BLOCK`, which adds `compressor_block_leaf.c` and
+`compressor_block_adapter.cpp` to the target (`src/motorstorm/native_world.cmake`).
+The runtime mode is the environment variable `MS_NATIVE_COMPRESSOR_BLOCK`. Unset,
+`0` or `reference` keeps the interpreter. `shadow` runs the interpreter and the leaf
+on two copies of the context, compares all bytes and aborts with
+`NATIVE_COMPRESSOR_BLOCK_DIFF byte=%zu native=%02x reference=%02x`. `1` or `native`
+runs the leaf. `scripts/run.py` has no flag for this mode: set the variable in the
+environment of the run. An invalid value aborts with `NATIVE_COMPRESSOR_BLOCK_ERROR`.
+The leaf prints `[native-compressor-block] mode=%s` at the first call,
+`completed=%llu instructions=%llu instructions_total=%llu` at the first call and
+every 1024th, and `INTERPRETER fallback=%llu reason=%s` at the first decline and
+every 1024th.
+
+Check: `python scripts/check_compressor_block.py`. It needs `MV_CLANG` and the
+private image (`--image`, `MV_COMPRESSOR_IMAGE`, or
+`build/extracted/debug_dsp/mstream_dsp_dbg_compressor.pic`); without the image it
+prints SKIP. It binds the committed files to the image, compiles the interpreter and
+the leaf with the production compile options of the Debug build, and runs
+`scripts/fixtures/compressor_block_fixture.c`: the real prologue at `0x2F010` with
+the leaf behind it; 5 input shapes with 6 counters and 6 parameters; 11 local
+budgets; 4 legacy ceilings; the state guards; resume at the leaf entry; a stop inside
+the extent; four patched words; self-modifying stores; a link inside the extent; a
+link at the call site `0x2F95C`; four counter values at the entry. Every case runs
+in 4 host rounding modes and in reference, native and shadow mode. It then rejects
+23 mutant runs: kernel statements, loop condition, last pc, step count, resume pc,
+every guard, the identity constant and the shadow comparison. Two mutants survive by
+design (`no-pc-guard`, `no-remaining-check`): the dispatcher enforces both.
+
+Measured result: none. No game run with the leaf exists. The cost share of the loop
+is an inference from the offline samples of the audio thread; no interpreter pc
+histogram exists.
