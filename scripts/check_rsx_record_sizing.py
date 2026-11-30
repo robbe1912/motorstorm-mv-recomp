@@ -197,6 +197,7 @@ typedef int DXGI_FORMAT;
 static void srv_write_ex(u32 heap_slot, ID3D12Resource* res, DXGI_FORMAT fmt, UINT mapping, int cube)
 {
     (void)res; (void)fmt; (void)mapping; (void)cube;
+    (void)s_pso_binds; (void)s_srv_binds;   /* this fixture writes tables only; the bind counters stay at zero */
     if (heap_slot < DRAW_SRV_BASE) { puts("SRV below the draw windows"); exit(5); }
     s_srv_created++;
 }

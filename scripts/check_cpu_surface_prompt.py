@@ -31,6 +31,9 @@ def main():
             "static void cpu_surface_fence_wait"
         )
     ]
+    # The helper slice also declares switches that only functions outside the
+    # slice read. Reference them: their value is not under test here.
+    helper += "\nstatic void cpu_surface_slice_switches_used(void){(void)s_cpu_surface_snapshot_fast;}\n"
     assert source.count(MARK) == 1
     prompt = source[source.index(MARK) : source.index("static void cpu_surface_init")]
     capture = source[source.index("static void cpu_surface_capture") :]

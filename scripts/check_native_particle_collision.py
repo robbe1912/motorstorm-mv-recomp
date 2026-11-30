@@ -36,7 +36,7 @@ def main():
                        '/Fe' + str(executable), str(fixture), '/link', *objects]
         else:
             adapter = ['-DMOTORSTORM_PARTICLE_FIXTURE'] if cpp else []
-            options = ['-std=c++17' if cpp else '-std=gnu17', '-O2', '/UNDEBUG', *adapter, '-o', str(executable),
+            options = ['-std=c++17' if cpp else '-std=gnu17', '-O2', '-UNDEBUG', *adapter, '-o', str(executable),
                        str(fixture), *objects, '-lm']
         with (output / (name + '.log')).open('w', encoding='utf-8') as log:
             subprocess.run([compiler, *includes, *options], cwd=output, stdout=log, stderr=subprocess.STDOUT, check=True)
