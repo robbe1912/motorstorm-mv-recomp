@@ -137,6 +137,11 @@ helper hash is retained. `check_runtime_optimization.py` checks the scope in
 Debug and RelWithDebInfo. It compiles only authored targets. It does not call
 the game build wrapper. Measured result: none. No run yet.
 
+`--optimize-guest` requires `--optimize`. It selects O2 and automatic inlining
+for lifted PPU units only. It defaults off. Build identity records the selected
+mode. `scripts/check_guest_optimization.py` checks the compiler options on
+authored fixtures. A game build and replay are still required to check behavior.
+
 The renderer option's first native evaluation changed exactly eight object commands, leaving 207
 others unchanged. With matching executable/PDB identity, normal gated PLAY
 reached original menu/bike assets and a race. Its unsuspended diagnostic window
