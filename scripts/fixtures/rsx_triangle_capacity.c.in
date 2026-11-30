@@ -82,6 +82,12 @@ static u32 upload_vertices_from_rsx(u32 f,u32 n){(void)f;return n;}
 static u32 vp_fp_snap_for(u32 address){return address;}
 static u64 rsx_depth_stencil_key(const rsx_state*s){(void)s;return 0;}
 
+/* RSX_VP_RAW (stage D0) is off here. The production callback asks the switch
+ * before the strip upload; this fixture's raw upload writes nothing. */
+static int vp_raw_on(void){return 0;}
+static const void* upload_strip_vp_raw(const rsx_state*s,u32 first,u32 count,u32 primitive,u32 slot)
+{(void)s;(void)first;(void)count;(void)primitive;(void)slot;return NULL;}
+
 @HELPER@
 @IDXBUF@
 @LAYOUT@

@@ -2177,6 +2177,21 @@ static int vp_idxbuf_on(void)
 static u32 s_vp_idx_draws, s_vp_idx_wide, s_vp_idx_lines, s_vp_idx_wide_lines;
 static u64 s_vp_idx_vertices, s_vp_idx_indices;
 
+/* RSX_VP_RAW=1: stage D0 of GPU-side vertex fetch. An indexed strip or fan
+ * that passes the admission rule also writes the raw bytes of its vertex
+ * arrays, page by page through the mapping of the moment, and a triangle
+ * index list. The upload of today still follows: the GPU does not read the
+ * raw output yet. Off by default. */
+static int vp_raw_on(void)
+{
+    const char* value = rsx_env_once("RSX_VP_RAW");
+    return value && value[0] == '1' && !value[1];
+}
+/* Raw strip draws of the submitted batch, for the [VPRAWFETCH] line of
+ * render_frame. refused counts the draws that failed the admission rule. */
+static u32 s_vp_raw_draws, s_vp_raw_refused, s_vp_raw_wide, s_vp_raw_lines;
+static u64 s_vp_raw_bytes, s_vp_raw_list_bytes;
+
 /* RSX_VP_IDXBUF: the indexed twin of gpu_pso_draw, for a record with an
  * index range. The indices are numbers of the vertices of the record, so the
  * base vertex is the first vertex of the record. half is the GPU address of
@@ -7591,6 +7606,19 @@ static void render_frame(void)
                 (unsigned long long)s_vp_idx_indices, s_vp_idx_wide);
     }
     s_vp_idx_draws = 0; s_vp_idx_vertices = 0; s_vp_idx_indices = 0; s_vp_idx_wide = 0;
+    /* RSX_VP_RAW (stage D0): the raw strip draws of the batch. The first
+     * lines prove that the switch is active and show how many strip draws
+     * the admission rule refused. */
+    if (s_vp_raw_draws | s_vp_raw_refused) {
+        if (s_vp_raw_lines < 4) {
+            ++s_vp_raw_lines;
+            fprintf(stderr, "[VPRAWFETCH] batch %u: %u raw strip draws, %u refused, %llu raw bytes, %llu index bytes, %u with 32-bit indices\n",
+                    s_vp_raw_lines, s_vp_raw_draws, s_vp_raw_refused, (unsigned long long)s_vp_raw_bytes,
+                    (unsigned long long)s_vp_raw_list_bytes, s_vp_raw_wide);
+        }
+        s_vp_raw_draws = 0; s_vp_raw_refused = 0; s_vp_raw_wide = 0;
+        s_vp_raw_bytes = 0; s_vp_raw_list_bytes = 0;
+    }
 
     { static int dt = -1;
       if (dt < 0) { const char* e = getenv("RSX_DBG_TRACK"); dt = e ? atoi(e) : 0; }
@@ -9374,6 +9402,175 @@ static const rsx_vp_index_upload* upload_strip_vp_idxbuf(const rsx_state* state,
     return &upload;
 }
 
+/* RSX_VP_RAW: raw fetch of one indexed strip or fan (stage D0). The guest
+ * bytes of the element range of every active array go into a raw region of
+ * the upload buffer, each 1 MiB page resolved at the moment of its copy; a
+ * triangle index list follows. One descriptor per array goes into the tail
+ * of the record's b0 slot. Stage D0 adds this output to the upload of
+ * today; the GPU does not read it yet. */
+#define VP_RAW_MAX_TRIANGLES 4096u            /* the scratch below holds 3 vertices of each */
+#define VP_RAW_MAX_BYTES     (256u * 1024u)   /* raw region and index list of one draw */
+typedef struct rsx_vp_raw_upload {
+    u32 raw_offset;      /* raw region: byte offset in the parity half */
+    u32 raw_bytes;       /* raw region bytes: the arrays, each at a 16-byte multiple */
+    u32 index_offset;    /* triangle index list: byte offset in the parity half */
+    u32 index_count;     /* three per triangle */
+    u32 index_bytes;     /* 2, or 4 when the index range is above 65535 */
+    u32 base;            /* guest index of element 0 of every array */
+    u32 arrays;          /* descriptors written to the b0 tail */
+} rsx_vp_raw_upload;
+static u32 s_vp_raw_triangles[3 * VP_RAW_MAX_TRIANGLES];
+
+/* Admission rule, descriptor lines: 8 or fewer active arrays, each with a
+ * frequency of 1 (or VP_NOFREQ) and a type the prepared path decodes. */
+static int vp_raw_admits(const rsx_vertex_fetch_batch* batch)
+{
+    if (batch->count > 8) return 0;
+    for (u32 i = 0; i < batch->count; i++) {
+        const rsx_vertex_fetch_slot* s = &batch->slots[i];
+        if (s->frequency > 1 && !batch->nofreq) return 0;
+        if (s->type < 1 || s->type > 7) return 0;
+    }
+    return 1;
+}
+
+/* Copy the guest bytes of the RSX offset range [from, to) one 1 MiB page at
+ * a time. Each page is resolved when it is copied, so the bytes come from
+ * the mapping of that moment; two pages of one range need not be adjacent
+ * in guest memory. */
+static void vp_raw_copy_range(int location, u32 from, u32 to, u8* dst)
+{
+    extern uint8_t* vm_base;
+    while (from < to) {
+        const u32 left = 0x100000u - (from & 0xFFFFFu);   /* bytes to the end of this page */
+        const u32 n = to - from < left ? to - from : left;
+        const u8* src = vm_base + cellGcmResolveLocated(location, from);
+        memcpy(dst, src, n);
+        dst += n;
+        from += n;
+    }
+}
+
+/* Returns what an admitted draw wrote, or NULL: a draw that fails a rule
+ * line, a draw that emits no triangle, or a primitive without a strip
+ * cursor. A refused draw still pushes its indices through the strip cursor:
+ * the upload of today advances its own cursor for the same draws, and the
+ * two must agree on where each stream of one BEGIN stands. The cursor
+ * resets as the one of upload_strip_vp_indexed. */
+static const rsx_vp_raw_upload* upload_strip_vp_raw(const rsx_state* state, u32 first, u32 count, u32 primitive, u32 slot)
+{
+    static rsx_index_strip cursor;
+    static const rsx_state* owner;
+    static u32 epoch;
+    static int previous_fan;
+    static rsx_vp_raw_upload upload;
+    extern uint8_t* vm_base;
+    extern u32 cellGcmResolveLocated(int local, u32 offset);
+    u32 triangle[3];
+    if (primitive != RSX_PRIMITIVE_TRIANGLE_STRIP && primitive != RSX_PRIMITIVE_TRIANGLE_FAN) return NULL;
+    if (!state || !vm_base || !s_d3d.vp_vb_mapped || !s_d3d.vp_cb_mapped) return NULL;
+    if (!state->vertex_attribs[0].enabled) return NULL;
+    const int fan = primitive == RSX_PRIMITIVE_TRIANGLE_FAN;
+    const int wide = ((state->index_array_dma >> 4) & 15u) != 1;
+    /* Rule lines 3 and 2 need no read; lines 4 and 5 read descriptors only. */
+    int admits = count <= VP_RAW_MAX_TRIANGLES + 2u && slot < MAX_DRAWS;
+    rsx_vertex_fetch_batch fetch_batch;
+    if (admits) {
+        rsx_vertex_fetch_prepare(&fetch_batch, state);
+        admits = vp_raw_admits(&fetch_batch);
+    }
+    if (owner != state || epoch != state->begin_epoch || previous_fan != fan) {
+        memset(&cursor, 0, sizeof cursor);
+        owner = state;
+        epoch = state->begin_epoch;
+        previous_fan = fan;
+    }
+    if (!admits) {
+        for (u32 k = 0; k < count; k++)
+            rsx_index_strip_push(&cursor, read_guest_index(state, first + k), fan,
+                state->restart_index_enable, state->restart_index, wide, triangle);
+        ++s_vp_raw_refused;
+        return NULL;
+    }
+    u32 triangles = 0, minimum = 0xFFFFFFFFu, maximum = 0;
+    for (u32 k = 0; k < count; k++) {
+        const u32 index = read_guest_index(state, first + k);
+        if (!rsx_index_strip_push(&cursor, index, fan, state->restart_index_enable, state->restart_index, wide, triangle))
+            continue;
+        u32* out = s_vp_raw_triangles + triangles * 3u;
+        out[0] = triangle[0]; out[1] = triangle[1]; out[2] = triangle[2];
+        ++triangles;
+        for (u32 v = 0; v < 3; v++) {
+            if (triangle[v] < minimum) minimum = triangle[v];
+            if (triangle[v] > maximum) maximum = triangle[v];
+        }
+    }
+    if (!triangles) return NULL;
+    /* Rule lines 6 and 7: the element range of every array, in the array's
+     * own offset space, and the list must fit the budget and the offset
+     * space; nothing is written before they pass. */
+    const u64 range = (u64)(maximum - minimum) + 1u;
+    const u32 index_bytes = maximum - minimum > 65535u ? 4u : 2u;
+    u64 at[8], from[8], bytes = 0;
+    for (u32 i = 0; i < fetch_batch.count; i++) {
+        const rsx_vertex_fetch_slot* s = &fetch_batch.slots[i];
+        const u64 array_bytes = range * s->stride;
+        from[i] = (u64)s->offset + (u64)minimum * s->stride;
+        if (array_bytes > VP_RAW_MAX_BYTES || from[i] + array_bytes > 0x100000000ull) {
+            ++s_vp_raw_refused;
+            return NULL;
+        }
+        at[i] = bytes;
+        bytes += (array_bytes + 15u) & ~15ull;
+    }
+    const u64 list_bytes = (u64)triangles * 3u * index_bytes;
+    const u64 end = bytes + list_bytes;
+    const u32 stride = s_vp_layout.stride;
+    const u64 total = (end + stride - 1u) / stride * stride;
+    if (end > VP_RAW_MAX_BYTES ||
+        (u64)s_d3d.vp_vb_offset + total > (u64)(UINT32_MAX / RSX_VP_UNIT_BYTES) * RSX_VP_UNIT_BYTES) {
+        ++s_vp_raw_refused;
+        return NULL;
+    }
+    const u32 raw_offset = s_d3d.vp_vb_offset;
+    vp_upload_reserve_bytes(total);
+    u8* half = (u8*)s_d3d.vp_vb_mapped + (u64)s_d3d.vp_parity * s_d3d.vp_capacity * VP_VERT_STRIDE;
+    u8* raw = half + raw_offset;
+    for (u32 i = 0; i < fetch_batch.count; i++)
+        vp_raw_copy_range(fetch_batch.slots[i].location, (u32)from[i], (u32)(from[i] + range * fetch_batch.slots[i].stride), raw + at[i]);
+    u8* list = raw + bytes;
+    for (u32 n = 0; n < triangles * 3u; n++) {
+        const u32 value = s_vp_raw_triangles[n] - minimum;
+        if (index_bytes == 2u) ((uint16_t*)list)[n] = (uint16_t)value;
+        else ((uint32_t*)list)[n] = value;
+    }
+    /* Descriptor block: 8 entries of 12 bytes in the b0 tail of the record's
+     * slot. offset | stride | type | n << 8 | attribute << 16; unused entries
+     * stay zero. vp_record_cb writes the bytes below the tail only. */
+    u8 block[8 * 12];
+    memset(block, 0, sizeof block);
+    for (u32 i = 0; i < fetch_batch.count; i++) {
+        const rsx_vertex_fetch_slot* s = &fetch_batch.slots[i];
+        u32 words[3] = { (u32)at[i], s->stride, s->type | ((u32)s->n << 8) | ((u32)s->slot << 16) };
+        memcpy(block + i * 12u, words, sizeof words);
+    }
+    u8* tail = (u8*)s_d3d.vp_cb_mapped + ((u64)s_d3d.vp_parity * MAX_DRAWS + slot) * VP_CB_STRIDE + PHASE_DRAW_B0_BYTES;
+    memcpy(tail, block, sizeof block);
+    upload.raw_offset = raw_offset;
+    upload.raw_bytes = (u32)bytes;
+    upload.index_offset = raw_offset + (u32)bytes;
+    upload.index_count = triangles * 3u;
+    upload.index_bytes = index_bytes;
+    upload.base = minimum;
+    upload.arrays = fetch_batch.count;
+    s_d3d.vp_vb_offset = raw_offset + (u32)total;
+    ++s_vp_raw_draws;
+    s_vp_raw_wide += index_bytes == 4u;
+    s_vp_raw_bytes += bytes;
+    s_vp_raw_list_bytes += list_bytes;
+    return &upload;
+}
+
 /* A compatible TRIANGLES continuation consumes no new record slot. Decide
  * before a capacity drain can discard the unfinished primitive tail. Keep the
  * predicate shared with the post-upload merge so reservation and merge agree. */
@@ -9718,6 +9915,10 @@ static void d3d12_draw_indexed(void* ud, u32 primitive, u32 first, u32 count)
     }
     int vs_idx = vp_get_vs(s_d3d.current_rsx_state);
     vp_layout_begin(vs_idx);
+    /* RSX_VP_RAW=1 (stage D0): the raw region and the index list of an
+     * admitted strip or fan come first; the upload of today follows. */
+    if (vp_raw_on())
+        upload_strip_vp_raw(s_d3d.current_rsx_state, first, count, primitive, s_d3d.draw_count);
     u32 rec = s_d3d.vp_vb_offset;
     /* RSX_VP_IDXBUF strips and fans store their vertices after their index data. */
     const rsx_vp_index_upload* range = NULL;

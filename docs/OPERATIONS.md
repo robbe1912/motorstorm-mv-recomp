@@ -788,6 +788,15 @@ that the vertex program reads when it can identify all of them. The default
 keeps all 16 slots so the fallback pipelines can still draw. See
 [Compact VP vertex layout](VENDOR.md#compact-vp-vertex-layout-339).
 
+`RSX_VP_RAW=1` turns on stage D0 of GPU-side vertex fetch. The default is
+off. An indexed strip or fan that passes the admission rule then also
+writes the raw bytes of its vertex arrays and a triangle index list next
+to the upload of today. The GPU does not read them in D0. The switch adds
+CPU time to each admitted draw, so do not use it for a frame-time result.
+The first four batches print `[VPRAWFETCH]` counts: raw strip draws,
+refused draws, raw bytes, index bytes, draws with 32-bit indices. See
+[Raw vertex fetch region for indexed strips (stage D0)](VENDOR.md#raw-vertex-fetch-region-for-indexed-strips-stage-d0).
+
 `--submit-draws N` (default `0`, off) sets `RSX_SUBMIT_DRAWS`. The renderer then
 submits the batch at the first draw boundary where it already holds `N` or
 more draws, through the same nonpresenting capacity path. Smaller batches can

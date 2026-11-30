@@ -176,6 +176,8 @@ jobs:
         run: python scripts/check_spu_named_extract.py
       - name: Actual VP upload capacity preservation
         run: python scripts/check_rsx_vp_upload.py
+      - name: Actual raw vertex fetch stage D0 regression
+        run: python scripts/check_rsx_vp_raw.py
       - name: Actual packed vertex fetch regression
         run: python scripts/check_rsx_vertex.py
       - name: Actual fragment source modifier regression
@@ -441,6 +443,8 @@ jobs:
         run: python scripts/check_spu_named_extract.py
       - name: Actual VP upload capacity preservation
         run: python scripts/check_rsx_vp_upload.py
+      - name: Actual raw vertex fetch stage D0 regression
+        run: python scripts/check_rsx_vp_raw.py
       - name: Actual packed vertex fetch regression
         run: python scripts/check_rsx_vertex.py
       - name: Actual fragment source modifier regression

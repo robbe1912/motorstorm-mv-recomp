@@ -2367,6 +2367,49 @@ Measured result: the change is defective. The game tree reverts it.
 
 The cause inside the change is open. Do not carry fork `b60101eb` again.
 
+## Raw vertex fetch region for indexed strips (stage D0)
+
+Local to this vendor copy; there is no `combined` counterpart. Stage D0 of
+GPU-side vertex fetch, default off. `RSX_VP_RAW=1` makes `d3d12_draw_indexed`
+call `upload_strip_vp_raw` for an indexed TRIANGLE_STRIP or TRIANGLE_FAN
+before the upload of today. The function reads the guest indices once. It
+copies the raw bytes of the element range (minimum to maximum) of each
+active array into a raw region of the upload buffer. Each 1 MiB page is
+resolved at the moment of its copy (`vp_raw_copy_range`). A MAIN remap and
+a noncontiguous mapping then give the bytes of the mapping of that moment.
+A triangle index list follows: 2 or 4 bytes per entry, value = guest index
+minus the minimum. An 8-entry descriptor block (offset, stride, type,
+count, attribute) goes to the tail of the b0 slot of the record (bytes
+8224 to 8319 of the 8448-byte slot). The restart index does not enter the
+range. A draw that fails the admission rule takes the path of today. The
+rule reads descriptors only: at most 8 active arrays, a frequency of at
+most 1 (or `VP_NOFREQ`), type 1 to 7, at most 4096 triangles per draw, at
+most 256 KiB of raw region plus list per draw, and the end inside the
+upload capacity. Stage D0 removes no work. The upload of today runs after
+the raw copy, the record is the record of today, and the GPU does not read
+the raw output. The first four batches with a raw strip draw print
+`[VPRAWFETCH]` counts: raw strip draws, refused draws, raw bytes, index
+bytes, draws with 32-bit indices. Game-free coverage: `check_rsx_vp_raw.py`
+compiles the production raw upload and the production indexed draw
+callback with authored guest memory. Cases: a restart index of 0xFFFF, a
+small restart value, a MAIN remap between two pages, a noncontiguous
+mapping, a refused draw between two draws of one stream, a 4-byte list, a
+fan, and six refused draws. Five mutants are rejected: wrong page in a
+two-page range, restart value counted as a vertex, maximum off by one,
+2-byte list above 65535, cursor reset per call. With the switch off the
+output equals the output of the base callback.
+
+Measured result: a function-local benchmark only, no frame time. Synthetic
+strips at the game's compiler flags: the raw upload costs 6.0 ns per index
+against 22.4 ns for the expanded upload of today at the 48-byte stride,
+and 5.5 against 43.6 ns at 256 bytes. With the switch on, stage D0 adds
+CPU time: +24 percent of the strip upload time at the 48-byte stride and
++10 percent at 256 bytes. Not claimed: a frame-time gain, a GPU decode, a
+rendered pixel, the admission rate of real race frames. Stage D1 removes
+the upload of today for an admitted draw. Not covered by the check: an
+element that straddles two pages, the capacity line of the rule, and
+TRIANGLES draws.
+
 ## Bounded native job trace foundation
 
 Issue [219](https://github.com/robbe1912/motorstorm-mv-recomp/issues/219) uses
