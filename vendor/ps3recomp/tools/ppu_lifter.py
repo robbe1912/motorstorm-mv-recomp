@@ -352,6 +352,82 @@ static inline void ppu_vx_nmsub(void* d, const void* a, const void* b, const voi
 }
 #endif
 
+/* vperm, vmaxfp and vminfp on the whole vector, with the per-lane results.
+ * vperm: d[i] = (a||b)[c[i] & 31] on the raw big-endian bytes. A selector
+ * that is a run s, s+1, ..., s+15 (lvsl/lvsr with an unaligned address) is
+ * one 16-byte load from a||b at s; SSSE3 builds shuffle every selector.
+ * vmaxfp/vminfp: a NaN in vA, else in vB, gives that NaN quieted; otherwise
+ * the larger (smaller) operand, and for operands that compare equal max takes
+ * vA unless its sign is set and min takes vA only if its sign is set. The
+ * comparisons are the same ordered compares under the same MXCSR. The
+ * arguments can alias: each helper loads all sources before it stores.
+ * Without SSE2, or with PPU_VX_SCALAR, use the per-lane loops. */
+#if !defined(PPU_VX_SCALAR) && (defined(__SSE2__) || defined(_M_X64) || defined(_M_AMD64))
+#include <emmintrin.h>
+#if defined(__SSSE3__)
+#include <tmmintrin.h>
+#endif
+static inline void ppu_vx_perm(void* d, const void* a, const void* b, const void* c) {
+    const __m128i va = _mm_loadu_si128((const __m128i*)a), vb = _mm_loadu_si128((const __m128i*)b);
+    const __m128i sel = _mm_and_si128(_mm_loadu_si128((const __m128i*)c), _mm_set1_epi8(0x1F));
+#if defined(__SSSE3__)
+    const __m128i hi = _mm_cmpgt_epi8(sel, _mm_set1_epi8(15));
+    const __m128i r = _mm_or_si128(_mm_andnot_si128(hi, _mm_shuffle_epi8(va, sel)), _mm_and_si128(hi, _mm_shuffle_epi8(vb, sel)));
+    _mm_storeu_si128((__m128i*)d, r);
+#else
+    uint8_t ab[32];
+    _mm_storeu_si128((__m128i*)ab, va);
+    _mm_storeu_si128((__m128i*)(ab + 16), vb);
+    const unsigned s = (unsigned)_mm_cvtsi128_si32(sel) & 0xFFu;
+    const __m128i run = _mm_add_epi8(_mm_set1_epi8((char)s), _mm_setr_epi8(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15));
+    if (s <= 16 && _mm_movemask_epi8(_mm_cmpeq_epi8(sel, run)) == 0xFFFF) {
+        _mm_storeu_si128((__m128i*)d, _mm_loadu_si128((const __m128i*)(ab + s)));
+        return;
+    }
+    uint8_t k[16], r[16];
+    _mm_storeu_si128((__m128i*)k, sel);
+    for (int i = 0; i < 16; i++) r[i] = ab[k[i]];
+    memcpy(d, r, 16);
+#endif
+}
+static inline __m128 ppu_vx_minmax(__m128 x, __m128 y, int max) {
+    const __m128 quiet = _mm_castsi128_ps(_mm_set1_epi32(0x00400000));
+    const __m128 xn = _mm_cmpunord_ps(x, x), yn = _mm_cmpunord_ps(y, y);
+    const __m128 x_wins = max ? _mm_cmpgt_ps(x, y) : _mm_cmplt_ps(x, y);
+    const __m128 y_wins = max ? _mm_cmpgt_ps(y, x) : _mm_cmplt_ps(y, x);
+    /* Equal operands: max keeps x unless x is negative, min keeps x if it is. */
+    const __m128 x_neg = _mm_castsi128_ps(_mm_srai_epi32(_mm_castps_si128(x), 31));
+    const __m128 tie_x = _mm_andnot_ps(_mm_or_ps(x_wins, y_wins), max ? _mm_andnot_ps(x_neg, _mm_castsi128_ps(_mm_set1_epi32(-1))) : x_neg);
+    const __m128 take_x = _mm_or_ps(x_wins, tie_x);
+    __m128 r = _mm_or_ps(_mm_and_ps(take_x, x), _mm_andnot_ps(take_x, y));
+    r = _mm_or_ps(_mm_andnot_ps(yn, r), _mm_and_ps(yn, _mm_or_ps(y, quiet)));
+    return _mm_or_ps(_mm_andnot_ps(xn, r), _mm_and_ps(xn, _mm_or_ps(x, quiet)));
+}
+static inline void ppu_vx_max(void* d, const void* a, const void* b) {
+    ppu_vx_st(d, ppu_vx_minmax(ppu_vx_ld(a), ppu_vx_ld(b), 1));
+}
+static inline void ppu_vx_min(void* d, const void* a, const void* b) {
+    ppu_vx_st(d, ppu_vx_minmax(ppu_vx_ld(a), ppu_vx_ld(b), 0));
+}
+#else
+static inline void ppu_vx_perm(void* d, const void* a, const void* b, const void* c) {
+    const uint8_t* x = (const uint8_t*)a; const uint8_t* y = (const uint8_t*)b; const uint8_t* s = (const uint8_t*)c;
+    uint8_t tmp[16];
+    for (int i = 0; i < 16; i++) { uint8_t sel = s[i] & 0x1F; tmp[i] = (sel < 16) ? x[sel] : y[sel - 16]; }
+    memcpy(d, tmp, 16);
+}
+static inline void ppu_vx_max(void* d, const void* va, const void* vb) {
+    float a[4], b[4], r[4]; ppu_vldf4(va, a); ppu_vldf4(vb, b);
+    for (int i = 0; i < 4; i++) r[i] = (a[i]!=a[i]) ? a[i]+a[i] : (b[i]!=b[i]) ? b[i]+b[i] : ((a[i]>b[i]) ? a[i] : (b[i]>a[i]) ? b[i] : (signbit(a[i]) ? b[i] : a[i]));
+    ppu_vstf4(d, r);
+}
+static inline void ppu_vx_min(void* d, const void* va, const void* vb) {
+    float a[4], b[4], r[4]; ppu_vldf4(va, a); ppu_vldf4(vb, b);
+    for (int i = 0; i < 4; i++) r[i] = (a[i]!=a[i]) ? a[i]+a[i] : (b[i]!=b[i]) ? b[i]+b[i] : ((a[i]<b[i]) ? a[i] : (b[i]<a[i]) ? b[i] : (signbit(a[i]) ? a[i] : b[i]));
+    ppu_vstf4(d, r);
+}
+#endif
+
 /* The guest timebase (mftb/mftbu): one global monotonic clock scaled to the
  * PS3's 79.8 MHz, provided by the runtime (runtime/syscalls/sys_timer.c). */
 #ifdef __cplusplus
@@ -2348,15 +2424,8 @@ class PPULifter:
             va = int(ops[1][1:])
             vb = int(ops[2][1:])
             vc = int(ops[3][1:])
-            return (f"{{ uint8_t* a = (uint8_t*)&ctx->vr[{va}]; "
-                    f"uint8_t* b = (uint8_t*)&ctx->vr[{vb}]; "
-                    f"uint8_t* c = (uint8_t*)&ctx->vr[{vc}]; "
-                    f"uint8_t* d = (uint8_t*)&ctx->vr[{vd}]; "
-                    f"uint8_t tmp[16]; "
-                    f"for (int i = 0; i < 16; i++) {{ "
-                    f"uint8_t sel = c[i] & 0x1F; "
-                    f"tmp[i] = (sel < 16) ? a[sel] : b[sel - 16]; }} "
-                    f"memcpy(d, tmp, 16); }}")
+            return (f"ppu_vx_perm(&ctx->vr[{vd}], &ctx->vr[{va}], "
+                    f"&ctx->vr[{vb}], &ctx->vr[{vc}]);")
 
         # VMX splat (vspltw, vsplth, vspltb) — duplicate one element across vector
         if mn == "vspltw":
@@ -2658,14 +2727,10 @@ class PPULifter:
             # lists it then could not undo -- freeing stack memory into the
             # heap. VMX: a NaN operand gives that NaN, quieted (vA first); for
             # equal operands max prefers +0 and min prefers -0.
+            # The helpers keep exactly these rules (ppu_vx_max/min, preamble).
             vd, va, vb = int(ops[0][1:]), int(ops[1][1:]), int(ops[2][1:])
-            if mn == "vmaxfp":
-                pick = "(a[i]>b[i]) ? a[i] : (b[i]>a[i]) ? b[i] : (signbit(a[i]) ? b[i] : a[i])"
-            else:
-                pick = "(a[i]<b[i]) ? a[i] : (b[i]<a[i]) ? b[i] : (signbit(a[i]) ? a[i] : b[i])"
-            return (f"{{ float a[4],b[4],d[4]; ppu_vldf4(&ctx->vr[{va}],a); ppu_vldf4(&ctx->vr[{vb}],b); "
-                    f"for(int i=0;i<4;i++) d[i] = (a[i]!=a[i]) ? a[i]+a[i] : (b[i]!=b[i]) ? b[i]+b[i] : ({pick}); "
-                    f"ppu_vstf4(&ctx->vr[{vd}],d); }}")
+            helper = "ppu_vx_max" if mn == "vmaxfp" else "ppu_vx_min"
+            return f"{helper}(&ctx->vr[{vd}], &ctx->vr[{va}], &ctx->vr[{vb}]);"
 
         # Splat immediate (vspltisb/h/w) — splat a 5-bit signed immediate
         if mn in ("vspltisb", "vspltish", "vspltisw"):

@@ -3747,6 +3747,49 @@ Fork commit `f5757561` (max-end tree for overlapping tails) is not carried.
 Measured result with the regenerated tree: every run has 0 `unresolved
 indirect call` lines. The race frame time did not change against the first
 tree (exe `87f5f3c3ca97ca6e`, three runs, median 91.3 to 94.0 ms).
+
+## Whole-vector vperm, vmaxfp and vminfp in the curated lifter
+
+Game source commit: this branch. `vperm` was emitted as a 16-iteration byte
+loop, and `vmaxfp`/`vminfp` as four byte-swapped scalar lanes with explicit NaN
+and signed-zero rules. They now call `ppu_vx_perm`, `ppu_vx_max` and
+`ppu_vx_min` from the source preamble, with the same results:
+
+- `vperm` selects `(vA||vB)[vC[i] & 31]` on the raw big-endian bytes. With SSE2
+  a selector that is one run s, s+1, ..., s+15 (an `lvsl`/`lvsr` result, or
+  the identity) is a single 16-byte load from `vA||vB` at s; other selectors
+  use a branch-free byte table. SSSE3 builds shuffle every selector with
+  `pshufb`. The lift builds without SSSE3 today, so it uses the SSE2 path.
+- `vmaxfp`/`vminfp`: a NaN in vA, else in vB, gives that NaN quieted;
+  otherwise the larger (smaller) operand; for operands that compare equal, max
+  keeps vA unless its sign is set and min keeps vA only if its sign is set.
+  The compares are the same ordered compares under the same MXCSR, so DAZ
+  treats denormals as zero in both forms.
+
+Without SSE2, or with `PPU_VX_SCALAR`, the helpers are the old loops. A lift
+has to be regenerated to use them. `lvsl` and `lvsr` are unchanged.
+
+`scripts/check_ppu_vmx_perm.py` compiles the lifter's output for
+hand-assembled instructions next to the previous output and compares every
+vector register in every lane: random, special, denormal, signalling-NaN,
+equal and sign-only-different operands, run, high-bit, splat and random
+selectors, all four rounding modes with and without FTZ/DAZ, and aliased
+registers, for SSE2 at `-O1` and `-O2`, SSSE3 and the per-lane fallback. Eight
+mutants must differ: the run offset, a table that ignores vB, swapped shuffle
+sources, the max tie rule, the NaN order, NaN quieting, and the emission's
+operand order and helper.
+
+Measured result (28 Nov, i7-12700K + RTX 4070 SUPER, race scene, vehicle
+idle, 30 s windows from t=120 s, ABBA order, 16 runs each): a lift with this
+branch's helpers spliced into the working lift for these three instructions
+(4,744 sites), against the same lift without them, both built from the same
+local test tree with `PORT_OPTIMIZE_NATIVE`. Frame rate was 39.90 against
+38.90 fps (+1.00 +/- 0.43 fps, one-sided permutation p = 0.007; sd 0.68 and
+1.59 fps). One run without the helpers was slow (34.0 fps); without it the gain
+is +0.68 +/- 0.30 fps (p = 0.015). The unnamed PPU thread used 11.58 ms of CPU
+per presented frame against 11.84 ms (-0.26 ms) and the SPU job threads 66.4
+against 69.2 ms. No launch exited early (32 of 32).
+
 ## Whole-vector VMX float arithmetic in the curated lifter
 
 Game source commit: this branch. Not in the fork: `robbe1912/ps3recomp`

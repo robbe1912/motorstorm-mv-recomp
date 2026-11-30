@@ -148,6 +148,8 @@ jobs:
         run: python scripts/check_ppu_spilled_jumptables.py
       - name: Lifter whole-vector VMX float arithmetic
         run: python scripts/check_ppu_vmx_float.py
+      - name: Lifter whole-vector vperm, vmaxfp and vminfp
+        run: python scripts/check_ppu_vmx_perm.py
       - name: Recorded PSO ownership and checked teardown
         run: python scripts/check_rsx_pso_retention.py
       - name: Bounded texture and pipeline working sets
@@ -429,6 +431,8 @@ jobs:
         run: python scripts/check_ppu_spilled_jumptables.py
       - name: Lifter whole-vector VMX float arithmetic
         run: python scripts/check_ppu_vmx_float.py
+      - name: Lifter whole-vector vperm, vmaxfp and vminfp
+        run: python scripts/check_ppu_vmx_perm.py
       - name: Actual indexed vertex reuse regression
         run: python scripts/check_rsx_indexed_strip.py
       - name: Indexed strip upload against the expanded path
