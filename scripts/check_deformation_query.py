@@ -112,6 +112,7 @@ void func_006CCF6C(ppu_context *);
             *[f"-I{p}" for p in includes[:2]],
             "-isystem", str(includes[2]),
             "-isystem", str(includes[3]),
+            "-isystem", str(includes[4]),
             str(source),
             str(ROOT / "src/motorstorm/deformation_depth.cpp"),
             str(fixture),
