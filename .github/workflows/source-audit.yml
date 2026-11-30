@@ -322,6 +322,8 @@ jobs:
             build/self-tests/spurs-policy-counters/**/*.json
       - name: Exact SPU float values and scoped SIMD
         run: python scripts/check_spu_float.py
+      - name: Exact SPU csflt values and MXCSR
+        run: python scripts/check_spu_csflt.py --quick --width 26
       - name: Productive SPU interrupt returns
         run: python scripts/check_spu_iret_progress.py
       - name: Interpreter thread reporting isolation
@@ -697,6 +699,8 @@ jobs:
             build/self-tests/spurs-policy-counters/**/*.json
       - name: Exact SPU float values and scoped SIMD
         run: python scripts/check_spu_float.py
+      - name: Exact SPU csflt values and MXCSR
+        run: python scripts/check_spu_csflt.py --quick --width 26
       - name: Productive SPU interrupt returns
         run: python scripts/check_spu_iret_progress.py
       - name: Interpreter thread reporting isolation
