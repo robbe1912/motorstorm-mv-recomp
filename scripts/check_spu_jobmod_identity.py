@@ -27,6 +27,18 @@ FIXTURE = r'''
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+/* spu_context.h declares the out-of-line LS diagnostics that spu_channels.c
+ * defines. This fixture does not build that unit. gcc -O0 emits each static
+ * helper of the header, so the three names without a selectany / weak
+ * definition in the header need a definition here. The fixture calls no LS
+ * accessor: a call is an error. */
+int g_spu_ls_watch_n;
+void spu_ls_watch_slow(uint32_t lsa,int is_write,const uint8_t* p,uint32_t pc,uint32_t lr) {
+    (void)lsa;(void)is_write;(void)p;(void)pc;(void)lr;abort();
+}
+void spu_pm_fill_note(spu_context* ctx,uint32_t lsa,const void* bytes16,const char* src) {
+    (void)ctx;(void)lsa;(void)bytes16;(void)src;abort();
+}
 @IDENTITY@
 #define CHECK(x) do{if(!(x)){fprintf(stderr,"FAIL line %d: %s\n",__LINE__,#x);exit(1);}}while(0)
 static uint64_t fnv(const uint8_t* p,uint32_t n){uint64_t h=1469598103934665603ULL;for(uint32_t i=0;i<n;i++)h=(h^p[i])*1099511628211ULL;return h;}
