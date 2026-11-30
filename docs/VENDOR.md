@@ -2410,6 +2410,46 @@ the upload of today for an admitted draw. Not covered by the check: an
 element that straddles two pages, the capacity line of the rule, and
 TRIANGLES draws.
 
+## csflt in integers in a held scope
+
+Fork branch `carry/csflt-integers`, based on `codex/frame60-vendor-sync`
+`4630c6bd`. The patch does not apply on `combined`: the header there is
+an older revision.
+
+- `1ba3b744` perf(spu): compute csflt in integers in a scope.
+  Game `b949f0aa`.
+- `fdc79034` test(spu): add the csflt check. Game `cb8533d1`. The step of
+  the audit workflow is game-only.
+
+`spu_csflt` converts four signed words to single with a scale. The
+earlier path calls `exp2` and sets the MXCSR two times at each call. In
+a held scope the new path computes the product in integers on the four
+lanes. It writes no MXCSR and calls no `exp2`. Each other call takes the
+earlier path (`spu__csflt_slow`) without a change. Name, signature and
+each call site are the same.
+
+Checks on 2026-11-30, lead, on a fresh archive of `6a17a2ca` plus the
+patches:
+
+- `python scripts/check_spu_csflt.py`: exit 0 on Windows (clang-cl
+  17.0.3, 1209 s) and on Linux (docker `mv-ci-linux`, gcc, 699 s). 0
+  value mismatches, 0 MXCSR mismatches, 0 harness failures. 29 mutants
+  rejected on each platform.
+- `python scripts/check_spu_csflt.py --quick --width 26` (the CI step):
+  exit 0 on both (251 s, 139 s).
+- `tools/test_spu_csflt.py --quick --width 20` on the fork tree: exit 0
+  on Windows.
+- `python scripts/check_spu_float.py`: exit 0.
+
+Microbenchmark (helper-local, clang-cl, game flags, scale 155, 5 runs):
+a call costs 8.3 ns against 14.1 ns in a stream of independent calls and
+11.4 ns against 14.2 ns in a dependency chain.
+
+Measured result: none. No run yet. The test session compares the lane
+time of `spu_csflt` (8.0 lane-ms per frame in the ranking of the
+[job timeline](research/NATIVE_JOB_TIMELINE.md)) between the control
+build and a build with this change.
+
 ## Bounded native job trace foundation
 
 Issue [219](https://github.com/robbe1912/motorstorm-mv-recomp/issues/219) uses
