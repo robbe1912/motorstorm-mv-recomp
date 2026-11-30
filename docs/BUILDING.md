@@ -65,6 +65,15 @@ python scripts/project.py generate --stage spu
 
 PPU: loader/import metadata, named executable .symtab bounds, preserved lifter with HLE imports and C++ nonlocal jumps. Stripped retail needs independently validated function metadata. SPU: embedded ELF extraction, symtab-named job/policy extraction (`scripts/spu/extract_ms1_named.py`, identity-checked against `scripts/spu/jobmod_meta.json`), build_spu_workloads and the job-module lift. Review unsupported-instruction diagnostics and registration; firmware codecs (9-13) and DSP captures (14, 15, 20, 21) remain outside this stage.
 
+The PPU lifter admits each call target in an executable section of the ELF
+and takes the function names from the ELF symbol table. Two checks prove a
+lifted PPU tree. `python scripts/check_ppu_lift_coverage.py --tree DIR` finds
+a dropped call and a missing `setjmp` or `longjmp` lowering.
+`python scripts/check_ppu_jumptables.py --tree DIR` finds a jump table that
+the lift did not emit. A regenerated tree has no hand-patched probe line: the
+`bike_probe_entry` and `havok_record_raw_oct10` calls of the first tree are
+not in it, so those captures record nothing.
+
 The named extractor requires `--out` to be absent or completely empty. Its
 `--images` directory may contain the class-A ELFs, but an existing policy ELF
 is preserved by refusing extraction. All named inputs are validated before
@@ -74,6 +83,7 @@ that invocation. Move previous outputs aside before regenerating.
 Additional scripts accept explicit inputs/outputs; inspect `--help`:
 
 - `scripts/spu/lift_ms1_jobmods.py`: original job-module extraction/lifting; retain unique IDs and staged span identity.
+- `scripts/spu/lift_coverage.py report --tree TREE --jobmods DIR --check` checks static branch targets in the ten debug-US job modules. Use `diff OLD NEW --check` to detect changed or removed function bodies. A coverage pass is not a replay result. Keep the selected tree until the replacement passes replay.
 - `scripts/spu/lift_flash_codec_at_base.py --elf INPUT --base BASE --prefix NAME --code-end END --out OUTPUT`: observed link-base codec lift, fixed-low-LS extern restoration; `--module-lift` is the separate module-relative form.
 - `scripts/spu/lift_ms1_debug_dsp.py --dump INPUT --trees OUTPUT_TREE[,OUTPUT_TREE]`: capture-based reconstruction; trees need existing target-specific workload files. Observed bases/content provenance remain necessary.
 - `scripts/analysis/debug_elf_functions.py ELF --out OUTPUT`: executable function bounds, rejects empty/overlapping spans.
@@ -126,6 +136,39 @@ existing settings. `renderer_optimization` in build identity records the selecte
 source list, and the helper hash is retained. This is an experimental build
 comparison under issue #296; compilation alone proves no frame-rate improvement.
 
+Guest evaluation can additionally use `--optimize-guest` with `--optimize`.
+This defaults off. It gives O2 (plus automatic `/Ob2` inlining on clang-cl) to
+the lifted PPU translation units only; the runtime keeps checked O1. The flags
+are in `src/guest_optimization.cmake`; `scripts/check_guest_optimization.py`
+configures a fixture with the actual flags and rejects eight mutants. Build
+identity records `guest_optimization`. Measured on the diagnostic race run
+`20261124T010716.205010Z` against `20261124T002840.355595Z` (same switches,
+O1 and O2 guest units): median frame interval 184.7 ms against 241.8 ms; main
+thread CPU 30.0 ms per frame against 43.4 ms. The memory helpers of
+`ppu_fastmem.h` stay out of line in the largest guest functions at both levels.
+With `--ppu-fastmem3 0`, the read accessors stay out of line in that way.
+
+The PPU fast memory step is on by default: `python scripts/project.py build
+--ppu-fastmem3 0` builds the path before that step, for a comparison build.
+The switch sets `PORT_PPU_FM3` and the compile definition `PPU_FM3=1` or
+`PPU_FM3=0` for each unit. Value 1 removes the label address from the read
+accessors of `ppu_fastmem.h`, so Clang inlines them, and the gate gives the
+alias answer of a page of the alias window inline. Build identity records
+`ppu_fastmem3`, and the launch record of `scripts/run.py` holds that value.
+`python scripts/check_ppu_fastmem3.py` builds both paths and rejects 29
+mutants. See [PPU fast memory step 3](NATIVE_GAME.md#ppu-fast-memory-step-3-alias-window-and-gate).
+
+The Havok worker count switch is opt-in: `python scripts/project.py build
+--havok-threads`. This defaults off. It sets `PORT_HAVOK_THREADS=ON` only for
+the verified production ELF. The build binds the lifted
+`hkMultithreadingUtil::initMultithreading` (`0xA01220`) to
+`src/motorstorm/havok_threads.cpp` through the existing native binding. Build
+identity records the flag `havok_threads` and the binding manifest. The build
+does not change the worker count. The count changes only when the launcher sets
+`MS_HAVOK_THREADS`; see [Havok worker threads](OPERATIONS.md#havok-worker-threads).
+`python scripts/check_havok_threads.py` checks the registration, the hook and
+the identity of the lifted body.
+
 `--optimize-runtime` (with `--optimize`; CMake `PORT_OPTIMIZE_RUNTIME`, default off)
 applies O2, plus `/Ob2` on clang-cl, to the whole `ps3recomp_runtime` library:
 renderer, GCM/FIFO, SPU runtime and HLE. The toolkit asks for `-O2` in non-Debug
@@ -135,7 +178,37 @@ compilation, assertions, aliasing and floating-point contraction settings are
 unchanged. `runtime_optimization` in build identity records the mode, and the
 helper hash is retained. `check_runtime_optimization.py` checks the scope in
 Debug and RelWithDebInfo. It compiles only authored targets. It does not call
-the game build wrapper. Measured result: none. No run yet.
+the game build wrapper. Measured result (2026-11-26): no gain outside run
+noise, so the option stays off. Build `021a9dcc` (runtime O2) against `f7d90152`
+(runtime O1), same tree, three race runs each, race time 25 to 105 s. Median
+91.0, 85.5 and 85.6 ms against 87.5, 85.0 and 90.7 ms; p95 130 to 142 ms
+against 133 to 136 ms. The boot run of `021a9dcc` is equal to the one of
+`f7d90152` (0 unresolved calls, 2 null reads).
+
+`--optimize-native-game` (with `--optimize`; CMake `PORT_OPTIMIZE_NATIVE_GAME`,
+default off) applies O2, plus `/Ob2` on clang-cl, to the authored sources of the
+game target under `src/motorstorm/` only. The runtime, the guest PPU/SPU units
+and the lifted sources keep their levels. `native_game_optimization` in build
+identity records the mode and the source count, and the helper hash is retained.
+`check_build_levels.py` checks the scope on a fixture with a subdirectory and
+rejects 7 mutants. Measured result (2026-11-26): no gain outside run noise, so
+the option stays off. The authored sources of that date are a small share of
+the frame. Build `dd5fd6f6` against `4089966d` (baseline), same tree, three
+interleaved race runs each, race time 25 to 105 s. Median 80.4, 91.4 and
+82.6 ms against 80.0, 84.4 and 98.7 ms; p95 105 to 132 ms against 105 to
+146 ms.
+
+`--release-crt` (CMake `PORT_RELEASE_CRT`, default off) builds the Debug
+configuration with the release CRT (`/MD`) in every target, also in the
+subdirectories of the toolkit. Assertions stay on: no `NDEBUG` is defined, and
+`/UNDEBUG` stays on the native sources. `release_crt` in build identity records
+the mode. A second build directory comes from `--build-dir` of
+`scripts/project.py`: absolute, or relative to the project root; the default
+is `build/native`. Measured result (2026-11-26): no gain outside run noise, so
+the option stays off. Build `170f1d44` (`build/native-rcrt`) against `4089966d`
+(baseline), three interleaved race runs each, race time 25 to 105 s. Median
+83.9, 83.7 and 86.7 ms against 80.0, 84.4 and 98.7 ms; p95 112 to 120 ms
+against 105 to 146 ms.
 
 The renderer option's first native evaluation changed exactly eight object commands, leaving 207
 others unchanged. With matching executable/PDB identity, normal gated PLAY
@@ -229,3 +302,88 @@ split-packet and cache-work checks remain; the indexed boundary check now
 requires the full draw and preserved prior bytes after growth. These tests do
 not prove GPU resource lifetime or presentation; see the qualified
 [vendor adoption](VENDOR.md#vp-upload-capacity-adoption-issue-129).
+
+## SPU lane trace
+
+The SPU runtime prints its lane diagnostic lines only when the environment
+variable `SPU_LANE_TRACE` is set, is not empty and is not `0`. The default
+run prints no line of the nine gated kinds. Set `SPU_LANE_TRACE=1` for a
+diagnosis run. Error lines and halt lines do not change. The kinds and the
+commits are in [vendor provenance](VENDOR.md#spu-lane-print-gate-step-0).
+`python scripts/check_spu_lane_trace.py` runs the check.
+
+Measured result: none. No run yet.
+
+## SPU SIMD helper forms and SSSE3
+
+The build compiles the lifted SPU units with SSSE3 enabled:
+`/clang:-mssse3` with clang-cl, `-mssse3` with a GNU-style compiler.
+SSSE3 is a host requirement from now on. The forms make no CPUID test.
+The option `PORT_SPU_SIMD` (ON) defines `SPU_SIMD=1`. With it, `rotqby`,
+`rotqbyi`, `shufb`, `cwd`, `cwx`, `fm` and the local store quadword swap use
+x86 SIMD forms. Each form is bit-exact to its scalar body. The commits are
+in [vendor provenance](VENDOR.md#spu-simd-helper-forms).
+
+Build with `--no-spu-simd` for a comparison build with the scalar bodies:
+
+    python scripts/project.py build --no-spu-simd
+
+The switch sets `PORT_SPU_SIMD` to `OFF` and the compile definition
+`SPU_SIMD=0` for each unit. The build identity holds `spu_simd` `0` or `1`.
+Without SSSE3 in a unit, only the SSE2 forms (`cwd`, `cwx`, `fm`) are
+active, and `shufb` keeps its checked dispatch.
+
+`python scripts/quiet_run.py --timeout 900 -- python scripts/check_spu_simd.py`
+runs the oracle of the forms. It needs no game input.
+
+Measured result: none. No run yet.
+
+## PPU units with AVX2 and FMA
+
+The build compiles the lifted PPU units with AVX2 and FMA enabled:
+`/arch:AVX2` with clang-cl, `-mavx2 -mfma` with a GNU-style compiler
+(`src/guest_optimization.cmake`). AVX2 and FMA are host requirements from now
+on. `src/motorstorm/native_world.cmake` already compiles its native math
+sources with `/arch:AVX2`. The native math sources call `fmaf`. With FMA,
+the compiler makes one `vfmadd` instruction. Without FMA, each call goes to
+the C runtime. The lifted VMX code of `main` uses a separate product and sum
+and does not call `fmaf`. The global option `-ffp-contract=off` keeps an ordinary
+product and sum at two roundings, so only `fmaf` fuses.
+
+Measured result (exe `338a91753ec52a98`). The build also holds the regenerated
+PPU tree and the SPU float fast forms; the runs cannot separate the three
+changes. Thread profile, window 80 to 240 s, against exe `87f5f3c3ca97ca6e`
+(no AVX2): mean frame 105.3 against 124.9 ms, 1523 against 1283 frames, main
+thread 47.3 against 69.0 core ms per frame. In the diagnostic run of that
+earlier exe, `fmaf` was 22 percent of the run time of the main thread. Clean
+race runs (on-screen race time 25 to 105 s): medians 93.9, 94.7 and 89.6 ms
+against 91.3 to 94.0 ms. The race proper does not change.
+
+## SPU float fast forms
+
+Inside a float scope, the helpers `fa`, `fs`, `fm`, `fma`, `fms` and `fnms`
+use one x86 operation on the default path. The result is bit-exact to the
+path before the change for every input. A call of another input class takes
+the earlier path. The option `PORT_SPU_FLOAT_FAST` (ON) defines
+`SPU_FLOAT_FAST=1`. The commits are in
+[vendor provenance](VENDOR.md#spu-float-fast-forms).
+
+Build with `--no-spu-float-fast` for a comparison build with the earlier path:
+
+    python scripts/project.py build --no-spu-float-fast
+
+The switch sets `PORT_SPU_FLOAT_FAST` to `OFF` and the compile definition
+`SPU_FLOAT_FAST=0` for each unit. The build identity and the launch record
+hold `spu_float_fast` `0` or `1`. A compiler that is not clang or GCC keeps
+the earlier path. No unit uses `-mfma`. The fused family uses the FMA3
+instruction in inline assembly. A CPUID test admits it.
+`python scripts/quiet_run.py --timeout 900 -- python scripts/check_spu_float_fast.py`
+runs the oracle of the forms. It needs no game input.
+
+Measured result (exe `338a91753ec52a98`, with the regenerated PPU tree and the
+AVX2 units): one SPU lane uses 28.9 to 31.1 core ms per frame in the thread
+profile against 28.6 to 30.1 for exe `87f5f3c3ca97ca6e`. The clean race runs
+have medians of 89.6 to 94.7 ms against 91.3 to 94.0 ms. The race frame time
+and the lane CPU per frame show no measurable change. The full oracle of the
+fast forms passes on the game files (`temp/checks/spu-float-fast-1795654048182753800`:
+4 builds, 21 mutants rejected).

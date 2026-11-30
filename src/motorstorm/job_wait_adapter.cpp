@@ -19,6 +19,10 @@
 #endif
 
 #ifndef MOTORSTORM_JOB_WAIT_FIXTURE
+// SPURS_WAIT_PRIORITY=1: the runtime asks for the job list that a PPU thread waits on.
+extern "C" void spurs_wait_priority_set(std::uint64_t (*job_list)(void*), void* context);
+#endif
+#ifndef MOTORSTORM_JOB_WAIT_FIXTURE
 #include "ps3emu/spu_host_line_commit.h"   // SPURS_MARKER_WAKE=1: each commit of a guest line
 #endif
 
@@ -38,8 +42,8 @@ struct State {
             throw std::runtime_error("MS_NATIVE_JOB_WAIT_PROFILE must be 0 or 1");
         profile = profiling && !std::strcmp(profiling, "1");
         const char* wake = std::getenv("SPURS_MARKER_WAKE");
-        if (wake && std::strcmp(wake, "0") && std::strcmp(wake, "1"))
-            throw std::runtime_error("SPURS_MARKER_WAKE must be 0 or 1");
+        if (wake && std::strcmp(wake, "0") && std::strcmp(wake, "1") && std::strcmp(wake, "2"))
+            throw std::runtime_error("SPURS_MARKER_WAKE must be 0, 1 or 2");
         std::fprintf(stderr, "[native-job-wait] enabled=%d profile=%d\n", enabled ? 1 : 0, profile ? 1 : 0);
     }
 };
@@ -95,7 +99,22 @@ void report_wait(std::uint64_t caller, std::uint64_t object, std::uint32_t marke
         static_cast<unsigned long long>(result.polls), static_cast<unsigned long long>(result.cooperations));
 }
 
-// SPURS_MARKER_WAKE=1: the marker wait ends when a job list line commits.
+// SPURS_WAIT_PRIORITY=1: the job list that a marker wait of this process
+// waits on, 0 for none. The coordinator of the runtime reads it.
+std::atomic<std::uint32_t> wait_priority_owner{0};
+std::uint64_t wait_priority_job_list(void*) noexcept {
+    return wait_priority_owner.load(std::memory_order_acquire);
+}
+// Clears the waited job list when the marker wait ends, also when it throws.
+struct WaitPriority {
+    ~WaitPriority() { wait_priority_owner.store(0, std::memory_order_release); }
+    WaitPriority() = default;
+    WaitPriority(const WaitPriority&) = delete;
+    WaitPriority& operator=(const WaitPriority&) = delete;
+};
+// SPURS_MARKER_WAKE=1: the marker wait ends when a line of the waited job list commits.
+// SPURS_MARKER_WAKE=2: the marker wait ends when the committing thread sees the waited marker
+// complete. A commit that does not complete the marker does not signal.
 // Windows puts a step below each timed wait. On one host a high-resolution
 // waitable timer waits 0.52 ms for a due of 100 us. A wake from another
 // thread has no step.
@@ -109,21 +128,45 @@ void report_wait(std::uint64_t caller, std::uint64_t object, std::uint32_t marke
 // One wait owns the event. Other waits keep the timer path.
 std::atomic_flag marker_wake_claimed = ATOMIC_FLAG_INIT;
 thread_local bool marker_wake_owned = false;
-std::atomic<std::uint32_t> marker_wake_owner{0}, marker_wake_generation{0};
+std::atomic<std::uint32_t> marker_wake_owner{0}, marker_wake_marker{0}, marker_wake_generation{0};
+std::atomic<std::uint64_t> marker_wake_wakes{0};
 std::atomic<bool> marker_wake_waiting{false};
 // Auto-reset event of the wake: the callback sets it, the wait consumes it.
 HANDLE const marker_wake_event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
 bool marker_wake_on() {
     static const bool on = [] {
         const char* mode = std::getenv("SPURS_MARKER_WAKE");
-        return mode && !std::strcmp(mode, "1");
+        return mode && (!std::strcmp(mode, "1") || !std::strcmp(mode, "2"));
     }();
     return on;
 }
+// SPURS_MARKER_WAKE=2: the committing thread reads the waited marker and the counters of the job
+// list. It signals only when the predicate of the wait holds on its view.
+bool marker_wake_filtered() {
+    static const bool filtered = [] {
+        const char* mode = std::getenv("SPURS_MARKER_WAKE");
+        return mode && !std::strcmp(mode, "2");
+    }();
+    return filtered;
+}
+// The predicate of the wait: taken and all six lanes reached the marker.
+bool marker_wake_complete(std::uint32_t owner, std::uint32_t marker) noexcept {
+    std::uint32_t minimum = vm_read16(owner + 18);
+    for (unsigned lane = 0; lane < 6 && minimum >= marker; ++lane) {
+        const auto value = vm_read16(owner + 20 + lane*2);
+        if (value < minimum) minimum = value;
+    }
+    return minimum >= marker;
+}
 struct MarkerWakeScope {
-    bool owns = marker_wake_on() && marker_wake_event &&
-        !marker_wake_claimed.test_and_set(std::memory_order_acquire);
-    MarkerWakeScope() { if (owns) marker_wake_owned = true; }
+    bool owns = false;
+    // The marker is published before the first poll publishes the owner.
+    explicit MarkerWakeScope(std::uint32_t marker) : owns(marker_wake_on() && marker_wake_event &&
+        !marker_wake_claimed.test_and_set(std::memory_order_acquire)) {
+        if (!owns) return;
+        marker_wake_marker.store(marker, std::memory_order_relaxed);
+        marker_wake_owned = true;
+    }
     ~MarkerWakeScope() {
         if (!owns) return;
         marker_wake_owner.store(0, std::memory_order_release);
@@ -136,22 +179,29 @@ void marker_wake_commit(std::uint32_t line) noexcept {
     const std::uint32_t owner = marker_wake_owner.load(std::memory_order_acquire);
     const std::uint32_t number = line >> 7;
     if (!owner || number < ((owner + 18) >> 7) || number > ((owner + 31) >> 7)) return;
+    // SPURS_MARKER_WAKE=2: a commit that does not complete the waited marker does not signal. The
+    // waiter reads the counters again after each signal and after the timer, so a wrong "no"
+    // costs one timer step and a wrong "yes" costs one poll.
+    if (marker_wake_filtered() &&
+        !marker_wake_complete(owner, marker_wake_marker.load(std::memory_order_relaxed)))
+        return;
     // Order the generation update and the waiting flag in the same order
     // as the wait, so at least one thread sees the other's update.
     marker_wake_generation.fetch_add(1, std::memory_order_seq_cst);
     if (marker_wake_waiting.load(std::memory_order_seq_cst)) SetEvent(marker_wake_event);
 }
 // Ends when a job list line commits, or when `timer` ends the fallback time.
-void marker_wake_wait(HANDLE timer) {
+// Returns true when a signal ended the step, also a commit during the polls before it.
+bool marker_wake_wait(HANDLE timer) {
     thread_local std::uint32_t seen = 0;
     const auto now = marker_wake_generation.load(std::memory_order_acquire);
     // A commit since the last wait ends this wait at once: the loop polls again.
-    if (now != seen) { seen = now; return; }
+    if (now != seen) { seen = now; return true; }
     marker_wake_waiting.store(true, std::memory_order_seq_cst);
     if (marker_wake_generation.load(std::memory_order_seq_cst) != seen) {
         marker_wake_waiting.store(false, std::memory_order_release);
         seen = marker_wake_generation.load(std::memory_order_acquire);
-        return;
+        return true;
     }
     LARGE_INTEGER due;
 #if MOTORSTORM_JOB_WAIT_WAKE_FALLBACK_MS > 0
@@ -169,18 +219,28 @@ void marker_wake_wait(HANDLE timer) {
     if (wait != WAIT_OBJECT_0 && wait != WAIT_OBJECT_0 + 1)
         throw std::runtime_error("Native job timer wait failed: " + std::to_string(GetLastError()));
     seen = marker_wake_generation.load(std::memory_order_acquire);
+    return wait == WAIT_OBJECT_0;
 }
 // Installs the hook before any SPU thread runs.
 struct MarkerWakeRegistration {
     MarkerWakeRegistration() { if (marker_wake_on()) g_spu_host_line_commit_hook = &marker_wake_commit; }
 } const marker_wake_registration;
 #endif
+std::uint64_t marker_wake_total() noexcept {
+#if defined(_WIN32) && !defined(MOTORSTORM_JOB_WAIT_FIXTURE)
+    return marker_wake_wakes.load(std::memory_order_relaxed);
+#else
+    return 0;
+#endif
+}
 
 motorstorm::game::JobProgressStart begin(void* user) {
     auto* ctx = static_cast<ppu_context*>(user);
     const std::uint32_t owner = vm_read32(ctx->gpr[3] + 4);
     if (!owner || std::uint64_t(owner) + 32 > 0x100000000ULL)
         throw std::runtime_error("Unsupported job progress ownership range");
+    // SPURS_WAIT_PRIORITY=1: the runtime gives the workload of this job list a free lane first.
+    wait_priority_owner.store(owner, std::memory_order_release);
 #if defined(_WIN32) && !defined(MOTORSTORM_JOB_WAIT_FIXTURE)
     if (marker_wake_owned) marker_wake_owner.store(owner, std::memory_order_release);
 #endif
@@ -205,7 +265,11 @@ void cooperate(void*) {
         ~Timer() { CloseHandle(handle); }
     };
     thread_local Timer timer;
-    if (marker_wake_owned) { marker_wake_wait(timer.handle); return; }
+    if (marker_wake_owned) {
+        // A signal ends a step without a timer step: the wake count of the log line.
+        if (marker_wake_wait(timer.handle)) marker_wake_wakes.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
     LARGE_INTEGER due; due.QuadPart = -1000; // Relative 100 microseconds.
     if (!SetWaitableTimer(timer.handle, &due, 0, nullptr, nullptr, FALSE))
         throw std::runtime_error("Native job timer setup failed: " + std::to_string(GetLastError()));
@@ -222,13 +286,18 @@ void motorstorm_job_marker_wait(ppu_context* ctx) {
     try {
         runtime = &state();
         if (runtime->enabled) {
+#ifndef MOTORSTORM_JOB_WAIT_FIXTURE
+            static const bool registered = [] { spurs_wait_priority_set(wait_priority_job_list, nullptr); return true; }();
+            (void)registered;
+#endif
             const auto marker = static_cast<std::uint32_t>(ctx->gpr[4]);
             const auto caller = ctx->lr, object = ctx->gpr[3];
             Tick start;
             const bool start_ok = runtime->profile && profile_clock(start);
 #if defined(_WIN32) && !defined(MOTORSTORM_JOB_WAIT_FIXTURE)
-            const MarkerWakeScope wake;
+            const MarkerWakeScope wake(marker);
 #endif
+            const WaitPriority priority;   // the waited job list is cleared when the wait ends
             const auto result = motorstorm::game::wait_for_job_marker(
                 {ctx, begin, barrier, active, cooperate}, marker);
             if (runtime->profile) report_wait(caller, object, marker, result, start, start_ok);
@@ -243,9 +312,10 @@ void motorstorm_job_marker_wait(ppu_context* ctx) {
             const auto cooperations = runtime->cooperations.fetch_add(result.cooperations) + result.cooperations;
             const auto calls = ++runtime->calls;
             if (calls <= 4 || (calls % 256) == 0)
-                std::fprintf(stderr, "[native-job-wait] completed=%llu polls=%llu cooperations=%llu fallbacks=%llu\n",
+                std::fprintf(stderr, "[native-job-wait] completed=%llu polls=%llu cooperations=%llu fallbacks=%llu wakes=%llu\n",
                     static_cast<unsigned long long>(calls), static_cast<unsigned long long>(polls),
-                    static_cast<unsigned long long>(cooperations), static_cast<unsigned long long>(runtime->fallbacks.load()));
+                    static_cast<unsigned long long>(cooperations), static_cast<unsigned long long>(runtime->fallbacks.load()),
+                    static_cast<unsigned long long>(marker_wake_total()));
             return;
         }
     } catch (const std::exception& error) {

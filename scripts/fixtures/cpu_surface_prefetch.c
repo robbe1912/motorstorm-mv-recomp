@@ -465,6 +465,7 @@ static struct {
   ID3D12Device *device;
   ID3D12CommandQueue *cmd_queue;
   OffRT off_rt[CPU_SURFACE_CAPACITY];
+  u32 frame_index;
 } s_d3d;
 uint8_t *vm_base;
 static const char *fixture_prefetch_env;
@@ -480,6 +481,22 @@ static u64 GetTickCount64(void) {
   return ++ticks;
 }
 static void rsx_gpu_fault_report(ID3D12Device *device) { (void)device; }
+/* rsx_cpu_surface.inc measures each copy batch with the RSX_GPU_SCALE hooks of
+ * rsx_gpu_scale.h. The model owns no timestamp heap, so the model is off: every
+ * hook takes the switch-off path of production, which does nothing. */
+static unsigned gpu_scale_begin(ID3D12GraphicsCommandList *list) {
+  (void)list;
+  return 0xFFu; /* RSX_GPU_SCALE_NONE of rsx_gpu_scale.h */
+}
+static void gpu_scale_end(ID3D12GraphicsCommandList *list, unsigned slot) {
+  (void)list;
+  (void)slot;
+}
+static void gpu_scale_submitted(unsigned slot, unsigned frame) {
+  (void)slot;
+  (void)frame;
+}
+static void gpu_scale_drained_all(void) {}
 
 /* PRODUCTION */
 #undef getenv

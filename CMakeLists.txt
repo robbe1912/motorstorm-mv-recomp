@@ -35,6 +35,66 @@ if(PORT_OPTIMIZE_NATIVE)
     endif()
 endif()
 
+# O2 with automatic inlining for the lifted guest units only. The guard and the flags are in
+# src/guest_optimization.cmake.
+option(PORT_OPTIMIZE_GUEST "Use O2 and automatic inlining for the lifted guest units; requires PORT_OPTIMIZE_NATIVE" OFF)
+
+# O2 with automatic inlining for the authored native game sources (src/motorstorm)
+# of the game target. The guard and the flags are in
+# src/native_game_optimization.cmake.
+option(PORT_OPTIMIZE_NATIVE_GAME "Use checked O2 and automatic inlining for the native game sources of src/motorstorm; requires PORT_OPTIMIZE_NATIVE" OFF)
+
+# Measurement option: the release CRT (/MD) in the Debug build. The Debug CRT
+# adds heap checks and checked iterators to the host code. Assertions stay on:
+# nothing defines NDEBUG. Set the variable before the targets: each target reads
+# it when CMake generates its compile command. The build identity records it.
+option(PORT_RELEASE_CRT "Link the release CRT in the Debug build" OFF)
+if(PORT_RELEASE_CRT)
+    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreadedDLL")
+    set(port_release_crt true)
+else()
+    set(port_release_crt false)
+endif()
+file(WRITE "${CMAKE_BINARY_DIR}/crt.json" "{\"release\":${port_release_crt}}\n")
+
+# PPU fast memory step 3. 1, the default: the read accessors of
+# include/ps3emu/ppu_fastmem.h hold no label address, so Clang inlines them
+# into the lifted code, and the gate gives the alias answer of a page of the
+# alias window inline. 0: the path before that step. The definition reaches
+# each unit of the build, also the lifted PPU units and the runtime
+# subdirectory. The build identity records the value.
+option(PORT_PPU_FM3 "PPU fast memory step 3: inline read accessors and alias answer of the gate" ON)
+if(PORT_PPU_FM3)
+    add_compile_definitions(PPU_FM3=1)
+else()
+    add_compile_definitions(PPU_FM3=0)
+endif()
+
+# x86 SIMD forms of the hot SPU helpers of the toolkit (rotqby, rotqbyi, cwd,
+# cwx, fm, shufb, and the two local store accessors; SSE2 and SSSE3). 1, the
+# default: the forms are active. 0: the scalar bodies before the change. The
+# definition reaches each unit of the build. The build identity records the
+# value. The SPU units build with SSSE3 enabled: the runtime units use
+# -msse4.1, the lifted SPU units get it below.
+option(PORT_SPU_SIMD "x86 SIMD forms of the hot SPU helpers" ON)
+if(PORT_SPU_SIMD)
+    add_compile_definitions(SPU_SIMD=1)
+else()
+    add_compile_definitions(SPU_SIMD=0)
+endif()
+
+# SPU_FLOAT_FAST selects the x86 fast forms of the SPU float helpers fa, fs,
+# fm, fma, fms and fnms (one x86 operation inside a float scope). 1, the
+# default: the fast forms are active. 0: the path before the change. The
+# definition reaches each unit of the build. The build identity records the
+# value. The fused family needs FMA3 in the host and makes a CPUID test.
+option(PORT_SPU_FLOAT_FAST "x86 fast forms of the SPU float helpers" ON)
+if(PORT_SPU_FLOAT_FAST)
+    add_compile_definitions(SPU_FLOAT_FAST=1)
+else()
+    add_compile_definitions(SPU_FLOAT_FAST=0)
+endif()
+
 # Prefer Ninja if available
 if(NOT CMAKE_GENERATOR MATCHES "Ninja" AND NOT DEFINED ENV{CMAKE_GENERATOR})
     message(STATUS "Tip: use -G Ninja for faster builds")
@@ -110,6 +170,11 @@ add_subdirectory("${PS3RECOMP_DIR}" "${CMAKE_BINARY_DIR}/ps3recomp_sdk"
                  EXCLUDE_FROM_ALL)
 include("${CMAKE_CURRENT_SOURCE_DIR}/src/renderer_optimization.cmake")
 motorstorm_configure_renderer_optimization("${PS3RECOMP_DIR}")
+option(PORT_ENABLE_JOB_CAPTURE "Link the diagnostic native job capture owner" OFF)
+if(PORT_ENABLE_JOB_CAPTURE AND NOT (PS3RECOMP_ATOMIC_OBSERVATION AND
+   PS3RECOMP_EXECUTION_OBSERVATION AND PS3RECOMP_SPURS_SCHEDULER_OBSERVATION))
+    message(FATAL_ERROR "PORT_ENABLE_JOB_CAPTURE requires all three ps3recomp observation options")
+endif()
 include("${CMAKE_CURRENT_SOURCE_DIR}/src/runtime_optimization.cmake")
 motorstorm_configure_runtime_optimization()
 # Measurement option (#155/#293): per-batch D3D12 draw records. Empty keeps the
@@ -181,6 +246,10 @@ set(PS3RECOMP_SCAFFOLD
 set(SPU_DIR "${CMAKE_CURRENT_SOURCE_DIR}/build/generated/named/spu" CACHE PATH
     "Directory holding the lifted SPU images (<SPU_DIR>/<image>/spu_recomp.c)")
 option(PORT_ENABLE_SPU "Compile and register the title's lifted SPU images" ON)
+option(PORT_CAPTURE_ALLOW_UNLIFTED "Allow diagnostic capture without lifted SPU workloads" OFF)
+include("${CMAKE_CURRENT_SOURCE_DIR}/scripts/job_capture_spu_guard.cmake")
+job_capture_check_spu("${PORT_ENABLE_JOB_CAPTURE}" "${PORT_CAPTURE_ALLOW_UNLIFTED}"
+                      "${PORT_ENABLE_SPU}" "${SPU_DIR}")
 
 set(SPU_SOURCES "")
 if(PORT_ENABLE_SPU)
@@ -222,7 +291,18 @@ add_executable(${PROJECT_NAME}
     ${SPU_SOURCES}
 )
 
+if(PORT_ENABLE_JOB_CAPTURE)
+    target_sources(${PROJECT_NAME} PRIVATE
+        src/motorstorm/job_capture.cpp
+        src/motorstorm/job_capture_control.cpp
+        src/motorstorm/job_capture_snapshot.cpp)
+    target_compile_definitions(${PROJECT_NAME} PRIVATE PORT_ENABLE_JOB_CAPTURE=1)
+endif()
+
 motorstorm_configure_world_transforms(${PROJECT_NAME})
+
+include("${CMAKE_CURRENT_SOURCE_DIR}/src/native_game_optimization.cmake")
+motorstorm_configure_native_game_optimization("${PROJECT_NAME}")
 
 # The lifted SPU sources use bare #include "spu_context.h". Scope that include
 # directory (and their flags) to those TUs alone: adding it to the whole target
@@ -232,6 +312,9 @@ motorstorm_configure_world_transforms(${PROJECT_NAME})
 #   -O2                 -- optional checked native O1 covers huge PPU TUs; the
 #                          SPU sources are small and decode-hot, so they get
 #                          full optimization. The last -O on the line wins.
+#   -mssse3             -- SSSE3 is a host requirement (docs/BUILDING.md). The
+#                          x86 forms of the hot SPU helpers (SPU_SIMD) need it:
+#                          an SSSE3 form exists only in a unit built with SSSE3.
 if(SPU_SOURCES)
     set_source_files_properties(${SPU_SOURCES} PROPERTIES
         INCLUDE_DIRECTORIES "${PS3RECOMP_DIR}/runtime/spu"
@@ -239,9 +322,9 @@ if(SPU_SOURCES)
     if(MSVC AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
         # /clang arguments are forwarded after ordinary driver arguments.
         # Forward both levels so this per-source override wins.
-        set_source_files_properties(${SPU_SOURCES} PROPERTIES COMPILE_OPTIONS "/clang:-O2")
+        set_source_files_properties(${SPU_SOURCES} PROPERTIES COMPILE_OPTIONS "/clang:-O2;/clang:-mssse3")
     elseif(NOT MSVC)
-        set_source_files_properties(${SPU_SOURCES} PROPERTIES COMPILE_OPTIONS "-O2")
+        set_source_files_properties(${SPU_SOURCES} PROPERTIES COMPILE_OPTIONS "-O2;-mssse3")
     endif()
 endif()
 
@@ -332,22 +415,9 @@ elseif(MSVC)
     )
 endif()
 
-# The lifted translation units are machine-generated and can run to hundreds of
-# thousands of lines each, so they get their own flags:
-#
-#   - warnings off. They are about generated code and nobody will act on them,
-#     and at this volume they bury the diagnostics that matter.
-#   - no floating-point contraction. arm64 fuses a multiply and an add by
-#     default; a PPC fmadd is spelt as one where the lifter means one.
-#   - /bigobj on MSVC. A single lifted file routinely passes the 65,536-section
-#     limit of the default object format.
-if(MSVC)
-    set_source_files_properties(${RECOMP_SOURCES} PROPERTIES
-        COMPILE_OPTIONS "/w;/bigobj")
-else()
-    set_source_files_properties(${RECOMP_SOURCES} PROPERTIES
-        COMPILE_OPTIONS "-w;-ffp-contract=off")
-endif()
+# The lifted translation units get their own flags; see src/guest_optimization.cmake.
+include("${CMAKE_CURRENT_SOURCE_DIR}/src/guest_optimization.cmake")
+motorstorm_guest_compile_options("${RECOMP_SOURCES}")
 
 # ---------------------------------------------------------------------------
 # Install

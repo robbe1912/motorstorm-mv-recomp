@@ -1,4 +1,5 @@
-/* Production uploader, real shared attribute fetch, authored memory/index adapters. */
+/* Production uploaders, real shared attribute fetch, authored memory/index adapters.
+ * The argument "indexed" selects the index buffer form (RSX_VP_IDXBUF=1). */
 #include "rsx_commands.h"
 #include "rsx_vertex_fetch.h"
 #include "rsx_index_strip.h"
@@ -36,11 +37,13 @@ static void reference_vertex(const rsx_state* s,u32 i,VPSlot* out)
 { for(int a=0;a<16;++a)rsx_fetch_attrib(s,a,i,out[a].v); }
 static void rsx_vtx_pos_dbg(const rsx_state* s,const float* v,u32 n)
 { (void)s;(void)v;(void)n;++fetches; }
+static double perf_now(void) { return 0.0; }
 /* Compact layouts fetch through the slot fetch, which has no position hook:
  * count those vertices here (a function-like macro does not expand itself). */
 #define rsx_fetch_vertex_slots(...) (++fetches,rsx_fetch_vertex_slots(__VA_ARGS__))
 @FETCH_VERTEX_FUNCTION@
 @INDEXED_STRIP_FUNCTION@
+@INDEX_BUFFER_FUNCTION@
 #define CHECK(x) do{if(!(x)){fprintf(stderr,"FAIL line%d: %s\n",__LINE__,#x);return 1;}}while(0)
 static void be32(u8* p,u32 w)
 {p[0]=(u8)(w>>24);p[1]=(u8)(w>>16);p[2]=(u8)(w>>8);p[3]=(u8)w;}
@@ -66,12 +69,28 @@ static void setup(void)
 }
 /* Layout under test, chosen by main and set through rsx_vp_layout_init. */
 static u32 layout_mask=0xFFFFu,layout_stride=256u;
+/* 1: the index buffer form stores each distinct vertex once. */
+static int indexed_mode;
 /* Reference assembly retains the whole segment; it does not call the cursor helper. */
 static u32 segment[4096],segment_n;
+/* Distinct guest indices of one callback (stamped, so no clearing). */
+static u32 seen_epoch[65536],seen_stamp;
+static u32 distinct(const u32* values,u32 n)
+{
+    ++seen_stamp;u32 count=0;
+    for(u32 i=0;i<n;++i){if(values[i]>=65536)abort();if(seen_epoch[values[i]]!=seen_stamp){seen_epoch[values[i]]=seen_stamp;++count;}}
+    return count;
+}
+static u32 upload(u32 first,u32 count,int fan)
+{
+    if(!indexed_mode)return upload_strip_vp_indexed(&state,first,count,fan);
+    const rsx_vp_index_upload* r=upload_strip_vp_idxbuf(&state,first,count,fan);
+    return r?r->vertices:0;
+}
 static int check_chunk(u32 first,u32 count,int fan)
 {
-    u32 expected_count=0;VPSlot* expected=malloc((size_t)count*3*VP_VERT_STRIDE);
-    CHECK(expected);
+    u32 expected_count=0;VPSlot* expected=malloc((size_t)count*3*VP_VERT_STRIDE);u32* corner=malloc((size_t)count*3*4);
+    CHECK(expected&&corner);
     for(u32 k=0;k<count;++k){
         u32 index=read_guest_index(&state,first+k);
         if(state.restart_index_enable&&(((state.index_array_dma>>4)&15)!=1||state.restart_index<=65535)&&index==state.restart_index){segment_n=0;continue;}
@@ -80,7 +99,7 @@ static int check_chunk(u32 first,u32 count,int fan)
         u32 odd=(segment_n-3)&1,tri[3];
         tri[0]=fan?segment[0]:segment[segment_n-3+odd];
         tri[1]=fan?segment[segment_n-2]:segment[segment_n-2-odd];tri[2]=index;
-        for(int v=0;v<3;++v)reference_vertex(&state,tri[v],expected+16*expected_count++);
+        for(int v=0;v<3;++v){reference_vertex(&state,tri[v],expected+16*expected_count);corner[expected_count++]=tri[v];}
     }
     u32 old=s_d3d.vp_vb_offset,old_capacity=s_d3d.vp_capacity;
     /* Guard bytes past the upload: a compact upload must not write a full vertex. */
@@ -88,39 +107,83 @@ static int check_chunk(u32 first,u32 count,int fan)
     if(span>room)span=room;
     u8* half=(u8*)s_d3d.vp_vb_mapped+(u64)s_d3d.vp_parity*s_d3d.vp_capacity*VP_VERT_STRIDE;
     memset(half+old,0x5a,span);
-    u32 n=upload_strip_vp_indexed(&state,first,count,fan);
-    CHECK(n==expected_count);
-    CHECK(s_d3d.vp_vb_offset==old+n*layout_stride);
-    u8* output=(u8*)s_d3d.vp_vb_mapped+(u64)s_d3d.vp_parity*s_d3d.vp_capacity*VP_VERT_STRIDE+old;
-    /* Expected bytes: each attribute bit of the mask, lowest first, 16 bytes. */
-    for(u32 v=0;v<n;++v){u32 k=0;
+    /* Expanded: n corners at old. Indexed: the index data at the first 4-byte
+     * multiple, the n stored vertices at the next stride multiple. */
+    u32 n,voff=old,ioff=old,ib=0,idx=0,fetch_before=fetches;
+    if(indexed_mode){
+        const rsx_vp_index_upload* r=upload_strip_vp_idxbuf(&state,first,count,fan);
+        CHECK(r||!expected_count);
+        if(!r){CHECK(!expected_count&&s_d3d.vp_vb_offset==old);free(expected);free(corner);return 0;}
+        /* The width rule: 16-bit unless the worst case, three stored vertices per index, passes 65536. */
+        ib=(3u*count>65536u)?4u:2u;
+        ioff=(old+3u)&~3u;voff=(u32)(((size_t)ioff+(size_t)count*3*ib+layout_stride-1)/layout_stride*layout_stride);
+        CHECK(r->index_bytes==ib&&r->index_count==expected_count);
+        CHECK(r->index_offset==ioff&&r->vertex_offset==voff);
+        n=r->vertices;idx=r->index_count;
+        /* At least one stored vertex per distinct guest index of the corners,
+         * at most one per corner (a bounded cache stores a vertex again
+         * after an eviction; the fetch counts of main cover the reuse). */
+        u32 d=distinct(corner,expected_count);
+        if(d>n||n>expected_count||fetches-fetch_before!=n)fprintf(stderr,"indexed first=%u count=%u fan=%d: stored=%u distinct=%u corners=%u fetches=%u\n",first,count,fan,n,d,expected_count,fetches-fetch_before);
+        CHECK(d<=n&&n<=expected_count);CHECK(fetches-fetch_before==n);
+    }else{
+        n=upload_strip_vp_indexed(&state,first,count,fan);
+        CHECK(n==expected_count);
+    }
+    CHECK(s_d3d.vp_vb_offset==voff+n*layout_stride);
+    u8* output=half+voff;
+    if(indexed_mode){
+        /* Index i selects stored vertex index[i]; one guest index per stored vertex. */
+        u32* owner=malloc((size_t)n*4);CHECK(owner);
+        for(u32 i=0;i<n;++i)owner[i]=0xffffffffu;
+        for(u32 i=0;i<expected_count;++i){
+            u32 number=ib==2u?((const uint16_t*)(half+ioff))[i]:((const uint32_t*)(half+ioff))[i];
+            CHECK(number<n);
+            if(owner[number]==0xffffffffu)owner[number]=corner[i];
+            CHECK(owner[number]==corner[i]);
+            /* Expected bytes: each attribute bit of the mask, lowest first, 16 bytes. */
+            u32 k=0;
+            for(u32 a=0;a<16;++a){if(!((layout_mask>>a)&1u))continue;
+                CHECK(!memcmp(output+(size_t)number*layout_stride+(size_t)k*16,&expected[(size_t)i*16+a],16));++k;}
+        }
+        free(owner);
+    }
+    if(!indexed_mode)for(u32 v=0;v<n;++v){u32 k=0;
         for(u32 a=0;a<16;++a){if(!((layout_mask>>a)&1u))continue;
             CHECK(!memcmp(output+(size_t)v*layout_stride+(size_t)k*16,&expected[(size_t)v*16+a],16));++k;}
         CHECK(k*16==layout_stride);}
     if(s_d3d.vp_capacity==old_capacity)
-        for(size_t i=(size_t)n*layout_stride;i<span;++i)CHECK(output[i]==0x5a);
-    free(expected);return 0;
+        /* Only the index data and the stored vertices may change. */
+        for(size_t i=0;i<span;++i){
+            size_t p=old+i;
+            if(indexed_mode&&p>=ioff&&p<ioff+(size_t)idx*ib)continue;
+            if(p>=voff&&p<voff+(size_t)n*layout_stride)continue;
+            CHECK(half[p]==0x5a);
+        }
+    free(expected);free(corner);return 0;
 }
 static void reset(void){++state.begin_epoch;segment_n=0;s_d3d.vp_vb_offset=0;fetches=0;}
 static int benchmark(u32 count,u32 repeats)
 {
     for(u32 i=0;i<count;++i)indices[i]=i;reset();
-    upload_strip_vp_indexed(&state,0,count,0); /* allocate/warm outside timing */
+    upload(0,count,0); /* allocate/warm outside timing */
     fetches=0;clock_t start=clock();
-    for(u32 rep=0;rep<repeats;++rep){reset();state.vertex_data4f[15][0]=(float)(rep%37);upload_strip_vp_indexed(&state,0,count,0);}
+    for(u32 rep=0;rep<repeats;++rep){reset();state.vertex_data4f[15][0]=(float)(rep%37);upload(0,count,0);}
     double elapsed=(double)(clock()-start)/CLOCKS_PER_SEC;
     const u8* b=s_d3d.vp_vb_mapped;u64 hash=14695981039346656037ull;
     for(u32 i=0;i<s_d3d.vp_vb_offset;++i)hash=(hash^b[i])*1099511628211ull;
-    printf("BENCH seconds=%.6f checksum=%016llx last_fetches=%u\n",elapsed,(unsigned long long)hash,fetches);return 0;
+    printf("BENCH %s seconds=%.6f checksum=%016llx last_fetches=%u\n",indexed_mode?"indexed":"expanded",elapsed,(unsigned long long)hash,fetches);return 0;
 }
 int main(int argc,char** argv)
 {
+    indexed_mode=argc>1&&!strcmp(argv[1],"indexed");
     setup();s_d3d.vp_capacity=MAX_VERTICES;s_d3d.vp_vb_mapped=malloc(2*MAX_VERTICES*VP_VERT_STRIDE);CHECK(s_d3d.vp_vb_mapped);
     VPSlot probe[16];reference_vertex(&state,17,probe);
     CHECK(probe[0].v[0]==17&&probe[0].v[1]==-17&&probe[0].v[3]==1);
     CHECK(probe[1].v[0]>.27f&&probe[1].v[0]<.28f);
     {u32 bits;memcpy(&bits,&probe[8].v[0],4);CHECK(bits==0x80000000u);}
-    if(argc>1&&!strcmp(argv[1],"--bench")){
+    if(argc>1&&(!strcmp(argv[1],"--bench")||!strcmp(argv[1],"--bench-idx"))){
+        indexed_mode=!strcmp(argv[1],"--bench-idx");
         u32 count=argc>2?(u32)strtoul(argv[2],NULL,10):512,repeats=argc>3?(u32)strtoul(argv[3],NULL,10):2000;
         CHECK(count>=3&&count<=512&&repeats>=1&&repeats<=1000000);return benchmark(count,repeats);
     }
@@ -178,30 +241,43 @@ int main(int argc,char** argv)
     }
     }
     rsx_vp_layout_init(&s_vp_layout,0xFFFFu);layout_mask=0xFFFFu;layout_stride=256u;
-    /* Complete the draw across the old boundary, retaining both parity regions. */
+    /* Complete the draw across the old boundary, retaining both parity regions.
+     * Expanded: 18 corners. Indexed: 36 index bytes, then 8 vertices at the
+     * next 256-byte unit; only three full vertices fit before the old end. */
     state.restart_index_enable=0;state.index_array_dma=0;
     for(u32 parity=0;parity<2;++parity){
         free(s_d3d.vp_vb_mapped);s_d3d.vp_capacity=MAX_VERTICES;
         s_d3d.vp_vb_mapped=malloc(2*MAX_VERTICES*VP_VERT_STRIDE);CHECK(s_d3d.vp_vb_mapped);
         reset();s_d3d.vp_parity=parity;state.frequency_divider_op=0;state.vertex_attribs[1].enabled=1;
         memset(s_d3d.vp_vb_mapped,0xa5,2*MAX_VERTICES*VP_VERT_STRIDE);
-        s_d3d.vp_vb_offset=(MAX_VERTICES-3)*VP_VERT_STRIDE;
+        const u32 start=(MAX_VERTICES-3)*VP_VERT_STRIDE;
+        s_d3d.vp_vb_offset=start;
         for(u32 i=0;i<8;++i)indices[i]=i;
-        CHECK(upload_strip_vp_indexed(&state,0,8,0)==18);CHECK(fetches==8);
-        CHECK(s_d3d.vp_capacity>MAX_VERTICES);
-        CHECK(s_d3d.vp_vb_offset==(MAX_VERTICES-3+18)*VP_VERT_STRIDE);
         const u32 order[]={0,1,2,2,1,3,2,3,4,4,3,5,4,5,6,6,5,7};
-        VPSlot expected[18*16];for(u32 i=0;i<18;++i)reference_vertex(&state,order[i],expected+i*16);
-        const size_t start=((size_t)parity*s_d3d.vp_capacity+MAX_VERTICES-3)*VP_VERT_STRIDE;
+        const u32 ioff=indexed_mode?start:0u,ib=indexed_mode?2u:0u;
+        const u32 voff=indexed_mode?start+VP_VERT_STRIDE:start,n=indexed_mode?8u:18u,idx=indexed_mode?18u:0u;
+        if(indexed_mode){
+            const rsx_vp_index_upload* r=upload_strip_vp_idxbuf(&state,0,8,0);CHECK(r);
+            CHECK(r->index_offset==ioff&&r->index_bytes==ib&&r->index_count==idx);
+            CHECK(r->vertex_offset==voff&&r->vertices==n);
+        }else CHECK(upload_strip_vp_indexed(&state,0,8,0)==18);
+        CHECK(fetches==8);
+        CHECK(s_d3d.vp_capacity>MAX_VERTICES);
+        CHECK(s_d3d.vp_vb_offset==voff+n*VP_VERT_STRIDE);
         const u8* bytes=s_d3d.vp_vb_mapped;
-        CHECK(!memcmp(bytes+start,expected,sizeof expected));
+        const size_t base=(size_t)parity*s_d3d.vp_capacity*VP_VERT_STRIDE;
+        for(u32 i=0;i<n;++i){VPSlot full[16];reference_vertex(&state,indexed_mode?i:order[i],full);
+            CHECK(!memcmp(bytes+base+voff+i*VP_VERT_STRIDE,full,sizeof full));}
+        if(indexed_mode)for(u32 i=0;i<idx;++i){uint16_t number;memcpy(&number,bytes+base+ioff+2*i,2);CHECK(number==order[i]);}
         for(u32 p=0;p<2;++p)for(size_t i=0;i<MAX_VERTICES*VP_VERT_STRIDE;++i){
-            if(p==parity&&i>=(MAX_VERTICES-3)*VP_VERT_STRIDE)continue;
+            if(p==parity&&((indexed_mode&&i>=ioff&&i<ioff+(size_t)idx*ib)||(i>=voff&&i<(size_t)voff+n*VP_VERT_STRIDE)))continue;
             CHECK(bytes[(size_t)p*s_d3d.vp_capacity*VP_VERT_STRIDE+i]==0xa5);
         }
     }
-    /* Compact growth across the boundary: 3 x 48-byte vertices fit before the
-     * end, the rest needs a grown buffer; earlier bytes of both halves kept. */
+    /* Compact growth across the boundary. Expanded: 3 x 48-byte vertices fit
+     * before the end, the rest needs a grown buffer. Indexed: 16 indices give
+     * 84 index bytes and 9.33 vertices of room, so 16 vertices need a grown
+     * buffer. Earlier bytes of both halves stay. */
     rsx_vp_layout_init(&s_vp_layout,0x0109u);layout_mask=0x0109u;layout_stride=48u;
     for(u32 parity=0;parity<2;++parity){
         free(s_d3d.vp_vb_mapped);s_d3d.vp_capacity=MAX_VERTICES;
@@ -210,20 +286,30 @@ int main(int argc,char** argv)
         memset(s_d3d.vp_vb_mapped,0xa5,2*MAX_VERTICES*VP_VERT_STRIDE);
         const u32 start_off=MAX_VERTICES*VP_VERT_STRIDE-3*48-16;  /* not unit-aligned */
         s_d3d.vp_vb_offset=start_off;
-        for(u32 i=0;i<8;++i)indices[i]=i;
-        CHECK(upload_strip_vp_indexed(&state,0,8,0)==18);
-        CHECK(s_d3d.vp_capacity>MAX_VERTICES);
-        CHECK(s_d3d.vp_vb_offset==start_off+18*48);
+        for(u32 i=0;i<16;++i)indices[i]=i;
         const u32 order[]={0,1,2,2,1,3,2,3,4,4,3,5,4,5,6,6,5,7};
+        const u32 count=indexed_mode?16u:8u,ioff=indexed_mode?start_off:0u,ib=indexed_mode?2u:0u;
+        const u32 idx=indexed_mode?3u*(count-2u):0u,voff=indexed_mode?(ioff+idx*ib+47u)/48u*48u:start_off;
+        const u32 n=indexed_mode?16u:18u;
+        if(indexed_mode){
+            const rsx_vp_index_upload* r=upload_strip_vp_idxbuf(&state,0,count,0);CHECK(r);
+            CHECK(r->index_offset==ioff&&r->index_bytes==ib&&r->index_count==idx);
+            CHECK(r->vertex_offset==voff&&r->vertices==n);
+        }else CHECK(upload_strip_vp_indexed(&state,0,8,0)==18);
+        CHECK(s_d3d.vp_capacity>MAX_VERTICES);
+        CHECK(s_d3d.vp_vb_offset==voff+n*48);
         const u8* bytes=s_d3d.vp_vb_mapped;
-        const size_t base=(size_t)parity*s_d3d.vp_capacity*VP_VERT_STRIDE+start_off;
-        for(u32 i=0;i<18;++i){VPSlot full[16];reference_vertex(&state,order[i],full);
+        const size_t base=(size_t)parity*s_d3d.vp_capacity*VP_VERT_STRIDE+voff;
+        for(u32 i=0;i<n;++i){VPSlot full[16];reference_vertex(&state,indexed_mode?i:order[i],full);
             CHECK(!memcmp(bytes+base+i*48,&full[0],16));CHECK(!memcmp(bytes+base+i*48+16,&full[3],16));
             CHECK(!memcmp(bytes+base+i*48+32,&full[8],16));}
+        if(indexed_mode)for(u32 t=0;t<count-2u;++t){const u32 tri[3]={t+(t&1u),t+1u-(t&1u),t+2u};
+            for(u32 v=0;v<3;++v){uint16_t number;memcpy(&number,bytes+(size_t)parity*s_d3d.vp_capacity*VP_VERT_STRIDE+ioff+2*(3*t+v),2);CHECK(number==tri[v]);}}
         for(u32 p=0;p<2;++p)for(size_t i=0;i<MAX_VERTICES*VP_VERT_STRIDE;++i){
-            if(p==parity&&i>=start_off)continue;
+            if(p==parity&&((indexed_mode&&i>=ioff&&i<ioff+(size_t)idx*ib)||(i>=voff&&i<(size_t)voff+n*48u)))continue;
             CHECK(bytes[(size_t)p*s_d3d.vp_capacity*VP_VERT_STRIDE+i]==0xa5);
         }
     }
-    free(s_d3d.vp_vb_mapped);puts("PASS: exact production indexed strip/fan bytes for full and compact layouts; real attributes, restart, split/state changes, growth and bounded fetch count");return 0;
+    free(s_d3d.vp_vb_mapped);
+    printf("PASS: exact production indexed strip/fan %s for full and compact layouts; real attributes, restart, split/state changes, growth and bounded fetch count\n",indexed_mode?"vertices and indices":"bytes");return 0;
 }

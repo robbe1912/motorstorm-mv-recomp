@@ -4,7 +4,7 @@
 1. Audits the vendor copy, scripts/run.py and the job wait adapter: the runtime
    calls the host line commit hook after each committing PUTLLC and PUTLLUC,
    outside the line lock; the launcher sets the switch only with
-   --spurs-marker-wake 1 and records it; the adapter installs the hook with the
+   --spurs-marker-wake 1 or 2 and records it; the adapter installs the hook with the
    switch. Mutants must fail.
 2. Compiles the production adapter in its Windows build with an authored fixture
    and a stand-in lift header: a commit on the waited job list line ends the
@@ -28,12 +28,12 @@ import project  # noqa: E402
 SWITCH = "SPURS_MARKER_WAKE"
 ARGUMENT = "ap.add_argument('--spurs-marker-wake',"
 POP = "env.pop('SPURS_MARKER_WAKE',None)"
-SET = "if args.spurs_marker_wake=='1':env['SPURS_MARKER_WAKE']='1'"
+SET = "if args.spurs_marker_wake!='0':env['SPURS_MARKER_WAKE']=args.spurs_marker_wake"
 RECORD = "if 'SPURS_MARKER_WAKE' in env:record['environment']['SPURS_MARKER_WAKE']=env['SPURS_MARKER_WAKE']"
 
 PREFIX = "[job_marker_wake] "
 OFF_VALUES = [None, "0"]
-BAD_VALUES = ["true", "11", "1 ", "on"]   # not 0 or 1: a visible error
+BAD_VALUES = ["true", "11", "1 ", "on", "3"]   # not 0, 1 or 2: a visible error
 ON_VALUE = "1"
 # The fixture compiles with a fallback time of 200 ms: a lost wake is a wait of 200 ms.
 FALLBACK = 200
@@ -93,16 +93,18 @@ ADAPTER_MUTANTS = [
     ('hook-installed-without-switch',
      'if (marker_wake_on()) g_spu_host_line_commit_hook = &marker_wake_commit;',
      'g_spu_host_line_commit_hook = &marker_wake_commit;'),
-    ('switch-any-value', '        return mode && !std::strcmp(mode, "1");\n', '        return mode != nullptr;\n'),
-    ('switch-always-off', '        return mode && !std::strcmp(mode, "1");\n', '        return false;\n'),
+    ('switch-any-value', '        return mode && (!std::strcmp(mode, "1") || !std::strcmp(mode, "2"));\n', '        return mode != nullptr;\n'),
+    ('switch-always-off', '        return mode && (!std::strcmp(mode, "1") || !std::strcmp(mode, "2"));\n', '        return false;\n'),
     ('wake-not-signaled', '    if (marker_wake_waiting.load(std::memory_order_seq_cst)) SetEvent(marker_wake_event);\n', ''),
     ('wait-does-not-flag', '    marker_wake_waiting.store(true, std::memory_order_seq_cst);\n', ''),
     ('commit-not-counted', '    marker_wake_generation.fetch_add(1, std::memory_order_seq_cst);\n', ''),
-    ('commit-during-poll-waits', '    if (now != seen) { seen = now; return; }\n', '    seen = now;\n'),
+    ('commit-during-poll-waits', '    if (now != seen) { seen = now; return true; }\n', '    seen = now;\n'),
     ('waited-lines-not-set',
      '    if (marker_wake_owned) marker_wake_owner.store(owner, std::memory_order_release);\n', ''),
-    ('wait-ignores-switch', '    if (marker_wake_owned) { marker_wake_wait(timer.handle); return; }\n',
-     '    { marker_wake_wait(timer.handle); return; }\n'),
+    ('wait-ignores-switch',
+     '    if (marker_wake_owned) {\n'
+     '        // A signal ends a step without a timer step: the wake count of the log line.\n',
+     '    {\n        // A signal ends a step without a timer step: the wake count of the log line.\n'),
     ('fallback-missing',
      '    const DWORD wait = WaitForMultipleObjects(2, handles, FALSE, INFINITE);\n',
      '    const DWORD wait = WaitForSingleObject(marker_wake_event, INFINITE);\n'),
@@ -132,6 +134,10 @@ def build(environment, work, adapter, fixture, vendor_include=True):
     work.mkdir(parents=True, exist_ok=True)
     source = work / "job_wait_adapter.cpp"
     source.write_text(adapter)
+    # The adapter registers the wait priority callback of the runtime: the fixture has no runtime.
+    stub = work / "runtime_stub.cpp"
+    stub.write_text('extern "C" void spurs_wait_priority_set(unsigned long long (*job_list)(void*), void* context)\n'
+                    '{ (void)job_list; (void)context; }\n')
     # The lift header is generated and is not in the repository. The stand-in declares the three
     # names that the adapter uses in its production Windows build.
     lift = work / "lift"
@@ -145,7 +151,7 @@ def build(environment, work, adapter, fixture, vendor_include=True):
                "/DMOTORSTORM_JOB_WAIT_WAKE_FALLBACK_MS=%d" % FALLBACK,
                "/I" + str(lift), "/I" + str(ROOT / "src/motorstorm"),
                *(["/I" + str(ROOT / "vendor/ps3recomp/include")] if vendor_include else []),
-               str(source), str(ROOT / "src/motorstorm/job_wait.cpp"), str(fixture),
+               str(source), str(ROOT / "src/motorstorm/job_wait.cpp"), str(stub), str(fixture),
                "/Fo" + str(work) + os.sep, "/Fe" + str(exe)]
     result = subprocess.run(command, cwd=work, env=environment, capture_output=True, text=True,
                             errors="replace", timeout=300)
@@ -166,8 +172,8 @@ def run(exe, environment, value):
     except subprocess.TimeoutExpired:
         raise AssertionError("the marker wait does not end with SPURS_MARKER_WAKE=%r" % value)
     assert result.returncode == 0, (value, result.returncode, result.stderr[-2000:])
-    # A value that is not 0 or 1 makes each of the three calls a visible error and a fallback.
-    errors = result.stderr.count("ORIGINAL fallback: SPURS_MARKER_WAKE must be 0 or 1")
+    # A value that is not 0, 1 or 2 makes each of the three calls a visible error and a fallback.
+    errors = result.stderr.count("ORIGINAL fallback: SPURS_MARKER_WAKE must be 0, 1 or 2")
     assert errors == (3 if value in BAD_VALUES else 0), (value, result.stderr[-2000:])
     records = {fields["scenario"]: int(fields["elapsed"])
                for fields in (dict(re.findall(r"(\w+)=(-?\w+)", line[len(PREFIX):]))
@@ -229,7 +235,7 @@ def main():
     fixture = args.fixture.resolve()
     audit(channels, launcher, adapter)
     mutants = [launcher.replace(line, "", 1) for line in (ARGUMENT, POP, SET, RECORD)]
-    mutants.append(launcher.replace("if args.spurs_marker_wake=='1':", "if True:", 1))
+    mutants.append(launcher.replace("if args.spurs_marker_wake!='0':", "if True:", 1))
     for index, changed in enumerate(mutants):
         try:
             audit(channels, changed, adapter)

@@ -13,12 +13,14 @@
    release on resize, failed create, growth by realloc, re-initialization)
    compare every lookup with the original scan, including offsets held by two
    live slots (the lowest slot wins), dead slots, absent offsets and 0, and
-   with allocation failures (the scan answers). Growth and re-initialization
-   are also run without off_rt_changed, so the pool and capacity checks are
-   exercised on their own.
-3. Wiring. In the backend, every write of an OffRT slot's res or off is in
-   off_rt_get and is followed by off_rt_changed(); no other video source
-   writes them.
+   with allocation failures (the scan answers). The random runs include an
+   unannounced swap to another array and an unannounced capacity shrink,
+   with and without off_rt_changed, refused allocations, a grow, a reinit,
+   and "lookups only" steps. The previous-lookup memo (last_off, last_slot)
+   must answer only over a fresh index, only for the same offset, and must
+   die with every rebuild. Three memo mutants must fail.
+3. Wiring. Every write of a slot's res or off happens in off_rt_get and is
+   followed by off_rt_changed(); no other video source writes them.
 
 Mutants of each part must fail. No GPU, no game data, no performance claim.
 Run: python scripts/check_rsx_render_lookups.py
@@ -256,6 +258,32 @@ static void reinit(int notify)                         /* backend init: memset, 
     s_d3d.off_rt_cap = 16;
     if (notify) off_rt_changed();
 }
+/* The previous-answer memo of off_rt_find. */
+static void memo_cases(void)
+{
+    reinit(0);                                     /* another pool array; the index is stale */
+    const u32 x = 0x100000u;
+    OffRT* r = &s_d3d.off_rt[3];
+    r->res = &live; off_rt_changed(); r->off = x; off_rt_changed();
+    CHECK(off_rt_find(x) == 3);                    /* builds the index and keeps the answer */
+    CHECK(off_rt_find(x) == 3 && off_rt_find(x) == 3);
+    CHECK(off_rt_find(x + 0x1000u) == -1);         /* another offset: no answer from the memo */
+    CHECK(off_rt_find(x) == 3);
+    r->res = NULL; off_rt_changed();               /* evicted: the memo must die */
+    CHECK(off_rt_find(x) == -1);
+    r->res = &live; off_rt_changed();
+    CHECK(off_rt_find(x) == 3);
+    OffRT* p = (OffRT*)calloc((size_t)s_d3d.off_rt_cap, sizeof(OffRT));
+    if (!p) exit(2);
+    p[5] = *r; p[5].off = x + 0x1000u;             /* the same capacity, another array, unannounced */
+    free(s_d3d.off_rt); s_d3d.off_rt = p;
+    CHECK(off_rt_find(x) == -1);                   /* the build must clear the memo */
+    CHECK(off_rt_find(x + 0x1000u) == 5);
+    s_d3d.off_rt_cap /= 2;                         /* a smaller capacity, unannounced: slot 5 stays */
+    CHECK(off_rt_find(x + 0x1000u) == 5);
+    CHECK(off_rt_find(0) == -1);
+    CHECK(off_rt_find(x + 0x1000u) == 5);
+}
 int main(void)
 {
     s_d3d.off_rt = (OffRT*)calloc(16, sizeof(OffRT));
@@ -299,6 +327,7 @@ int main(void)
         if (s_d3d.off_rt_cap > most) most = s_d3d.off_rt_cap;
         compare();
     }
+    memo_cases();
     if (fails) return 1;
     printf("index: %u lookups, %u shared offsets, %u refused allocations, %u array swaps, pool up to %d\n",
            queries, dup, refused, swapped, most);
@@ -326,6 +355,12 @@ INDEX_MUTANTS = [
      'if (0) return i;\n        return -1;'),
     ('index-probe-wrong-sequence', 'h = (h + 1u) & s_off_rt_index.mask)\n        if',
      'h = (h + 1u) & (s_off_rt_index.mask >> 1))\n        if'),
+    ('index-memo-outlives-build', '    s_off_rt_index.stale = 0;\n    s_off_rt_index.last_off = 0;\n',
+     '    s_off_rt_index.stale = 0;\n'),
+    ('index-memo-before-freshness', '    if (!off) return -1;\n    if ((s_off_rt_index.stale',
+     '    if (!off) return -1;\n    if (off == s_off_rt_index.last_off) return s_off_rt_index.last_slot;\n    if ((s_off_rt_index.stale'),
+    ('index-memo-answers-any-offset', '    if (off == s_off_rt_index.last_off) return s_off_rt_index.last_slot;\n',
+     '    if (s_off_rt_index.last_off) return s_off_rt_index.last_slot;\n'),
 ]
 
 # ------------------------------------------------------------------- 3. wiring

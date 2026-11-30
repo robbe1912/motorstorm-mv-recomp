@@ -60,8 +60,8 @@ void spu_coh_notify_write(uint32_t a) { (void)a; }
 void spu_lockline_lock(void) {}
 void spu_lockline_unlock(void) {}
 uint32_t sysmem_spu_alias_fixup(uint32_t ea) { return ea; }
-volatile unsigned char vm_read_sync_pages[1u << 20];
-void vm_read_sync_dispatch(uint32_t a, uint32_t n) { (void)a; (void)n; }
+/* The read sync transport (vm_read_sync_pages, vm_read_sync_any,
+ * vm_read_sync_dispatch) comes from runtime/memory/guest_read_sync.c. */
 void rsx_fps_stats_on_flip(void) {}
 u32 g_rsx_last_reference;
 void rsx_d3d12_composite_from_offscreen(u32 raw_off) { (void)raw_off; }

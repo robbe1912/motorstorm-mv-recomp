@@ -41,6 +41,7 @@
 #define PPU_FASTMEM_NO_RENAME
 #include "ps3emu/ppu_fastmem.h"
 #include "ppu_recomp.h"
+#include "ps3emu/ppu_function_registry.h"
 #include "ps3emu/milestone.h"   /* ps3_ms / ps3_msf -- boot milestone log */     /* ppu_context, func decls, ppu_recomp_register */
 #include "../memory/vm.h"   /* vm_commit -- sys_mmapper_search_and_map maps for real */
 #include "../platform/win32_compat.h"      /* Win32 types, interlocked ops, Sleep/QPC on POSIX */
@@ -1638,44 +1639,367 @@ static void ppu_spin_yield(void)
  * F-tr-08: fast-path support (see include/ps3emu/ppu_fastmem.h)
  *
  * The per-game ppu_recomp.h renames the vm_read/vm_write family this file
- * defines to inline fast-path bodies. Those bodies keep every behavior that
+ * defines to fast-path accessors. Those accessors keep every behavior that
  * is not a diagnostic -- alias normalize, bounds, null-page report, raw-SPU
  * MMIO side effects, GCM ref-poll, the hot-spin fair-share yield -- and
- * delegate the whole access back HERE when a diagnostic knob is armed
- * (ppu_fm_diag, set once by ppu_fm_arm at boot) or the access hits a
- * condition the fast path serves by delegation. The fire halves below are
+ * delegate the whole access back HERE when a bit of ppu_fm_slow is set (a
+ * diagnostic knob, armed by ppu_fm_arm at boot) or the page of the address
+ * is marked in ppu_fm_kind. ppu_fm_arm fills that page table with the pages
+ * that hold an address of such a condition. The fire halves below are
  * shared by the fast paths and the out-of-line bodies so the two cannot
  * drift apart.
  * -----------------------------------------------------------------------*/
-extern "C" volatile uint32_t ppu_fm_diag = 0;
+#ifndef _WIN32
+#include <time.h>                 /* clock_gettime */
+#endif
 
-/* Any of these in the environment routes every memory access through the
+/* Clock, thread ids and output of the PPU_FM_COUNT counter. They are outside
+ * the block below, so the check can give the counter an authored clock. */
+static uint64_t ppu_fm_count_now(void)
+{
+#ifdef _WIN32
+    LARGE_INTEGER t;
+    QueryPerformanceCounter(&t);
+    return (uint64_t)t.QuadPart;
+#else
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec;
+#endif
+}
+
+static uint64_t ppu_fm_count_frequency(void)
+{
+#ifdef _WIN32
+    LARGE_INTEGER f;
+    QueryPerformanceFrequency(&f);
+    return (uint64_t)f.QuadPart;
+#else
+    return 1000000000ull;
+#endif
+}
+
+static unsigned long ppu_fm_count_host_tid(void) { return (unsigned long)GetCurrentThreadId(); }
+
+static uint64_t ppu_fm_count_guest_tid(void)
+{
+    return g_active_ctx ? (uint64_t)g_active_ctx->thread_id : 0;
+}
+
+static void ppu_fm_count_emit(const char* line)
+{
+    fputs(line, stderr);
+    fflush(stderr);
+}
+
+/* Flag word of the fast paths (include/ps3emu/ppu_fastmem.h): one bit for
+ * each reason to leave the fast path. Each bit is set until ppu_fm_arm
+ * runs, so each access takes the out-of-line function until then. */
+extern "C" volatile uint32_t ppu_fm_slow = PPU_FM_S_ALL;
+
+/* Page table of the fast paths: one byte per 4 KB guest page. ppu_fm_arm
+ * sets the pages that hold an address with a slow-path reason. The header
+ * declares it with C linkage. */
+unsigned char ppu_fm_kind[PPU_FM_PAGES];
+
+/* Hot-spin detector switch of the inline fast paths: 1 = the detector runs.
+ * Only the exact value PPU_FM_SPINDET=0 turns it off. */
+extern "C" volatile uint32_t ppu_fm_spin_det = 1;
+
+/* ---- PPU_FM_COUNT: opt-in call counter of the accessors ------------------
+ * One counter per accessor and per host thread that calls the accessors. It
+ * runs only when ppu_fm_arm saw PPU_FM_COUNT. Then PPU_FM_S_COUNT is set in
+ * ppu_fm_slow, every access takes the out-of-line family, and
+ * ppu_fm_count_hit counts the call before the family gets it. The
+ * out-of-line function calls it only while PPU_FM_S_COUNT is set. The fast
+ * path of the header has no code of the counter.
+ *
+ * One line per second on stderr: one line for each thread with calls in that
+ * second, then the sum of all threads. A thread reads the clock one time
+ * per PPU_FM_COUNT_PERIOD calls. The first thread that finds one second
+ * since the last line prints it, so a quiet second has no line.
+ *
+ * The class of a thread is not in the line. The [thr] lines of the log give
+ * the name of a host thread id. */
+uint64_t ppu_fm_count_now(void);          /* clock ticks; defined above */
+uint64_t ppu_fm_count_frequency(void);    /* ticks per second */
+unsigned long ppu_fm_count_host_tid(void);
+uint64_t ppu_fm_count_guest_tid(void);    /* 0 for a thread without a guest context */
+void ppu_fm_count_emit(const char* line); /* one line, with its newline */
+
+#define PPU_FM_COUNT_SLOTS  32     /* the last slot takes every thread after the first 31 */
+#define PPU_FM_COUNT_PERIOD 16384  /* one clock read per this many calls on a thread */
+struct PpuFmCountSlot {
+    uint64_t n[PPU_FM_C_COUNT + 1];   /* one counter per accessor, then the total */
+    unsigned long tid;                /* host thread id */
+    uint64_t guest;                   /* guest thread id */
+    int used;
+};
+static struct PpuFmCountSlot ppu_fm_count_slots[PPU_FM_COUNT_SLOTS];
+static uint64_t ppu_fm_count_prev[PPU_FM_COUNT_SLOTS][PPU_FM_C_COUNT + 1];
+static uint32_t ppu_fm_count_next;             /* slots handed out */
+static PPU_FM_TLS int ppu_fm_count_slot = -1;  /* the slot of this thread */
+static int64_t ppu_fm_count_last;              /* clock ticks at the start of the current second */
+static uint32_t ppu_fm_count_seq;
+
+/* Appends the columns and the newline to `text`. */
+static void ppu_fm_count_columns(char* text, size_t cap, const uint64_t* n)
+{
+    static const char* const names[PPU_FM_C_COUNT + 1] = {
+        " read8", " read16", " read32", " read64",
+        " write8", " write16", " write32", " write64", " calls" };
+    size_t at = strlen(text);
+    for (int k = 0; k <= PPU_FM_C_COUNT; k++) {
+        int put = snprintf(text + at, cap - at, "%s=%llu", names[k], (unsigned long long)n[k]);
+        if (put < 0 || (size_t)put >= cap - at) break;
+        at += (size_t)put;
+    }
+    if (at + 1 < cap) { text[at] = '\n'; text[at + 1] = 0; }
+}
+
+/* The lines of one second. Only the thread that won the second is here. */
+static void ppu_fm_count_report(int64_t start, int64_t end)
+{
+    const uint32_t seq = ppu_fm_count_seq++;
+    uint64_t all[PPU_FM_C_COUNT + 1];
+    char text[512];
+    for (int k = 0; k <= PPU_FM_C_COUNT; k++) all[k] = 0;
+    for (int s = 0; s < PPU_FM_COUNT_SLOTS; s++) {
+        struct PpuFmCountSlot* slot = &ppu_fm_count_slots[s];
+        uint64_t line[PPU_FM_C_COUNT + 1];
+        int any = 0;
+        if (!__atomic_load_n(&slot->used, __ATOMIC_ACQUIRE)) continue;
+        /* Relaxed loads. Each counter only grows, so each delta is exact. */
+        for (int k = 0; k <= PPU_FM_C_COUNT; k++) {
+            uint64_t now = __atomic_load_n(&slot->n[k], __ATOMIC_RELAXED);
+            line[k] = now - ppu_fm_count_prev[s][k];
+            ppu_fm_count_prev[s][k] = now;
+            all[k] += line[k];
+            any |= line[k] != 0;
+        }
+        if (!any) continue;    /* a thread without calls in this second has no line */
+        snprintf(text, sizeof text, "[PPU_FM_COUNT] seq=%u scope=thread slot=%d tid=%lu guest=%llu",
+                 seq, s, slot->tid, (unsigned long long)slot->guest);
+        ppu_fm_count_columns(text, sizeof text, line);
+        ppu_fm_count_emit(text);
+    }
+    snprintf(text, sizeof text, "[PPU_FM_COUNT] seq=%u scope=all start=%lld end=%lld frequency=%llu",
+             seq, (long long)start, (long long)end,
+             (unsigned long long)ppu_fm_count_frequency());
+    ppu_fm_count_columns(text, sizeof text, all);
+    ppu_fm_count_emit(text);
+}
+
+static void ppu_fm_count_tick(void)
+{
+    const int64_t now = (int64_t)ppu_fm_count_now();
+    const int64_t frequency = (int64_t)ppu_fm_count_frequency();
+    int64_t last = __atomic_load_n(&ppu_fm_count_last, __ATOMIC_ACQUIRE);
+    int64_t expect;
+    if (last == 0) {
+        /* The first clock read starts the first second. */
+        __atomic_store_n(&ppu_fm_count_last, now, __ATOMIC_RELEASE);
+        return;
+    }
+    if (now - last < frequency) return;
+    expect = last;
+    if (!__atomic_compare_exchange_n(&ppu_fm_count_last, &expect, now, 0,
+                                     __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+        return;    /* another thread prints this second */
+    ppu_fm_count_report(last, now);
+}
+
+extern "C" void ppu_fm_count_hit(unsigned k)
+{
+    int s;
+    s = ppu_fm_count_slot;
+    if (s < 0) {
+        /* The first count on this thread takes a slot. */
+        uint32_t i = __atomic_fetch_add(&ppu_fm_count_next, 1u, __ATOMIC_RELAXED);
+        struct PpuFmCountSlot* slot;
+        s = i < PPU_FM_COUNT_SLOTS ? (int)i : PPU_FM_COUNT_SLOTS - 1;
+        slot = &ppu_fm_count_slots[s];
+        slot->tid = ppu_fm_count_host_tid();
+        slot->guest = ppu_fm_count_guest_tid();
+        __atomic_store_n(&slot->used, 1, __ATOMIC_RELEASE);
+        ppu_fm_count_slot = s;
+    }
+    __atomic_fetch_add(&ppu_fm_count_slots[s].n[k], 1ull, __ATOMIC_RELAXED);
+    /* One clock read per PPU_FM_COUNT_PERIOD calls on this thread. */
+    if ((__atomic_fetch_add(&ppu_fm_count_slots[s].n[PPU_FM_C_COUNT], 1ull, __ATOMIC_RELAXED) + 1
+         & (PPU_FM_COUNT_PERIOD - 1)) == 0)
+        ppu_fm_count_tick();
+}
+
+/* The page of the GCM ref-poll address. ppu_fm_arm sets it before its loop. */
+static uint32_t ppu_fm_refpoll_page;
+
+/* The bits of the arm rule for one page: each page that is not entirely
+ * inside ppu_vm_size, the null pages, the raw SPU problem-state registers
+ * and the GCM ref-poll page. ppu_fm_arm sets them on each page. PPU_FM4:
+ * before the end of the memory. ppu_fm_window_end sets them on a page of
+ * the alias window whose page answer is IDENTITY. */
+static unsigned char ppu_fm_page_kind(uint32_t e)
+{
+    unsigned char kind = 0;
+    /* Bounds: each page that is not entirely inside ppu_vm_size. */
+    if (ppu_vm_size != 0 && (uint64_t)e + PPU_FM_PAGE_SIZE > ppu_vm_size)
+        kind |= (unsigned char)(PPU_FM_K_READ | PPU_FM_K_WRITE);
+#if PPU_FM4
+    /* The lean gate has no exact bounds test at the call site. So the
+     * page before the end is flagged too: an access of up to 8 bytes
+     * that starts in its last 7 bytes ends past ppu_vm_size. */
+    if (ppu_vm_size != 0 && (uint64_t)e + PPU_FM_PAGE_SIZE + 7u > ppu_vm_size)
+        kind |= (unsigned char)(PPU_FM_K_READ | PPU_FM_K_WRITE);
+#endif
+    if (e < 0x10000u) kind |= (unsigned char)PPU_FM_K_READ;   /* null-read report */
+    if (e < 0x1000u)  kind |= (unsigned char)PPU_FM_K_WRITE;  /* null-store report */
+    if (spu_raw_is_reg(e))
+        kind |= (unsigned char)(PPU_FM_K_READ | PPU_FM_K_WRITE);
+    if (e == ppu_fm_refpoll_page) kind |= (unsigned char)PPU_FM_K_READ;   /* GCM ref-poll */
+    return kind;
+}
+
+#if PPU_FM4
+/* PPU_FM4: sets the page bytes of the fast memory path for a range that the
+ * read sync marks. The lean gate of a PPU read has no inline test of the
+ * marks: it sends each read of a flagged page to the out-of-line function,
+ * and that function has the test. Reads get the route bit: the sync is for
+ * reads only. The page before the range gets it too: an access of up to 8
+ * bytes that starts there can end in the range. */
+static void ppu_fm_mark_sync(unsigned first, unsigned last)
+{
+    if (first > 0) ppu_fm_page_or(first - 1u, (unsigned char)PPU_FM_K_READ);
+    for (unsigned p = first; p <= last; p++)
+        ppu_fm_page_or(p, (unsigned char)(PPU_FM_K_READ | PPU_FM_K_SYNC));
+}
+
+/* PPU_FM4: the page before a range that the read sync marked already. The
+ * pages of the range keep their bits (PPU_FM_K_SYNC), but the alias table
+ * can clear the read bit of the page before the range (ppu_fm_window_end),
+ * so each mark of the range sets it again. vm_read_sync_mark_edge calls
+ * this hook for a mark that the caller skips. */
+static void ppu_fm_mark_sync_edge(unsigned first)
+{
+    if (!first) return;   /* the runtime does not call the hook for page 0 */
+    ppu_fm_page_or(first - 1u, (unsigned char)PPU_FM_K_READ);
+}
+
+/* PPU_FM4: the page byte of a page of the alias window. The alias table
+ * (runtime/syscalls/spu_ea_alias.c) calls the two functions when it
+ * computes the page answer of a page: begin, then it stores the answer,
+ * then end. A page answer is IDENTITY, ALIAS or MIXED
+ * (PPU_FM_ALIAS_IDENTITY, PPU_FM_ALIAS_ALIAS, PPU_FM_ALIAS_MIXED). The
+ * form of the page byte for each answer:
+ *   IDENTITY  the bits of the arm rule (ppu_fm_page_kind);
+ *   ALIAS     PPU_FM_K_ALIAS: the call site gives the alias answer;
+ *   MIXED     the route bits: each access goes out of line.
+ * ppu_fm_window_begin sets the route bits. From there to the end of
+ * ppu_fm_window_end, each access of the page takes the out-of-line
+ * function. That function reads the page answer itself. So no access
+ * runs on the page byte of an old answer after the new answer is stored.
+ * The bits of the read sync stay: PPU_FM_K_SYNC names that writer, and
+ * the page stays out of line. */
+extern "C" void ppu_fm_window_begin(unsigned page)
+{
+    ppu_fm_page_or(page, (unsigned char)(PPU_FM_K_READ | PPU_FM_K_WRITE));
+}
+
+extern "C" void ppu_fm_window_end(unsigned page, int state)
+{
+    const unsigned char sync = (unsigned char)(PPU_FM_K_READ | PPU_FM_K_WRITE | PPU_FM_K_SYNC);
+    const unsigned char arm = ppu_fm_page_kind(page << PPU_FM_PAGE_SHIFT);
+    unsigned char old;
+    unsigned char next;
+    do {
+        old = ppu_fm_kind[page];
+        next = (old & PPU_FM_K_SYNC) ? (unsigned char)(old & sync) : 0;
+        if (state == PPU_FM_ALIAS_MIXED)
+            next |= (unsigned char)(PPU_FM_K_READ | PPU_FM_K_WRITE);
+        else if (state == PPU_FM_ALIAS_ALIAS)
+            next |= (unsigned char)PPU_FM_K_ALIAS;
+        else
+            next |= arm;
+    } while (!__atomic_compare_exchange_n(&ppu_fm_kind[page], &old, next, 0,
+                                          __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE));
+}
+#else
+/* The alias table calls the two functions in each layout. */
+extern "C" void ppu_fm_window_begin(unsigned page) { (void)page; }
+extern "C" void ppu_fm_window_end(unsigned page, int state) { (void)page; (void)state; }
+#endif
+
+/* Decides at boot which memory accesses leave the fast paths: sets the flag
+ * word ppu_fm_slow and fills the page table ppu_fm_kind. A second call
+ * computes the same state.
+ *
+ * Any of these in the environment routes every memory access through the
  * out-of-line family, exactly as before the fast paths existed. PPU_FM=0 is
  * the runtime kill switch: same routing, no rebuild -- the one-binary A/B
  * knob for isolating a fastmem regression. */
 extern "C" void ppu_fm_arm(void)
 {
-    if (ppu_fm_diag) return;
+    const uint32_t refpoll = (ppu_hle_inject_base + 0x2008u) & ~(PPU_FM_PAGE_SIZE - 1u);
     static const char* const knobs[] = {
         "PPU_RWATCH", "PPU_FORCE_READ_ADDR", "PPU_HOTMAP", "PPU_RVAL",
         "PPU_RVAL64", "YDKJ_RWATCH", "PT", "PPU_WVAL", "PPU_WVAL_LO",
         "PPU_WVAL_HI", "PPU_WWATCH", "PS3_NULL_SWEEP", "SPU_WP",
         "PPU_FM", 0 };
+    uint32_t slow = 0;
+    const char* spindet;
+    const char* count;
+    const char* atom;
+#if PPU_FM4
+    vm_read_sync_set_mark_hook(ppu_fm_mark_sync);
+    vm_read_sync_set_edge_hook(ppu_fm_mark_sync_edge);
+#endif
+    ppu_fm_refpoll_page = refpoll;
+    for (uint32_t p = 0; p < PPU_FM_PAGES; p++) {
+        uint32_t e = p << PPU_FM_PAGE_SHIFT;
+        unsigned char kind = ppu_fm_page_kind(e);
+#if !PPU_FM4
+        if (ppu_fm_in_alias(e))
+            kind |= (unsigned char)(PPU_FM_K_READ | PPU_FM_K_WRITE);
+#else
+        /* A page with the alias bit keeps that form: its access runs on the
+         * primary address, and the page byte of that address has the bounds
+         * rule. */
+        if (ppu_fm_kind[p] & PPU_FM_K_ALIAS) kind = 0;
+#endif
+        ppu_fm_kind[p] |= kind;
+    }
+    spindet = getenv("PPU_FM_SPINDET");
+    if (spindet && spindet[0] == '0' && !spindet[1]) ppu_fm_spin_det = 0;
+    /* PPU_FM_COUNT counts the calls of the accessors (ppu_fm_count_hit). The
+     * count needs the out-of-line family, so it is a diagnostic. A value that
+     * is present and is not the exact value 0 turns it on. */
+    count = getenv("PPU_FM_COUNT");
+    if (count && (count[0] != '0' || count[1])) {
+        slow |= PPU_FM_S_COUNT;
+        ppu_fm_count_emit("[PPU_FM_COUNT] on\n");
+    }
     for (int i = 0; knobs[i]; i++) {
         const char* e = getenv(knobs[i]);
+        int is_fm;
         if (!e) continue;
         /* SPU_WP is a boolean control: explicit zero disables the watch.
          * Do not turn every guest memory access into a diagnostic call for
          * a disabled watch. Address-valued knobs still use presence. */
         if (!strcmp(knobs[i], "SPU_WP") && e[0] == '0' && !e[1]) continue;
-        int is_fm = (knobs[i][0] == 'P' && knobs[i][4] == 'F' &&
-                     knobs[i][5] == 'M' && !knobs[i][6]);
+        is_fm = (knobs[i][0] == 'P' && knobs[i][4] == 'F' &&
+                knobs[i][5] == 'M' && !knobs[i][6]);
         /* PPU_FM=0 disarms the fast paths (kill switch); PPU_FM=1 keeps
          * them. Any other knob here being set at all arms the full
          * out-of-line family. */
-        if (is_fm) { if (e[0] == '0') { ppu_fm_diag = 1; return; } continue; }
-        ppu_fm_diag = 1; return;
+        if (is_fm) { if (e[0] == '0') { slow |= PPU_FM_S_DIAG; break; } continue; }
+        slow |= PPU_FM_S_DIAG; break;
     }
+    /* SPU_ATOM_EA arms the skip-freeze barrier probe in the SPU channel
+     * code (it sets g_barrier_sync_watch). Stores then take the
+     * out-of-line family. Reads keep the fast path. */
+    atom = getenv("SPU_ATOM_EA");
+    if (atom && ((uint32_t)strtoul(atom, 0, 16) & ~127u)) slow |= PPU_FM_S_WATCH;
+    ppu_fm_slow = slow;
 }
 
 /* GCM_REFPOLL fire (read32 of VM_HLE_INJECT_BASE+0x2008). Env-gated,
@@ -2199,7 +2523,7 @@ extern "C" uint32_t ppu_active_lr(void)
  * a free slot and spins forever at startup. 2^18 = 262144 slots keeps a 68k
  * image at ~26% load with headroom to ~190k functions at 75%.
  * -----------------------------------------------------------------------*/
-typedef void (*ppu_fn)(ppu_context*);
+typedef ps3emu_ppu_function ppu_fn;
 
 /* 2^18 = 262144 slots. MUST exceed the lifted function count or the open-addressing
  * insertion loop below spins forever (the re-lifted flОw has 104,415 functions; a
@@ -2266,6 +2590,15 @@ static ppu_fn ppu_lookup(uint32_t a)
         i = (i + 1) & PPU_HASH_MASK;
     }
     return nullptr;
+}
+
+extern "C" int ppu_get_registered_function(uint32_t a, ppu_fn* out)
+{
+    if (out == nullptr) return 0;
+    ppu_fn fn = ppu_lookup(a);
+    if (fn == nullptr) return 0;
+    *out = fn;
+    return 1;
 }
 
 extern "C" uint32_t ppu_function_count(void) { return g_fn_count; }

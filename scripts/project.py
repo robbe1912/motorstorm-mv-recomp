@@ -59,7 +59,14 @@ def main():
     b=sub.add_parser('build'); b.add_argument('--jobs',type=int,default=8); b.add_argument('--configure-only',action='store_true')
     b.add_argument('--optimize',action='store_true',help='Enable native O1 optimization with symbols and assertions retained')
     b.add_argument('--optimize-renderer',action='store_true',help='Use checked O2/automatic inlining for native video/FIFO sources; requires --optimize')
+    b.add_argument('--optimize-guest',action='store_true',help='Use checked O2/automatic inlining for the lifted guest units; requires --optimize')
+    b.add_argument('--ppu-fastmem3',choices=('0','1'),default='1',help='1: PPU fast memory step 3, inline read accessors and alias answer of the gate (default); 0: the path before that step, for a comparison build')
+    b.add_argument('--no-spu-simd',action='store_true',help='0 for the SPU_SIMD build switch: scalar bodies of rotqby, rotqbyi, cwd, cwx, fm, shufb and the local store quadword swap, for a comparison build (default: x86 SIMD forms)')
+    b.add_argument('--no-spu-float-fast',action='store_true',help='0 for the SPU_FLOAT_FAST build switch: the float helpers fa, fs, fm, fma, fms and fnms keep the path before the fast forms inside a float scope, for a comparison build (default: x86 fast forms)')
     b.add_argument('--optimize-runtime',action='store_true',help='Use checked O2/automatic inlining for the whole ps3recomp runtime; requires --optimize')
+    b.add_argument('--optimize-native-game',action='store_true',help='Use checked O2/automatic inlining for the native game sources of src/motorstorm; requires --optimize')
+    b.add_argument('--release-crt',action='store_true',help='Link the release CRT in the Debug build (measurement build; default off)')
+    b.add_argument('--build-dir',type=Path,help='Build directory, absolute or relative to the project root (default build/native)')
     b.add_argument('--ps3recomp-dir',type=Path,help='Selected toolkit source (default: curated vendor runtime)')
     b.add_argument('--native-world-transforms',action=argparse.BooleanOptionalAction,default=True,
                    help='Bind verified native hierarchy work (default on; selected debug-US ELF only)')
@@ -67,18 +74,40 @@ def main():
                    help='Bind verified native cooperative dependency waits (default on)')
     b.add_argument('--native-visibility',action=argparse.BooleanOptionalAction,default=False,
                    help='Bind verified visibility prototype (default off; reference execution remains the runtime default)')
+    b.add_argument('--native-visibility-batch',action='store_true',
+                   help='Build the debug-US native visibility batch trial (default off)')
     b.add_argument('--native-pcm-cubic',action=argparse.BooleanOptionalAction,default=False,
                    help='Bind verified PCM cubic DSP (default off; explicit runtime reference/shadow/native mode)')
+    b.add_argument('--native-particle-collisions',action=argparse.BooleanOptionalAction,default=False,
+                   help='Build the verified standalone particle-box collision batch (default off)')
+    b.add_argument('--native-particle-random',action=argparse.BooleanOptionalAction,default=False,
+                   help='Build the native random generator of SPU job image 213 (default off)')
+    b.add_argument('--native-vehicle-update',action=argparse.BooleanOptionalAction,default=False,
+                   help='Build the verified native vehicle update kernel of SPU image 219 (default off)')
+    b.add_argument('--native-particle-kernel',action=argparse.BooleanOptionalAction,default=False,
+                   help='Build the verified native particle command kernel of SPU image 213 (default off)')
+    b.add_argument('--native-pvs',action=argparse.BooleanOptionalAction,default=False,
+                   help='Build the native kernel of the PVS job main of SPU image 210 (default off)')
+    b.add_argument('--native-compressor-block',action=argparse.BooleanOptionalAction,default=False,
+                   help='Build the native leaf of the mstream compressor block loop of SPU image 20 (default off)')
     b.add_argument('--native-particle-thresholds',action=argparse.BooleanOptionalAction,default=False,
                    help='Bind the verified particle scan (default off; runtime reference/shadow/native policy remains explicit)')
+    b.add_argument('--depth-observer',action='store_true',
+                   help='Build the opt-in raw GetDepth/PixelBuffer Lock observer (default off)')
     b.add_argument('--menu-boot',action=argparse.BooleanOptionalAction,default=True,help='Boot supported original targets directly to PLAY')
+    b.add_argument('--havok-threads',action='store_true',help='Bind the opt-in Havok PPU worker count switch (default off: game count)')
+    b.add_argument('--capture-jobs',action='store_true',help='Build bounded atomic, SPU execution, scheduler and verified queue-call capture')
     g=sub.add_parser('generate'); g.add_argument('--stage',choices=['ppu','spu'],required=True); g.add_argument('--jobs',type=int,default=8)
     sub.add_parser('check')
     args=ap.parse_args()
     if args.cmd=='build' and args.optimize_renderer and not args.optimize:
         ap.error('--optimize-renderer requires --optimize')
+    if args.cmd=='build' and args.optimize_guest and not args.optimize:
+        ap.error('--optimize-guest requires --optimize')
     if args.cmd=='build' and args.optimize_runtime and not args.optimize:
         ap.error('--optimize-runtime requires --optimize')
+    if args.cmd=='build' and args.optimize_native_game and not args.optimize:
+        ap.error('--optimize-native-game requires --optimize')
     if args.cmd=='setup':
         c={'elf':str(Path(args.elf).resolve()),'disc':str(Path(args.disc).resolve()),'ffmpeg':str(Path(args.ffmpeg).resolve()),'keys':str(Path(args.keys_dir).resolve()),'userdata':'game/userdata','generated':'build/generated/named'}
         for key in ('elf','disc','ffmpeg'):
@@ -94,6 +123,8 @@ def main():
         (ROOT/'config/local.json').write_text(json.dumps(c,indent=2)+'\n'); print('Local configuration saved (Git-ignored)'); return
     if args.cmd=='check': run([sys.executable,ROOT/'scripts/check_repository.py']); return
     c=config()
+    # local.json key "spu_generated": another lifted SPU tree (a private copy for lift trials); default <generated>/spu
+    spu_tree=c.get('spu_generated',c['generated']/'spu')
     if args.cmd=='generate':
         if args.stage=='ppu':
             out=c['generated']/'ppu'
@@ -102,9 +133,9 @@ def main():
             run([sys.executable,TOOLS/'ppu_loader.py',c['elf'],'--output',meta])
             functions=meta/'named.functions.json'
             run([sys.executable,ROOT/'scripts/analysis/debug_elf_functions.py',c['elf'],'--out',functions])
-            run([sys.executable,TOOLS/'ppu_lifter.py',c['elf'],'--functions',functions,'--hle-stubs',meta/(c['elf'].stem+'.imports.json'),'--cpp-nonlocal-jumps','--output',out,'--jobs',args.jobs])
+            run([sys.executable,TOOLS/'ppu_lifter.py',c['elf'],'--functions',functions,'--hle-stubs',meta/(c['elf'].stem+'.imports.json'),'--source-name','ppu_recomp.cpp','--cpp-nonlocal-jumps','--output',out,'--jobs',args.jobs])
         else:
-            images=ROOT/'build/extracted/spu'; out=c['generated']/'spu'
+            images=ROOT/'build/extracted/spu'; out=spu_tree
             if out.exists() and any(out.iterdir()): raise SystemExit('Existing SPU tree preserved. Move it to temp/ before regeneration.')
             named=ROOT/'build/extracted/named'
             run([sys.executable,TOOLS/'extract_spu_images.py',c['elf'],'--output',images])
@@ -121,21 +152,42 @@ def main():
         if os.name=='nt':
             # Required discipline before relinking. No matching process is harmless.
             subprocess.run(['taskkill','/F','/IM','ms1_recomp.exe'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-        env=build_environment(); binary=ROOT/'build/native'
-        command=['cmake','-S',ROOT,'-B',binary,'-G','Ninja','-DCMAKE_BUILD_TYPE=Debug','-DPORT_CPP_NONLOCAL_JUMPS=ON',f'-DRECOMP_DIR={c["generated"]/"ppu"}',f'-DSPU_DIR={c["generated"]/"spu"}',f'-DPS3RECOMP_FFMPEG_ROOT={c["ffmpeg"]}',f'-DPORT_PRIVATE_KEYS_DIR={c.get("keys",ROOT/"game/private_keys")}']
+        env=build_environment(); binary=ROOT/args.build_dir if args.build_dir else ROOT/'build/native'
+        command=['cmake','-S',ROOT,'-B',binary,'-G','Ninja','-DCMAKE_BUILD_TYPE=Debug','-DPORT_CPP_NONLOCAL_JUMPS=ON',f'-DRECOMP_DIR={c["generated"]/"ppu"}',f'-DSPU_DIR={spu_tree}',f'-DPS3RECOMP_FFMPEG_ROOT={c["ffmpeg"]}',f'-DPORT_PRIVATE_KEYS_DIR={c.get("keys",ROOT/"game/private_keys")}']
         if 'MV_CLANG' in env: command.extend([f'-DCMAKE_C_COMPILER={env["MV_CLANG"]}',f'-DCMAKE_CXX_COMPILER={env["MV_CLANG"]}'])
         command.append(f'-DPS3RECOMP_DIR={source_root}')
         command.append(f'-DPORT_OPTIMIZE_NATIVE={"ON" if args.optimize else "OFF"}')
         from native_game_binding import PRODUCTION
         menu_boot = args.menu_boot and hashlib.sha256(c['elf'].read_bytes()).hexdigest() == PRODUCTION.elf_sha256
         command.append(f'-DPORT_NATIVE_MENU_BOOT={"ON" if menu_boot else "OFF"}')
+        havok_threads = args.havok_threads and hashlib.sha256(c['elf'].read_bytes()).hexdigest() == PRODUCTION.elf_sha256
         command.append(f'-DPORT_OPTIMIZE_RENDERER={"ON" if args.optimize_renderer else "OFF"}')
+        command.append(f'-DPORT_OPTIMIZE_GUEST={"ON" if args.optimize_guest else "OFF"}')
+        command.append(f'-DPORT_PPU_FM3={args.ppu_fastmem3}')
+        command.append(f'-DPORT_SPU_SIMD={0 if args.no_spu_simd else 1}')
+        command.append(f'-DPORT_SPU_FLOAT_FAST={0 if args.no_spu_float_fast else 1}')
+        capture_options = ('PORT_ENABLE_JOB_CAPTURE', 'PORT_QUEUE_CALL_OBSERVATION',
+                           'PS3RECOMP_ATOMIC_OBSERVATION', 'PS3RECOMP_EXECUTION_OBSERVATION',
+                           'PS3RECOMP_SPURS_SCHEDULER_OBSERVATION')
+        command.extend(f'-D{option}={"ON" if args.capture_jobs else "OFF"}' for option in capture_options)
+        command.append('-DPORT_CAPTURE_ALLOW_UNLIFTED=OFF')
         command.append(f'-DPORT_OPTIMIZE_RUNTIME={"ON" if args.optimize_runtime else "OFF"}')
+        command.append(f'-DPORT_OPTIMIZE_NATIVE_GAME={"ON" if args.optimize_native_game else "OFF"}')
+        command.append(f'-DPORT_RELEASE_CRT={"ON" if args.release_crt else "OFF"}')
         command.extend([f'-DPORT_NATIVE_WORLD_TRANSFORMS={"ON" if args.native_world_transforms else "OFF"}',
                         f'-DPORT_NATIVE_JOB_WAIT={"ON" if args.native_job_wait else "OFF"}',
                         f'-DPORT_NATIVE_VISIBILITY={"ON" if args.native_visibility else "OFF"}',
+                        f'-DPORT_NATIVE_VISIBILITY_BATCH={"ON" if args.native_visibility_batch else "OFF"}',
                         f'-DPORT_NATIVE_PCM_CUBIC={"ON" if args.native_pcm_cubic else "OFF"}',
+                        f'-DPORT_NATIVE_PARTICLE_COLLISIONS={"ON" if args.native_particle_collisions else "OFF"}',
+                        f'-DPORT_NATIVE_PARTICLE_RANDOM={"ON" if args.native_particle_random else "OFF"}',
                         f'-DPORT_NATIVE_PARTICLE_THRESHOLDS={"ON" if args.native_particle_thresholds else "OFF"}',
+                        f'-DPORT_NATIVE_VEHICLE_UPDATE={"ON" if args.native_vehicle_update else "OFF"}',
+                        f'-DPORT_NATIVE_PARTICLE_KERNEL={"ON" if args.native_particle_kernel else "OFF"}',
+                        f'-DPORT_NATIVE_PVS={"ON" if args.native_pvs else "OFF"}',
+                        f'-DPORT_NATIVE_COMPRESSOR_BLOCK={"ON" if args.native_compressor_block else "OFF"}',
+                        f'-DPORT_DEFORMATION_DEPTH_OBSERVER={"ON" if args.depth_observer else "OFF"}',
+                        f'-DPORT_HAVOK_THREADS={"ON" if havok_threads else "OFF"}',
                         f'-DPORT_TARGET_ELF={c["elf"]}'])
         logs=ROOT/'temp/builds'/datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%S.%fZ')
         logged_run(command,logs/'configure.log',env=env)
@@ -144,30 +196,62 @@ def main():
         if runtime_identity(source_root)!=runtime_record:
             raise SystemExit('Runtime capability source or revision changed during the build; rebuild before running')
         exe=binary/('ms1_recomp.exe' if os.name=='nt' else 'ms1_recomp')
-        identity={'path':str(exe),'sha256':hashlib.sha256(exe.read_bytes()).hexdigest(),'bytes':exe.stat().st_size,'elf_sha256':hashlib.sha256(c['elf'].read_bytes()).hexdigest(),'ppu_tree':str(c['generated']/'ppu'),'spu_tree':str(c['generated']/'spu'),'logs':str(logs)}
+        identity={'path':str(exe),'sha256':hashlib.sha256(exe.read_bytes()).hexdigest(),'bytes':exe.stat().st_size,'elf_sha256':hashlib.sha256(c['elf'].read_bytes()).hexdigest(),'ppu_tree':str(c['generated']/'ppu'),'spu_tree':str(spu_tree),'logs':str(logs)}
         identity.update(build_type='Debug',optimized_checked=args.optimize,native_world_transforms=args.native_world_transforms,
                         native_job_wait=args.native_job_wait)
         identity.update(runtime_record)
-        identity['menu_boot']=menu_boot
         identity['native_visibility']=args.native_visibility
+        identity['native_visibility_batch']=args.native_visibility_batch
+        dx12_backend = source_root/'libs/video/rsx_d3d12_backend.c'
+        identity['replay_backbuffer_capture'] = (
+            os.name == 'nt' and dx12_backend.is_file() and
+            'RSX_CAP_BACKBUFFER_ONLY' in dx12_backend.read_text(encoding='utf-8'))
         identity['native_pcm_cubic']=args.native_pcm_cubic
         identity['native_particle_thresholds']=args.native_particle_thresholds
+        identity['native_particle_collisions']=args.native_particle_collisions
+        identity['native_particle_random']=args.native_particle_random
+        identity['native_vehicle_update']=args.native_vehicle_update
+        identity['native_particle_kernel']=args.native_particle_kernel
+        identity['native_pvs']=args.native_pvs
+        identity['native_compressor_block']=args.native_compressor_block
+        identity['menu_boot']=menu_boot
+        identity['native_job_wait_profile']=args.native_job_wait
+        identity['job_capture']=args.capture_jobs
+        identity['queue_call_observation']=args.capture_jobs
+        identity['job_capture_execution_filter']=args.capture_jobs
+        identity['job_capture_queue_history']=args.capture_jobs
+        identity['job_capture_policy_state'] = args.capture_jobs
+        identity['job_capture_module_identity'] = args.capture_jobs
+        identity['depth_observer']=args.depth_observer
+        identity['native_depth_query']=args.depth_observer
+        identity['havok_threads']=havok_threads
         identity['renderer_optimization']=json.loads((binary/'renderer-optimization.json').read_text())
         if identity['renderer_optimization']['enabled'] != args.optimize_renderer:
             raise SystemExit('Renderer build configuration did not match the requested mode')
         identity['renderer_optimization_helper_sha256']=hashlib.sha256((ROOT/'src/renderer_optimization.cmake').read_bytes()).hexdigest()
+        identity['guest_optimization']=args.optimize_guest
+        identity['ppu_fastmem3']=args.ppu_fastmem3
+        identity['spu_simd']=0 if args.no_spu_simd else 1
+        identity['spu_float_fast']=0 if args.no_spu_float_fast else 1
         identity['runtime_optimization']=json.loads((binary/'runtime-optimization.json').read_text())
         if identity['runtime_optimization']['enabled'] != args.optimize_runtime:
             raise SystemExit('Runtime build configuration did not match the requested mode')
         identity['runtime_optimization_helper_sha256']=hashlib.sha256((ROOT/'src/runtime_optimization.cmake').read_bytes()).hexdigest()
+        identity['native_game_optimization']=json.loads((binary/'native-game-optimization.json').read_text())
+        if identity['native_game_optimization']['enabled'] != args.optimize_native_game:
+            raise SystemExit('Native game build configuration did not match the requested mode')
+        identity['native_game_optimization_helper_sha256']=hashlib.sha256((ROOT/'src/native_game_optimization.cmake').read_bytes()).hexdigest()
+        identity['release_crt']=json.loads((binary/'crt.json').read_text())['release']
+        if identity['release_crt'] != args.release_crt:
+            raise SystemExit('CRT build configuration did not match the requested mode')
         if args.native_particle_thresholds:
             identity['native_particle_binding']=json.loads((binary/'native-particle-input/identity.json').read_text())
             identity['native_particle_binding_generator_sha256']=hashlib.sha256((ROOT/'scripts/native_particle_binding.py').read_bytes()).hexdigest()
-        if menu_boot or args.native_world_transforms or args.native_job_wait or args.native_visibility or args.native_pcm_cubic:
+        if menu_boot or havok_threads or args.native_world_transforms or args.native_job_wait or args.native_visibility or args.native_pcm_cubic or args.native_particle_random or args.native_particle_collisions or args.native_visibility_batch or args.native_vehicle_update or args.native_particle_kernel or args.native_pvs or args.depth_observer or args.capture_jobs:
             identity['native_world_binding']=json.loads((binary/'native-world-binding.json').read_text())
             identity['native_world_sources_sha256']={str(p.relative_to(ROOT)):hashlib.sha256(p.read_bytes()).hexdigest()
                 for p in sorted((ROOT/'src/motorstorm').glob('*')) if p.is_file()}
-        elif args.native_particle_thresholds:
+        elif args.native_particle_thresholds or args.native_particle_collisions or args.native_visibility_batch or args.native_particle_random or args.native_vehicle_update or args.native_particle_kernel or args.native_pvs or args.native_compressor_block:
             identity['native_world_sources_sha256']={str(p.relative_to(ROOT)):hashlib.sha256(p.read_bytes()).hexdigest()
                 for p in sorted((ROOT/'src/motorstorm').glob('*')) if p.is_file()}
         (binary/'build_identity.json').write_text(json.dumps(identity,indent=2)); print('Build identity:',identity['sha256'])

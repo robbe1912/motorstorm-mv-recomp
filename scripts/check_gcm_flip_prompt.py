@@ -1,7 +1,9 @@
 """Game-free checks for prompt flip completion (GCM_FLIP_PROMPT, GCM_FLIP_AT_TAKE).
 
 Compiles the vendored cellGcmSys.c with scripts/fixtures/gcm_flip_prompt.c in
-four processes (both switches off, each alone, both on; they are read once):
+four processes (both switches off, each alone, both on; they are read once).
+The read sync transport is the production runtime/memory/guest_read_sync.c,
+compiled as its own unit as in the other fast memory checks:
 - off: the waiter leaves delivery to HLE boundaries and presents complete
   nothing, as before;
 - prompt: a published completion is delivered by the waiting thread itself;
@@ -30,6 +32,7 @@ ROOT = Path(__file__).resolve().parent.parent
 PS3 = ROOT / 'vendor/ps3recomp'
 SOURCE = PS3 / 'libs/video/cellGcmSys.c'
 FIXTURE = ROOT / 'scripts/fixtures/gcm_flip_prompt.c'
+SYNC = PS3 / 'runtime/memory/guest_read_sync.c'
 MODES = {'off': {}, 'prompt': {'GCM_FLIP_PROMPT': '1'}, 'take': {'GCM_FLIP_AT_TAKE': '1'},
          'both': {'GCM_FLIP_PROMPT': '1', 'GCM_FLIP_AT_TAKE': '1'}}
 MUTANTS = {  # name: (original, replacement, mode that must fail)
@@ -81,13 +84,13 @@ def build(out, label, source_text):
         env = build_environment()
         cmd = [env['MV_CLANG'], '/nologo', '/std:c17', '/O1', '/Gy',
                '/D_CRT_SECURE_NO_WARNINGS', *('/I' + str(p) for p in includes),
-               '/DGCM_SOURCE="' + src.as_posix() + '"', str(FIXTURE),
+               '/DGCM_SOURCE="' + src.as_posix() + '"', str(FIXTURE), str(SYNC),
                '/Fe' + str(exe), '/Fo' + str(d) + os.sep, '/link', '/OPT:REF']
     else:
         cc = env.get('CC') or shutil.which('cc')
         cmd = [cc, '-std=gnu17', '-O1', '-Wall', '-ffunction-sections', '-fdata-sections',
                *('-I' + str(p) for p in includes), f'-DGCM_SOURCE="{src}"',
-               str(FIXTURE), '-pthread', '-Wl,--gc-sections', '-o', str(exe)]
+               str(FIXTURE), str(SYNC), '-pthread', '-Wl,--gc-sections', '-o', str(exe)]
     b = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=300)
     (d / 'build.log').write_text(b.stdout + b.stderr, encoding='utf-8')
     (d / 'command.json').write_text(json.dumps(cmd, indent=2), encoding='utf-8')

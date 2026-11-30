@@ -3,7 +3,7 @@
 Compiles the production staging accumulator from spu_channels.c with an
 authored fixture. Images are synthetic C0DEC0DE headers over pseudo-random
 bytes; nothing is read from a game. Each case stages chunked transfers the
-way a policy module does and records which registry keys are offered. Six
+way a policy module does and records which registry keys are offered. Four
 source mutants must each fail. No native execution or speed claim."""
 import argparse
 import datetime
@@ -27,6 +27,18 @@ FIXTURE = r'''
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+/* spu_context.h declares the out-of-line LS diagnostics that spu_channels.c
+ * defines. This fixture does not build that unit. gcc -O0 emits each static
+ * helper of the header, so the three names without a selectany / weak
+ * definition in the header need a definition here. The fixture calls no LS
+ * accessor: a call is an error. */
+int g_spu_ls_watch_n;
+void spu_ls_watch_slow(uint32_t lsa,int is_write,const uint8_t* p,uint32_t pc,uint32_t lr) {
+    (void)lsa;(void)is_write;(void)p;(void)pc;(void)lr;abort();
+}
+void spu_pm_fill_note(spu_context* ctx,uint32_t lsa,const void* bytes16,const char* src) {
+    (void)ctx;(void)lsa;(void)bytes16;(void)src;abort();
+}
 @IDENTITY@
 #define CHECK(x) do{if(!(x)){fprintf(stderr,"FAIL line %d: %s\n",__LINE__,#x);exit(1);}}while(0)
 static uint64_t fnv(const uint8_t* p,uint32_t n){uint64_t h=1469598103934665603ULL;for(uint32_t i=0;i<n;i++)h=(h^p[i])*1099511628211ULL;return h;}
@@ -124,7 +136,7 @@ MUTANTS = {
     'span-includes-trailer': ('return image - 0x20u;', 'return image;'),
     'ignores-link-base': (' || stage_be32(ls + 0x28) != lsa', ''),
     'hashes-padding': ('uint32_t take = ctx->stage_hdr_span - ctx->stage_hdr_len;', 'uint32_t take = size;'),
-    'ignores-switch': ('header_identity ? stage_header_span(ls, lsa, size) : 0', 'stage_header_span(ls, lsa, size)'),
+    'ignores-switch': ('!header_identity ? STAGE_SPAN_LEGACY', '0 ? STAGE_SPAN_LEGACY'),
 }
 
 

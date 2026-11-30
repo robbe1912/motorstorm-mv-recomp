@@ -34,7 +34,15 @@ FIXTURE = r'''
 #include <string.h>
 #include "ps3emu/ps3types.h"
 #include "rsx_fp_decompiler.h"
+/* Walk counter for the header's structural hash (the ring's callers only). */
+static unsigned hash_calls;
+static u64 counted_hash(const u8*p,u32 n,u64 seed){hash_calls++;return rsx_fp_structural_hash(p,n,seed);}
+#define rsx_fp_structural_hash counted_hash
 #include "rsx_fp_snapshot.h"
+#undef rsx_fp_structural_hash
+/* The backend constants that the ring text (rsx_fp_const_cache.h) needs. */
+#define VP_FPCB_STRIDE 2304
+#define VP_FPCB_MAX_CONSTS ((VP_FPCB_STRIDE / 16) - 1)
 #define CHECK(c) do{if(!(c)){fprintf(stderr,"FAIL line %d: %s\n",__LINE__,#c);exit(1);}}while(0)
 uint8_t* vm_base;
 u32 cellGcmResolveLocated(int local, u32 offset){(void)local;return offset;}
@@ -134,6 +142,18 @@ int main(void){
     vm_base[off+2]^=0x10;
     CHECK(vp_fp_snap_for(off|1u)==b&&!memcmp(keep,s_fp_snap[b-1].bytes,sizeof keep));
     vm_base[off+2]^=0x10;
+    /* Mismatch memo: a structural rewrite that repeats with identical bytes
+     * takes no walk; other bytes walk; a structural return refreshes. */
+    off=0x80000u;program(vm_base+off,12,2,5);a=vp_fp_snap_for(off|1u);CHECK(a);identity_holds(a,off);
+    vm_base[off+81]|=1;                                    /* END at instruction 3: a shorter program at the address */
+    hash_calls=0;CHECK(vp_fp_snap_for(off|1u)==a&&hash_calls==1);           /* judged by the walk */
+    hash_calls=0;CHECK(vp_fp_snap_for(off|1u)==a&&hash_calls==0);           /* identical bytes: memo */
+    vm_base[off+64]^=1;                                    /* a constant of the shorter program */
+    hash_calls=0;CHECK(vp_fp_snap_for(off|1u)==a&&hash_calls==1);
+    vm_base[off+81]&=(u8)~1u;                              /* the bound structure again, one constant other */
+    hash_calls=0;u32 c=vp_fp_snap_for(off|1u);CHECK(c&&c!=a&&hash_calls==1);
+    identity_holds(c,off);CHECK(s_fp_snap[c-1].hash==s_fp_snap[a-1].hash);
+    hash_calls=0;CHECK(vp_fp_snap_for(off|1u)==c&&hash_calls==0);
     /* Malformed programs (no END; a CONST slot past the window) take no slot. */
     u32 head=s_fp_snap_head;
     u32 bad=0x100000u;for(u32 i=0;i<VP_FP_UCODE_MAX;i+=16)word(vm_base+bad+i,0x01001E00u);
@@ -160,7 +180,7 @@ int main(void){
     h=pso_identity(0,other,&sz);
     CHECK(h==rsx_fp_structural_hash(vm_base+other,VP_FP_UCODE_MAX,0));
     (void)first;
-    puts("PASS one-walk hash/extent, stored snapshot identity, constant refresh, structural keep, malformed no-slot, tail-zero ring reuse, PSO identity selection");
+    puts("PASS one-walk hash/extent, stored snapshot identity, constant refresh, structural keep, mismatch memo, malformed no-slot, tail-zero ring reuse, PSO identity selection");
     return 0;
 }
 '''
@@ -169,7 +189,7 @@ MUTANTS = {
     'old-program-bound': ('backend', '#define VP_FP_UCODE_MAX 16384u', '#define VP_FP_UCODE_MAX 4096u'),
     'short-snapshot-bound': ('backend', 'rsx_fp_program_size(src, VP_FP_UCODE_MAX)', 'rsx_fp_program_size(src, 4096)'),
     'short-live-bound': ('backend', 'rsx_fp_structural_hash_sized(uc, VP_FP_UCODE_MAX, 0, &usize)', 'rsx_fp_structural_hash_sized(uc, 4096, 0, &usize)'),
-    'short-refresh-bound': ('backend', 'rsx_fp_snapshot_check(win, s->bytes, s->size, VP_FP_UCODE_MAX, s->hash)', 'rsx_fp_snapshot_check(win, s->bytes, s->size, 4096, s->hash)'),
+    'short-refresh-bound': ('backend', 'rsx_fp_snapshot_check(win, s->bytes, s->size, VP_FP_UCODE_MAX, s->hash, &s_fp_snap_memo)', 'rsx_fp_snapshot_check(win, s->bytes, s->size, 4096, s->hash, &s_fp_snap_memo)'),
     'stale-tail': ('backend', '    if (previous > size) memset(s->bytes + size, 0, previous - size);\n', '    (void)previous;\n'),
     'sized-extent-off': ('decompiler', '            if (out_size)\n                *out_size = off;',
                          '            if (out_size)\n                *out_size = off - 16;'),
@@ -177,6 +197,9 @@ MUTANTS = {
                          '    if (snap && snap <= VP_FPSNAP_MAX && s_fp_snap[snap - 1].hash)\n        return &s_fp_snap[snap - 1];'),
     'hash-live-not-copy': ('backend', '    u64 h = rsx_fp_structural_hash_sized(copy, size, 0, &copied);',
                            '    u64 h = rsx_fp_structural_hash_sized(copy, size, 0, &copied); h ^= 1;'),
+    'memo-unwired': ('backend', 's->hash, &s_fp_snap_memo);', 's->hash, NULL);'),
+    'memo-storage-null': ('backend', 'static rsx_fp_snapshot_memo s_fp_snap_memo = { NULL, 0, 0, 0, s_fp_snap_memo_bytes };',
+                          'static rsx_fp_snapshot_memo s_fp_snap_memo = { NULL, 0, 0, 0, NULL };'),
 }
 
 
@@ -184,13 +207,13 @@ MUTANTS = {
 # every actual D3D12 call site, including consumers outside the extracted ring.
 CONSUMERS = {
     'snapshot extent': ('backend', 'rsx_fp_program_size(src, VP_FP_UCODE_MAX)'),
-    'snapshot comparison': ('backend', 'rsx_fp_snapshot_check(win, s->bytes, s->size, VP_FP_UCODE_MAX, s->hash)'),
+    'snapshot comparison': ('backend', 'rsx_fp_snapshot_check(win, s->bytes, s->size, VP_FP_UCODE_MAX, s->hash, &s_fp_snap_memo)'),
     'live identity': ('backend', 'rsx_fp_structural_hash_sized(uc, VP_FP_UCODE_MAX, 0, &usize)'),
     'canonical prefetch': ('backend', 'rsx_fp_canonical_program(uc,VP_FP_UCODE_MAX,program,sizeof(program))'),
     'native depth decompile': ('backend', 'rsx_fp_decompile_buffered_native_depth(uc, VP_FP_UCODE_MAX, fp_ctrl, cube_mask, dr->depth_view,'),
     'decompile': ('backend', 'rsx_fp_decompile_buffered_ex(uc, VP_FP_UCODE_MAX, fp_ctrl, cube_mask,'),
     'FP_PICK': ('backend', 'rsx_fp_program_size(vm_base + off, VP_FP_UCODE_MAX)'),
-    'b1 constants': ('backend', 'rsx_fp_collect_constants(uc, VP_FP_UCODE_MAX, &blk)'),
+    'b1 constants': ('backend', 'VP_FP_UCODE_MAX, VP_FPCB_MAX_CONSTS, &blk,\n                                   rsx_fp_collect_constants, &fpk);'),
     'native depth texture mask': ('native_depth', 'rsx_fp_texture_units(uc ? uc : vm_base + off, VP_FP_UCODE_MAX)'),
 }
 
@@ -226,7 +249,8 @@ def run(out, label, backend, decompiler):
                str(d / 'check.c'), str(d / 'rsx_fp_decompiler.c'), str(bound_fixture), '/Fe' + str(exe), '/Fo' + str(d) + os.sep, '/link', 'd3dcompiler.lib']
     else:
         # The fixture builds with -Werror; the production decompiler keeps its
-        # own (warning-tolerant) settings and is linked as an object.
+        # own (warning-tolerant) settings and is linked as an object. A mutant
+        # can leave the storage of the ring unreferenced; gcc alone rejects that.
         cc = env.get('CC') or shutil.which('cc')
         obj = d / 'rsx_fp_decompiler.o'
         pre = subprocess.run([cc, '-std=gnu11', '-O2', '-UNDEBUG', *('-I' + str(p) for p in inc), '-c',
@@ -234,7 +258,8 @@ def run(out, label, backend, decompiler):
                              text=True, timeout=180)
         if pre.returncode:
             return dict(build=pre.returncode, log=(pre.stdout + pre.stderr)[-2500:])
-        cmd = [cc, '-std=gnu11', '-O2', '-UNDEBUG', '-Wall', '-Werror', '-Wno-unused-function',
+        unused = ['-Wno-unused-variable'] if label.startswith('mutant-') else []
+        cmd = [cc, '-std=gnu11', '-O2', '-UNDEBUG', '-Wall', '-Werror', '-Wno-unused-function', *unused,
                *('-I' + str(p) for p in inc), '-o', str(exe), str(d / 'check.c'), str(bound_fixture), str(obj), '-lm']
     b = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=180)
     if b.returncode:

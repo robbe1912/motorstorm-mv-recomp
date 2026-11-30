@@ -41,6 +41,9 @@ uint64_t ppu_timebase_now(void);
  * (same approach sys_timer_usleep already uses). */
 int64_t lv2_usec_deadline(uint64_t usec);      /* QPC value 'usec' from now */
 int     lv2_deadline_passed(int64_t deadline); /* 1 once QPC >= deadline */
+/* Busy-wait 'usec' from one QPC read: the exact step of a sub-millisecond
+ * wait. The caller keeps its core. */
+void    lv2_spin_usec(uint64_t usec);
 #endif
 
 #define SYS_TIMER_MAX  64

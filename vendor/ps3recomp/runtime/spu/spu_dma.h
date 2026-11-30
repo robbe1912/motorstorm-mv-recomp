@@ -16,6 +16,7 @@
 #define SPU_DMA_H
 
 #include "spu_context.h"
+#include "spu_job_dump.h"
 #include "spu_policy_counters.h"
 #include "spu_coherency.h"
 #include <stdint.h>
@@ -264,7 +265,7 @@ static inline int mfc_do_transfer(spu_context* spu, uint32_t lsa, uint64_t ea,
                * tag=31 polls at 0x4C455400/0x4C46D800/0x4C4CF680). Log dst
                * + the first guest bytes at the polled EA so the polled
                * structure is identifiable. Capped 16. */
-              if (spu->policy_mode && ((cmd & 0xF0u) == 0x40u) && vm_base
+              if (spu->policy_mode && spu_lane_trace() && ((cmd & 0xF0u) == 0x40u) && vm_base
                   && (uint32_t)ea > 0x10000u) {
                   static int _p = 0;
                   if (_p++ < 16) {
@@ -670,6 +671,9 @@ static inline int mfc_do_transfer(spu_context* spu, uint32_t lsa, uint64_t ea,
             return 0;
         }
     }
+    if (g_spu_job_dump >= 0)
+        spu_job_dump_dma(spu, lsa, (uint32_t)ea, size, cmd, mfc_is_get(cmd),
+                         mfc_is_get(cmd) ? ea_ptr : ls_ptr);
     if (mfc_is_get(cmd)) {
         /* LBP overlay-load diagnosis: a GET of the FMOD overlay descriptor
          * (32B from ~0x94Fxxx) then a large GET from a NULL source = the
@@ -707,7 +711,7 @@ static inline int mfc_do_transfer(spu_context* spu, uint32_t lsa, uint64_t ea,
            * either a legit re-stage (next claim cycle) or a competing
            * overwrite that corrupts the bytes before the PM's sequential
            * walk-in -- the [walkin] probe's match=NEITHER verdict decides. */
-          if (spu->policy_mode && g_ms_last_size
+          if (spu->policy_mode && spu_lane_trace() && g_ms_last_size
               && lsa >= g_ms_last_lsa
               && lsa < g_ms_last_lsa + g_ms_last_size) {
               static int _mw = 0;
@@ -1055,7 +1059,7 @@ static inline int mfc_run_list(spu_context* spu, uint32_t elem_lsa,
             /* Round 12: per-element visibility for the PM MODULE fetch
              * (dest in [0x4000,0x3E000)): sf keeps the S bit so a stall
              * element is identifiable. Capped first 96 then every 256th. */
-            if (spu->policy_mode && ((base_cmd & 0xF0u) == 0x40u)
+            if (spu->policy_mode && spu_lane_trace() && ((base_cmd & 0xF0u) == 0x40u)
                 && transfer_lsa >= 0x4000u && transfer_lsa < 0x3E000u) {
                 static unsigned _mfn = 0; _mfn++;
                 if (_mfn <= 96 || (_mfn % 256u) == 0) {
@@ -1748,10 +1752,11 @@ static inline int mfc_submit(mfc_engine* mfc, spu_context* spu, uint32_t cmd)
         }
     }
 
-    /* Policy-module observation trace: every SPURS PM run's first transfers,
-     * always on (policy runs are rare and their DMA pattern is the primary
-     * bring-up signal: joblist fetch, job-module loads, output stores). */
-    if (spu->policy_mode) {
+    /* Policy-module observation trace: every SPURS PM run's first transfers.
+     * Prints only with SPU_LANE_TRACE=1 (policy runs are rare and their DMA
+     * pattern is the primary bring-up signal: joblist fetch, job-module loads,
+     * output stores). The counter and the [m11] dumps need the trace too. */
+    if (spu->policy_mode && spu_lane_trace()) {
         static int _pn = 0;
         /* Cap the boot-time flood, but reopen the trace once the PPU is at the
          * job barrier (g_barrier_sync_watch armed): the post-ticket DMA
@@ -1809,7 +1814,7 @@ static inline int mfc_submit(mfc_engine* mfc, spu_context* spu, uint32_t cmd)
          * table that only HAS four elements is the PM's own size source
          * truncated (upstream of DMA); a five-element table with a
          * missing [pm-fetch] ELEM line below is a dropped walk element. */
-        if (spu->policy_mode && (lsa & SPU_LS_MASK) >= 0x4000u
+        if (spu->policy_mode && spu_lane_trace() && (lsa & SPU_LS_MASK) >= 0x4000u
             && (lsa & SPU_LS_MASK) < 0x3E000u) {
             static int _ml = 0;
             if (_ml++ < 32) {
@@ -1872,7 +1877,7 @@ static inline int mfc_submit(mfc_engine* mfc, spu_context* spu, uint32_t cmd)
          * arrive as >=5 commands). Log policy GETs into the module span
          * so a fetch that stops at 0x10000 shows which chunk never
          * issued, vs issued-and-rejected (rc, [mfc] REJECTED above). */
-        if (spu->policy_mode && ((cmd & 0xF0u) == 0x40u)
+        if (spu->policy_mode && spu_lane_trace() && ((cmd & 0xF0u) == 0x40u)
             && (lsa & SPU_LS_MASK) >= 0x4000u
             && (lsa & SPU_LS_MASK) < 0x3E000u) {
             static int _mg = 0; _mg++;

@@ -23,6 +23,7 @@ __declspec(dllimport) void Sleep(unsigned long milliseconds);
 /* PREFETCH_MODEL */
 #undef rsx_surface_readback_rows
 #include "ps3emu/guest_read_sync.h"
+#include "rsx_read_sync_memo.h"
 
 static int s_cpu_surface_recording;
 typedef struct {
@@ -32,6 +33,9 @@ typedef struct {
 static int rsx_surface_readback_rows(void *guest, size_t guest_bytes, unsigned guest_pitch,
                                      const void *gpu, size_t gpu_bytes, unsigned gpu_pitch,
                                      unsigned width, unsigned height, unsigned format);
+/* The bind of the production tail marks the last coherent read (our branch).
+ * The model owns the memo; no test reads it. */
+static rsx_read_sync_memo s_cpu_surface_mark_memo;
 /* PRODUCTION_REGION */
 /* PRODUCTION_TAIL */
 /* PREFETCH_HELPERS */

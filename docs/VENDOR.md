@@ -1,5 +1,655 @@
 # Vendor provenance and upstream
 
+## One source of edits: the fork (2026-11-23)
+
+Every change to the ps3recomp runtime is an atomic commit on its own
+branch of [our fork](https://github.com/robbe1912/ps3recomp), based on
+`combined`. A change that helps in the game goes into `combined`. The
+copy under `vendor/ps3recomp` receives the same change in matching
+commits until it becomes a scripted snapshot of `combined` (#347).
+The setup, the workflow and the current limits are in
+[runtime changes](RUNTIME_CHANGES.md). The sections below stay the
+record of both hashes and the measured result of each change.
+
+## Sprint base of the frame-time work (2026-11-26)
+
+Each sprint branch of the frame-time work starts from fork branch
+`codex/frame60-vendor-sync` at `4630c6bd` (`chore(vendor): sync the tree to
+the game copy at 7b041be4aa`), on `combined` `79e7bb4c`. The tree is
+byte-equal to `vendor/ps3recomp` of game commit `7b041be4aa` in 439 files.
+The base and the sprint branches are local. They are not pushed.
+
+A sprint commit then applies to the game tree as a patch:
+
+    git format-patch 4630c6bd..HEAD -o <dir>
+    git apply --exclude='vendor/ps3recomp/tests/*' --directory=vendor/ps3recomp <patches>
+
+One game commit carries one fork commit. The game tree has no copy of the
+fork tests. A fork check runs from the fork worktree with the compiler
+environment of `scripts/project.py`.
+
+The DrawMerge trial used branch `codex/rsx-draw-merge2`, `2bc2138f` to
+`24cfe9a0`. The game did not keep the patch.
+
+The 2026-11-27 frame-time sprint did not validate a fork change for carry.
+The lane dispatch (`fcf33900`) and Havok task path (`b44dfc55`) trials
+did not establish a race-time gain. See [the performance gate](NEXT_STEPS.md).
+The float helper draft has no accepted test run or game comparison.
+The policy probe counter (`d16d2741`) is diagnostic. The learned-prefix
+draft has no game comparison and does not serialize concurrent writers.
+The main-thread memory helper study produced no patch.
+
+## PPU fast memory step 3: inline reads and alias answer
+
+Fork branch `codex/ppu-fastmem3`, based on `codex/frame60-fastmem-v2`
+`b12cab7a`:
+
+- `aaf23ec3` perf(ppu): inline the fast read accessors. Game `9689461d`.
+- `fe6c4afa` perf(ppu): answer alias pages in the gate. Game `a1e8e9da`.
+- `9cb40e9e` docs: describe PPU fast memory step 3. No game commit: the
+  vendor tree has no `docs/` directory.
+- `cbc220d5` test(ppu): complete the PPU_FM3 oracle. Game `401c583c`.
+
+Game `2ffcf16e` adds the build switch. `python scripts/project.py build
+--ppu-fastmem3 0` selects the path before this change. The default is 1.
+The switch is part of the build identity. A build with `--ppu-fastmem3 0`
+is the control for the two carry commits.
+
+`PPU_FM3` is 1 by default. The read accessors are inline at each call
+site (`PPU_FM_INLINE_FAST`). The gate reads the flag word and one page
+byte. An access to a page of the alias window `0x45000000` to
+`0x50000000` gets its answer in the gate. IDENTITY keeps the address.
+ALIAS subtracts `0x05000000`. MIXED and each other case take the
+out-of-line function. `spu_ea_alias.c` publishes the page state in
+`sysmem_spu_alias_page`.
+
+Checks on 2026-11-25:
+
+- `scripts/check_ppu_fastmem3.py`: PASS on the game tree and on the fork
+  tree. 3 paths (`PPU_FM3` default, 1, 0) times 2 layouts
+  (`PPU_FM_INLINE_FAST` 1, 0), 10 modes each. 29 mutants rejected: 24
+  header, 4 alias, 1 arm. Run time 75 seconds for each tree.
+- `runtime/syscalls/tests/test_spu_ea_alias.c` (fork tree): PASS.
+  6746751 fixup answers equal the scan reference. 9 mutants rejected.
+- `scripts/check_ppu_fastmem_diet.py` with `PPU_FM3=0`: PASS. 55 header
+  and 27 loader mutants rejected.
+
+Measured result (lead, game HEAD `5d88051`, build identity
+`209057025e760226`):
+
+- Exe size 360,416,768 bytes against 148,481,536 bytes (2.4 times).
+  Build time 2983 seconds against 379 seconds.
+- Static cost in
+  `hkContinuousSimulation::collideEntitiesBroadPhaseContinuous`
+  (`0xCAFF28`): 52.1 x86 instructions at each `lwz` site against 4 plus
+  34 (call site plus callee) before. 60 of 107 running samples of that
+  function are in the inlined accessor code.
+- Race frames, race time 10 to 40 seconds: 213, 204, 201 against 208,
+  212, 209 for the lane gate build. No gain.
+- Havok workers: both work in 87 percent of the cycles. Before: both
+  work in 37.5 percent.
+
+Microbenchmark (`temp/fastmem3/REPORT.md`, section 5): a read of a
+window page costs 16.6 ns against 32.5 ns. A read of a plain page costs
+15.7 ns against 16.2 ns. The microbenchmark does not show the cost in
+code size that the game shows.
+
+Open: the inline ref-poll compare of the read32 path is redundant for
+the inject base `0x7FE00000`. No mutant covers it. Step 4 (lean gate, at
+most 8 x86 instructions at a plain access) is a design only:
+`temp/fastmem3/REPORT.md`, section 9.
+
+## PPU fast memory step 4: lean gate, moves 1 and 2
+
+Fork branch `codex/ppu-fastmem4`, based on `codex/ppu-fastmem3`
+`cbc220d5`:
+
+- `1c3fec80` perf(ppu): gate the page byte in the accessor. Game
+  `994da1d1`.
+- `6feb73ce` test(ppu): build the coherency stub per tree. The change of
+  the stub is in the same game commit `994da1d1`.
+- `4cbad8a2` perf(ppu): put the alias answer in the page byte. Game
+  `b9c52235`.
+
+No build option is new. `PPU_FM4` is 1 by default in the header. The
+lean gate is the default of each build. `--ppu-fastmem3 0` (the path
+before step 3) forces it off.
+
+The call site makes one test: the page byte and the flag word. Three
+exact tests of step 3 move into the page byte: the bounds test, the GCM
+ref-poll address of `read32` and the read sync. The out-of-line function
+keeps each exact test. The route bits of the page byte are `0x08` (read)
+and `0x10` (write). `0x20` names the read sync as its writer. The read
+sync and the alias table are the two writers at run time.
+`vm_read_sync_mark_range` calls the new hook (`ppu_fm_mark_sync`) after
+its marks and after its flag.
+
+Move 2 puts the answer of the alias window into the page byte. The bit
+`PPU_FM_K_ALIAS` (`0x40`) marks a window page with the page answer ALIAS.
+The call site subtracts `0x05000000` and tests the page byte of the
+primary address. A MIXED page keeps the route bits. The writer is
+`spu_alias_page_update` (`runtime/syscalls/spu_ea_alias.c`). It calls
+`ppu_fm_window_begin` before its release store of the page answer and
+`ppu_fm_window_end` after it. The second call sets the final form with one
+compare-and-swap loop and keeps the bits of the read sync.
+
+Both hooks are defined in `runtime/ppu/ppu_loader.cpp`. Six checks compile
+`spu_ea_alias.c` without that file: `check_spu_gate_diet.py`,
+`check_spu_native_owned.py`, `check_spu_pm_services.py`,
+`check_spurs_policy_counters.py`, `check_spurs_scheduler.py` and
+`check_memory_capacity.py`. They link `scripts/fixtures/ppu_fm_window_off.c`
+instead: the two empty functions of the production build without fastmem.
+These checks failed at the link from game commit `b9c5223` to `41e982ed14`.
+All six pass again on 2026-11-26.
+
+Checks on 2026-11-25:
+
+- `scripts/check_ppu_fastmem3.py`: PASS on the game tree and on the fork
+  tree, in batches under the run lock. 3 paths (`PPU_FM4` default,
+  `PPU_FM3=1 PPU_FM4=0`, `PPU_FM3=0`) times 2 layouts
+  (`PPU_FM_INLINE_FAST` 1 and 0), 12 modes on the lean path and 10 on
+  the other paths. 55 mutants rejected: 29 of step 3, 26 of this step
+  (12 of move 1, 14 of move 2).
+- Static cost of a synthetic lifted unit (clang-cl, lifted flags;
+  `temp/fastmem4/REPORT.md`, section 2), each instruction of one access
+  counted: a plain `read32` costs 17 x86 instructions after move 1 and 18
+  after move 2, 16 in a loop with the loop overhead. A plain `write32`
+  costs 15 when the SPU coherency is not armed and 24 when it is armed.
+  The target of 8 is not reached in this call form.
+
+Measured result of step 4: none. No run yet.
+
+Open: moves 3 and 4 (sampled spin detector, reserved-line test of a
+store), the microbenchmark of the lean gate, and the run of the oracle in
+one piece.
+
+## Fast memory gate and call counter (#348)
+
+Fork branch `codex/frame60-fastmem-v2`, based on the tip of
+`codex/frame60-fastmem-diet` `97aea850` (`combined` `79e7bb4c` plus the
+first diet):
+
+- `a3a46080` perf(ppu): add the fast memory paths. It brings the header and
+  the loader block of game `ef8fead` into the fork. No game commit.
+- `f92dc45c` test(ppu): check the fast memory paths. No game commit.
+- `e0f2d083` feat(ppu): add the opt-in call counter. Game `ffae208a`.
+- `694ae112` perf(ppu): add the fast gate. Game `5d3bcf77`.
+- `b12cab7a` test(ppu): check the fast gate. Game `c77262e9`.
+
+The call counter is opt-in. `PPU_FM_COUNT=1` turns it on. It counts the
+calls of each accessor per host thread and prints one line per second to
+the game log ([operations](OPERATIONS.md)). The default path has no code of
+the counter.
+
+The gate of each accessor (`ppu_fm_read8` to `ppu_fm_write64`) reads one
+flag word, `ppu_fm_slow`, and one byte of a page table, `ppu_fm_kind`. One
+byte is one 4 KB guest page. `ppu_fm_arm()` computes both at boot. The slow
+path is the out-of-line function `ppu_fm_readN_out` or `ppu_fm_writeN_out`.
+The fast body is always inline. `vm_cpu_read_sync` and the spin detector
+stay in the fast body of each read. The store body keeps the reserved-line
+test.
+
+The pages that take the slow path do not change. Pages `0x00000` to
+`0x0000F` (read: null-read report). Page `0x00000` (store: null-store
+report). Pages `0x45000` to `0x4FFFF` (alias window). The raw SPU register
+pages, `0xE0040` to `0xE00FF` in each slot of 1 MB. The page of
+`ppu_hle_inject_base + 0x2008` (read). Each page that is not entirely
+inside `ppu_vm_size`. The out-of-line function makes the exact test.
+
+`PPU_FM_INLINE_FAST` selects the layout. `1` (the default) puts the gate
+and the body at each call site. `0` keeps one out-of-line copy of each
+accessor per lifted unit. The build scripts do not set it.
+
+`PPU_FM=0` sends each access through the out-of-line family. `SPU_ATOM_EA`
+sends stores through it. Open items: the fork lifter does not emit the
+include of the header, so a fork build does not use the accessors. The
+out-of-line family of the fork does not call the fire halves.
+
+`scripts/fixtures/rsx_cpu_surface_memory.c` defines `ppu_fm_slow`,
+`ppu_fm_kind`, `ppu_fm_spin_det` and `ppu_fm_count_hit`. Before this change
+it defined `ppu_fm_diag` only. The header no longer has `ppu_fm_diag`.
+
+The launcher options are `--fastmem-gate 0|1` (game `6568abc3`) and
+`--fastmem-count 0|1` (this commit). They are game code: the fork has no
+launcher. `python scripts/check_runtime_profile.py` covers both keys.
+
+Check: `python scripts/check_ppu_fastmem_diet.py` passes. It compiles the
+header in both layouts and the production arm text with its page table. It
+rejects 55 header mutants and 27 loader mutants. `python
+scripts/check_rsx_cpu_surface.py` passes. Fork check
+`tests/check_ppu_fastmem_diet.py` passes with clang-cl and with GCC 13.
+
+Measured result (clean race runs, CPU buffer on, frames 70 to 370 s): the
+default (`PPU_FM` absent) gives no gain and no loss that two runs can
+separate. Exe `7142478743adb8f5` (run `20261124T180146.290644Z`): median
+113.5 ms, p95 168.4, p99 201.1, 2468 frames. Exe `c6aea3c150144769` without
+the gate (run `20261124T135543.669738Z`): median 106.9 ms, p95 167.5, p99
+189.4. `--fastmem-gate 0` (run `20261124T181357.162518Z`) costs 29 ms of the
+median: median 142.4 ms, p95 229.1, p99 322.1. The inline fast paths stay.
+
+## Lean fast memory paths (#348)
+
+Fork branch `codex/frame60-fastmem-diet`, based on `combined` `79e7bb4c`:
+
+- `76ebdb22` perf(spu): export the reserved-line bitmap. Game `cb9db6b`.
+- `34a66dae` perf(memory): skip the read sync table when no page is marked.
+  Game `f49f9af`.
+- Game `ef8fead` perf(ppu): lean fast memory paths. The fork has the change
+  as `a3a46080` and `f92dc45c` on `codex/frame60-fastmem-v2`.
+
+`spu_coherency.h` publishes `g_spu_coh_bitmap` and `spu_coh_bitmap_test`.
+One bit is one 128-byte guest line. `ppu_fastmem.h` holds a copy of the test
+so that the lifted units do not include `spu_context.h`. The check compiles
+both and requires the same result for 3,000,000 addresses.
+
+`vm_cpu_read_sync` returns before it reads the page table while
+`vm_read_sync_any` is zero. `vm_read_sync_mark_range` sets that flag.
+
+The spin detector of the PPU fast memory reads runs while `ppu_fm_spin_det`
+is non-zero. The flag is 1 by default. `ppu_fm_arm` sets it to 0 only for the
+exact environment value `PPU_FM_SPINDET=0`. The launcher option is
+`--fastmem-spin-detector 0`.
+
+Check: `python scripts/check_ppu_fastmem_diet.py` passes. It rejects 11
+header mutants and 4 loader mutants. Fork checks: `tests/check_spu_coh_bitmap.py`
+(6 mutants) and `tests/check_guest_read_sync_gate.py` (5 mutants).
+
+Profile before the change (run `20261124T011533.717404Z`, exe
+`14ecf5d71193d027`, 1177 running samples, exclusive instruction pointer):
+the memory helpers hold 43.1 percent of the main thread. `ppu_fm_read32`
+25.3, `ppu_fm_read64` 5.9, `ppu_fm_write32` 4.7, `spu_coh_is_reserved` 3.9,
+`ppu_fm_read8` 2.5, `sysmem_spu_alias_fixup` 2.0, `ppu_fm_read16` 0.9.
+
+Measured result: none. The lead builds and profiles.
+
+## Per-draw GPU record (#333)
+
+Fork draft PR robbe1912/ps3recomp#11, branch `codex/rsx-draw-gpu-record` on
+`combined` `79e7bb4c`: `27f0ec96` (record), `6c36c810` (check), `6bbf4fcd`
+(depth column), `b5251494` (name fix). Game: `5688bcb`, `ce5b40d`,
+`88bee86`. The game commits name the same change on the stacked branch
+`codex/frame60-draw-gpu-record`: `fe840910`, `09bbeb44`, `b96b844b`,
+`9654c5f4`.
+
+`RSX_PHASE_GPU_DRAWS=1` with a `RSX_PHASE_CSV` path writes `rsx_draws.csv`
+next to `rsx_phases.csv`: one row per timestamped draw, off by default, at
+most 2,000,000 rows. The launcher option is `--profile-renderer-draws`.
+
+Checks: `python tests/check_rsx_draw_record.py` in the fork rejects 14
+mutants; `python scripts/check_rsx_draw_profile.py` here rejects 21. Both pass.
+
+Measured result: none. The record has no run in the game yet.
+
+## State columns in the draw record (#333)
+
+Fork branch `codex/rsx-draw-merge`, based on `codex/rsx-draw-gpu-record`
+`b5251494` (on `combined` `79e7bb4c`): `4147d8a0` (columns and check).
+Game `b5e832a6`.
+
+`rsx_draws.csv` gets four columns: `cmd`, `vc_sig`, `fc_sig` and
+`state_eq`. They tell whether a draw has the GPU state of the previous
+draw of the batch. The rule is in the comment at
+`phase_draw_rows_write`. [operations](OPERATIONS.md) names the columns.
+The fork has three `cmd` bits. The game copy adds two: another stencil
+reference and the first use of a depth surface. For them
+`rsx_d3d12_sampler_tables.inc` stores the table of the last bind.
+
+Checks: `python tests/check_rsx_draw_record.py` in the fork rejects 43
+mutants and passes 16 fixture controls. `python
+scripts/check_rsx_draw_profile.py` here rejects 61 mutants and passes 14
+fixture controls. Both pass.
+
+Measured result: none. No run yet.
+
+## Title counts presents (#343)
+
+Fork draft PR robbe1912/ps3recomp#10, branch `codex/rsx-title-counts-presents`
+(`84f0d07f`). Game `bea35dd`.
+
+The window title counted each pass of the present code. A race frame has
+about four passes. The counter now increments only in the Present branch.
+
+Measured result: before the fix the title showed 22.26 against 5.40 presents
+per second in a race (#343). No run read the title after the fix. Use
+`frames.csv` until then.
+
+## Snapshot fast path (#326)
+
+Fork draft PR robbe1912/ps3recomp#9, branch `codex/frame60-snapshot-read-fastpath`
+on the branch of PR #8: `2c343073` (code), `0f4b903d` (check). Game
+`37f4d031a6`, `31243ced06`; launcher `1466cd380d` (`--cpu-surface-snapshot-fast`,
+default off).
+
+`RSX_CPU_SURFACE_SNAPSHOT_FAST=1` serves a snapshot request on its calling
+thread when no recorded draw targets a range and each range lies in one
+current surface that holds it fully, or in no surface. The client repeats the
+check after the read. Other requests take the FIFO boundary path.
+
+Check: `python scripts/check_cpu_surface_snapshot_fast.py` passes. It rejects
+18 behavior mutants and 10 wiring mutants.
+
+Measured result (run `20261123T231436.539891Z`, exe `e8bba906ecd56785`,
+lifted jobs, race proper, last 12 s): 36,864 requests served at once, 1,969
+queued (about one per frame). CPU surface reads stay at 62.9 ms per frame (70
+frames, median 165.8 ms). One request per frame still waits 64 to 108 ms: the
+clamped read at guest `0x4237F500` needs bytes of mip level 1 of the
+deformation texture, which the mip pass re-renders every frame. The change is
+correct and gives no gain. It stays a draft. The fix for this producer is the
+CPU deformation buffer (#346).
+
+## Coherent read fast path (#326)
+
+Fork draft PR robbe1912/ps3recomp#8, branch `codex/frame60-coherent-read-fastpath`
+(`622274a9`). Game `a65cb75`. Opt-in after the merge of `main` (#358):
+`--cpu-surface-fast 1` enables the fast path, and the default queues every
+read. See "Caller-side reads of current surfaces (#326)" below for the
+reviewed design that this copy now uses.
+
+A client read of a surface with no recorded write since its last copy is
+served on the calling thread from that copy. The renderer keeps one view for
+each slot of the surface pool: its guest range and whether a copy would be a
+hit.
+
+Check: `python scripts/check_cpu_surface_fast_read.py` passes. It rejects 25
+behavior mutants and 5 wiring mutants.
+
+Measured result (run `20261123T220742.148077Z`, exe `714ef6f3a198`, lifted
+jobs, last 60 s): fewer than 1,024 reads served at once; the snapshot reads
+still cost 42.4 ms per frame. No gain: the slow requests need a copy or match
+no surface (#326, comment of 2026-11-23).
+
+## PPU wait profile (#327)
+
+Fork draft PR robbe1912/ps3recomp#12, branch `codex/frame60-ppu-wait-profile`
+on `combined` `79e7bb4c`: `c966a319` (code), `bc988f5a` (check),
+`bacac6354b` (threshold of short waits, code and check). Game
+`f76e643235`, `5ae7bf8ced`, `384d505ae0`; launcher `8dc4cbdfe0`
+(`--profile-ppu-waits`, default off).
+
+`PPU_WAIT_PROFILE=1` writes one `[PPU_WAIT_PROFILE]` line per call of
+`sys_cond_wait`, `sys_semaphore_wait`, `sys_mutex_lock`,
+`sys_event_queue_receive` and `sys_event_flag_wait` that lasts at least
+`PPU_WAIT_PROFILE_MIN_US` microseconds: thread, kind, object id, caller
+address, start and end. The default of the threshold is 1000. A value of 0
+writes a line for each call. Off: no line and no clock read.
+
+Checks: `python tests/check_ppu_wait_profile.py` in the fork rejects 12 header
+mutants. `python scripts/check_ppu_wait_profile.py` here rejects 26 launcher
+and source mutants and 12 header mutants, and compiles the four syscall files
+syntax-only. Both pass.
+
+Measured result: none for the frame time. Without the threshold, diagnostic
+race run `20261124T045916` (exe `8856e66571f07c3e`) wrote 17,750 lines in the
+last 12 s for 70 frames: about 1479 lines per frame. No run with the threshold
+yet.
+
+## Deform draw capture (#346)
+
+Fork branch `codex/frame60-deform-cpu-buffer` on the branch of PR #9:
+`7f8ef1ef` (capture), `c91e49bd` (chain dump). Game `f88feaba01`,
+`5fbcb5730e`. Off by default.
+
+`RSX_DEFORM_CAPTURE=1` with `RSX_DEFORM_TARGETS=<offset,...>` writes
+`rsx_deform_draws.txt` next to `rsx_phases.csv`: the first 64 records (clears
+and draws) into a listed RSX surface offset, with state words, texture units,
+stream format, the first vertices and the decompiled programs.
+`RSX_DEFORM_CHAIN=1` adds `rsx_deform_chain.txt`: the next 64 records in FIFO
+order whose colour target 0 is not listed. The launcher needs
+`--profile-renderer` (it sets the output path) and `--rsx-switch` for the
+keys.
+
+Checks: the vendor backend compiles syntax-only. No authored check yet.
+
+Measured result: none. No run yet.
+
+## CPU deformation buffer (#346)
+
+Fork branch `codex/frame60-deform-cpu-buffer` on the branch of PR #9:
+`d912c3c6` (buffer), `d4704cf7` (fix: the B8 brush), `5843b0fd` (shadow
+comparison, header, fork document), `0bc3ac59` (fix: switches on the first
+call), `c7b58208` (fork test), `65e5a82d` (fix: the private copies of the
+shadow mode start as guest memory; dump of the shadow frames), `46ba950e`
+(fix: the paint notes stop with the dump budget), `5bbfff2e` (fix: the
+shadow copies start as the GPU bytes), `ab206758` (fix: time of the shadow
+lines, wheel lines after the first compare), `37cf3948` (dump threshold,
+`first` field of a dump record), `756d9f0e` (fix: a covered texel gets
+the last paint of its draw). Game `6638e69c9d`, `e6abdbbeb2`,
+`039a251ddf`, `ee1dfd3fff`, `d906401bd0`, `54379f34e4`, `9812a9ee40`,
+`537d1eaf59`, `d1a2a6bafa`, `1c7a3ec18c`. Off by default.
+
+`RSX_DEFORM_BUFFER=1` with `RSX_DEFORM_TARGETS=<offset,...>` keeps level
+0 of each listed surface in host memory. The painter replays each paint
+draw at record time: the vertex stream, the brush, the pixel operation
+`fp16(saturate(fp16(brush - 0.25) * colour.x + dest))` and row 0 of level
+1. The reads of the game then take their bytes from host memory. There is
+no copy of the surface and no wait for a recorded draw. The GPU keeps the
+paint draws. The native depth query of the game takes its four bytes
+through `rsx_deform_sample` in `libs/video/rsx_deform_surface.h`.
+
+A texel that two triangles of one draw cover gets the last paint of the
+draw on its byte before the draw. The backend binds the OffRT of the
+target as the texture and as the render target of the draw, so the GPU
+reads the destination as it was before the draw. Two draws accumulate.
+
+`RSX_DEFORM_SHADOW=1` with the buffer is the proof. The runtime paints a
+private copy per pixel operation and compares the painted columns with
+the GPU bytes after a submitted batch. `RSX_DEFORM_OP=<name>` selects
+the operation: `fp16` (default), `fused`, `f32`. `RSX_DEFORM_LOG=<frames>`
+(300) bounds the shadow lines. `RSX_DEFORM_DUMP=<frames>` writes the first
+frames with a difference to a file. `RSX_DEFORM_DUMP_MIN=<k>` (0) limits
+the dump to frames with a largest difference of at least `k`. The run modes are in
+[operations](OPERATIONS.md).
+
+A read that finds the record of the surface in a change now waits for the
+end of the paint (game commit `f617fa9`, fork commit `ec41d295` on
+`codex/rsx-deform-sample-wait`). Before, the read returned 0 at once, and
+the native depth query read the GPU surface. One such read blocked the main
+thread for 80.8 ms (run D25: 26 of 111 race frames). The wait ends at the
+next even sequence. `RSX_DEFORM_SAMPLE_WAIT_S` (50 ms) bounds the wait. After
+the bound the read returns 0 as before. The wait calls `rsx_deform_yield()`
+(`SwitchToThread` on Windows). A `[DEFORM_SAMPLE] waits= timeouts=
+wait_us_max=` line prints on the first wait and on each 256th wait. Shadow
+mode keeps the old behavior. `scripts/check_deform_cpu_buffer.py` covers the
+wait (20 runtime, 7 query and 10 wiring mutants rejected).
+
+Measured result (2026-11-26): the gain is under measurement load. Run D25
+(before) had 453 reads of the GPU path in 81,274 samples. Run D26 (after,
+build `4089966d`) had 11 in 95,806, 257 waits, no timeout, longest wait
+1.1 ms. The clean runs show no gain in the median: 81.1, 81.1 and 81.9 ms
+against 76.3, 77.8 and 75.3 ms on `e789dafb` (race time 25 to 105 s; p95
+104 to 116 ms against 97 to 114 ms). The clean runs had 6 to 8 reads of the
+GPU path against 49 to 63 before. The medians of the day are 76 to 85 ms.
+
+The private copies start as the GPU bytes: a `[DEFORM_SHADOW] start` line
+marks the first batch end that finds the GPU surface, and each one after
+the backend created it again. That frame does not compare.
+Each `[DEFORM_SHADOW]` and `[DEFORM_WHEEL]` line ends with `t_ms`: the
+performance clock of `rsx_phases.csv` in milliseconds. A run time is the
+value minus `t_ms` of the first row of that file. The wheel lines start
+with the first compare that found painted texels.
+
+Checks: `python scripts/check_deform_cpu_buffer.py` passes. It compiles
+the production switch code and the read block of the query, rejects 15
+runtime mutants, 7 query mutants and 9 wiring mutants, and compiles the
+vendor backend syntax-only. In the fork,
+`python tests/check_rsx_deform_surface.py` compiles the production
+painter, mip row, sampler, shadow comparison and dump, and rejects 41
+mutants. `python scripts/check_deformation_query.py` passes with the new
+header.
+
+Measured result (exe `8856e66571f07c3e`, clean arms with lifted SPU jobs,
+`RSX_DEFORM_TARGETS=00A80500`): the median dt drops from 165.5, 163.7 and
+166.5 ms (control, run `20261124T065129.423997Z`) to 98.6, 98.9 and 96.1 ms
+(buffer on, run `20261124T065827.621038Z`) in the windows 200 to 212 s, 300
+to 312 s and 390 to 402 s. The p95 is 105.0, 106.4 and 102.2 ms with the
+buffer on. The surface reads of the deformation data are gone.
+
+The shadow arms compare the CPU bytes with the GPU bytes. S1
+(`20261124T061644.583391Z`, private copies at zero): 68 to 89 percent of
+the painted texels are equal. S2 (`20261124T101948.193944Z`, exe
+`62fadf7802bd24e4`, private copies as guest memory): 8984 of 28179 texels
+are equal, 1009 differ by one and 18186 by more than one. The dump of S2
+shows the cause: at 425 of its 607 texels the GPU destination is 0 to 5,
+and the CPU destination (guest memory) is 22 to 127. `off_rt_get` fills a
+new GPU surface with 4 guest bytes a texel and a row stride of `4 * width`,
+because the B8 target is RGBA8 on the host. So the GPU surface does not
+start as guest memory. `9812a9ee40` starts the private copies as the GPU
+bytes. The emulator does not render level 1: its mip pass has positions
+that are not finite. 30 FPS is not reached.
+
+S4 (`20261124T130102.888566Z`, exe `f399ecfceddc716e`, with the GPU start)
+compared no frame. Its `start` line is at frame 9013, 176.0 s into the
+run, and the run ended at 181.2 s. No frame compared up to the last frame
+9112: `[DEFORM] frame=9072 ... painted=11 texels=0` shows that the paint
+draws covered no pixel. In S2 the first painted texel came 21.9 s after
+the first draw without texels, and the 60 compares took 15.1 s. So a
+shadow run needs 300 s. `t_ms` is on each shadow line since
+`537d1eaf59`.
+
+S5 (`20261124T134739.069671Z`, exe `c6aea3c150144769`, 300 s) compared 59
+frames in 18.6 s. Of 38630 painted texels, 32237 are equal (83.5 percent),
+4568 differ by one and 1825 by more than one (4.7 percent). The largest
+difference is 230 of 255. `fp16` and `fused` are equal at the same texels;
+`f32` is equal at 554 texels fewer.
+
+The dump of S5 holds two of the 1825 texels, in frame 8374 at (168, 271)
+and (168, 272). The painter painted each twice in the frame. At the
+first, the CPU byte is 36 and the byte before the last paint is 75. The
+GPU byte is 46: the byte before the first paint (85) plus the increment
+of the last paint (-39). The GPU applies the last paint of a draw on the
+byte before the draw, because the backend binds the OffRT of the target
+as the texture and as the render target of the draw. The painter
+accumulated the paints of the draw. `756d9f0e` applies the same
+rule as the GPU. It has no run.
+
+## SPURS wait priority (#327)
+
+Fork branch `codex/spurs-wait-priority` on `combined` `79e7bb4c`: `a84237da`
+(code), `c90a4099` (check). Game `a0250241a0` carries the code. The check
+`scripts/check_spurs_wait_priority.py`, its fixture, the launcher lines of
+`--spurs-wait-priority`, their two tests and this section are in the commit
+that carries the check. Default off.
+
+`SPURS_WAIT_PRIORITY=1` gives a free lane first to the workload that a PPU
+thread waits on. The job wait adapter registers a callback with the runtime.
+The callback returns the job list address of the marker wait. The coordinator
+maps the address to the first workload of the instance with that data and
+tests that workload at the first position of the scan of each free lane. The
+admission checks do not change. The other workloads keep the order of the
+cursor. The coordinator prints `[SPURS_WAIT_PRIORITY] waits=N boosted_jobs=M`
+at most one line per second.
+
+Checks: `python tests/check_spurs_wait_priority.py` in the fork rejects 22
+header mutants and 10 source mutants. `python scripts/check_spurs_wait_priority.py`
+here rejects 22 header, 10 source, 7 adapter and 5 launcher mutants, and
+compiles `cellSpurs.c` syntax-only. `scripts/check_native_job_wait.py` passes
+with the changed adapter. Both pass.
+
+Measured result: none. No run yet.
+
+## SPURS marker wake (#327)
+
+Fork `combined` `79e7bb4c` holds the host line commit hook in `ab8da921`
+(`feat(spu): add host line commit wakeup`). The fork needs no other change,
+so this item has no new fork commit, fork check or fork doc. The game commit
+that carries the code copies the hook into `vendor/ps3recomp`. The check
+`scripts/check_spurs_marker_wake.py`, its fixture, the launcher lines of
+`--spurs-marker-wake`, their two tests and this section are in the commit
+that carries the check. Default off.
+
+`SPURS_MARKER_WAKE=1` ends a marker wait of the game at the commit of a job.
+Without the switch the wait reads the counters of its job list 64 times and
+sleeps in a high-resolution timer with a due of 100 us. On the build machine
+the timer wakes after 0.52 ms at least, so each cooperation is late by about
+0.4 ms. With the switch on, the runtime calls a host hook after each
+committing PUTLLC on a guest line. The job wait adapter installs the hook,
+keeps the lines of the job list that a marker wait waits on, and signals an
+event when one of these lines commits. The wait blocks on the event and on
+the timer, so a lost wake-up cannot hang. The runtime calls the hook only
+after a successful PUTLLC or PUTLLUC, after the coherence lock is released.
+The line filter and the event are shared by all threads. A second waiting
+thread gets the wake-ups of the first and the timer as its fallback.
+
+`SPURS_MARKER_WAKE=2` adds a filter on the committing thread. The wait
+publishes its marker with the lines of its job list. The hook reads taken
+and the six lane counters of that list with `vm_read16` and signals only when
+the predicate of the wait holds on that read: taken and all lanes at or above
+the marker. A commit that does not complete the marker does not signal. The
+hook is a hint: the waiter reads the predicate again after each signal and
+after the timer, so a wrong "no" costs one timer step and a wrong "yes" costs
+one poll. The adapter counts the steps that a signal ends and prints the
+count as `wakes=` on its `completed=` log line.
+
+Checks: `python scripts/check_spurs_marker_wake.py` here rejects 5 source
+mutants of `spu_channels.c`, 2 adapter audit mutants, 12 adapter mutants and
+5 launcher mutants. It builds the adapter with the wait core and compiles
+`spu_channels.c` syntax-only. `scripts/check_native_job_wait.py` passes with
+the changed adapter. Both pass.
+
+Measured result for value `1` alone (second host, exe `af9167f5`, run
+`20261129T211942` against control `20261129T203206`, Session Y options): no
+change of the race medians within 1.1 ms (73.1 / 49.6 / 47.9 ms against 72.3
+/ 50.7 / 47.9 ms). The steps of the marker waits rise from about 30 to about
+150 per race frame, because each job of the waited list wakes the wait. The
+run with the wait priority together (102.8 ms median against 89.6 to 94.7)
+is worse by 10 ms; the two switches were not separated. Value `2` has no
+timing run.
+`python scripts/check_spurs_marker_wake_filter.py` rejects 2 launcher, 3
+adapter audit and 16 adapter mutants. It builds the adapter with a fixture
+that runs 20000 waits against a committing thread: no lost wait, no second
+step with value `2`.
+
+## Slower-GPU completion model (RSX_GPU_SCALE)
+
+Game-repository change to `libs/video`: new `rsx_gpu_scale.h`, used by
+`rsx_d3d12_backend.c` and `rsx_cpu_surface.inc`. A user session cannot slow
+the host GPU (no administrator rights for `nvidia-smi -lgc`), so
+`RSX_GPU_SCALE=<float>` (opt-in; a decimal float greater than `1.0`; unset,
+empty, `1` or `1.0` is off and any other value is reported once and left off)
+models a GPU that needs `<float>` times the host GPU time. The GPU is not
+slowed. With the switch on, every submitted command list (frame batch, CPU
+surface copy, surface prefetch) carries a start/end timestamp pair in a
+private query heap and a four-entry readback ring. The RSX thread reads a
+pair only after its private fence target completes, so the ring never stalls
+the thread the way the phase readback does. Each batch is ready at submit +
+GPU ms * scale: first from the mean of the last four measured batches, then
+from its own measurement. A ready time never moves earlier. After each real
+fence wait the RSX thread sleeps on a high-resolution waitable timer:
+`wait_for_gpu` and the buffer reuse in `move_to_next_frame` until the ready
+time of the frame index that the wait used, the CPU surface copy and the
+prefetch take and retire (they drain the queue) until the latest ready time
+of all buffers. Before `Present` it waits for the batch presented `N - 1`
+presents ago (`N` = `FRAME_COUNT`, the buffer count of the swap chain as
+created). `[GPUSCALE] scale=<s> batches=<n> measured_ms=<sum>
+waited_ms=<sum> estimate_ms=<e>` is one stderr line per second. Off by
+default: one cached test per hook, no query, no timer.
+
+Limits of the model: it scales the measured command-list time only. Memory
+bandwidth, cache effects and GPU contention from other processes are not
+modeled. The first batches run on the estimate of the last four measured
+values, so the model is one batch behind. `Present` stays vsynced and the
+real GPU still finishes early.
+
+Coverage: `check_rsx_gpu_scale.py` compiles the production header with a
+plain C fixture (off by default, refused values, scale 4 with a measured
+10 ms gives ready = submit + 40 ms, the estimate path, later-only ready
+times, a ring slot frees only at collect, a zero due wait, the two- and
+three-buffer present chain; five mutants), audits the hooks in both files
+(two removed-hook controls) and syntax-compiles the backend with
+`clang-cl /Zs`. No GPU execution or game input.
+Measured result: none. No run yet.
+
+## Image-scoped native job admission (#219)
+
+The existing fork carries the selector on `codex/native-owned-image-scope`
+at `c5a23d5469dc326c5e1676b35e1389e469f6c5bd`. The runtime checks the
+first containing resident image at lifted entry and continuation. An explicit
+image selection retains interpretation for other images and for policy
+services. Authored runtime tests compare full execution state for nested
+calls and overlapping owners. The policy service fixture also checks that a
+resident job can enter compiled code while its service stays interpreted.
+The Windows MRT fixture also aligns each readback placement to the D3D12
+placement requirement while preserving its pixel and blend checks.
 ## SPURS lane count override (#327)
 
 Fork branch `codex/spurs-lane-count` on `combined` `79e7bb4c`: `d3067667`
@@ -212,7 +862,56 @@ batch is left to prepare and replay when the read arrives. `run.py
 --submit-draws N` sets it. `check_rsx_submit_draws.py` compiles the production
 parser (5 accepted, 10 rejected values, two mutants); `check_rsx_record_retire.py` runs the
 cap against the production ensure/submit/retire bodies with three mutants.
-Measured result: none. No run yet.
+Measured result (2026-11-26): one race run with the cap at 256 is slower than
+the three runs without the cap, so the cap stays off. The numbers are in the
+measured result paragraph of the section "Early submission for pending CPU
+reads (#321)".
+
+## Draw-record capacity (`RSX_DRAWS`)
+
+`RSX_DRAWS=<n>` (opt-in; a power of two in 16..`RSX_DRAWS_LIMIT`, default
+ceiling 8192; any other value is reported once and keeps the default) sets
+how many draw records one batch holds. `ensure_draw_record_capacity()` then
+submits the batch through `submit_record_capacity()`. The backend reads the
+switch once at init, before it sizes the per-draw constant uploads and the
+SRV heap. `RSX_MAX_DRAWS` stays the build default (`PORT_RSX_MAX_DRAWS`,
+2048). `MAX_DRAWS` is the capacity in force (`s_record_capacity`). An array
+with a static extent holds the ceiling `RSX_DRAWS_LIMIT`: the record array,
+the draw-CSV rows, the per-draw descriptor tables with their dedup hash, the
+vertex-shader cache, the PSO reference list and the debug keep/move arrays.
+Every other consumer follows the runtime value: the capacity helper, the
+parity strides of the per-draw constant buffers, the texture pool and
+offscreen-target limits, the SRV heap size and the phase query heap. `run.py
+--rsx-switch RSX_DRAWS=8192` sets it, and the launcher clears an inherited
+value. `RSX_SUBMIT_DRAWS` stays in record units. Its upper bound is the
+capacity in force. Measured result: none yet. Game-free coverage:
+`check_rsx_record_capacity.py` compiles the production parser (9 accepted
+and 20 rejected values, 8 header mutants). `check_rsx_record_sizing.py` runs
+the production state clear and the descriptor-table dedup at four
+capacities, and rejects a fixed-size consumer that does not use the ceiling
+(10 mutants).
+
+
+## Submission reason counters (`RSX_RETIRE_STATS`)
+
+`RSX_RETIRE_STATS=1` (opt-in; only the exact value `1` turns it on; the
+switch is read once at backend init) counts each batch submission by the
+reason that caused it: `cap` (the record array is full), `submitcap`
+(`RSX_SUBMIT_DRAWS`), `read` (a queued CPU read, including a snapshot FIFO
+boundary), `eager` (a listed eager surface), `present` (the guest flip and
+the host ticker) and `frameend` (the display-clear frame boundary). Every 300
+`render_frame()` calls the backend prints one stderr line with the counts of
+the window that just ended, for example
+`[RETIRE] frames=300 cap=12 submitcap=0 read=40 eager=3 present=2 frameend=243 total=600 contexts=1`.
+The reason counters reset after each line. `frames` is the sum of the window
+counts and is 300 on every production line; `total` is the number of
+submissions since backend init. `contexts` is the number of command lists per
+submission, which is one. With the switch off each hook compares one flag and
+does no other work: no clock read and no allocation. `run.py --rsx-switch
+RSX_RETIRE_STATS=1` sets it, and the launcher clears an inherited value.
+`check_rsx_retire_stats.py` compiles the production decision bodies with the
+production header (four switch values, nineteen mutants) and runs the
+launcher contract.
 
 ## Title-bar FPS
 
@@ -300,7 +999,13 @@ fence completion and device state. The toolkit already used overlapped capacity
 drains, so its port preserves that policy. Its snapshot-enabled transport keeps
 the snapshot and queued suffix behind their owned FIFO boundary in both early
 service and flush selection. The shared checker conditionally exercises that
-transport with fourteen mutants, while this byte-read interface has twelve.
+transport with fourteen mutants. The base byte-read port had twelve controls;
+the native-deformation/PVS integration exercises all fourteen. Its regression
+rejected a queued suffix driving submission past a snapshot before the same
+barrier was applied to flush selection. The idle pump retains owned-boundary
+snapshot handling before ordinary flush/service. The authored WARP snapshot
+fixture includes the actual drain selector and environment-cache helper,
+exercises serialized/overlapped modes, and rejects fourteen mutants.
 
 Actual extracted producer/consumer controls cover overlap, adjacency, queue
 tail/order, replay, foreign callers and empty batches. Four clients complete
@@ -319,6 +1024,19 @@ both explicit values and independent mixed settings. Author measurements remain
 original-revision evidence. Corrected native visuals, matched performance,
 minimum 30 FPS and interpreter removal remain unverified.
 
+Measured result (2026-11-26), build `021a9dccf5bccc04`, race time 25 to 105 s
+after the race clock start, screen-gated replay, three clean runs for each
+setting. With `RSX_DRAIN_OVERLAP=1` the median frame is 79.2, 84.6 and 84.4 ms
+and p95 is 121.5, 123.4 and 121.7 ms (runs `20261126T055713.613876Z`,
+`20261126T060220.051643Z` and `20261126T060626.087707Z`). Without the switch the
+same build gives a median of 91.0, 85.5 and 85.6 ms and p95 of 142.2, 130.2 and
+132.5 ms. The median gain is within the run-to-run spread of about 5 ms. p95
+improves by 10 to 18 ms. The backend default stays serialized. The frame-time
+work sets the switch through `run.py --drain-overlap 1` and states it with each
+result. `RSX_SUBMIT_DRAWS=256` on the same build gave one run with a median of
+94.8 ms, p95 152.3 ms and a menu median of 162.7 ms against 134 to 152 ms. The
+cap stays off.
+
 ## Prompt CPU surface reads (#319)
 
 The reusable service was validated first on the existing
@@ -328,13 +1046,13 @@ It tracks recorded colour-target guest ranges and admits early CPU reads only
 when every pending range is disjoint. Unknown extents and capacity overflow
 retain the queued request. Submission clears the pending set. Copies and
 completion signals execute outside the request lock, on the renderer owner.
-The queue-head hint uses C11 atomic publication. The toolkit additionally
-preserves its snapshot request and suffix until the owned FIFO boundary.
-This curated queue retains its existing byte-read interface.
+The queue-head hint uses C11 atomic publication. Both the toolkit and this native-deformation integration preserve a snapshot
+request and its queued suffix until the owned FIFO boundary.
+The serial integration fixture rejects omitting that barrier.
 
 The authored serial fixture checks adjacency, overlap, splice order/tail,
 submission, replay, owner, disabled, overflow and unknown-height behaviour.
-Six compiled mutants must fail. The atomic declaration is checked
+Seven compiled mutants, including the snapshot-barrier omission, must fail. The atomic declaration is checked
 at compile time. Four real clients enqueue 256 requests while the renderer
 services them, checking pending-write admission and exact completion.
 Windows and Linux source fixtures pass. The toolkit snapshot GPU fixture
@@ -1054,6 +1772,14 @@ admission and remaining PVS wait. No upstream PR or native acceptance is claimed
 
 ## Fork-first workflow
 
+Before publishing a toolkit topic branch, run the affected checks and their
+adjacent consumers. SPU runtime changes can affect isolated interpreter
+fixtures on Windows and Linux. Surface submission changes can affect the
+actual D3D12 snapshot fixture on WARP. Send a combined candidate to a
+validation branch and wait for the SDK test steps on Windows, Linux and
+macOS and the focused workflows on that exact commit before updating
+`combined`.
+
 Packed XY16F render-target sampling is authored on own-fork atomic branch
 `codex/rsx-xy16-rtt-view`. The new `rsx_texture_alias.h` helper and its D3D
 float-readback fixture are identical in the curated integration; the older
@@ -1575,6 +2301,154 @@ SHA256, exact PDB field extents and active lists revalidate offline. These
 sequential declarations establish plausible sparse eligibility, not draw-weighted
 usage, ABA-proof snapshots, function costs or frame savings. #155/#26/#27/#137
 and complete typed game-workload replacement remain open.
+
+## Opt-in vertex fetch and upload profile
+
+Fork branch `codex/rsx-vertex-profile`, based on `combined` `79e7bb4c9f8a616e95bfd4e758ca288600049333`:
+
+- `ce01a48b1ea06b8a0191078751e4ea89e0d0f337` uses prepared vertex batches
+  in the D3D12 backend. Game carry: none. The vendor tree already had this
+  change.
+- `5776fd196e557dbcff5b300bdb2e5b36f3dec78c` adds opt-in vertex counters.
+  Game `1118acaf02807369e740fe671c9371cefb352ea4`.
+
+Set `RSX_VERTEX_PROFILE=1` to print one `[VTXPROFILE]` line per frame. The
+line counts fetches, fetch output bytes and time, indexed uploader calls,
+cache hits and misses, direct output bytes, and cache copy bytes and time.
+Fetch bytes are converted output bytes, not guest input bytes. Copy bytes
+include only copies from the indexed cache to the D3D12 upload buffer. With
+a compact layout (`RSX_VP_COMPACT=1`) the copy bytes and the direct output
+bytes use the layout stride, 16 bytes per carried slot. With a compact
+layout the fetch goes through the slot fetch (#360), which has no counters:
+`fetches`, `fetch_bytes` and `fetch_ms` are 0. The
+default path does not read the profile clock and keeps the same rendering
+result.
+
+Fork `tests/check_rsx_vertex_profile.py` compares exact output bytes and
+rejects nine mutants. Game `scripts/check_rsx_vertex_profile.py` rejects twelve
+mutants, including direct output bytes and the byte counts of a compact
+layout. Both cover disabled mode, frame reset,
+changed guest bytes and repeated ranges. The existing indexed-strip check also
+passes against the fork and vendor backends.
+
+Measured result: none. No run yet.
+
+## Indexed cache miss copies
+
+Fork branch `codex/rsx-vertex-miss-copy`, based on `combined`
+`79e7bb4c9f8a616e95bfd4e758ca288600049333`, stacks the prepared-batch and
+vertex-profile commits. It keeps those changes in separate commits:
+
+- `b60101eb51a3f71b2542dda3a210a86d98d9a4ee` fetches an indexed-cache miss
+  directly into its D3D12 output slot. The cache stores that slot pointer.
+  Game `fafe0fa2477860c5be3d0b2c35a0bf481f544af1`.
+
+A cache hit still copies 256 bytes from the earlier output slot. A miss no
+longer writes the converted vertex twice. The pointers stay valid because the
+uploader reserves storage before it forms the output pointer and uses the cache
+only inside that callback. The default rendering result does not change.
+
+Fork `tests/check_rsx_vertex_profile.py` rejects 13 mutants. Game
+`scripts/check_rsx_vertex_profile.py` rejects 14 mutants. Both compare exact
+output bytes and verify that only hits add copy bytes and copy time. The
+indexed-strip check passes against both backends.
+
+Expected saving `[INFERENCE]`: one 256-byte copy per indexed-cache miss. The
+profile field `misses` counts these removed copies.
+
+Measured result: the change is defective. The game tree reverts it.
+
+- Clean run C3 (exe `f402fa1fe4ffcff4`, run `20261124T121022`, CPU deformation
+  buffer on): 15 frames in 12 seconds at 200 seconds (median 798.0 ms) and 5
+  frames in 12 seconds at 300 seconds (median 2362.6 ms). The frame time grows
+  from the start of the race.
+- The same tree with this commit reverted (exe `316eb63b4e6aef4a`, run
+  `20261124T122733`): 74 frames in 12 seconds (median 160.6 ms).
+
+The cause inside the change is open. Do not carry fork `b60101eb` again.
+
+## Raw vertex fetch region for indexed strips (stage D0)
+
+Local to this vendor copy; there is no `combined` counterpart. Stage D0 of
+GPU-side vertex fetch, default off. `RSX_VP_RAW=1` makes `d3d12_draw_indexed`
+call `upload_strip_vp_raw` for an indexed TRIANGLE_STRIP or TRIANGLE_FAN
+before the upload of today. The function reads the guest indices once. It
+copies the raw bytes of the element range (minimum to maximum) of each
+active array into a raw region of the upload buffer. Each 1 MiB page is
+resolved at the moment of its copy (`vp_raw_copy_range`). A MAIN remap and
+a noncontiguous mapping then give the bytes of the mapping of that moment.
+A triangle index list follows: 2 or 4 bytes per entry, value = guest index
+minus the minimum. An 8-entry descriptor block (offset, stride, type,
+count, attribute) goes to the tail of the b0 slot of the record (bytes
+8224 to 8319 of the 8448-byte slot). The restart index does not enter the
+range. A draw that fails the admission rule takes the path of today. The
+rule reads descriptors only: at most 8 active arrays, a frequency of at
+most 1 (or `VP_NOFREQ`), type 1 to 7, at most 4096 triangles per draw, at
+most 256 KiB of raw region plus list per draw, and the end inside the
+upload capacity. Stage D0 removes no work. The upload of today runs after
+the raw copy, the record is the record of today, and the GPU does not read
+the raw output. The first four batches with a raw strip draw print
+`[VPRAWFETCH]` counts: raw strip draws, refused draws, raw bytes, index
+bytes, draws with 32-bit indices. Game-free coverage: `check_rsx_vp_raw.py`
+compiles the production raw upload and the production indexed draw
+callback with authored guest memory. Cases: a restart index of 0xFFFF, a
+small restart value, a MAIN remap between two pages, a noncontiguous
+mapping, a refused draw between two draws of one stream, a 4-byte list, a
+fan, and six refused draws. Five mutants are rejected: wrong page in a
+two-page range, restart value counted as a vertex, maximum off by one,
+2-byte list above 65535, cursor reset per call. With the switch off the
+output equals the output of the base callback.
+
+Measured result: a function-local benchmark only, no frame time. Synthetic
+strips at the game's compiler flags: the raw upload costs 6.0 ns per index
+against 22.4 ns for the expanded upload of today at the 48-byte stride,
+and 5.5 against 43.6 ns at 256 bytes. With the switch on, stage D0 adds
+CPU time: +24 percent of the strip upload time at the 48-byte stride and
++10 percent at 256 bytes. Not claimed: a frame-time gain, a GPU decode, a
+rendered pixel, the admission rate of real race frames. Stage D1 removes
+the upload of today for an admitted draw. Not covered by the check: an
+element that straddles two pages, the capacity line of the rule, and
+TRIANGLES draws.
+
+## csflt in integers in a held scope
+
+Fork branch `carry/csflt-integers`, based on `codex/frame60-vendor-sync`
+`4630c6bd`. The patch does not apply on `combined`: the header there is
+an older revision.
+
+- `1ba3b744` perf(spu): compute csflt in integers in a scope.
+  Game `b949f0aa`.
+- `fdc79034` test(spu): add the csflt check. Game `cb8533d1`. The step of
+  the audit workflow is game-only.
+
+`spu_csflt` converts four signed words to single with a scale. The
+earlier path calls `exp2` and sets the MXCSR two times at each call. In
+a held scope the new path computes the product in integers on the four
+lanes. It writes no MXCSR and calls no `exp2`. Each other call takes the
+earlier path (`spu__csflt_slow`) without a change. Name, signature and
+each call site are the same.
+
+Checks on 2026-11-30, lead, on a fresh archive of `6a17a2ca` plus the
+patches:
+
+- `python scripts/check_spu_csflt.py`: exit 0 on Windows (clang-cl
+  17.0.3, 1209 s) and on Linux (docker `mv-ci-linux`, gcc, 699 s). 0
+  value mismatches, 0 MXCSR mismatches, 0 harness failures. 29 mutants
+  rejected on each platform.
+- `python scripts/check_spu_csflt.py --quick --width 26` (the CI step):
+  exit 0 on both (251 s, 139 s).
+- `tools/test_spu_csflt.py --quick --width 20` on the fork tree: exit 0
+  on Windows.
+- `python scripts/check_spu_float.py`: exit 0.
+
+Microbenchmark (helper-local, clang-cl, game flags, scale 155, 5 runs):
+a call costs 8.3 ns against 14.1 ns in a stream of independent calls and
+11.4 ns against 14.2 ns in a dependency chain.
+
+Measured result: none. No run yet. The test session compares the lane
+time of `spu_csflt` (8.0 lane-ms per frame in the ranking of the
+[job timeline](research/NATIVE_JOB_TIMELINE.md)) between the control
+build and a build with this change.
 
 ## Bounded native job trace foundation
 
@@ -2315,6 +3189,404 @@ The last 60 intact diagnostic groups through nominal second401 recorded
 115.040-355.418ms intervals; rounding bound0.0001645s, no missing groups).
 This single trial is not scanout, matched performance evidence or stable30FPS.
 #71's intermittent freeze and #27's full performance/graphics goal remain open.
+## CPU-surface target fence prerequisite (#302)
+
+The curated readback wait selectively carries fork modular
+`49ac5d3f802c772e64313e7f5b448720d6d9bbef`, through canonical combined
+`f77c7508b63e98850a9ac2aba3f4e1a31d0eb16b`. Its previous function was checked
+against the preserved fork source before replacement. Other surface-copy,
+request, generation and retirement logic is retained. A stale event wake is
+rechecked against the actual target; failure, device removal, sentinel and
+counter overflow remain visible errors under the existing 30-second bound.
+
+Actual function-body CPU tests cover nine outcomes and reject single-wake,
+omitted-sentinel and refreshed-deadline mutants. The authored headless GPU
+fixture uses real RTX 3080 queue/fence/event objects with validation enabled;
+the corrected wait and repeated reuse pass with zero validation messages, while
+the actual historical body returns before its target and fails the assertion.
+Whole backend checked and NDEBUG compilation also pass. These are protocol
+controls, not a game speedup or a complete CPU-surface pixel/coherence proof.
+
+Transactional snapshot transport and a held FIFO boundary callback are adopted
+in the curated integration below, following CPU and GPU validation. The separate
+inherited native-leaf workflow still fails linking its
+unchanged fixture dependencies; this is tracked by #284 and is not reported as
+a passing regression suite. The full native query remains draft PR303.
+
+### Snapshot ownership and pending-work admission (#302)
+
+Own-fork modular `codex/rsx-snapshot-admission` commit `e05383b0` and canonical
+combined `d9ff5563` tighten the existing snapshot provider before game adoption.
+The ownership helper rejects every intersecting second surface, including one
+that overlaps only part of a requested range. Adjacent nonoverlapping surfaces
+remain admissible. The provider returns unavailable while renderer state is
+missing, a primitive is open or CPU draw records await normal submission.
+Existing recorded-write failures remain visible.
+
+Both historical production bodies fail their new authored controls. Ownership
+checks reject five source mutants. The actual provider-body preflight checks
+reject three more while preserving destination bytes and copy counts on
+unavailable results. Transport, held-FIFO and target-fence CPU controls also
+pass. Complete fork backend compilation passes checked and NDEBUG modes on
+Windows. Focused modular and combined workflows pass on Windows, Linux and macOS.
+These establish CPU protocol and compilation gates. The GPU checks below extend
+this evidence.
+The original query remains the reference for the curated integration below.
+
+### Snapshot GPU producer validation (#302)
+
+Own-fork modular `a7397e95` on `codex/rsx-snapshot-gpu-validation` and canonical
+combined `b4d031b6` add `tools/test_rsx_snapshot_gpu.py`. The headless fixture
+compiles the complete production CPU-surface service, snapshot transport and
+packing code against an authored D3D12 producer and renderer-owner thread.
+Nonzero GPU writes exercise dirty copy/clean reuse, a blocked queue with a stale
+event, pitch padding, partial aliases, renderer admission, target resize and
+retirement. Four readers issue 128 concurrent requests. Four further requests
+queued before dirty-target retirement return unavailable with intact outputs;
+previously returned snapshot bytes remain intact after retirement.
+
+Hardware RTX 3080 and D3D12 WARP runs pass with zero validation messages.
+Recorded-write errors, forced device removal and unsupported formats remain
+visible failures. Three real-source mutants lose dirty copy, clean-generation
+tracking or the correct byte channel and fail the result oracle. Windows CI
+runs WARP; Linux and macOS retain the CPU protocol controls.
+
+The fixture schedules known closed boundaries. The actual FIFO protocol has
+separate controls; combined game FIFO/GPU execution, guest-resource identity
+and full-query admission remain required before replacing original readbacks.
+
+### Mixed CPU and GPU snapshot ranges (#302)
+
+Own-fork modular `ba99a491` / fixture correction `ab63c108` are integrated as
+canonical `7150bdc1` / `8926e0b4` and selectively adopted here. Each requested
+range intersecting a live target retains full containment and unique-view
+checks. A batch can include independent GPU targets and mapped CPU ranges,
+including bytes flushed by normal target retirement. The renderer synchronizes
+each selected GPU target once and stages every range through checked process
+memory reads. Unreadable or short reads reject the transaction. Callers retain
+their source allocations throughout the request.
+
+The full provider passes RTX 3080 and WARP controls for nonzero mixed ranges,
+two independent GPU views, inaccessible and partially readable memory, retired
+CPU data and concurrent requests. Thirteen source mutants are rejected. The
+retirement fixture waits for producer GPU completion before releasing its
+resource, matching the backend's normal lifetime ordering. Transport, FIFO,
+ownership, preflight, scalar-profile and checked/NDEBUG backend controls pass.
+Actual game-query admission and matched gameplay timing remain verification
+requirements.
+
+### Curated snapshot runtime integration (#302)
+
+The game overlay selects transactional transport from fork `e7a21c4c`, held-FIFO
+publication from `5a74c6df`, provider `711006ab` / combined `958c0804`, and the
+admission corrections above. Its reviewed reference is canonical `b4d031b6`.
+Renderer initialization installs the provider. Snapshot requests enter the
+renderer queue and run under the held FIFO callback after normal draining,
+with open-primitive, queued-draw and alias admission checks. Dirty copies retain
+the checked GPU fence and original layout conversion. Shutdown rejects pending
+requests with intact caller destinations.
+
+Curated checks compile the vendored transport, FIFO function, ownership helper
+and full provider against authored fixtures. Hardware RTX 3080 and WARP pass
+the nonzero producer, concurrency, retirement and error cases above with zero
+validation messages. Existing scalar-read and request-profile controls cover
+normal completed-batch service alongside the new queue protocol. Linux and
+Windows CI run CPU controls, and Windows also runs WARP.
+
+GetDepth continues through its retained original implementation. A game caller
+still needs authenticated allocation/view identity, the actual combined FIFO
+and GPU chronology, original/native parity and normal-PLAY timing before using
+this provider to replace its scalar reads. Stable 30 FPS and graphics acceptance
+remain separate requirements.
+
+### Snapshot admission observations (#302)
+
+Own-fork modular `677a5ee8` plus fixture correction `0682b7d8`, assembled in
+canonical combined `8f40d59f` plus `2c06f067`, add bounded observations under
+the existing default-off `RSX_CPU_SURFACE_PROFILE` selection. The renderer
+owner records primitive/draw state, actual requested ranges and candidate
+pitch-backed extents/generations immediately before admission. Sequence IDs
+join at most 64 observations to returned statuses, with an explicit cap.
+Admission, copies, synchronization, errors and caller destinations retain
+their existing behavior.
+
+The actual provider fixture verifies default-off silence, exact metadata,
+paired statuses, missing/open/pending-draw states and the cap. Three further
+source mutants lose the trace, corrupt pitch or repeat the cap while retaining
+original output correctness. Hardware and WARP controls retain the three
+existing GPU-data mutants. Scalar-profile fixtures declare the new dependency
+explicitly. These diagnostic observations still require actual game evidence
+before selecting an ownership or publication correction.
+
+### Snapshot submission of completed records (#302)
+
+Own-fork modular `42ef095f` plus declaration correction `1d7baade`, assembled
+in canonical combined `8e0eafcf` plus `316f6ec6`, submit completed CPU draw
+records through the existing nonpresenting capacity path at a closed held-FIFO
+boundary. The curated backend retains its checked pre/post-submission GPU
+retirement. An open primitive retains its pending records until closure.
+Snapshot requests also record their actual client thread identity.
+
+The GPU fixture compiles the actual submission and retirement helpers with
+authored render ports that produce real nonzero D3D12 data. It verifies one
+completed batch, restored presentation state, open-primitive admission, and
+snapshot queue preservation during completed-batch scalar service. Hardware
+and WARP retain zero validation messages and reject ten source mutants,
+including omitted submission, submission during an open primitive, accidental
+presentation and missing requester identity. Combined in-game resource/view
+identity, coherent lifetime and native-query performance remain acceptance
+requirements.
+
+### Fused VMX projection dependency (#302)
+
+The curated lifter routes `vmaddfp` and `vnmsubfp` through the existing fork
+`runtime/ppu/ppu_vmx.h` module from `12158c45`. This preserves fused binary32
+rounding, operand encoding order, big-endian lanes, destination aliases and
+VSCR non-Java denormal handling. The module is copied exactly from canonical
+combined `3df23866`. Its focused regression was published modular `d8dfc805`
+and cherry-picked into that combined commit.
+After the merge of `main` (commit `57eda4b`, "perf(ppu): vectorize lifted VMX
+float ops") the lifter emits `ppu_vx_madd` and `ppu_vx_nmsub` for these two
+opcodes. They use separate multiply and add. `check_ppu_vmx_float.py` covers
+that emission. The lifter no longer includes `runtime/ppu/ppu_vmx.h`. The
+merge removed that header and `check_ppu_vmx_fused.py` from this repository,
+because no code used them. `check_deformation_projection.py` keeps the exact
+fused oracle for the native projection.
+
+The actual emitted instructions pass 2,304 authored vectors against an exact
+rational binary32 oracle under nearest-even rounding. Three mutations cover
+unfused arithmetic, the wrong addend and disabled denormal handling. Windows,
+Linux and macOS focused CI pass. The historical curated emission fails 528
+lane comparisons. A private pinned projection case wraps to 0.0 with that
+emission and to the expected 1.0 with the fused helper. Gameplay adoption of
+the corrected projection requires private regeneration or a native transform
+binding. Existing native-query runtime evidence retains its generated
+TransformPoint dependency.
+
+### PPU lifted-function lookup prerequisite (#302)
+
+The selective PPU registry lookup carries only the public API from fork modular
+`b69ce0cc` plus `a090402f`, assembled in canonical combined `e44c7d58` plus
+`f38287ad`: public
+`ps3emu/ppu_function_registry.h`, the matching registry query, and its type
+alias. It deliberately leaves the generated function table and all existing
+dispatch behavior unchanged. The API declares the existing quiescent registry
+replacement operation and obtains the exact registered lifted entry before a
+caller replaces it; lookup returns zero for a missing address or null output,
+and preserves the caller's output on a failed lookup. Installation and lookup
+are explicitly quiescent-only with respect to guest dispatch.
+
+This is a generic prerequisite for an opt-in exact-fallback shadow observer;
+no native query replacement, view provider, synchronization bypass, gameplay
+run, or performance claim is part of this overlay. The fork's POSIX
+dispatch-depth fixture covers lookup, replacement and failure semantics. On
+the Windows integration host, the real vendored PPU loader compiled as x64
+clang-cl with a generated smoke header; the POSIX/ucontext fixture was not
+runnable locally.
+
+## Havok PPU worker count switch
+
+The game starts two PPU threads for the Havok step
+(`HavokSystem::NUM_PPU_THREADS`, `0x10066030`). The main thread waits 24 to
+30 ms per frame for that step. An opt-in switch raises the count of workers.
+The switch is a game-side binding of the lifted function
+`hkMultithreadingUtil::initMultithreading(hkWorld*, int)` (`0xA01220`) to
+`src/motorstorm/havok_threads.cpp`. The binding is `HAVOK_THREADS` in
+`scripts/native_game_binding.py`. The SHA-256 of the lifted body is
+`9a263a15562ae116cbd6d9c252383733477e82c9811a7f8b7f27bc74622e443e`.
+
+The switch needs no change in the fork or in `vendor/ps3recomp`. It has no fork
+hash. The extra workers are ordinary guest threads. The runtime creates them
+through the HLE `sys_ppu_thread_create` in
+`vendor/ps3recomp/runtime/syscalls/sys_ppu_thread.c`. Each thread has a stack of
+256 KiB and priority 100. The guest clamp and the worker array of 6 entries set
+the limit to 6. Each worker takes 1,500,016 bytes from the Havok heap of
+17,039,360 bytes.
+
+`python scripts/check_havok_threads.py` covers the launcher lines, the
+registration, the hook (14 cases, 16 mutants) and the identity of the lifted
+body. `python scripts/check_runtime_profile.py` covers the launcher option.
+
+Measured result: none at the time of writing. No run with more than two workers
+exists. `docs/OPERATIONS.md` describes the switch.
+
+## SPU job dump
+
+`SPU_JOB_DUMP=<image>:<entry>[:<max jobs>[:<every n-th job>]]:<directory>`
+writes one file for each job of one SPU image. A file holds the local store
+at entry, each exit from the image span with the local store of the last
+exit, and the bytes of each DMA transfer in time order. The dump is the
+input of the oracle for a native port of a job. The dump is off by default.
+Without the switch the runtime writes no file.
+
+The change is in the fork, branch `codex/spu-job-exit-dump`, from `combined`
+`79e7bb4c`:
+
+| Commit | Content |
+|---|---|
+| `8508e3d515` | `runtime/spu/spu_job_dump.h`, `runtime/spu/spu_job_dump.inc`, the probe hook in `spu_native_owned.h`, the DMA hook in `spu_dma.h`, the include in `spu_channels.c` |
+| `77a292d500` | `tests/check_spu_job_dump.py`, the fixture and the reader |
+| `c8e77d42` | The writer zeroes bytes 52 to 63 of each DMA record (game `633319d4b7`). The fixture starts the record buffer dirty. |
+
+The copy in `vendor/ps3recomp/runtime/spu/` holds the same two new files and
+the same three hook lines. The `mfc_do_transfer` of the copy has one more
+parameter, `tag`. The hook line does not use it. The record format is in the
+comment at the top of `spu_job_dump.inc`.
+
+`python scripts/check_spu_job_dump.py` builds the fixture
+`scripts/fixtures/spu_job_dump_harness.c` two times. One build calls the DMA
+hook directly. The other build sends each transfer through the production
+`mfc_do_transfer`. The check compares the files of four modes with the
+scenario of the fixture. It rejects 28 mutants of the production files.
+`python scripts/spu_job_dump.py <directory>` prints a summary of the files.
+
+Measured result of the dump (run `20261124T154552`, exe `9442ae4ddb4efd65`,
+PVS job `210:0x16270`, 96 jobs): the reader rejected each file before the fix
+of `c8e77d42`. Bytes 56 to 63 of each DMA record held `CD`, the fill of new
+heap memory of the debug CRT. The fixture builds without that CRT, so its
+buffer was zero by chance.
+
+Facts from the 96 files after the fix was read with a local parser:
+
+- The jobs ran 2.2 to 3.1 s after launch, in the title scene, not in the race.
+- Five host threads ran them. The `spu` field of the header is 0 for each
+  job: each SPURS policy context starts with SPU id 0
+  (`runtime/spu/spurs_policy.c`). The host thread id tells the lane.
+- Time from the entry to the last exit point: median 0.61 ms, mean 0.75 ms,
+  minimum 0.30 ms, maximum 2.52 ms. The dump adds an unknown small cost.
+- Each job has 7 exit points and 2 DMA gets from inside the image span. The
+  other DMA records come from the policy module. 1,661 records stand after the
+  last exit point: a job stays open until the next entry on its lane, so the
+  reader must cut the DMA stream at the last exit point.
+- The close time of a job is 12 to 168 ms after its entry. It is not the
+  duration of the job.
+
+A dump of jobs of the race needs `every n-th job`, because the title scene
+makes about 100 jobs a second: `--job-dump 210:0x16270:400:50:<directory>`.
+
+## SPU lane print gate (step 0)
+
+The SPU lane hot paths printed diagnostic lines in each default run. The
+clean run `20261125T001941.414142Z` wrote these lines to the host error
+stream (`native.err`): 11,384 `[WAIT] semaphore`, 6,753 `[taskset] built`,
+6,753 `[spu_workload] dispatch`, 6,752 `[spu_workload] async` and 4,096
+`[spurs-pm] DMA`.
+
+The change is in the fork, branch `codex/spu-ls-gate`, from `combined`
+`79e7bb4c`:
+
+| Commit | Content | Game |
+|---|---|---|
+| `f46b0f51` | One gate for the probes of the local store accessors and `spu_lane_trace()`. The game carry also gates the policy-module line kinds that exist only in the copy. | `dbab5e08e7` |
+| `a70022e3` | The fork test of the gate | None |
+| `dbcaa471` | Five more line kinds behind `spu_lane_trace()` | `10d08c5403` |
+| `aeb050e6` | The fork test uses the fixture of the game check | None |
+| None | `scripts/check_spu_lane_trace.py` and `scripts/fixtures/spu_lane_trace.c` | `5d88051dd3` |
+
+`spu_lane_trace()` reads the environment variable `SPU_LANE_TRACE` one time
+for the process. The variable is on when it is set, not empty and not `0`.
+The default is off. Nine line kinds are behind the gate: `[pm-fetch]`,
+`[spurs-pm] poll`, `[pm-fill]`, `[modspan-w]`, `[spurs-pm] DMA`,
+`[taskset] built`, the `[spu_workload] dispatch HIT` and async `RETURNED`
+lines, and `[WAIT] semaphore_wait`. Error lines, halt lines, `[pm-end]`
+lines and `[svc-fail]` lines do not use the gate.
+
+`SPU_NATIVE_OWNED_MISS_LOG=1` turns on the miss counter of
+`spu_native_owned.h`. While it is on, each host thread that runs owned SPU
+code writes one `[spu-miss]` line per second with a miss. The line holds
+the misses of that second by image id and by cause: `gate stop <reason>`
+for a stop of the gate, and `no lifted entry <pc>` for a target without a
+lifted function. The default is off. The path then has one predicted
+branch on the dispatch to the interpreter.
+
+`g_spu_ls_gate` holds the armed probes as bits: `SPU_LS_LOWREAD`,
+`SPU_SMC_WATCH`, `SPU_LANE_TRACE` and `SPU_LS_WATCH`. The accessors
+`spu_ls_read128` and `spu_ls_write128` test the gate with one load and one
+predicted branch. An armed probe runs out of line with its old code.
+
+`python scripts/check_spu_lane_trace.py` builds the fixture with the
+production runtime. It runs 10 environment cases and rejects 21 mutants.
+The cases cover the nine line kinds with the trace off and on, the byte
+rule of the two accessors at addresses 0, `0x3FFF0`, one address above the
+mask and one unaligned address, and each armed probe.
+
+Measured result: none. No run yet.
+
+## SPU owned gate diet
+
+The change is in the fork, branch `codex/spu-gate-diet`, from `codex/spu-ls-gate`
+`aeb050e6`:
+
+| Commit | Content | Game |
+| --- | --- | --- |
+| `1bdafaa4a1` | plain thread-local reads in the owned gate | `a4331f0368` |
+| none (game only) | check of the gate stop list | `214b45b5fb` |
+
+The three environment readers of the owned gate keep their names and their
+text in `runtime/spu/spu_channels.c`. They now store the option value plus one
+into a thread-local word with one merged definition in `spu_native_owned.h`
+(`SPU_GATE SPU_THREAD_LOCAL int`). The inline readers `spu_owned_jobs()`,
+`spu_owned_observed()` and `spu_owned_image()` read that word. The fork tool
+`tools/spu_owned_options.py` copies the three function texts, so their text
+must not change.
+
+`spu_native_owned_run_ok(ctx, pc)` holds the stop list of the gate. The job
+dump probe is its first statement. `spu_native_owned_can_run(ctx, pc)` is
+`spu_native_owned_policy(ctx) && spu_native_owned_run_ok(ctx, pc)`. The drain
+loop in `runtime/spu/spu_drain.c` tests the policy one time per iteration and
+then tests `spu_native_owned_run_ok`. The interpreter (`spu_interp.c`) and the
+dispatch site use the inline readers through `spu_native_owned.h`. The
+generated guest code did not change.
+
+The gate still stops the lifted code for a watch list (`SPU_LS_WATCH`), the
+low read probe (`SPU_LS_LOWREAD`), self-modifying code (`SPU_SMC_WATCH`), a
+pending interrupt and the interrupt state, a pc outside the owner, an owner of
+another image, and each observation option. The job dump probe runs before the
+stop list.
+
+`python scripts/check_spu_gate_diet.py` builds `scripts/fixtures/spu_gate_diet.c`
+with the production runtime. It runs 24 production cases and 20 mutants. Each
+mutant removes one stop test or inverts the policy test; each mutant is
+rejected. No mutant removes the range test of the pc alone, because the owner
+walk holds the same bound when the policy service is off.
+
+Measured result: none. No run yet.
+
+## SPU jobmod hash cap
+
+The change is in the fork, branch `codex/spu-gate-diet`, from `codex/spu-ls-gate`
+`aeb050e6`:
+
+| Commit | Content | Game |
+| --- | --- | --- |
+| `092b2ce6d5` | name the bursts that the jobmod hash needs | `404225ca3d` |
+
+`runtime/spu/spu_jobmod_identity.h` adds `stage_burst_kind(base, lsa,
+header_identity)` and the three kinds `STAGE_SPAN_LEGACY`, `STAGE_SPAN_PENDING`
+and `STAGE_SPAN_DATA`. The block `spu_stage_accumulate` (game only, in
+`runtime/spu/spu_channels.c` between the staged jobmod identity markers) uses
+the kind in header mode (`SPU_JOBMOD_HEADER_FNV=1`):
+
+- A burst with the marker `0xC0DEC0DE` at offset 0x20 and its link base at
+  offset 0x28 is hashed as before. Its legacy key covers all bytes of the burst.
+  Its header key covers the declared image size.
+- A burst with another first 0x20 bytes is data. It is not hashed and it offers
+  no key.
+- A burst that starts with fewer than 0x30 bytes waits for 0x30 bytes. The
+  bytes that landed are hashed after the sort.
+- Header mode off: no change.
+
+The identification did not change. Each registered key is the FNV-1a-64 hash
+of `raw[:image_size - 0x20]` of the image. The replay of the 395 jobs of the
+job dump `pvs-race` gives the same keys before and after the change:
+`registry jobs=395 same_identification=395`. The hash covers 17,053,200 bytes
+after the change and 34,220,720 bytes before the change in that dump.
+
+`python scripts/check_spu_dma_hash.py` runs 18 synthetic cases and replays the
+job dump. It rejects 10 mutants, among them a wrong image size field, a header
+of another link base, a sort before the header lands, a byte order that is
+turned, and a mode that is ignored. `python scripts/check_spu_jobmod_identity.py`
+passes on the new block.
 
 ## SPURS marker wake (#327)
 
@@ -2325,7 +3597,9 @@ hook from `ab8da921`. The game uses the same hook without a fork change.
 the waiting thread after it releases the coherence lock. One waiting
 thread owns the line filter and event. Other threads use the timer.
 The owner clears the filter when its wait ends. The timer remains
-active if an event does not arrive. The switch is off by default.
+active if an event does not arrive. `SPURS_MARKER_WAKE=2` signals only when
+the committing thread reads the waited marker complete. The switch is off by
+default.
 
 `python scripts/check_spurs_marker_wake.py` compiles the adapter and
 checks the runtime hook, wait behavior, and launcher. The author
@@ -2376,6 +3650,186 @@ scope mutants. Its existing exact-rational oracle passes 36,816 helper lanes.
 These checks need no private input and do not cover SPU FPSCR status flags.
 
 Measured result: none. No run yet.
+
+## SPU SIMD helper forms
+
+Fork branch `codex/spu-simd-helpers` (base `b60efa02`), one commit per
+helper family: `0046b013` (rotqby, rotqbyi), `eb6d0b11` (cwd, cwx),
+`1876da97` (shufb), `192ce3d5` (fm), `57f2e4f8` (local store quadword swap).
+Game commits, in the order of the carry: `86e753a71d` (local store),
+`9914fbf8aa` (shufb), `1ab4585a32` (rotqby, rotqbyi, CMake option),
+`cf3d931112` (cwd, cwx), `302f168356` (fm), `2be34c4ea9` (build switch
+`--no-spu-simd`), `0a1786acd8` (oracle).
+
+The lifted SPU units compile with SSSE3 enabled. The build switch
+`SPU_SIMD=1` selects these x86 forms in `runtime/spu/spu_helpers.h`,
+`runtime/spu/spu_shuffle.h` and `runtime/spu/spu_context.h`:
+
+- `rotqby` and `rotqbyi` are one byte shuffle with a constant control vector
+  (SSSE3).
+- `cwd` and `cwx` are one constant load. The result depends on bits 2 and 3
+  of the sum only (SSE2).
+- `fm` is an integer SSE2 form of the four lanes: no branch, no
+  floating-point instruction, no change of MXCSR.
+- `shufb` calls the SSSE3 form as plain inline code: no CPUID test and no
+  target attribute in a unit with SSSE3.
+- `spu_ls_read128` and `spu_ls_write128` swap the quadword with one byte
+  shuffle (SSSE3). The M42 bridge of `spu_ls_write128` is unchanged.
+
+`rotqbybi` keeps its scalar body. A unit without SSSE3 gets the SSE2 forms
+only. The SPU runtime units of the vendor build with `-msse4.1` and get
+every form. Game sources outside the lifted SPU units that include the SPU
+headers compile without SSSE3. `SPU_SIMD` undefined or 0 keeps every scalar
+body. The existing check scripts define no `SPU_SIMD`, so they see the old
+code. The forms need SSE2 and SSSE3 only: no FMA3, no AVX.
+
+The fork uses the feature macro of the unit as its gate (`__SSSE3__`,
+`__SSE2__`). `SPU_SCALAR_HELPERS` and `SPU_SCALAR_INT` are the off switch of
+the fork. The vendor files differ from the fork files, so each carry is a
+port by hand.
+
+`scripts/check_spu_simd.py` compares each form with the scalar body of the
+same tree. Each helper has more than one million cases, with random vectors
+from a fixed seed. The driver covers the complete small input spaces
+(rotqby, rotqbyi, rotqbybi, cwd, cwx, every shufb selector byte with bit 7
+set and clear), the edge classes of `fm`, and an independent model for each
+helper with a small definition. The vendor tree passes in four builds and
+the fork in three. The check rejects 16 planted mutants per tree.
+`scripts/check_spu_float.py`, `scripts/check_spu_shufb_dispatch.py` and
+`scripts/check_spu_lane_trace.py` pass with `SPU_SIMD` undefined.
+
+Measured result: none. No run yet.
+
+## SPU float fast forms
+
+Fork branch `codex/spu-float-fast` (base `57f2e4f8` of `codex/spu-simd-helpers`),
+one commit per helper family: `100d3c8c` (`fa`, `fs`), `24a10038` (`fm`),
+`75d19cc7` (`fma`, `fms`, `fnms`), then `328ec93a` (inline FMA3, no input
+test). The game carries these four commits in this order: `b567a4a914`,
+`4705cebbd8`, `bacaed8389` and `8525086c8a`. `b567a4a914` also holds the
+build option, the oracle and this documentation. Fork commit `e0afc08e` gives
+`fnms` its own FMA3 function (`spu_sf_fast_fnma`). The game carries it in
+`f74b8a5f39`, the commit that also carries the miss counter;
+`temp/spufloat/carry_fnms/CARRY.txt` holds the hashes.
+
+`spu_fa`, `spu_fs`, `spu_fm`, `spu_fma`, `spu_fms` and `spu_fnms` have an x86
+fast form in `runtime/spu/spu_float_simd.h` and `runtime/spu/spu_helpers.h`.
+Inside a float scope the fast form is two x86 operations with no call: the
+operation (`addps`, `subps`, `mulps` or `vfmadd`) and one `addps` with `+0`.
+The result is equal to the result of the earlier path for every input.
+
+The fast form takes a call only when all these tests hold:
+
+- The scope is active (`g_spu_sf_simd_scope` is not 0).
+- A probe of two operations shows that MXCSR rounds toward zero, flushes
+  results to zero (FTZ) and treats denormal operands as zero (DAZ).
+- No result lane has a magnitude of `0x7f000000` or more. An input with
+  exponent field 255 gives a host result of this range (infinity or NaN), so
+  the same test sends these calls to the earlier path.
+
+Each other call takes the earlier path in an out-of-line cold function:
+`spu_sf_simd_binary`, `spu_sf_simd_fused` and the scalar loops.
+
+SPU rules that the fast form keeps:
+
+- Exponent field 255 is an ordinary binade on the SPU and holds infinity and
+  NaN on the host. These inputs take the earlier path, so no result of a
+  host infinity or NaN leaves the helper.
+- A zero result has sign plus. The fast form adds `+0` in the float domain.
+- A denormal operand is zero and a denormal result is zero (DAZ and FTZ).
+- `fma`, `fms` and `fnms` round one time. FMA3 is used only when
+  `spu_sf_simd_enter` has admitted it by CPUID and XGETBV
+  (`g_spu_sf_simd_scope == 2`). Scope value 1 keeps the earlier path.
+- No unit compiles with `-mfma`. `spu_sf_fast_fma` holds the FMA3 instruction
+  in inline assembly.
+
+The probe raises the underflow and inexact flags in each fast call in the mode
+of a scope. A call that takes the earlier path after the operation can also
+raise the overflow or invalid flag. `spu_sf_simd_leave` restores the complete
+MXCSR of the entry. The probe does not test the six exception masks. Game
+code that writes MXCSR keeps the masks set.
+
+The build option `PORT_SPU_FLOAT_FAST` (ON) defines `SPU_FLOAT_FAST` as 1 or
+0. The identity key of the launch record is `spu_float_fast`. An undefined
+`SPU_FLOAT_FAST` selects the fast form. The fast form needs clang or GCC.
+With plain MSVC it is off. The vendor gate does not depend on `SPU_SIMD`.
+
+The vendor files differ from the fork files, so each carry is a port by
+hand. Differences kept:
+
+- The gate has no `SPU_SCALAR_HELPERS`.
+- `spu_fm` stays one line with the macro `SPU_FM_FAST`. The override comes
+  after the block that defines the macro.
+- The fallback of `spu_fm` is `spu__fm_rest` (fork: `spu__fm_slow`).
+- The fallbacks call `spu_sf_add`, `spu_sf_mul` and `spu_sf_madd`. The fork
+  calls its `_ref` forms.
+- The comments of the two headers differ.
+
+`scripts/check_spu_float_fast.py` compares each helper with the earlier path
+of the same tree and with the exact-rational model of
+`scripts/robbe_float_oracle.py`. Each build makes 7,688,212 calls. Each
+helper gets 1,048,576 random vectors with a fixed seed (1,114,112 for the
+fused family), each special value in each lane position, denormal inputs and
+results, signed zero, infinity, NaN with payload and sign, six changed MXCSR
+modes, calls outside a scope and a scope without FMA3. Measured on 2026-11-26
+(`temp/checks/spu-float-fast-1795653852845054600`): the four builds of the
+game tree pass, and the check rejects 21 planted mutants there. The four
+builds of the fork tree at `e0afc08e` pass. On that tree the check rejects 17
+mutants: five mutants changed one FMA3 function only, and `fnms` calls the
+second function there. These five mutants now change both functions. With
+these anchors, measured on 2026-11-26
+(`temp/checks/spu-float-fast-1795667579729197600`): 8 builds pass and the
+check rejects 42 mutants. `scripts/check_spu_float.py` passed with the six
+files of `8525086c8a` before this carry
+(`temp/checks/spu-float-1795648822468345900`), and with the files of
+`f74b8a5f39` after it (`temp/checks/spu-float-1795667630249568300`).
+
+Measured result: build `f7d90152` (tree `ppu5` with this carry and with the
+miss counter of `f74b8a5f39`) against `338a9175` (tree `ppu5` without them):
+three race runs each, race time 25 to 105 s. Median 87.5, 85.0 and 90.7 ms
+against 93.9, 94.7 and 89.6 ms; p95 133 to 136 ms against 145 to 166 ms.
+
+## PPU lifter: executable sections and ELF names
+
+The first PPU tree (10 units, lifted 2026-10-07 to 2026-10-11) holds
+`func_00010200` and 26,350 label comments. The documented command with the
+game lifter file produced neither. Two runs of the regenerated tree stopped
+at the boot:
+
+- `bl 0x10200` (the start of section `.init`, called by `__init`) was dropped
+  as `/* bl -> non-code 0x00010200 */`. The executable window of the game
+  file is the span of the function list, and that list starts at `0x10210`.
+- The function names were missing, so `setjmp` and `longjmp` got no C++
+  lowering.
+
+The game carries two fixes of the fork in `tools/ppu_lifter.py`. The game
+file is a curated copy (no fork revision is byte-identical), so the carry is
+a patched file and not a cherry-pick.
+
+- Fork `59d35b7ef646` (2026-10-20, branch `combined`): the lifter admits each
+  call target in an executable section of the ELF.
+- Fork `9acbd17162d7` (branch `codex/ppu-lift-call-targets`): the lifter reads
+  the `STT_FUNC` names from the ELF symbol table, and it stops when a lifted
+  `setjmp` or `longjmp` gets no lowering.
+
+Two oracles prove a lifted tree. `scripts/check_ppu_lift_coverage.py` (game
+commit `c9fce88cec`) fails on a dropped call and on a missing lowering.
+`scripts/check_ppu_jumptables.py` (game commit `35a8a3d`) fails on a jump
+table that the lift did not emit. The first tree fails the second oracle with
+14 gaps: one of them caused the Havok worker freeze.
+
+A lift with the carried file gives 34,219 functions. Each function has the
+same text as in the first tree, with two classes of change: 1,204 functions
+use the fused VMX form (game commit `143cb3d`), and 14 dispatchers use a
+switch in place of a table-less jump. The first tree also holds hand-patched
+probe lines (`bike_probe_entry`, `havok_record_raw_oct10`). The carried
+lifter does not emit them.
+
+Fork commit `f5757561` (max-end tree for overlapping tails) is not carried.
+
+Measured result with the regenerated tree: every run has 0 `unresolved
+indirect call` lines. The race frame time did not change against the first
+tree (exe `87f5f3c3ca97ca6e`, three runs, median 91.3 to 94.0 ms).
 
 ## Whole-vector vperm, vmaxfp and vminfp in the curated lifter
 

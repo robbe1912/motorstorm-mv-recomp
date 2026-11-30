@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "rsx_cpu_surface_profile.h"
+#include "rsx_retire_stats.h"
 typedef uint32_t u32;typedef uint64_t u64;typedef long LONG;typedef unsigned long DWORD;
 typedef int SRWLOCK;typedef struct Event {int signaled;} *HANDLE;
 typedef struct LARGE_INTEGER {int64_t QuadPart;} LARGE_INTEGER;

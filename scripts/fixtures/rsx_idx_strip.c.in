@@ -1,0 +1,316 @@
+/* RSX_VP_IDXBUF: the index buffer upload of a strip against the expanded
+ * upload, compared as the triangles D3D12 draws. The same authored strip mix
+ * runs through both production uploaders of the backend:
+ *   upload_strip_vp_indexed  expanded vertex list (the default): every
+ *                            triangle corner is a stored vertex
+ *   upload_strip_vp_idxbuf   RSX_VP_IDXBUF=1: a corner vertex is stored
+ *                            once, each triangle writes three indices
+ * The expanded corners and the corners that the index buffer decodes to must
+ * be the same packed vertex bytes in the same order. Real shared attribute
+ * fetch over authored guest memory. The merge predicate of the record runs
+ * at the end: it must refuse indexed records. */
+#include "rsx_commands.h"
+#include "rsx_vertex_fetch.h"
+#include "rsx_index_strip.h"
+#include "rsx_upload_buffer.h"
+#include "rsx_vp_layout.h"
+#include "rsx_primitives.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#define VP_VERT_STRIDE 256u
+typedef rsx_vertex_value VPSlot;
+/* Stand-ins for the two record field types that need the D3D12 headers.
+ * The check reads no field of them. */
+typedef struct { u32 address, filter, control0, border[4]; } rsx_guest_sampler_regs;
+typedef struct { u32 format, width, height, flags; } rsx_depth_sample_view;
+@RECORD@
+#define MAX_DRAWS 4
+/* The state fields that the extracted production functions read. */
+static struct {
+    void* vp_vb_mapped;
+    u32 vp_vb_offset, vp_parity, vp_capacity;
+    void* vp_root_sig;
+    const rsx_state* current_rsx_state;
+    int merge_prev_draw;
+    u32 merge_first_end, draw_count;
+    D3D12DrawRecord draws[MAX_DRAWS];
+} s_d3d;
+static rsx_vp_layout s_vp_layout = RSX_VP_LAYOUT_FULL;
+static int upload_allocate(void* c,uint64_t bytes,rsx_upload_buffer* b)
+{(void)c;b->memory=malloc((size_t)bytes);b->resource=b->memory;if(b->memory)memset(b->memory,0xcd,(size_t)bytes);return b->memory!=NULL;}
+static int upload_retire(void* c){(void)c;return 1;}
+static void upload_dispose(void* c,rsx_upload_buffer* b){(void)c;free(b->memory);}
+static void vp_upload_reserve(u64 n)
+{
+    rsx_upload_buffer b={s_d3d.vp_vb_mapped,s_d3d.vp_vb_mapped,s_d3d.vp_capacity};
+    const rsx_upload_ops ops={NULL,upload_allocate,upload_retire,upload_dispose};
+    if(!rsx_vp_layout_reserve(&b,s_d3d.vp_vb_offset,n*s_vp_layout.stride,&ops))abort();
+    s_d3d.vp_vb_mapped=b.memory;s_d3d.vp_capacity=b.capacity;
+}
+static u8 guest[16*1024*1024];
+uint8_t* vm_base=guest;
+static u32 indices[201000];
+static rsx_state state;
+u32 cellGcmResolveLocated(int location,u32 offset)
+{ if(offset>=0x800000) abort(); return offset+(location?0x800000:0); }
+static u32 read_guest_index(const rsx_state* s,u32 k)
+{ return ((s->index_array_dma>>4)&15)==1?indices[k]&65535u:indices[k]; }
+static void rsx_vtx_pos_dbg(const rsx_state* s,const float* v,u32 n)
+{ (void)s;(void)v;(void)n; }
+static double perf_now(void) { return 0.0; }
+static int guest_sampler_matches(const D3D12DrawRecord* dr) { (void)dr; return 1; }
+/* State keys of the merge predicate: constants, so the predicate result depends on the records only. */
+static u32 rsx_record_color_masks(const rsx_state* s){(void)s;return 15u;}
+static u32 rsx_blend_key(const rsx_state* s,int b){(void)s;return (u32)b;}
+static u32 rsx_cull_key(const rsx_state* s){(void)s;return 0;}
+static u64 rsx_polygon_offset_key(const rsx_state* s){(void)s;return 0;}
+@FETCH_VERTEX_FUNCTION@
+@INDEXED_STRIP_FUNCTION@
+@INDEX_BUFFER_FUNCTION@
+@MERGE@
+#define CHECK(x) do{if(!(x)){fprintf(stderr,"FAIL line%d: %s\n",__LINE__,#x);return 1;}}while(0)
+/* The 32-bit case stores three vertices per index of a 65536 index draw. */
+#define MAX_CORNERS 200000u
+static u8 *expanded,*decoded;
+static u32 expanded_n,decoded_n,stride,stored_total,indices_total,wide_total,epoch_base;
+static void be32(u8* p,u32 w)
+{p[0]=(u8)(w>>24);p[1]=(u8)(w>>16);p[2]=(u8)(w>>8);p[3]=(u8)w;}
+static void setup_guest(void)
+{
+    memset(&state,0,sizeof state);
+    for(int a=0;a<16;++a)for(int c=0;c<4;++c){
+        const u32 bits[]={0x80000000u,0x7fc12345u,0x3f800000u,0xdeadbeefu};
+        memcpy(&state.vertex_data4f[a][c],&bits[(a+c)%4],4);
+    }
+    const u32 type[]={2,4,3,1,6,5,7},size[]={4,3,2,4,3,2,4},stride[]={16,8,4,12,8,4,4};
+    for(u32 a=0;a<7;++a){
+        state.vertex_attribs[a].enabled=1;state.vertex_attribs[a].type=type[a];
+        state.vertex_attribs[a].size=size[a];state.vertex_attribs[a].stride=stride[a];
+        state.vertex_attribs[a].offset=a*0x10000+((a&1)?0:0x80000000u);
+        for(u32 v=0;v<512;++v){
+            u8* p=guest+a*0x10000+((a&1)?0x800000:0)+v*stride[a];
+            for(u32 k=0;k<stride[a];++k)p[k]=(u8)(v*17+k*29+a*37);
+            if(!a){float f[4]={(float)v,-(float)v,0,1};for(int k=0;k<4;++k){u32 b;memcpy(&b,&f[k],4);be32(p+k*4,b);}}
+        }
+    }
+    state.vertex_attribs[2].frequency=3;
+}
+/* One callback of the mix: the draw command arguments and the state that
+ * the strip cursor and the restart rule read. */
+typedef struct { u32 first,count,fan,dma,restart_enable,restart,epoch; } step;
+/* (dma >> 4) & 15 == 1 selects 16-bit guest indices. */
+#define U16 0x10u
+#define U32 0x0u
+static step STEP(u32 first,u32 count,int fan,u32 dma,u32 enable,u32 restart,u32 epoch)
+{ step s={first,count,(u32)(fan!=0),dma,enable,restart,epoch};return s; }
+static void apply(const step* s)
+{
+    state.index_array_dma=s->dma;state.restart_index_enable=s->restart_enable;state.restart_index=s->restart;
+    /* The epoch base changes per run, so the cursor of a path never carries a
+     * corner of an earlier run into this one. */
+    state.begin_epoch=epoch_base*16u+s->epoch;
+}
+static const u8* half_base(u32 parity)
+{ return (const u8*)s_d3d.vp_vb_mapped+(u64)parity*s_d3d.vp_capacity*VP_VERT_STRIDE; }
+/* The default path: every corner is a stored vertex at the upload offset. */
+static int run_expanded(const step* steps,u32 n,u32 parity)
+{
+    s_d3d.vp_vb_offset=0;s_d3d.vp_parity=parity;expanded_n=0;
+    for(u32 i=0;i<n;i++){
+        const step* s=&steps[i];apply(s);
+        const u32 before=s_d3d.vp_vb_offset;
+        const u32 vertices=upload_strip_vp_indexed(&state,s->first,s->count,(int)s->fan);
+        CHECK(vertices%3==0);
+        CHECK(s_d3d.vp_vb_offset==(u64)before+(u64)vertices*stride);
+        CHECK(expanded_n+vertices<=MAX_CORNERS);
+        const u8* base=half_base(parity)+before;
+        for(u32 v=0;v<vertices;v++)memcpy(expanded+(size_t)(expanded_n+v)*stride,base+(size_t)v*stride,stride);
+        expanded_n+=vertices;
+    }
+    return 0;
+}
+/* The record as d3d12_draw_indexed fills it for an index buffer strip. */
+static D3D12DrawRecord record_of(const rsx_vp_index_upload* r)
+{
+    D3D12DrawRecord dr;memset(&dr,0,sizeof dr);
+    dr.vb_byte_offset=r->vertex_offset;dr.vertex_count=r->vertices;dr.vb_stride=stride;
+    dr.index_offset=r->index_offset;dr.index_count=r->index_count;dr.index_bytes=r->index_bytes;
+    return dr;
+}
+/* What D3D12 draws for an indexed record. The replay binds the index buffer
+ * view at index_offset of the parity half and issues DrawIndexedInstanced(
+ * index_count, 1, 0, vb_byte_offset / vb_stride, 0): corner i is index i of
+ * the record, and index value m selects the stored vertex m. */
+static int decode_record(const D3D12DrawRecord* dr,u32 parity)
+{
+    const u8* half=half_base(parity);
+    CHECK(dr->index_count&&dr->index_count%3==0);
+    CHECK(dr->index_bytes==2u||dr->index_bytes==4u);
+    /* An index store needs its width, and the vertex start must sit on the stride. */
+    CHECK(dr->index_offset%4u==0);
+    CHECK(dr->vb_stride==stride&&dr->vb_byte_offset%stride==0);
+    /* The index data ends before the vertices, the vertices end at the upload offset. */
+    CHECK((u64)dr->index_offset+(u64)dr->index_count*dr->index_bytes<=dr->vb_byte_offset);
+    CHECK((u64)dr->vb_byte_offset+(u64)dr->vertex_count*stride<=s_d3d.vp_vb_offset);
+    CHECK(decoded_n+dr->index_count<=MAX_CORNERS);
+    for(u32 i=0;i<dr->index_count;i++){
+        u32 number=dr->index_bytes==2u?((const uint16_t*)(half+dr->index_offset))[i]:((const uint32_t*)(half+dr->index_offset))[i];
+        CHECK(number<dr->vertex_count);
+        memcpy(decoded+(size_t)(decoded_n+i)*stride,half+dr->vb_byte_offset+(size_t)number*stride,stride);
+    }
+    decoded_n+=dr->index_count;
+    return 0;
+}
+static int run_indexed(const step* steps,u32 n,u32 parity)
+{
+    s_d3d.vp_vb_offset=0;s_d3d.vp_parity=parity;decoded_n=0;stored_total=0;indices_total=0;wide_total=0;
+    for(u32 i=0;i<n;i++){
+        const step* s=&steps[i];apply(s);
+        const u32 before=s_d3d.vp_vb_offset;
+        const rsx_vp_index_upload* r=upload_strip_vp_idxbuf(&state,s->first,s->count,(int)s->fan);
+        /* Nothing stored: no index data, no vertex, no offset change. */
+        if(!r){CHECK(s_d3d.vp_vb_offset==before);continue;}
+        D3D12DrawRecord dr=record_of(r);
+        /* 16-bit indices unless the worst case, three stored vertices per index, passes 65536. */
+        CHECK(dr.index_bytes==((u64)s->count*3u>65536u?4u:2u));
+        CHECK(dr.vb_byte_offset>=before);
+        CHECK(s_d3d.vp_vb_offset==(u64)dr.vb_byte_offset+(u64)dr.vertex_count*stride);
+        stored_total+=dr.vertex_count;indices_total+=dr.index_count;wide_total+=dr.index_bytes==4u;
+        if(decode_record(&dr,parity))return 1;
+    }
+    return 0;
+}
+static int compare(void)
+{
+    if(expanded_n!=decoded_n){fprintf(stderr,"FAIL triangles differ: %u expanded corners, %u index buffer corners\n",expanded_n,decoded_n);return 1;}
+    for(u32 i=0;i<expanded_n;i++)
+        if(memcmp(expanded+(size_t)i*stride,decoded+(size_t)i*stride,stride)){
+            fprintf(stderr,"FAIL corner %u of %u: the index buffer vertex differs from the expanded vertex (stride %u)\n",i,expanded_n,stride);return 1;}
+    /* A corner vertex is stored at most once per corner. */
+    CHECK(stored_total<=expanded_n);
+    return 0;
+}
+/* saving: the mix shares corners, so the stored vertices are fewer than half
+ * of the corners. */
+static int run(const char* name,u32 mask,const step* steps,u32 n,int saving)
+{
+    rsx_vp_layout_init(&s_vp_layout,mask);stride=s_vp_layout.stride;
+    free(expanded);free(decoded);
+    expanded=malloc((size_t)MAX_CORNERS*stride);decoded=malloc((size_t)MAX_CORNERS*stride);
+    CHECK(expanded&&decoded);
+    for(u32 parity=0;parity<2;parity++){
+        ++epoch_base;
+        if(run_expanded(steps,n,parity))return 1;
+        if(run_indexed(steps,n,parity))return 1;
+        if(compare())return 1;
+        if(saving&&stored_total*2u>=expanded_n){fprintf(stderr,"FAIL %s: %u stored vertices for %u corners\n",name,stored_total,expanded_n);return 1;}
+    }
+    printf("PASS %-18s stride %3u: %7u corners, %7u stored vertices, %7u indices\n",name,stride,expanded_n,stored_total,indices_total);
+    return 0;
+}
+/* The production merge predicate of a TRIANGLES batch with the record before
+ * it. A merge appends vertices to that record, so it must refuse an indexed
+ * record and an indexed upload. The record is set up by hand. */
+static int check_merge(void)
+{
+    rsx_state previous;memset(&previous,0,sizeof previous);
+    previous.vp_ucode_bytes=16;previous.shader_program=0x123;previous.color_mask=15;
+    memset(&s_d3d,0,sizeof s_d3d);
+    s_d3d.current_rsx_state=&previous;s_d3d.vp_vb_mapped=s_d3d.vp_root_sig=(void*)1;
+    s_d3d.merge_prev_draw=1;s_d3d.merge_first_end=3;s_d3d.draw_count=1;
+    D3D12DrawRecord* pv=&s_d3d.draws[0];memset(pv,0,sizeof *pv);
+    pv->is_vp=1;pv->topology=RSX_TOPOLOGY_TRIANGLES;pv->fp_addr=previous.shader_program;
+    pv->cmask=rsx_record_color_masks(&previous);pv->cull=rsx_cull_key(&previous);
+    pv->bias_key=rsx_polygon_offset_key(&previous);pv->blend_key=rsx_blend_key(&previous,previous.blend_enable);
+    pv->begin_epoch=previous.begin_epoch;pv->vb_stride=s_vp_layout.stride;pv->vertex_count=3;
+    const u32 rec=3*pv->vb_stride;
+    /* Expanded upload into an expanded record: the merge is allowed. */
+    if(!vp_triangle_can_merge(RSX_PRIMITIVE_TRIANGLES,3,rec,0,0)){fprintf(stderr,"FAIL merge of two expanded records refused\n");return 1;}
+    pv->index_count=9;
+    if(vp_triangle_can_merge(RSX_PRIMITIVE_TRIANGLES,3,rec,0,0)){fprintf(stderr,"FAIL merge into an indexed record\n");return 1;}
+    pv->index_count=0;
+    if(vp_triangle_can_merge(RSX_PRIMITIVE_TRIANGLES,3,rec,0,9)){fprintf(stderr,"FAIL merge of an indexed upload\n");return 1;}
+    printf("PASS merge predicate: expanded records merge, indexed records never\n");
+    return 0;
+}
+int main(void)
+{
+    static step steps[160];
+    setup_guest();
+    /* The upload heap of the fixture: two parity halves of 4096 units of 256 bytes. */
+    s_d3d.vp_capacity=4096u;s_d3d.vp_vb_mapped=malloc(2u*4096u*VP_VERT_STRIDE);
+    if(!s_d3d.vp_vb_mapped)return 1;
+    /* A two-row grid: every index after the first two is shared by two triangles. */
+    for(u32 k=0;k<256;++k)indices[400+k]=(k&1u)?100u+(k>>1):(k>>1);
+    for(u32 m=0;m<3;++m){
+        const u32 masks[3]={0xFFFFu,0xCF8Fu,0x0001u};
+        steps[0]=STEP(400,100,0,U16,0,0,0);steps[1]=STEP(500,156,0,U16,0,0,0);
+        if(run("grid split 100+156",masks[m],steps,2,1))return 1;
+    }
+    /* Restarts. A double restart makes no degenerate triangle; 0xFFFE is a vertex. */
+    for(u32 k=0;k<9;++k)indices[600+k]=k;
+    indices[609]=0xFFFFu;indices[610]=0xFFFFu;
+    for(u32 k=0;k<10;++k)indices[611+k]=10+k;
+    indices[621]=0xFFFEu;indices[622]=0xFFFFu;
+    for(u32 k=0;k<10;++k)indices[623+k]=20+k;
+    steps[0]=STEP(600,33,0,U16,1,0xFFFFu,0);
+    if(run("restart u16",0xFFFFu,steps,1,0))return 1;
+    steps[0]=STEP(600,33,0,U16,0,0xFFFFu,0);
+    if(run("restart disabled",0xCF8Fu,steps,1,0))return 1;
+    for(u32 k=0;k<10;++k)indices[1000+k]=30+k;
+    indices[1010]=0xFFFFFFFFu;
+    for(u32 k=0;k<10;++k)indices[1011+k]=40+k;
+    indices[1021]=0xFFFFFFFFu;indices[1022]=0xFFFFFFFFu;
+    for(u32 k=0;k<10;++k)indices[1023+k]=50+k;
+    steps[0]=STEP(1000,33,0,U32,1,0xFFFFFFFFu,0);
+    if(run("restart u32 ffffffff",0xFFFFu,steps,1,0))return 1;
+    /* The same strip with 0xFFFF markers: a 32-bit index honors that restart value too. */
+    for(u32 k=0;k<33;++k)indices[1200+k]=indices[1000+k]==0xFFFFFFFFu?0xFFFFu:indices[1000+k];
+    steps[0]=STEP(1200,33,0,U32,1,0xFFFFu,0);
+    if(run("restart u32 ffff",0x0109u,steps,1,0))return 1;
+    /* A fan: the first index after a restart is the new center. */
+    indices[700]=70;for(u32 k=0;k<8;++k)indices[701+k]=71+k;indices[709]=0xFFFFu;indices[710]=72;
+    for(u32 k=0;k<7;++k)indices[711+k]=79+k;
+    steps[0]=STEP(700,18,1,U16,1,0xFFFFu,0);
+    if(run("fan restart",0xFFFFu,steps,1,0))return 1;
+    /* State changes between callbacks reset the cursor. */
+    steps[0]=STEP(400,60,0,U16,0,0,0);steps[1]=STEP(460,60,0,U16,0,0,1);steps[2]=STEP(520,60,1,U16,0,0,1);
+    if(run("epoch and fan",0xCF8Fu,steps,3,0))return 1;
+    /* Short callbacks: the first two hold corners only. */
+    steps[0]=STEP(400,1,0,U16,0,0,0);steps[1]=STEP(401,1,0,U16,0,0,0);steps[2]=STEP(402,2,0,U16,0,0,0);steps[3]=STEP(404,2,0,U16,0,0,0);
+    if(run("short callbacks",0xFFFFu,steps,4,0))return 1;
+    /* Five indices in one cache set: every corner misses. */
+    for(u32 k=0;k<256;++k)indices[800+k]=(k%5u)*32u;
+    steps[0]=STEP(800,256,0,U16,0,0,0);
+    if(run("cache thrash",0x0109u,steps,1,0))return 1;
+    /* Three indices in one cache set over 65536 indices: three stored
+     * vertices per triangle, more than 65536, so the indices are 32-bit. */
+    for(u32 k=0;k<65536;++k)indices[2000+k]=(k%3u)*32u;
+    steps[0]=STEP(2000,65536,0,U16,0,0,0);
+    if(run("32-bit indices",0x0001u,steps,1,0))return 1;
+    CHECK(wide_total==1);
+    /* A seeded mix of everything above. */
+    u32 random=0x9E3779B9u;
+    for(u32 k=0;k<60000;++k){
+        random=random*1664525u+1013904223u;
+        indices[k]=(random>>7)%600u;
+        /* The same list with 0xFFFFFFFF markers and with 0xFFFF markers. A step reads
+         * the list whose marker its restart rule honors, or the plain list when the
+         * rule honors none: a marker that is not a restart is a vertex index. */
+        indices[70000+k]=(k%11u==5u)?0xFFFFFFFFu:(random>>7)%600u;
+        indices[140000+k]=(k%11u==5u)?0xFFFFu:(random>>7)%600u;
+    }
+    for(u32 i=0;i<150;++i){
+        random=random*1664525u+1013904223u;
+        const u32 r=random;
+        const u32 wide=(r>>2)&1u,u32dma=(r&2u)?0u:1u,restart32=(r&8u)?1u:0u;
+        const u32 honored=wide&&(u32dma||!restart32);
+        steps[i]=STEP((honored?(restart32?70000u:140000u):0u)+r%60000u,1u+(r>>8)%256u,(int)(r&1u),(r&2u)?U16:U32,wide,restart32?0xFFFFFFFFu:0xFFFFu,(r>>4)%3u);
+    }
+    if(run("random mix 150",0xCF8Fu,steps,150,0))return 1;
+    if(check_merge())return 1;
+    free(expanded);free(decoded);
+    printf("PASS RSX_VP_IDXBUF: the index buffer strip upload draws the triangles of the expanded upload\n");
+    return 0;
+}

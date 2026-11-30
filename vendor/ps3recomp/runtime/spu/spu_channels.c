@@ -26,6 +26,7 @@ void spu_halt(spu_context*); /* Policy trampolines can precede its definition. *
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <limits.h>
 /* ---------------------------------------------------------------------------
  * Slow-quantum guest-read ring (round-5 diagnostics; no behavior change).
  *
@@ -81,6 +82,9 @@ void spu_gread_dump(const char* tag, uint32_t wid, uint32_t spu)
 #ifdef __cplusplus
 extern "C" {
 #endif
+/* Opt-in SPU job dump. The definitions are in this file because each build
+ * links it; the two hooks add no link dependency to the headers. */
+#include "spu_job_dump.inc"
 
 /* The SPU decrementer ticks at the PS3 timebase, 79.8 MHz -- the same clock
  * sys_time_get_timebase_frequency reports to the PPU. Titles calibrate real
@@ -512,31 +516,47 @@ void spu_stop(spu_context* ctx)
 
 /* Run a lifted SPU entry with a halt landing pad. Returns 1 if the job halted
  * (via spu_halt), 0 if it returned normally. */
+/* The three option readers of spu_native_owned.h. Each runs one time on a
+ * host thread: it reads the option and fills the thread-local word that the
+ * inline readers use. */
 int spu_native_owned_enabled(void) {
-    static SPU_THREAD_LOCAL int mode=-1;
-    if (mode<0) {
-        const char* value=getenv("SPU_NATIVE_OWNED_JOBS");
-        if (!value || !strcmp(value,"0")) mode=0;
-        else if (!strcmp(value,"1")) mode=1;
-        else { fprintf(stderr,"invalid SPU_NATIVE_OWNED_JOBS: expected 0 or 1\n"); abort(); }
-    }
+    const char* value=getenv("SPU_NATIVE_OWNED_JOBS");
+    int mode;
+    if (!value || !strcmp(value,"0")) mode=0;
+    else if (!strcmp(value,"1")) mode=1;
+    else { fprintf(stderr,"invalid SPU_NATIVE_OWNED_JOBS: expected 0 or 1\n"); abort(); }
+    g_spu_native_owned_mode=mode+1;
     return mode;
 }
 int spu_native_owned_observed(void) {
+    int observed;
 #if PS3_EXECUTION_OBSERVATION || PS3_ATOMIC_OBSERVATION
-    return 1; /* retain the original interpreter observation granularity */
+    observed=1; /* retain the original interpreter observation granularity */
 #else
-    static SPU_THREAD_LOCAL int observed=-1;
-    if (observed<0) {
-        static const char* const options[]={"SPU_TRACE_CALLS","SPU_BOUNDARY_DIR",
-            "SPU_CALLTRACE","SPU_PCHIST","SPU_LS_LOWREAD","SPU_LS_WATCH",
-            "SPU_SMC_WATCH","SPU_STEPCAP","SPU_TRACE","YDKJ_SPU_TRACE","YDKJ_CRI_GATE1TRACE"};
-        observed=0;
-        for (unsigned i=0;i<sizeof(options)/sizeof(options[0]);++i)
-            observed |= getenv(options[i])!=NULL;
-    }
-    return observed;
+    static const char* const options[]={"SPU_TRACE_CALLS","SPU_BOUNDARY_DIR",
+        "SPU_CALLTRACE","SPU_PCHIST","SPU_LS_LOWREAD","SPU_LS_WATCH",
+        "SPU_SMC_WATCH","SPU_STEPCAP","SPU_TRACE","YDKJ_SPU_TRACE","YDKJ_CRI_GATE1TRACE"};
+    observed=0;
+    for (unsigned i=0;i<sizeof(options)/sizeof(options[0]);++i)
+        observed |= getenv(options[i])!=NULL;
 #endif
+    g_spu_native_owned_observed=observed+1;
+    return observed;
+}
+int spu_native_owned_image(void) {
+    const char* value = getenv("SPU_NATIVE_OWNED_IMAGE");
+    int image = 0;
+    if (value) {
+        unsigned long id = strtoul(value, NULL, 10);
+        if (!id || id > INT_MAX ||
+            value[strspn(value, "0123456789")] != '\0') {
+            fprintf(stderr, "invalid SPU_NATIVE_OWNED_IMAGE: expected a positive decimal image ID\n");
+            abort();
+        }
+        image = (int)id;
+    }
+    g_spu_native_owned_image=image+1;
+    return image;
 }
 void spu_native_owned_interpret(spu_context* ctx) {
     spu_pm_interp_trampoline(ctx);
@@ -798,6 +818,8 @@ unsigned g_ms_last_img, g_ms_last_seq;
  * that filler's data source is the broken input. Capped 12 then 1/256. */
 void spu_pm_fill_note(spu_context* ctx, uint32_t lsa, const void* bytes16, const char* src)
 {
+    /* SPU_LANE_TRACE gates the [pm-fill] lines; see spu_context.h. */
+    if (!spu_lane_trace()) return;
     static int _n = 0;
     if (_n++ < 12 || (_n % 256) == 0) {
         const uint8_t* b = (const uint8_t*)bytes16;
@@ -2266,7 +2288,29 @@ static unsigned s_stage_good_n;
  * trailer, so a loader that pads its last transfer (MS1's MP3 job objects:
  * 0x179B0-byte image staged as 0x17A00) never matches. SPU_JOBMOD_HEADER_FNV=1
  * also offers, exactly once per burst, the key over the span its C0DEC0DE
- * header declares. Configure before workers start; unset or 0 = legacy only. */
+ * header declares. Configure before workers start; unset or 0 = legacy only.
+ * In that mode a burst without the magic at +0x20 is data: no identity has
+ * that form, so the runtime hashes no byte of it and offers no key. A burst
+ * is sorted when it holds 0x30 bytes. The keys of each other burst do not
+ * change. */
+/* Hash one transfer of a burst that is not data: every byte into the legacy
+ * key, the bytes of the declared span into the header key. Returns 1 when
+ * the header key is complete at the end of this call. */
+static int stage_hash_bytes(spu_context* ctx, const uint8_t* ls, uint32_t size)
+{
+    for (uint32_t i = 0; i < size; ++i)
+        ctx->stage_fnv = (ctx->stage_fnv ^ ls[i]) * 1099511628211ULL;
+    int header_ready = 0;
+    if (ctx->stage_hdr_len < ctx->stage_hdr_span) {
+        uint32_t take = ctx->stage_hdr_span - ctx->stage_hdr_len;
+        if (take > size) take = size;
+        for (uint32_t i = 0; i < take; ++i)
+            ctx->stage_hdr_fnv = (ctx->stage_hdr_fnv ^ ls[i]) * 1099511628211ULL;
+        ctx->stage_hdr_len += take;
+        header_ready = ctx->stage_hdr_len == ctx->stage_hdr_span;
+    }
+    return header_ready;
+}
 /* Account one policy-mode transfer into LS [lsa, lsa+size). Writes the
  * candidate registry keys, legacy first, and returns how many (0..2). */
 static unsigned spu_stage_accumulate(spu_context* ctx, const uint8_t* ls, uint32_t lsa,
@@ -2278,22 +2322,20 @@ static unsigned spu_stage_accumulate(spu_context* ctx, const uint8_t* ls, uint32
         ctx->stage_ea0 = ea;
         ctx->stage_hashed = 0;
         ctx->stage_fnv = 1469598103934665603ULL;
-        ctx->stage_hdr_span = header_identity ? stage_header_span(ls, lsa, size) : 0;
+        ctx->stage_hdr_span = !header_identity ? STAGE_SPAN_LEGACY
+            : size >= 0x30u ? stage_burst_kind(ls, lsa, 1) : STAGE_SPAN_PENDING;
         ctx->stage_hdr_len = 0;
         ctx->stage_hdr_fnv = 1469598103934665603ULL;
+    } else if (ctx->stage_hdr_span == STAGE_SPAN_PENDING && ctx->stage_hashed + size >= 0x30u) {
+        ctx->stage_hdr_span = stage_burst_kind(ctx->ls + ctx->stage_lo, ctx->stage_lo, 1);
+        if (ctx->stage_hdr_span < STAGE_SPAN_PENDING) /* not data: the bytes that
+            landed before the sort belong to the burst as well */
+            stage_hash_bytes(ctx, ctx->ls + ctx->stage_lo, ctx->stage_hashed);
     }
-    for (uint32_t i = 0; i < size; ++i)
-        ctx->stage_fnv = (ctx->stage_fnv ^ ls[i]) * 1099511628211ULL;
+    if (ctx->stage_hdr_span == STAGE_SPAN_PENDING) { ctx->stage_hashed += size; return 0; }
+    if (ctx->stage_hdr_span > STAGE_SPAN_PENDING) return 0; /* data: no hash, no key */
+    const int header_ready = stage_hash_bytes(ctx, ls, size);
     ctx->stage_hashed += size;
-    int header_ready = 0;
-    if (ctx->stage_hdr_len < ctx->stage_hdr_span) {
-        uint32_t take = ctx->stage_hdr_span - ctx->stage_hdr_len;
-        if (take > size) take = size;
-        for (uint32_t i = 0; i < take; ++i)
-            ctx->stage_hdr_fnv = (ctx->stage_hdr_fnv ^ ls[i]) * 1099511628211ULL;
-        ctx->stage_hdr_len += take;
-        header_ready = ctx->stage_hdr_len == ctx->stage_hdr_span;
-    }
     if (ctx->stage_hashed < 0x800u) return 0;
     unsigned n = 0;
     keys[n++] = ctx->stage_fnv;
@@ -2537,7 +2579,7 @@ void spu_overlay_note_get(spu_context* ctx, uint32_t ea, const uint8_t* ls, uint
                           } }
                 }
                 ctx->stage_hashed = 0;   /* complete: don't re-match follow-ups */
-            } else if (ctx->stage_hashed >= 0x800u) {
+            } else if (ctx->stage_hashed >= 0x800u && ctx->stage_hdr_span < STAGE_SPAN_PENDING) {
                 /* Round-9: the streamed module matched NO registered hash.
                  * Old code was silent here -- a new attract-cycle jobmod
                  * (PVS video-post class) then never got a resident_code
@@ -3410,7 +3452,7 @@ void spu_indirect_branch(spu_context* ctx)
         if (ctx->pc == SPURS_PM_SELECT_WORKLOAD_LS) {
             /* Keep the current virtual SPU's workload selected. */
             unsigned n = ++g_spurs_pm_polls;
-            if (n <= 4 || (n % 4096) == 0)
+            if (spu_lane_trace() && (n <= 4 || (n % 4096) == 0))
                 fprintf(stderr, "[spurs-pm] poll #%u (r3=0x%08X) -> continue\n",
                         n, ctx->gpr[3]._u32[0]);
             ctx->gpr[3] = spu_make_preferred_u32(spu_pm_current_workload(ctx));
@@ -3610,9 +3652,9 @@ void spu_indirect_branch(spu_context* ctx)
      * Only an existing first-owner registry hit may enter native job code,
      * apart from a registered policy service called by such code. */
     if (g_spu_pm_svc_on && spu_native_owned_policy(ctx) && pm_svc_branch(ctx)) return;
-    if (spu_native_owned_policy(ctx) &&
-        (!spu_native_owned_can_run(ctx,ctx->pc) || !spu_lifted_lookup(ctx,ctx->pc))) {
-        spu_native_owned_interpret(ctx); return;
+    if (spu_native_owned_policy(ctx)) {
+        const int miss = spu_native_owned_miss(ctx);
+        if (miss) { spu_miss_hit(ctx, miss); spu_native_owned_interpret(ctx); return; }
     }
     spu_fn fn = NULL;
     int code_owner = 0;

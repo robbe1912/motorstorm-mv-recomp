@@ -1,5 +1,6 @@
 """Game-free regressions for the formerly human/timed menu reproduction loop."""
 import json
+import itertools
 import os
 import struct
 import tempfile
@@ -43,6 +44,55 @@ class PadSendTests(unittest.TestCase):
         (frame.parent / 'manifest.txt').write_text('capture_index=1 capture_reason=1 presenting=1')
         return frame
 
+    def test_replay_does_not_send_on_a_frame_with_unchecked_secondary_conditions(self):
+        for optional in (False, True):
+            for advance in ('before selection', 'before write'):
+                with self.subTest(optional=optional, advance=advance), tempfile.TemporaryDirectory() as d, \
+                     patch('native_pad.psutil.Process') as factory:
+                    root = Path(d).resolve()
+                    checked = self.fixture(root, factory.return_value)
+                    pixels = bytearray(checked.read_bytes())
+                    offset = 54 + ((40 - 25 - 1) * 80 + 55) * 3
+                    pixels[offset:offset + 3] = b'\xff\xff\xff'
+                    checked.write_bytes(pixels)
+                    changed = root / 'rsx/frame_01/backbuffer.bmp'
+                    changed.parent.mkdir()
+                    synthetic_bmp(changed, 10)
+                    (changed.parent / 'manifest.txt').write_text('capture_index=2 presenting=1')
+                    target = root / 'target.bmp'
+                    synthetic_bmp(target, 45)
+                    launch = json.loads((root / 'launch.json').read_text())
+                    launch['elf_sha256'] = 'authored identity'
+                    (root / 'launch.json').write_text(json.dumps(launch))
+                    state = dict(reference=str(checked), roi=[0, 0, 40, 40], label='authored caption',
+                                 mask=0x4000, polls=4, checks=[dict(reference=str(checked),
+                                 roi=[40, 20, 40, 20], mode='pixels')])
+                    self.assertTrue(matches(checked, state))
+                    self.assertFalse(matches(changed, state))
+                    finish = dict(reference=str(target), roi=[0, 0, 80, 40], label='authored target')
+                    profile = dict(schema=1, elf_sha256='authored identity',
+                                   steps=[dict(finish, mask=0x4000, polls=4)] if optional else [state],
+                                   target=finish, optional_actions=[dict(state, after_step=0)] if optional else [])
+                    path = root / 'route.json'
+                    path.write_text(json.dumps(profile))
+                    replace = os.replace
+                    def acknowledge(source, destination):
+                        replace(source, destination)
+                        (root / 'native.log').write_text('[cellPad] PAD_FILE press 0x4000\n')
+                    clock = itertools.count(0, .1)
+                    frames = itertools.chain([checked] if advance == 'before write' else [],
+                                             itertools.repeat(changed))
+                    with patch('menu_replay.latest_frame', return_value=checked), \
+                         patch('native_pad.latest_frame', side_effect=lambda _: next(frames)), \
+                         patch('native_pad.os.replace', side_effect=acknowledge), \
+                         patch('menu_replay.time.monotonic', side_effect=lambda: next(clock)), \
+                         patch('menu_replay.time.sleep'):
+                        with self.assertRaises(TimeoutError):
+                            replay(root, path, timeout=1)
+                    self.assertEqual((root / 'pad.txt').read_text(), '0\n')
+                    self.assertFalse((root / 'navigation.jsonl').exists())
+                    self.assertEqual(list(root.glob('pad-*.pending')), [])
+
     def test_offscreen_capture_cannot_replace_presented_screen(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
@@ -84,7 +134,8 @@ class PadSendTests(unittest.TestCase):
                     (root / 'native.log').write_text('[cellPad] PAD_FILE press 0x4000\n')
                 with patch('native_pad.os.replace', side_effect=sharing), patch('native_pad.time.sleep'):
                     def send():
-                        return native_pad.send(root, frame, [0, 0, 80, 40], 0x4000, 8, 'authored sharing probe')
+                        return native_pad.send(root, frame, [0, 0, 80, 40], 0x4000, 8,
+                                               'authored sharing probe', expected_frame=frame)
                     if case == 'transient':
                         event = send()
                         self.assertTrue(event['acknowledged'])
@@ -137,6 +188,30 @@ class PadSendTests(unittest.TestCase):
 
 
 class MenuReplayTests(unittest.TestCase):
+    def test_normal_action_requires_distinct_consecutive_matching_captures(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d).resolve()
+            early, wrong, ready, settled, target = [root / f'{n}.bmp' for n in range(5)]
+            for frame, left in zip((early, wrong, ready, settled, target), (10, 36, 10, 10, 58)):
+                synthetic_bmp(frame, left)
+            profile = dict(
+                schema=1, elf_sha256='authored identity',
+                steps=[dict(reference=str(ready), roi=[0, 0, 80, 40], label='ticket',
+                            mask=0x4000, polls=4, mode='pixels', stable_frames=2)],
+                target=dict(reference=str(target), roi=[0, 0, 80, 40], label='race', mode='pixels'),
+            )
+            path = root / 'profile.json'
+            path.write_text(json.dumps(profile))
+            with patch('menu_replay.owned', return_value={'elf_sha256': 'authored identity'}), \
+                 patch('menu_replay.latest_frame', side_effect=[early, early, wrong, ready, settled, target]), \
+                 patch('menu_replay.send', return_value={'observed_frame': str(settled)}) as send, \
+                 patch('menu_replay.time.sleep'):
+                result = replay(root, path)
+            send.assert_called_once()
+            self.assertEqual(send.call_args.kwargs['expected_frame'], settled)
+            self.assertEqual(result['inputs'], 1)
+            self.assertTrue(result['target_observed'])
+
     def test_reference_variants_choose_observed_gate_and_skip_only_once(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
@@ -288,6 +363,50 @@ class MenuReplayTests(unittest.TestCase):
                 result = replay(root, path)
             self.assertEqual(calls, [0x4000, 0x40])
             self.assertEqual(result['optional_inputs'], [])
+
+    def test_optional_retry_waits_for_its_delay_after_the_last_input(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            frames = []
+            for n, left in enumerate((5, 25, 60)):
+                p = root / f'{n}.bmp'
+                synthetic_bmp(p, left)
+                frames.append(p)
+            def state(n, **kw):
+                return dict(reference=str(frames[n]), roi=[0, 0, 80, 40], label=f'state{n}', **kw)
+            retry = dict(state(1), mask=0x4000, polls=4, after_step=1, delay_s=25)
+            profile = dict(schema=1, elf_sha256='synthetic identity',
+                           steps=[state(0, mask=0x4000, polls=4)], optional_actions=[retry], target=state(2))
+            path = root / 'route.json'
+            path.write_text(json.dumps(profile))
+            calls = []
+            def acknowledged(run, reference, roi, mask, polls, label, **kwargs):
+                calls.append(label)
+                return dict(observed_frame=str(reference), acknowledged=True)
+            # The clock advances 10 seconds per read. The confirmation screen stays after the first send.
+            with patch('menu_replay.owned', return_value={'elf_sha256': 'synthetic identity'}), \
+                 patch('menu_replay.latest_frame', side_effect=[frames[0], frames[1], frames[1], frames[1], frames[1], frames[2]]), \
+                 patch('menu_replay.send', side_effect=acknowledged), \
+                 patch('menu_replay.time.monotonic', side_effect=itertools.count(0, 10)), patch('menu_replay.time.sleep'):
+                result = replay(root, path, timeout=1000)
+            self.assertEqual(calls, ['state0', 'state1'])
+            self.assertEqual(len(result['optional_inputs']), 1)
+            self.assertTrue(result['target_observed'])
+            # Without the delay the retry follows the first send at once.
+            calls.clear()
+            del profile['optional_actions'][0]['delay_s']
+            path.write_text(json.dumps(profile))
+            with patch('menu_replay.owned', return_value={'elf_sha256': 'synthetic identity'}), \
+                 patch('menu_replay.latest_frame', side_effect=[frames[0], frames[1], frames[2]]), \
+                 patch('menu_replay.send', side_effect=acknowledged), patch('menu_replay.time.sleep'):
+                result = replay(root, path, timeout=1000)
+            self.assertEqual(calls, ['state0', 'state1'])
+            for invalid in (True, '5', -1, 500, float('nan')):
+                with self.subTest(delay=invalid):
+                    profile['optional_actions'][0]['delay_s'] = invalid
+                    path.write_text(json.dumps(profile))
+                    with self.assertRaises(ValueError):
+                        load_profile(path)
 
     def test_historical_blind_six_press_recipe_is_rejected(self):
         # OPERATIONS' historical "7-press" recipe was actually six timed presses.

@@ -1,0 +1,583 @@
+/* RSX_VP_RAW (stage D0): the production raw fetch of an indexed strip, the
+ * production indexed draw callback that calls it, and the production fetch
+ * of today. Authored: guest memory and its IO page table, the upload and
+ * constant-buffer storage, and submission.
+ *
+ * Every case runs in a process with the switch off and in a process with it
+ * on (the switch is read once per process). Off: each record starts where
+ * the draw began, and no byte of the b0 tail changes. On: an admitted draw
+ * writes a raw region and an index list before the vertices of today. Both
+ * are compared with an element-by-element decode of the authored memory
+ * through the fixture's own resolver, and with triangle lists written by
+ * hand. A refused draw leaves the output of today alone. The digest of the
+ * records and vertices of today is printed per case; the script compares it
+ * across the two processes and, with --baseline, with the baseline. */
+#include "rsx_commands.h"
+#include "rsx_primitives.h"
+#include "rsx_env_once.h"
+#include "rsx_vp_layout.h"
+#include "rsx_index_strip.h"
+#include "rsx_upload_buffer.h"
+#include "rsx_vertex_fetch.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#ifndef MAX_VERTICES
+#define MAX_VERTICES 393216
+#endif
+#ifndef MAX_DRAWS
+#define MAX_DRAWS 8
+#endif
+@LIMITS@
+/* rsx_d3d12_guest_sampler.h needs the D3D12 headers; the record needs the
+ * register layout only. */
+#include "rsx_depth_sample.h"
+typedef struct { u32 address, filter, control0, border; } rsx_guest_sampler_regs;
+@RECORD@
+
+/* ---- authored storage ---------------------------------------------------- */
+#define START_UNITS 64u     /* upload capacity per parity half at the start of a case; the adapter grows it */
+#define POISON_VB   0xE7u   /* every upload byte before a draw */
+#define POISON_CB   0x5Au   /* every constant-buffer byte before a draw */
+#define B0_FILL     0xC3u   /* what the record adapter writes into bytes 0..PHASE_DRAW_B0_BYTES-1 of a b0 slot */
+#define DESCRIPTORS 8u      /* descriptors in the b0 tail */
+#define DESC_BYTES  12u
+typedef rsx_vertex_value VPSlot;
+static struct {
+    int pipeline_ready, tex_bound, merge_prev_draw;
+    void *vb_mapped, *vp_root_sig, *vp_vb_mapped, *vp_cb_mapped;
+    u32 vb_offset, vp_vb_offset, draw_count, merge_first_end, vp_parity, vp_capacity;
+    rsx_state* current_rsx_state;
+    D3D12DrawRecord draws[MAX_DRAWS];
+    int vp_vs_n;
+    struct { u32 input_mask, refs; } vp_vs[2];
+    struct { u32 off, raw, w, h, fmt, ctrl1, cube, mips, depth; int set; } cur_texs[16];
+} s_d3d;
+static rsx_vp_layout s_vp_layout = RSX_VP_LAYOUT_FULL;
+static u32 program_masks[2] = {0xFFFFu, 0xFFFFu};
+
+/* Sampler-state merge rules are exercised by check_rsx_sampler_tables.py. */
+static int guest_sampler_matches(const D3D12DrawRecord* dr) { (void)dr; return 1; }
+static u32 rsx_record_color_masks(const rsx_state* s) { return s ? s->color_mask : 0; }
+static u32 rsx_blend_key(const rsx_state* s, int b) { (void)s; return (u32)b; }
+static u32 rsx_cull_key(const rsx_state* s) { (void)s; return 0; }
+static u64 rsx_polygon_offset_key(const rsx_state* s) { (void)s; return 0; }
+/* Program identity = shader_program parity; each slot has its own layout. */
+static int vp_get_vs(const rsx_state* s)
+{
+    int i = (int)(s->shader_program & 1u);
+    s_d3d.vp_vs_n = 2;
+    s_d3d.vp_vs[i].input_mask = program_masks[i];
+    s_d3d.vp_vs[i].refs++;
+    return i;
+}
+/* The record writes bytes 0..PHASE_DRAW_B0_BYTES-1 of the slot; the tail above
+ * them belongs to the raw fetch (stage D0). */
+static void vp_record_cb(u32 slot, int vs, D3D12DrawRecord* r)
+{
+    (void)vs; (void)r;
+    if (!s_d3d.vp_cb_mapped || slot >= MAX_DRAWS) return;
+    unsigned char* b0 = (unsigned char*)s_d3d.vp_cb_mapped
+        + ((u64)s_d3d.vp_parity * MAX_DRAWS + slot) * VP_CB_STRIDE;
+    memset(b0, B0_FILL, PHASE_DRAW_B0_BYTES);
+}
+static u32 current_rt_off(u32* w, u32* h, u32* m) { *w = *h = 1; memset(m, 0, 12); return 0; }
+static void cpu_surface_capture(D3D12DrawRecord* r) { (void)r; }
+static void rsx_deform_capture(const D3D12DrawRecord* r, u32 first, u32 count, int indexed, u32 primitive)
+{ (void)r; (void)first; (void)count; (void)indexed; (void)primitive; }
+static unsigned char* half_at(u32 parity)
+{
+    return (unsigned char*)s_d3d.vp_vb_mapped + (size_t)parity * s_d3d.vp_capacity * VP_VERT_STRIDE;
+}
+/* Uploads of the other primitives: the first index of each vertex. No case
+ * of this check draws them; the callback needs their symbols. */
+static u32 upload_tris_vp(const rsx_state* s, u32 first, u32 n)
+{
+    unsigned char* out = half_at(s_d3d.vp_parity) + s_d3d.vp_vb_offset;
+    (void)s;
+    for (u32 v = 0; v < n; v++, out += s_vp_layout.stride) memcpy(out, &first, sizeof first);
+    s_d3d.vp_vb_offset += n * s_vp_layout.stride;
+    return n;
+}
+static u32 upload_tris_vp_indexed(const rsx_state* s, u32 f, u32 n) { return upload_tris_vp(s, f, n); }
+static u32 upload_quads_vp(const rsx_state* s, u32 f, u32 n) { return upload_tris_vp(s, f, n); }
+static u32 upload_quads_vp_indexed(const rsx_state* s, u32 f, u32 n) { return upload_tris_vp(s, f, n); }
+static u32 upload_strip_vp(const rsx_state* s, u32 f, u32 n, int fan) { (void)fan; return upload_tris_vp(s, f, n); }
+static u32 upload_quads_from_rsx(u32 f, u32 n) { (void)f; return n; }
+static u32 upload_vertices_from_rsx(u32 f, u32 n) { (void)f; return n; }
+static u32 vp_fp_snap_for(u32 address) { return address; }
+static u64 rsx_depth_stencil_key(const rsx_state* s) { (void)s; return 0; }
+
+/* Digest of today's output: the records and the bytes they address. Offsets
+ * are not part of it: with the switch on, an admitted draw moves the
+ * vertices of today to a later offset. */
+static u64 digest, digest_bytes, digest_records, drains;
+static void mix(const void* data, size_t n)
+{
+    const unsigned char* p = (const unsigned char*)data;
+    for (size_t i = 0; i < n; i++) { digest ^= p[i]; digest *= 0x100000001B3ull; }
+    digest_bytes += n;
+}
+static void submit(void)
+{
+    const unsigned char* half = half_at(s_d3d.vp_parity);
+    for (u32 d = 0; d < s_d3d.draw_count; d++) {
+        const D3D12DrawRecord* r = &s_d3d.draws[d];
+        const u32 fields[5] = {r->vertex_count, r->index_count, r->index_bytes, r->vb_stride, r->cb_slot};
+        if (!r->is_vp || r->vb_byte_offset % r->vb_stride) abort();
+        mix(fields, sizeof fields);
+        mix(half + r->vb_byte_offset, (size_t)r->vertex_count * r->vb_stride);
+        if (r->index_count) mix(half + r->index_offset, (size_t)r->index_count * r->index_bytes);
+        ++digest_records;
+    }
+    s_d3d.draw_count = 0;
+    s_d3d.vp_parity ^= 1u;
+}
+static void ensure_draw_record_capacity(void) { if (s_d3d.draw_count == MAX_DRAWS) { ++drains; submit(); } }
+
+/* ---- authored guest memory ------------------------------------------------ */
+#define GUEST_BYTES 0x4000000u   /* 64 MiB: 64 pages of 1 MiB */
+#define IO_PAGES    64u
+#define LOCAL       0x300000u    /* LOCAL arrays and unmapped IO pages: EA page 3 */
+#define IO(n)       ((n) << 20)
+static unsigned char* guest;
+uint8_t* vm_base;
+static u16 io_table[IO_PAGES];
+/* cellGcmResolveLocated: LOCAL is linear; MAIN goes through the IO table, one
+ * entry per 1 MiB page, and falls back to LOCAL for an unmapped page. */
+u32 cellGcmResolveLocated(int local, u32 offset)
+{
+    if (local) return LOCAL + offset;
+    const u32 page = offset >> 20;
+    if (page < IO_PAGES && io_table[page] != 0xFFFFu)
+        return ((u32)io_table[page] << 20) | (offset & 0xFFFFFu);
+    return LOCAL + offset;
+}
+u32 cellGcmResolveOffset(u32 offset) { return cellGcmResolveLocated(0, offset); }
+static double perf_now(void) { return 0; }
+void rsx_vtx_pos_dbg(const rsx_state* s, const float* v, u32 n) { (void)s; (void)v; (void)n; }
+
+/* The production reserve of bytes, with the storage of the fixture: the two
+ * parity halves grow together and every new byte starts poisoned. */
+static int allocate(void* context, u64 bytes, rsx_upload_buffer* buffer)
+{
+    (void)context;
+    buffer->memory = malloc((size_t)bytes);
+    if (!buffer->memory) return 0;
+    buffer->resource = buffer->memory;
+    memset(buffer->memory, POISON_VB, (size_t)bytes);
+    return 1;
+}
+static int retire(void* context) { (void)context; return 1; }
+static void dispose(void* context, rsx_upload_buffer* buffer)
+{ (void)context; free(buffer->memory); buffer->memory = buffer->resource = NULL; }
+static void vp_upload_reserve_bytes(u64 bytes)
+{
+    rsx_upload_buffer buffer = {s_d3d.vp_vb_mapped, s_d3d.vp_vb_mapped, s_d3d.vp_capacity};
+    const rsx_upload_ops ops = {NULL, allocate, retire, dispose};
+    if (!rsx_vp_layout_reserve(&buffer, s_d3d.vp_vb_offset, bytes, &ops)) {
+        fprintf(stderr, "FAIL RSX_VP_RAW: upload reserve refused %llu bytes\n", (unsigned long long)bytes);
+        abort();
+    }
+    s_d3d.vp_vb_mapped = buffer.memory;
+    s_d3d.vp_capacity = buffer.capacity;
+}
+
+@PROFILE@
+@IDXBUF@
+@VPRAW@
+@LAYOUT@
+@UPLOADS@
+@RAW@
+@CALLBACKS@
+/* ---- cases --------------------------------------------------------------- */
+typedef struct { u32 attribute, offset, stride, size, type, frequency; int main; } array_spec;
+typedef struct {
+    const char* name;
+    u32 count, primitive;
+    const u32* indices;
+    int admitted;          /* what the admission rule must decide */
+    u32 base, range;       /* element range an admitted draw must copy */
+    u32 index_bytes;       /* 2 or 4 */
+    const u32* triangles;  /* guest indices of the triangles, three each */
+    u32 triangles_n;
+    int remap_after;       /* remap IO pages 42 and 44 after this draw */
+} draw_spec;
+typedef struct {
+    const char* name;
+    u32 index_dma, index_io;   /* the index array: dma word, MAIN IO offset */
+    u32 restart_enable, restart;
+    u32 arrays;
+    const array_spec* a;       /* ascending attribute index */
+    u32 draws;
+    const draw_spec* d;
+    int cb_null;               /* the constant buffer is not mapped */
+} scenario;
+
+#define S RSX_PRIMITIVE_TRIANGLE_STRIP
+#define F RSX_PRIMITIVE_TRIANGLE_FAN
+/* MAIN, one page each: float4, CMP, half with size 0 (four components). */
+static const array_spec three[] = {
+    {0, IO(40) + 0x100u, 16u, 4u, 2u, 1u, 1},
+    {3, IO(40) + 0x2000u, 4u, 4u, 6u, 1u, 1},
+    {9, IO(40) + 0x3000u, 8u, 0u, 3u, 1u, 1},
+};
+/* a0 crosses from IO page 43 into 44; a1 from IO page 41 into 42. */
+static const array_spec two_pages[] = {
+    {0, IO(43) + 0xFFF00u, 4u, 4u, 7u, 1u, 1},
+    {3, IO(41) + 0xFF800u, 8u, 4u, 3u, 1u, 1},
+};
+/* a0 crosses from IO page 40 into 41; the EA pages 10 and 50 are not adjacent. */
+static const array_spec crossing[] = {
+    {0, IO(40) + 0xFFC00u, 2u, 2u, 3u, 1u, 1},
+    {3, IO(43) + 0x1000u, 1u, 1u, 4u, 1u, 1},
+};
+static const array_spec float_one[] = {{0, IO(40) + 0x100u, 16u, 3u, 2u, 1u, 1}};
+static const array_spec half_one[] = {{0, IO(40) + 0x100u, 2u, 2u, 3u, 1u, 1}};
+static const array_spec nine[] = {
+    {0, IO(40) + 0x1000u, 4u, 4u, 6u, 1u, 1}, {1, IO(40) + 0x1100u, 4u, 4u, 6u, 1u, 1},
+    {2, IO(40) + 0x1200u, 4u, 4u, 6u, 1u, 1}, {3, IO(40) + 0x1300u, 4u, 4u, 6u, 1u, 1},
+    {4, IO(40) + 0x1400u, 4u, 4u, 6u, 1u, 1}, {5, IO(40) + 0x1500u, 4u, 4u, 6u, 1u, 1},
+    {6, IO(40) + 0x1600u, 4u, 4u, 6u, 1u, 1}, {7, IO(40) + 0x1700u, 4u, 4u, 6u, 1u, 1},
+    {8, IO(40) + 0x1800u, 4u, 4u, 6u, 1u, 1},
+};
+static const array_spec frequency_two[] = {
+    {0, IO(40) + 0x100u, 16u, 4u, 2u, 1u, 1}, {3, IO(40) + 0x2000u, 4u, 4u, 6u, 2u, 1},
+    {9, IO(40) + 0x3000u, 8u, 0u, 3u, 1u, 1},
+};
+static const array_spec type_zero[] = {
+    {0, IO(40) + 0x100u, 16u, 4u, 2u, 1u, 1}, {3, IO(40) + 0x2000u, 4u, 4u, 0u, 1u, 1},
+    {9, IO(40) + 0x3000u, 8u, 0u, 3u, 1u, 1},
+};
+/* a0 is LOCAL (EA = LOCAL + offset); a1 is MAIN. */
+static const array_spec local_main[] = {
+    {0, 0x2000u, 16u, 4u, 2u, 1u, 0}, {3, IO(40) + 0x2000u, 4u, 4u, 6u, 1u, 1},
+};
+
+static const u32 i_restart[] = {5, 6, 7, 8, 0xFFFFu, 20, 21, 22};
+static const u32 i_restart_small[] = {10, 11, 12, 3, 15, 16};
+static const u32 i_remap0[] = {0, 13106, 1};
+static const u32 i_remap1[] = {2, 13105};
+static const u32 i_crossing[] = {0, 65535, 1};
+static const u32 i_wide[] = {0, 70000, 1, 70001, 2, 70002};
+static const u32 i_fan[] = {7, 8, 9, 10, 11};
+static const u32 i_three[] = {0, 1, 2};
+static const u32 i_budget[] = {0, 20000, 1};
+static const u32 i_local1[] = {12};
+static u32 i_split_b[4099];
+static const u32 i_split_c[] = {100, 101};
+/* Triangles written by hand from the strip and fan rules. */
+static const u32 t_restart[] = {5, 6, 7, 7, 6, 8, 20, 21, 22};
+/* after the restart 3: 15 and 16 are held, the stream ends before a third */
+static const u32 t_restart_small[] = {10, 11, 12};
+static const u32 t_three[] = {0, 1, 2};
+static const u32 t_remap0[] = {0, 13106, 1};
+static const u32 t_remap1[] = {1, 13106, 2, 1, 2, 13105};
+static const u32 t_crossing[] = {0, 65535, 1};
+static const u32 t_wide[] = {0, 70000, 1, 1, 70000, 70001, 1, 70001, 2, 2, 70001, 70002};
+static const u32 t_fan[] = {7, 8, 9, 7, 9, 10, 7, 10, 11};
+static const u32 t_budget[] = {0, 20000, 1};
+static const u32 t_local0[] = {9, 10, 11};
+static const u32 t_local1[] = {11, 10, 12};
+static const u32 t_split_c[] = {100, 100, 100, 100, 100, 101};
+static u32 t_split_b[3 * 4099];
+
+static const draw_spec d_restart = {"restart-0xffff", 8, S, i_restart, 1, 5, 18, 2, t_restart, 3, 0};
+static const draw_spec d_restart_small = {"restart-small", 6, S, i_restart_small, 1, 10, 3, 2, t_restart_small, 1, 0};
+static const draw_spec d_remap[] = {
+    {"remap-first", 3, S, i_remap0, 1, 0, 13107, 2, t_remap0, 1, 1},
+    {"remap-second", 2, S, i_remap1, 1, 1, 13106, 2, t_remap1, 2, 0},
+};
+static const draw_spec d_crossing = {"noncontiguous", 3, S, i_crossing, 1, 0, 65536, 2, t_crossing, 1, 0};
+static const draw_spec d_wide = {"wide-list", 6, S, i_wide, 1, 0, 70003, 4, t_wide, 4, 0};
+static const draw_spec d_fan = {"fan", 5, F, i_fan, 1, 7, 5, 2, t_fan, 3, 0};
+static const draw_spec d_split[] = {
+    {"split-first", 3, S, i_three, 1, 0, 3, 2, t_three, 1, 0},
+    {"split-refused-middle", 4099, S, i_split_b, 0, 0, 0, 2, t_split_b, 4099, 0},
+    {"split-last", 2, S, i_split_c, 1, 100, 2, 2, t_split_c, 2, 0},
+};
+static const draw_spec d_refused = {"refused", 3, S, i_three, 0, 0, 0, 2, t_three, 1, 0};
+static const draw_spec d_budget = {"refused-budget", 3, S, i_budget, 0, 0, 0, 2, t_budget, 1, 0};
+static u32 i_local0[] = {9, 10, 11};
+static const draw_spec d_local_real[] = {
+    {"local-first", 3, S, i_local0, 1, 9, 3, 2, t_local0, 1, 0},
+    {"local-second", 1, S, i_local1, 1, 10, 3, 2, t_local1, 1, 0},
+};
+static const scenario cases[] = {
+    /* restart index 0xFFFF: it is not a vertex; the stream starts again after it */
+    {"restart-0xffff", 0x11u, IO(20), 1, 0xFFFFu, 3, three, 1, &d_restart, 0},
+    /* restart index 3: a value inside the index range must not enter the range */
+    {"restart-small", 0x11u, IO(20), 1, 3u, 3, three, 1, &d_restart_small, 0},
+    /* IO page 42 is remapped to another EA page between two draws of one BEGIN */
+    {"remap", 0x11u, IO(20), 0, 0, 2, two_pages, 2, d_remap, 0},
+    /* two adjacent IO pages map to EA pages that are not adjacent */
+    {"noncontiguous", 0x11u, IO(20), 0, 0, 2, crossing, 1, &d_crossing, 0},
+    /* u32 indices, range above 65535: the list has 4-byte entries */
+    {"wide-list", 0x01u, IO(20), 0, 0, 1, half_one, 1, &d_wide, 0},
+    {"fan", 0x11u, IO(20), 0, 0, 3, three, 1, &d_fan, 0},
+    /* one stream over three draws; the middle draw fails rule line 3 */
+    {"split-refused-between", 0x11u, IO(20), 0, 0, 3, three, 3, d_split, 0},
+    /* rule lines 4, 5 (frequency, type), 6 and 2 (constant buffer) */
+    {"refuse-nine-arrays", 0x11u, IO(20), 0, 0, 9, nine, 1, &d_refused, 0},
+    {"refuse-frequency", 0x11u, IO(20), 0, 0, 3, frequency_two, 1, &d_refused, 0},
+    {"refuse-type", 0x11u, IO(20), 0, 0, 3, type_zero, 1, &d_refused, 0},
+    {"refuse-budget", 0x11u, IO(20), 0, 0, 1, float_one, 1, &d_budget, 0},
+    {"refuse-no-constant-buffer", 0x11u, IO(20), 0, 0, 3, three, 1, &d_refused, 1},
+    /* a LOCAL array and a MAIN array; the second draw starts at index 3 */
+    {"local-array-first-index", 0x11u, IO(20), 0, 0, 2, local_main, 2, d_local_real, 0},
+};
+
+static const char* current_case = "";
+static u32 admitted_draws, refused_draws;
+#define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL RSX_VP_RAW %s line %d: %s\n", \
+    current_case, __LINE__, #x); return 1; } } while (0)
+
+/* The layout the raw region must have: each array at the next 16-byte
+ * multiple inside the region, the list after the arrays. */
+static void expected_layout(const scenario* s, const draw_spec* d, u64* at, u64* raw_bytes)
+{
+    u64 cursor = 0;
+    for (u32 i = 0; i < s->arrays; i++) {
+        at[i] = cursor;
+        cursor += ((u64)d->range * s->a[i].stride + 15u) & ~15ull;
+    }
+    *raw_bytes = cursor;
+}
+
+static void expected_descriptors(const scenario* s, const draw_spec* d, int admitted, u64* at, unsigned char* block)
+{
+    memset(block, 0, DESCRIPTORS * DESC_BYTES);
+    if (!admitted) return;
+    for (u32 i = 0; i < s->arrays; i++) {
+        const array_spec* a = &s->a[i];
+        const u32 n = a->size ? (a->size < 4u ? a->size : 4u) : 4u;
+        u32 words[3] = { (u32)at[i], a->stride, a->type | (n << 8) | (a->attribute << 16) };
+        memcpy(block + i * DESC_BYTES, words, sizeof words);
+    }
+}
+
+/* Every b0 slot of both halves: bytes 0..PHASE_DRAW_B0_BYTES-1 hold the
+ * record fill of the slot of this draw only; the tail holds the descriptors
+/* described[slot]: an admitted draw of this case put its descriptors there. */
+static u8 described[MAX_DRAWS];
+/* Every b0 slot of both halves: bytes 0..PHASE_DRAW_B0_BYTES-1 hold the
+ * record fill of the records of this batch only; the tail holds the
+ * descriptors of the admitted draws of this case only (none when the draw
+ * is refused); every other byte is poisoned. */
+static int check_b0(const scenario* s, const draw_spec* d, int admitted, u32 slot)
+{
+    u64 at[9], raw_bytes;
+    unsigned char block[DESCRIPTORS * DESC_BYTES];
+    expected_layout(s, d, at, &raw_bytes);
+    expected_descriptors(s, d, admitted, at, block);
+    for (u32 parity = 0; parity < 2; parity++)
+        for (u32 i = 0; i < MAX_DRAWS; i++) {
+            const int batch = parity == s_d3d.vp_parity && i <= slot;
+            const int own = batch && i == slot;
+            unsigned char* b0 = (unsigned char*)s_d3d.vp_cb_mapped
+                + ((u64)parity * MAX_DRAWS + i) * VP_CB_STRIDE;
+            for (u32 b = 0; b < PHASE_DRAW_B0_BYTES; b++) CHECK(b0[b] == (batch ? B0_FILL : POISON_CB));
+            if (own && admitted) CHECK(!memcmp(b0 + PHASE_DRAW_B0_BYTES, block, sizeof block));
+            const int tail_used = (own && admitted) || (parity == s_d3d.vp_parity && described[i]);
+            for (u32 b = tail_used ? sizeof block : 0u; b < VP_CB_STRIDE - PHASE_DRAW_B0_BYTES; b++)
+                CHECK(b0[PHASE_DRAW_B0_BYTES + b] == POISON_CB);
+        }
+    if (admitted) described[slot] = 1;
+    return 0;
+}
+
+/* Switch on, admitted: the raw region against the element-by-element decode
+ * of the authored memory (each element through its own resolved address, as
+ * the CPU path reads it), the list against the hand-written triangles. Every
+ * byte the draw does not own stays poisoned. */
+static int check_raw(const scenario* s, const draw_spec* d, u32 offset_before, u32 end)
+{
+    const unsigned char* half = half_at(s_d3d.vp_parity);
+    u64 at[9], raw_bytes;
+    expected_layout(s, d, at, &raw_bytes);
+    const u32 raw_offset = offset_before;
+    unsigned char* reference = (unsigned char*)malloc((size_t)d->range * 16u);
+    CHECK(reference);
+    for (u32 i = 0; i < s->arrays; i++) {
+        const array_spec* a = &s->a[i];
+        const u64 bytes = (u64)d->range * a->stride;
+        const u64 padded = (bytes + 15u) & ~15ull;
+        for (u32 k = 0; k < d->range; k++) {
+            const u32 offset = a->offset + (d->base + k) * a->stride;
+            memcpy(reference + (size_t)k * a->stride,
+                   guest + cellGcmResolveLocated(a->main ? 0 : 1, offset), a->stride);
+        }
+        if (memcmp(half + raw_offset + at[i], reference, (size_t)bytes)) {
+            fprintf(stderr, "FAIL RSX_VP_RAW %s: raw bytes of array %u differ\n", current_case, i);
+            return 1;
+        }
+        for (u64 p = bytes; p < padded; p++) CHECK(half[raw_offset + at[i] + p] == POISON_VB);
+    }
+    free(reference);
+    const u64 list_offset = raw_offset + raw_bytes;
+    const u64 list_bytes = (u64)d->triangles_n * 3u * d->index_bytes;
+    for (u32 t = 0; t < d->triangles_n * 3u; t++) {
+        u32 value = 0;
+        for (u32 b = 0; b < d->index_bytes; b++)
+            value |= (u32)half[list_offset + t * d->index_bytes + b] << (8u * b);
+        if (value != d->triangles[t] - d->base) {
+            fprintf(stderr, "FAIL RSX_VP_RAW %s: list entry %u is %u, expected %u\n",
+                    current_case, t, value, d->triangles[t] - d->base);
+            return 1;
+        }
+    }
+    for (u64 p = list_offset + list_bytes; p < end; p++) CHECK(half[p] == POISON_VB);
+    return 0;
+}
+
+/* Big-endian stores. */
+static void put16(unsigned char* p, u32 v) { p[0] = (unsigned char)(v >> 8); p[1] = (unsigned char)v; }
+static void put32(unsigned char* p, u32 v)
+{ p[0] = (unsigned char)(v >> 24); p[1] = (unsigned char)(v >> 16); p[2] = (unsigned char)(v >> 8); p[3] = (unsigned char)v; }
+
+/* One case: a state, poisoned storage, the index array where the state points
+ * to it, then each draw through the production callback. */
+static int run_case(const scenario* s, int on)
+{
+    static u32 epochs;
+    current_case = s->name;
+    memset(described, 0, sizeof described);
+    rsx_state state;
+    memset(&state, 0, sizeof state);
+    state.vp_ucode_bytes = 16;
+    state.shader_program = 0x123u;
+    state.begin_epoch = ++epochs;
+    memset(&s_d3d, 0, sizeof s_d3d);
+    s_d3d.pipeline_ready = 1;
+    s_d3d.vb_mapped = s_d3d.vp_root_sig = (void*)1;
+    s_d3d.vp_vb_mapped = malloc((size_t)2 * START_UNITS * VP_VERT_STRIDE);
+    CHECK(s_d3d.vp_vb_mapped);
+    memset(s_d3d.vp_vb_mapped, POISON_VB, (size_t)2 * START_UNITS * VP_VERT_STRIDE);
+    s_d3d.vp_capacity = START_UNITS;
+    s_d3d.vp_parity = epochs & 1u;
+    void* constant_buffer = malloc((size_t)2 * MAX_DRAWS * VP_CB_STRIDE);
+    CHECK(constant_buffer);
+    memset(constant_buffer, POISON_CB, (size_t)2 * MAX_DRAWS * VP_CB_STRIDE);
+    s_d3d.vp_cb_mapped = constant_buffer;
+    s_d3d.current_rsx_state = &state;
+    for (u32 i = 0; i < s->arrays; i++) {
+        const array_spec* a = &s->a[i];
+        state.vertex_attribs[a->attribute] = (rsx_vertex_attrib){
+            0, a->main ? (0x80000000u | a->offset) : a->offset, a->stride, a->size, a->type, a->frequency, 1};
+    }
+    state.index_array_dma = s->index_dma;
+    state.index_array_offset = s->index_io;
+    state.restart_index_enable = s->restart_enable;
+    state.restart_index = s->restart;
+    const u32 index_width = ((s->index_dma >> 4) & 15u) == 1u ? 2u : 4u;
+    unsigned char* index_array = guest + cellGcmResolveLocated(0, s->index_io);
+    u32 first = 0;
+    for (u32 i = 0; i < s->draws; i++) {
+        const draw_spec* d = &s->d[i];
+        for (u32 k = 0; k < d->count; k++, first++)
+            if (index_width == 2u) put16(index_array + (size_t)first * 2u, d->indices[k]);
+            else put32(index_array + (size_t)first * 4u, d->indices[k]);
+    }
+    const u64 records_before = digest_records, bytes_before = digest_bytes;
+    const u64 digest_before = digest;
+    u32 refused = 0, admitted = 0;
+    first = 0;
+    for (u32 i = 0; i < s->draws; i++) {
+        const draw_spec* d = &s->d[i];
+        if (!i && s->cb_null) s_d3d.vp_cb_mapped = NULL;
+        const u32 slot = s_d3d.draw_count, offset_before = s_d3d.vp_vb_offset;
+        d3d12_draw_indexed(NULL, d->primitive, first, d->count);
+        CHECK(s_d3d.draw_count == slot + 1u);
+        const D3D12DrawRecord* r = &s_d3d.draws[slot];
+        if (!(r->is_vp && r->vertex_count == 3u * d->triangles_n && !r->index_count)) {
+            fprintf(stderr, "DIAG %s draw %s is_vp=%d vertex_count=%u expected=%u index_count=%u first=%u count=%u\n",
+                s->name, d->name, r->is_vp, r->vertex_count, 3u * d->triangles_n, r->index_count, first, d->count);
+            return 1;
+        }
+        CHECK(s_d3d.vp_vb_offset == r->vb_byte_offset + r->vertex_count * r->vb_stride);
+        /* Switch off, or a refused draw: the record starts where the draw began. */
+        const int raw = on && d->admitted;
+        if (raw) {
+            u64 at[9], raw_bytes;
+            expected_layout(s, d, at, &raw_bytes);
+            const u64 end = (u64)offset_before + raw_bytes + (u64)d->triangles_n * 3u * d->index_bytes;
+            const u32 stride = s_vp_layout.stride;
+            CHECK(r->vb_byte_offset == (u32)((end + stride - 1u) / stride * stride));
+            CHECK(check_raw(s, d, offset_before, r->vb_byte_offset) == 0);
+            ++admitted;
+        } else {
+            CHECK(r->vb_byte_offset == offset_before);
+            if (on && !d->admitted) ++refused;
+        }
+        if (s_d3d.vp_cb_mapped) CHECK(check_b0(s, d, raw, slot) == 0);
+        else CHECK(!raw);
+        first += d->count;
+        if (d->remap_after) { io_table[42] = 20u; io_table[44] = 61u; }
+    }
+    submit();
+    admitted_draws += admitted;
+    refused_draws += refused;
+    printf("CASE %s mode=%s draws=%u admitted=%u refused=%u records=%llu bytes=%llu fnv1a=%016llx\n",
+           s->name, on ? "on" : "off", s->draws, admitted, refused,
+           (unsigned long long)(digest_records - records_before), (unsigned long long)(digest_bytes - bytes_before),
+           (unsigned long long)(digest ^ digest_before * 0x9E3779B97F4A7C15ull));
+    free(s_d3d.vp_vb_mapped);
+    free(constant_buffer);
+    return 0;
+}
+
+int main(void)
+{
+#ifdef VP_RAW_PRESENT
+    const int on = vp_raw_on();
+#else
+    const int on = 0;
+#endif
+    setvbuf(stdout, NULL, _IONBF, 0);
+    guest = (unsigned char*)malloc(GUEST_BYTES);
+    vm_base = guest;
+    if (!guest) return 2;
+    /* One byte pattern over the whole address space: a read from a wrong page
+     * or address never matches the right one. */
+    for (u32 i = 0; i < GUEST_BYTES; i++)
+        guest[i] = (unsigned char)(((i * 2654435761u) >> 24) ^ (i >> 20) ^ i);
+    for (u32 i = 0; i < IO_PAGES; i++) io_table[i] = 0xFFFFu;
+    io_table[20] = 30u;    /* the index arrays */
+    io_table[40] = 10u;
+    io_table[41] = 50u;
+    io_table[42] = 5u;     /* remapped to EA page 20 after the first draw of the remap case */
+    io_table[43] = 20u;
+    io_table[44] = 60u;    /* remapped to EA page 61 after the first draw of the remap case */
+    for (u32 i = 0; i < 4099; i++) i_split_b[i] = 100u;
+    t_split_b[0] = 2; t_split_b[1] = 1; t_split_b[2] = 100;
+    t_split_b[3] = 2; t_split_b[4] = 100; t_split_b[5] = 100;
+    for (u32 t = 2; t < 4099; t++) { t_split_b[3 * t] = 100; t_split_b[3 * t + 1] = 100; t_split_b[3 * t + 2] = 100; }
+    u32 draws = 0;
+    for (size_t c = 0; c < sizeof cases / sizeof cases[0]; c++) {
+        if (run_case(&cases[c], on)) return 1;
+        draws += cases[c].draws;
+    }
+#ifdef VP_RAW_PRESENT
+    /* Rule line 1: a primitive without a strip cursor is refused before the
+     * function reads an index or writes a byte. */
+    current_case = "rule-line-1";
+    rsx_state state;
+    memset(&state, 0, sizeof state);
+    state.begin_epoch = 1;
+    state.vertex_attribs[0] = (rsx_vertex_attrib){0, 0x80000000u | IO(40) + 0x100u, 16u, 4u, 2u, 1u, 1};
+    s_d3d.vp_vb_mapped = malloc((size_t)2 * START_UNITS * VP_VERT_STRIDE);
+    s_d3d.vp_capacity = START_UNITS;
+    s_d3d.vp_vb_offset = 0x12340u;
+    s_d3d.vp_cb_mapped = NULL;
+    CHECK(!upload_strip_vp_raw(&state, 0, 3, RSX_PRIMITIVE_QUADS, 0));
+    CHECK(!upload_strip_vp_raw(&state, 0, 3, RSX_PRIMITIVE_TRIANGLES, 0));
+    CHECK(s_d3d.vp_vb_offset == 0x12340u);
+    free(s_d3d.vp_vb_mapped);
+#endif
+    printf("SUMMARY mode=%s cases=%u draws=%u admitted=%u refused=%u records=%llu bytes=%llu\n",
+           on ? "on" : "off", (u32)(sizeof cases / sizeof cases[0]), draws, admitted_draws, refused_draws,
+           (unsigned long long)digest_records, (unsigned long long)digest_bytes);
+    printf("PASS RSX_VP_RAW: switch %s, %u cases, raw regions, index lists and descriptors equal the independent decode\n",
+           on ? "on" : "off", (u32)(sizeof cases / sizeof cases[0]));
+    return 0;
+}

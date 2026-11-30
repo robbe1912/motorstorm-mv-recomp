@@ -1,6 +1,6 @@
 """Prepare a private generated-input copy and bind a verified native game entry."""
 import argparse
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 import itertools
 import json
@@ -22,6 +22,7 @@ class Contract:
     directory: str = 'ppu'
     matcher: str = ''
     windows: tuple = ()  # (ELF file offset, local-store offset, byte count)
+    byte_observer: str = ''
 
 
 # Identities only: original/generated program bytes never belong in Git.
@@ -31,6 +32,32 @@ PRODUCTION = Contract(
 JOB_WAIT = Contract(PRODUCTION.elf_sha256,
     'ab53a9f3f0d538a07d6333eb2b45d78a2dd40e2a3dcbe317e08109f96fad5fca',
     'func_00C5C424', 'game_original_job_marker_wait', 'motorstorm_job_marker_wait')
+QUEUE_RESET = Contract(PRODUCTION.elf_sha256,
+    '71b5a619bc898c6c0feca5256696075311122ee31439896da4e4dc395aaf16c9',
+    'func_00C5BF38', 'game_original_queue_reset', 'motorstorm_observe_queue_reset')
+QUEUE_RESET_MULTI = Contract(PRODUCTION.elf_sha256,
+    '8018cd6ea22c22adf260a4eae47a1ed2056a9fabb3cac57fe21e16e93a8f0ce1',
+    'func_00C5D4C0', 'game_original_queue_reset_multi', 'motorstorm_observe_queue_reset_multi')
+QUEUE_INIT = Contract(PRODUCTION.elf_sha256,
+    'fe86f9867d35717633192c4208b308d59f6910d3673572d3f5d8b5f8a1790c63',
+    'func_00C5D1C0', 'game_original_queue_init', 'motorstorm_observe_queue_init')
+QUEUE_ADD_JOB = Contract(PRODUCTION.elf_sha256,
+    'f072ed2dccd0c49c7124e3274ad16be055ce487c965f761e5ec09aeb16b324c2',
+    'func_00C5C6A0', 'game_original_add_job', 'motorstorm_observe_add_job')
+MENU_VIDEO = Contract(PRODUCTION.elf_sha256,
+    '851fe7b89535f0309c489318fc5be5756103557363de0f18c73e2ccb0b735d25',
+    'func_0050C9E8', 'game_original_start_video', 'motorstorm_boot_start_video')
+MENU_LANGUAGE = Contract(PRODUCTION.elf_sha256,
+    'a2ec3a9e721fa5f60a201e579af96d2e4405404b50a7ebf352803f9e38cb5d79',
+    'func_00530A88', 'game_original_language_event', 'motorstorm_boot_language_event')
+HAVOK_THREADS = Contract(PRODUCTION.elf_sha256,
+    '9a263a15562ae116cbd6d9c252383733477e82c9811a7f8b7f27bc74622e443e',
+    'func_00A01220', 'game_original_init_multithreading', 'motorstorm_havok_threads')
+# Direct lifted callers bypass registry-only observation.
+DEPTH_OBSERVER = Contract(PRODUCTION.elf_sha256,
+    'c1569b155b7ff33025877349e330a5a8c8b9c2adc0f62b946d2bcbd5408f6064',
+    'func_0029C684', 'game_original_deformation_depth', 'motorstorm_observe_deformation_depth',
+    byte_observer='motorstorm_observe_depth_byte')
 VISIBILITY = Contract(PRODUCTION.elf_sha256,
     '035be34da5f4b00d47d7c7c0637aeaf93635b53ef209e4033f2ada6f918f7bbf',
     'jobmod_056ac0eea1a6_e12270_spu_func_000083A0',
@@ -38,6 +65,13 @@ VISIBILITY = Contract(PRODUCTION.elf_sha256,
     context='spu_context', directory='spu/jobmod_056ac0eea1a6_e12270',
     matcher='game_visibility_code_matches',
     windows=((0xf7b320, 0x83a0, 596), (0xf893f0, 0x16470, 16)))
+# Second contract of the same unit: the lifted visibility batch entry 0x88F8.
+VISIBILITY_BATCH = Contract(PRODUCTION.elf_sha256,
+    'e7f7e87fabf5fbe1b5ee8c48648e4ed4f180d74b39e95007fa7c6dd025b144f1',
+    'jobmod_056ac0eea1a6_e12270_spu_func_000088F8', 'game_original_visibility_batch',
+    'motorstorm_visibility_batch', context='spu_context',
+    directory='spu/jobmod_056ac0eea1a6_e12270', matcher='game_visibility_batch_code_matches',
+    windows=((0xf76f80, 0x4000, 0x12580), (0xf89510, 0x16590, 0xb0)))
 PCM_CUBIC = Contract(PRODUCTION.elf_sha256,
     'b05fee5d4213b0ff372550313a07ad170788714135bbe979fbecfa86f4999d4f',
     'spu_0000_at_00EDE500_spu_func_00009D5C',
@@ -45,14 +79,54 @@ PCM_CUBIC = Contract(PRODUCTION.elf_sha256,
     context='spu_context', directory='spu/spu_0000_at_00EDE500',
     matcher='game_pcm_cubic_code_matches',
     windows=((0xee535c, 0x9d5c, 1140), (0xeeafc0, 0xf9c0, 368)))
+# Particle ports of SPU image 213 (jobmod_556b30b5e654_e12e20).
+PARTICLE_RANDOM = Contract(PRODUCTION.elf_sha256,
+    '84dc7ff8a5a43c9eafed59de63a9e0a61a96fab485ec6a054b7159d0811e99aa',
+    'jobmod_556b30b5e654_e12e20_spu_func_000170D0',
+    'game_original_particle_random_run', 'motorstorm_particle_random_run',
+    context='spu_context', directory='spu/jobmod_556b30b5e654_e12e20',
+    matcher='game_particle_random_code_matches',
+    windows=((0xf6f0d0, 0x170d0, 0x18c),))
+PARTICLE_RANDOM_INIT = Contract(PRODUCTION.elf_sha256,
+    '03e488010c467f00db6fcb7a1915d9fc2ce3c6899a8e70aaed7f41a1e8cd9edf',
+    'jobmod_556b30b5e654_e12e20_spu_func_00017248',
+    'game_original_particle_random_init', 'motorstorm_particle_random_init',
+    context='spu_context', directory='spu/jobmod_556b30b5e654_e12e20',
+    matcher='game_particle_random_init_code_matches',
+    windows=((0xf6f248, 0x17248, 0x14),))
+PARTICLE_COLLISION = Contract(PRODUCTION.elf_sha256,
+    '43aa4cfcc5b35189c616de02afa7e761cb329e415057b5c156c5fa2a8a4abe7f',
+    'jobmod_556b30b5e654_e12e20_spu_func_0000A87C',
+    'game_original_particle_collision_loop', 'motorstorm_particle_collision_batch',
+    context='spu_context', directory='spu/jobmod_556b30b5e654_e12e20',
+    matcher='game_particle_collision_code_matches',
+    windows=((0xf62700, 0xa700, 0x4ec), (0xf6f360, 0x17360, 0x50),))
 
+VEHICLE_UPDATE = Contract(PRODUCTION.elf_sha256,
+    '70924550221ba0c8bb06a6a83ad0459f78662c9ccdd541a922613ef4467d17fb',
+    'jobmod_8de1770ee613_e1cd40_spu_func_00011FE0',
+    'game_original_vehicle_update', 'motorstorm_vehicle_update_entry',
+    context='spu_context', directory='spu/jobmod_8de1770ee613_e1cd40',
+    matcher='game_vehicle_update_code_matches',
+    windows=((0xf98d60, 0x11fe0, 416), (0xf9b234, 0x144b4, 1100), (0xfa7a30, 0x20cb0, 64)))
 
-MENU_VIDEO = Contract(PRODUCTION.elf_sha256,
-    '851fe7b89535f0309c489318fc5be5756103557363de0f18c73e2ccb0b735d25',
-    'func_0050C9E8', 'game_original_start_video', 'motorstorm_boot_start_video')
-MENU_LANGUAGE = Contract(PRODUCTION.elf_sha256,
-    'a2ec3a9e721fa5f60a201e579af96d2e4405404b50a7ebf352803f9e38cb5d79',
-    'func_00530A88', 'game_original_language_event', 'motorstorm_boot_language_event')
+# Particle command interpreter of SPU image 213 (jobmod_556b30b5e654_e12e20).
+PARTICLE_KERNEL = Contract(PRODUCTION.elf_sha256,
+    '13c9fcc7c0ea64bd536e7c5fd63a00691839491bd62488b2a508b3b51bc1f2f8',
+    'jobmod_556b30b5e654_e12e20_spu_func_00012030',
+    'game_original_particle_commands', 'motorstorm_particle_kernel_entry',
+    context='spu_context', directory='spu/jobmod_556b30b5e654_e12e20',
+    matcher='game_particle_kernel_code_matches',
+    windows=((0xf6a030, 0x12030, 0x438), (0xf6f400, 0x17400, 0x98), (0xf6f0d0, 0x170d0, 0x18c), (0xf62700, 0xa700, 0x4ec), (0xf6f360, 0x17360, 0x50)))
+# Job main of SPU image 210: third contract of the unit of VISIBILITY_BATCH.
+PVS_JOB = Contract(PRODUCTION.elf_sha256,
+    'd077a59ac336f159287986ae3e5194795bffe17dad550b8a815db707b451f8d8',
+    'jobmod_056ac0eea1a6_e12270_spu_func_00004030',
+    'game_original_pvs_4030', 'motorstorm_pvs_entry_00004030',
+    context='spu_context', directory='spu/jobmod_056ac0eea1a6_e12270',
+    matcher='game_pvs_4030_code_matches',
+    windows=((0xf76f80, 0x4000, 0x12660),))
+
 
 def digest(path):
     hasher = hashlib.sha256()
@@ -104,7 +178,19 @@ def transform(source, contract, windows=()):
         raise ValueError('Reference body identity changed; verify it before binding')
     if re.search(rb'\b' + contract.original.encode() + rb'\b', source):
         raise ValueError('Reference symbol already present')
-    renamed = source[:match.start('symbol')] + contract.original.encode() + source[match.end('symbol'):]
+    renamed_body = source[match.start():match.start('symbol')] + contract.original.encode() + source[match.end('symbol'):end]
+    if contract.byte_observer:
+        if contract.context != 'ppu_context' or not re.fullmatch(r'[A-Za-z_]\w*', contract.byte_observer):
+            raise ValueError('Invalid PPU byte observer')
+        # Preserve this TU's actual fast/slow memory policy before temporarily
+        # observing calls inside the exact verified function body only.
+        reader = contract.original + '_read8'
+        prefix = (f'\nuint8_t {contract.byte_observer}(uint64_t, uint8_t (*)(uint64_t));\n'
+                  f'static uint8_t {reader}(uint64_t address) {{ return vm_read8(address); }}\n'
+                  '#pragma push_macro("vm_read8")\n#undef vm_read8\n'
+                  f'#define vm_read8(address) {contract.byte_observer}((address), {reader})\n').encode()
+        renamed_body = prefix + renamed_body + b'\n#pragma pop_macro("vm_read8")\n'
+    renamed = source[:match.start()] + renamed_body + source[end:]
     wrapper = (f'\n// Handwritten game entry; preserve direct and registered callers.\n'
                f'void {contract.native}({contract.context}*);\n'
                f'void {contract.symbol}({contract.context}* ctx) {{ {contract.native}(ctx); }}\n').encode()
@@ -140,9 +226,26 @@ def read_windows(elf, contract):
     return result
 
 
-def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=None, known_contracts=None):
+def source_root(roots, relative):
+    """The generated tree that owns one relative path.
+
+    With two trees, the second holds the lifted SPU images: a path below spu is theirs.
+    """
+    holders = [root for root in roots if (root/relative).is_file()]
+    if len(roots) == 2 and relative.parts[:1] == ('spu',):
+        holders.sort(key=lambda root: root != roots[1])
+    return holders[0]
+
+
+def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=None, known_contracts=None,
+            spu_generated=None):
     generated, output, elf, manifest = map(lambda p: Path(p).resolve(), (generated, output, elf, manifest))
-    if output.is_relative_to(generated) or generated.is_relative_to(output) or manifest.is_relative_to(generated):
+    spu_root = generated if spu_generated is None else Path(spu_generated).resolve()
+    # The lifted SPU images of one build come from one tree: the second, where it is given.
+    # Its copy goes last, so it replaces the spu directory of the first tree in the prepared copy.
+    roots = (generated,) if spu_root == generated else (generated, spu_root)
+    if any(output.is_relative_to(root) or root.is_relative_to(output) or manifest.is_relative_to(root)
+           for root in roots):
         raise ValueError('Binding outputs must be separate from original inputs')
     selected = tuple(contracts) if contracts is not None else (contract,)
     if not selected or len({c.symbol for c in selected}) != len(selected):
@@ -151,26 +254,32 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
     if any(elf_sha != c.elf_sha256 for c in selected):
         raise ValueError('Unsupported original ELF identity for native game binding')
     known = tuple(known_contracts) if known_contracts is not None else (
-        (PRODUCTION, JOB_WAIT, VISIBILITY, PCM_CUBIC, MENU_VIDEO, MENU_LANGUAGE)
-        if elf_sha == PRODUCTION.elf_sha256 else selected)
-    known = tuple(dict.fromkeys((*known, *selected)))
+        (PRODUCTION, JOB_WAIT, VISIBILITY, VISIBILITY_BATCH, PCM_CUBIC, PARTICLE_RANDOM, PARTICLE_RANDOM_INIT, PARTICLE_COLLISION, VEHICLE_UPDATE,
+         PARTICLE_KERNEL, PVS_JOB, DEPTH_OBSERVER, QUEUE_RESET, QUEUE_RESET_MULTI, QUEUE_INIT, QUEUE_ADD_JOB, MENU_VIDEO, MENU_LANGUAGE, HAVOK_THREADS) if elf_sha == PRODUCTION.elf_sha256 else selected)
+    # Older observer copies used the same verified body without byte tracing.
+    # Admit only that exact legacy recipe when enabling/disabling this feature.
+    known = tuple(dict.fromkeys((*known, *selected,
+        *(replace(c, byte_observer='') for c in (*known, *selected) if c.byte_observer))))
     directories = {Path(entry.directory) for entry in known}
     if any(path.is_absolute() or '..' in path.parts for path in directories):
         raise ValueError('Binding directories must stay inside generated inputs')
     files = {}
-    for path in sorted(generated.rglob('*')):
-        if IGNORED_CACHES.intersection(path.relative_to(generated).parts):
-            continue
-        if path.is_symlink() or getattr(path.lstat(), 'st_file_attributes', 0) & 0x400:
-            raise ValueError('Generated input contains a reparse point')
-        if path.is_file():
-            files[path.relative_to(generated)] = digest(path)
+    for root in roots:
+        for path in sorted(root.rglob('*')):
+            if IGNORED_CACHES.intersection(path.relative_to(root).parts):
+                continue
+            if path.is_symlink() or getattr(path.lstat(), 'st_file_attributes', 0) & 0x400:
+                raise ValueError('Generated input contains a reparse point')
+            if path.is_file():
+                relative = path.relative_to(root)
+                if source_root(roots, relative) is root:
+                    files[relative] = digest(path)
     if not files or not (generated/'ppu/ppu_recomp.h').is_file():
         raise ValueError('Expected the selected generated tree with ppu/ppu_recomp.h')
     definitions = {}
     for relative in files:
         if relative.parent in directories and relative.suffix in {'.c', '.cpp'}:
-            source = (generated/relative).read_bytes()
+            source = (source_root(roots, relative)/relative).read_bytes()
             for entry in known:
                 if relative.parent == Path(entry.directory) and re.search(rb'\bvoid\s+' + entry.symbol.encode() + rb'\s*\(\s*' + re.escape(entry.context.encode()) + rb'\s*\*\s*ctx\s*\)\s*\{', source):
                     definitions.setdefault(entry, []).append((relative, source))
@@ -193,7 +302,7 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
     for relative, symbols in grouped.items():
         if len(symbols) > 8:
             raise ValueError('Too many bindings in one translation unit')
-        source = (generated/relative).read_bytes()
+        source = (source_root(roots, relative)/relative).read_bytes()
         # Legacy and current recipes for the same symbol are alternatives.
         # Each combination applies at most one verified recipe per function.
         choices = [(None, *recipes) for recipes in symbols.values()]
@@ -211,34 +320,46 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
                     if entry is None:
                         continue
                     binding = dict(symbol=entry.symbol,
-                        original_tu=(generated/relative).as_posix(),
+                        original_tu=(source_root(roots, relative)/relative).as_posix(),
                         copied_tu=(output/relative).as_posix(),
                         reference_body_sha256=entry.body_sha256,
                         copied_tu_sha256=sha, context=entry.context)
+                    if entry.byte_observer:
+                        binding['byte_observer'] = entry.byte_observer
                     bindings.append(binding)
     order = {entry.symbol: index for index, entry in enumerate(selected)}
     bindings.sort(key=lambda binding: order[binding['symbol']])
     if not output.exists():
-        shutil.copytree(generated, output, ignore=shutil.ignore_patterns(*IGNORED_CACHES))
+        for root in roots:
+            shutil.copytree(root, output, ignore=shutil.ignore_patterns(*IGNORED_CACHES),
+                            dirs_exist_ok=root is not roots[0])
     for path in output.rglob('*'):
         if path.is_symlink() or getattr(path.lstat(), 'st_file_attributes', 0) & 0x400:
             raise ValueError('Prepared input copy contains a reparse point')
+    # A copy made before a second root was read holds no file of that root.
+    # Copy each missing file from its root; the loop below then checks its identity.
+    for entry in files:
+        if not (output/entry).exists():
+            (output/entry).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source_root(roots, entry)/entry, output/entry)
     for entry, sha in files.items():
         destination = output/entry
         expected = hashlib.sha256(changes[entry]).hexdigest() if entry in changes else sha
         actual = digest(destination)
         if actual not in {expected, sha, *allowed.get(entry, ())}:
-            raise ValueError(f'Prepared input copy changed or stale: {entry}')
+            raise ValueError(f'Prepared input copy changed or stale: {entry}. '
+                             'The generated tree changed, or an edit touched the copy. '
+                             f'Move {output} away and configure again.')
     # Feature changes may restore only a known, identity-verified transform.
     # Unknown edits still fail before any copy is written.
     for entry in allowed:
         destination = output/entry
         expected = changes.get(entry)
         if expected is None:
-            expected = (generated/entry).read_bytes()
+            expected = (source_root(roots, entry)/entry).read_bytes()
         if destination.read_bytes() != expected:
             destination.write_bytes(expected)
-    if any(digest(generated/entry) != sha for entry, sha in files.items()):
+    if any(digest(source_root(roots, entry)/entry) != sha for entry, sha in files.items()):
         raise ValueError('Original inputs changed during preparation')
     result = dict(bindings[0], elf_sha256=elf_sha, bindings=bindings,
                   input_files={str(p): sha for p, sha in files.items()})
@@ -249,7 +370,6 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
     return result
 
 
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ('generated', 'output', 'elf', 'manifest'):
@@ -257,13 +377,47 @@ def main():
     parser.add_argument('--without-world-transforms', action='store_true')
     parser.add_argument('--job-wait', action='store_true')
     parser.add_argument('--visibility', action='store_true')
+    parser.add_argument('--visibility-batch', action='store_true')
     parser.add_argument('--pcm-cubic', action='store_true')
+    parser.add_argument('--depth-observer', action='store_true')
     parser.add_argument('--menu-boot', action='store_true')
+    parser.add_argument('--havok-threads', action='store_true')
+    parser.add_argument('--queue-call-observation', action='store_true',
+                        help='Observe verified queue reset/init/publication calls')
+    parser.add_argument('--particle-random', action='store_true',
+                        help='Bind the verified particle random generator of SPU image 213')
+    parser.add_argument('--particle-collisions', action='store_true',
+                        help='Bind the verified particle-box collision loop of SPU image 213')
+    parser.add_argument('--native-vehicle-update', action='store_true',
+                        help='Bind the verified vehicle update of SPU image 219')
+    parser.add_argument('--native-particle-kernel', action='store_true',
+                        help='Bind the verified native particle command kernel of SPU image 213')
+    parser.add_argument('--native-pvs', action='store_true',
+                        help='Bind the native kernel of the PVS job main of SPU image 210')
+    parser.add_argument('--spu-generated', type=Path,
+                        help='Second generated tree that holds the lifted SPU images')
     args = parser.parse_args()
-    selected = ([] if args.without_world_transforms else [PRODUCTION]) + ([JOB_WAIT] if args.job_wait else []) + ([VISIBILITY] if args.visibility else []) + ([PCM_CUBIC] if args.pcm_cubic else [])
+    selected = ([] if args.without_world_transforms else [PRODUCTION]) + ([JOB_WAIT] if args.job_wait else []) + ([VISIBILITY] if args.visibility else []) + ([PCM_CUBIC] if args.pcm_cubic else []) + ([VISIBILITY_BATCH] if args.visibility_batch else [])
     if args.menu_boot:
         selected.extend((MENU_VIDEO, MENU_LANGUAGE))
-    result = prepare(args.generated, args.output, args.elf, args.manifest, contracts=selected)
+    if args.havok_threads:
+        selected.append(HAVOK_THREADS)
+    if args.depth_observer:
+        selected.append(DEPTH_OBSERVER)
+    if args.queue_call_observation:
+        selected.extend((QUEUE_RESET, QUEUE_RESET_MULTI, QUEUE_INIT, QUEUE_ADD_JOB))
+    if args.particle_random:
+        selected.extend((PARTICLE_RANDOM, PARTICLE_RANDOM_INIT))
+    if args.particle_collisions:
+        selected.append(PARTICLE_COLLISION)
+    if args.native_vehicle_update:
+        selected.append(VEHICLE_UPDATE)
+    if args.native_particle_kernel:
+        selected.append(PARTICLE_KERNEL)
+    if args.native_pvs:
+        selected.append(PVS_JOB)
+    result = prepare(args.generated, args.output, args.elf, args.manifest, contracts=selected,
+                     spu_generated=args.spu_generated)
     print('Verified native game bindings:', ', '.join(b['symbol'] for b in result['bindings']))
 
 

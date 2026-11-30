@@ -18,6 +18,10 @@ uint32_t g_ww_lo, g_ww_hi;
 void ppu_resv_break_store(uint64_t a) { (void)a; abort(); }
 void ps3_ww_report_inline(uint32_t a, uint64_t v, int n) { (void)a; (void)v; (void)n; abort(); }
 volatile unsigned char vm_read_sync_pages[1u << 20];
+/* The read sync flag of the transport stand-ins. It is clear, so the inline
+ * vm_cpu_read_sync of ppu_memory.h returns before it reads a page byte. The
+ * production definition is runtime/memory/guest_read_sync.c. */
+volatile uint32_t vm_read_sync_any;
 void vm_read_sync_dispatch(uint32_t a, uint32_t n) { (void)a; (void)n; abort(); }
 int spu_coh_is_reserved(uint32_t a) { (void)a; return 0; }
 void spu_lockline_lock(void) {}

@@ -28,6 +28,15 @@ budget on the drain. Raw diagnostic capture remains the backend default
 rendering, submission order or guest presentation. A presenting manifest still
 requires successful-Present/error checks and semantic image inspection.
 
+With a supported DX12 executable, automatic replay writes the backbuffer and
+a short manifest for periodic screen checks. Explicit `--capture-menu` and
+armed bursts retain the full capture. `--replay-screen-stride 40` samples
+more often than the default stride of 120. PAD_FILE actions still require
+the same observed screen and acknowledgment.
+For a normal step whose caption appears before it accepts input, a private
+profile can set `stable_frames` to require up to four distinct matching
+captures before one press. Intro skip remains a one-time optional action.
+
 Use `--d3d12-debug default|0|1` to select optional DX12 API validation.
 Inherited `D3D12_DBG` is cleared: `default` retains the compiled policy, `0`
 disables validation, and `1` requests it. Assertions and ordinary device,
@@ -43,15 +52,25 @@ These counters add overhead; retain the same profiling setting on both sides
 of a comparison. Texture-call remainder includes several kinds of work and
 must not be reported as allocation time alone.
 
+Set `RSX_VERTEX_PROFILE=1` in the launcher environment to print one
+`[VTXPROFILE]` line per frame. It reports vertex fetch bytes and time, indexed
+uploader calls, cache hits and misses, direct output bytes, and cache copy
+bytes and time. Fetch bytes count converted output, not guest input. Copy bytes
+and time count the copies of all cached vertices, hits and misses. Each
+`misses` value is one converted vertex. The option adds clock reads
+and one log line per frame. Leave it off for timing runs that do not need
+these counters. The default path does not read the profile clock.
+
 For a renderer timing trial, add `--profile-renderer` to the normal launcher.
-It enables the existing CPU phase counters and GPU timestamp queries, retaining
+It enables CPU phase counters and two GPU timestamp queries per renderer batch, retaining
 `rsx_phases.csv`, `[PERF]`/`[RSXPHASE]` logs and the exact timing environment in
 launch/final records. It does not enable the broad Havok/asset capture profile.
-Queries add overhead and do not establish exclusive guest CPU cost. Match GPU
-results to their reported `gpu_frame`, and distinguish nonpresenting batches
-from completed display intervals in `frames.csv`.
+The backend logs the active timestamp mode. Match GPU results to their
+reported `gpu_frame` and include nonpresenting batches when summing GPU time
+between Presents. Add `--profile-renderer-draws` for per-draw timing. This
+adds query overhead and populates the small and other draw durations.
 
-For CPU boundary timing without the per-draw GPU queries, set `PERF=1` in
+For CPU boundary timing without GPU queries, set `PERF=1` in
 the launcher environment and leave `--profile-renderer` off. The report counts
 render batches, including nonpresenting drains, and measures the whole render
 function. `outside_render` is unclassified time between batches. The
@@ -122,6 +141,12 @@ Linux and Windows). Without that source, only this optional historical check is
 skipped, and the skip is reported. No game
 inputs or original instructions are used by either check.
 
+Use `--prompt-flip` to let the guest waiter consume the completion of its
+own drained frame when the renderer takes it for presentation. This enables
+both GCM completion switches and preserves the refresh limit. Use
+`--profile-flip` to log latency in groups of 64 waits. The launcher records
+each explicit selection. Both options default to off.
+
 CPU surface dependency diagnostics use `scripts/run.py --profile-cpu-surfaces`.
 This explicitly enables and records the existing `RSX_CPU_SURFACE_PROFILE=1`
 backend diagnostics after inherited RSX settings are cleared. Each completed
@@ -131,6 +156,10 @@ Use matches and copies to distinguish stale page dispatches from required GPU
 synchronization before changing ownership or waits. Per-request timing and log
 I/O perturb execution; keep these captures separate from performance comparisons.
 The option changes no readback, completion, error or deadline behavior.
+It also records up to 64 snapshot admission observations from the renderer
+owner, including current primitive/draw state, requested ranges and candidate
+surface extents/generations. Sequence IDs join these records to returned
+statuses. A cap is explicit. These observations perturb diagnostic timing.
 
 ## Input and proof
 
@@ -150,6 +179,11 @@ error preserves the existing command and removes the pending file. The actual-se
 regression in `scripts/check_menu_replay.py` covers transient/permanent sharing,
 revocation during the delay, and a real Windows handle without delete sharing.
 This does not explain the separate historical replay-ownership failure.
+
+Replay binds required and optional sends to the frame whose complete gate set
+passed. A newer completed presenting frame before selection or PAD_FILE replacement
+requires fresh gate validation. The regression changes a secondary condition while
+preserving the caption and checks that neither route writes a command.
 
 ### Native menu boot
 
@@ -185,7 +219,13 @@ screen-gated intro skips in `optional_actions`.
 Each uses the same observed reference/ROI/label/button/polls as a required step,
 plus `after_step` (the number of required steps already acknowledged). An action
 sends once when observed; an absent intro does not block the route. The target
-is checked first. Use `mode: "contrast"` for colored or fading intro captions:
+is checked first. An optional action can carry `delay_s` (0 to 120 seconds).
+The action then sends only when its screen still matches that long after the
+last acknowledged input. A route uses this for a confirmation that the game
+ignored: list the same gate again as an optional action with `after_step`
+equal to the number of required steps and `delay_s` 8. The target is checked
+first, so the retry stops when the next screen is there.
+Use `mode: "contrast"` for colored or fading intro captions:
 normalized grayscale correlation retains the 0.95 match threshold and rejects
 flat references/observations. For visibly verified fades, `reference_variants`
 lists additional private BMP paths using the same ROI/mode. They belong to the
@@ -237,6 +277,46 @@ The latest completed frame was 159 when the owned run stopped explicitly at
 130.828 seconds. The private ticket-art reference was updated from an observed
 capture of this clipping candidate; no freshness/ownership threshold changed.
 This verifies replay beyond the ordering boundary, not bike or race correctness.
+
+### Havok worker threads
+
+The game starts two PPU threads for the Havok step. Each thread name is
+`ppu:Havok PPU Thread`. `HavokSystem::NUM_PPU_THREADS` (`0x10066030`) holds the
+count. `hkMultithreadingUtil::initMultithreading` (`0xA01220`) starts the threads
+and clamps the count to 6. An opt-in switch raises the count.
+
+Build with `python scripts/project.py build --havok-threads`. This binds the
+lifted function `func_00A01220` to `src/motorstorm/havok_threads.cpp`. Then start
+with `--havok-threads N`, where `N` is 1 to 6. `--havok-threads 0` is the default
+and keeps the game count. The launcher sets `MS_HAVOK_THREADS=N` and records it
+in `launch.json`. A count above 0 needs a build with the identity flag
+`havok_threads`. Without that build, the launcher stops and starts no process.
+
+The hook writes one line to `native.err` at boot, before the first race frame:
+`[HAVOK_THREADS] game=<n> set=<n> workers=<n>`. `game` is the count of the game.
+`set` is the request. `workers` is the count that the guest started. Each worker
+takes 1,500,016 bytes from the Havok heap of 17,039,360 bytes. Two workers take
+17.6 % of the heap. Four workers take 35.2 %.
+
+Measured result (exe `8856e66571f07c3e`, diagnostic arms): keep the game count
+of two workers.
+
+- Three workers (`--havok-threads 3`, run `20261124T050935`): the race loads.
+  The game stops presenting frames after about 170 s. At 340 s the three Havok
+  threads and five `spu_async` threads each use 99 % of one core, and the main
+  thread is idle. The cause is not known.
+  A second run with three workers (exe `62fadf7802bd24e4`, run `20261124T103056`)
+  did not stop in 352 s. The three Havok threads used 30 to 35 ms of CPU per
+  frame each, against 22 to 25 ms for two workers. The frame did not get
+  faster: 134 ms in a diagnostic run, against 108 ms with two workers (run
+  `20261124T095418`). Three workers give no gain, and the stop is not regular.
+- Four workers (`--havok-threads 4`, run `20261124T050653`): the game stops at
+  race load after 70 s with `MsHavokAllocator out of memory trying to
+  allocate 8320 bytes`, then `sys_process_exit(code=0)`.
+
+The hook does not change the step order, the substeps, or the stack size of a
+thread (256 KiB). `python scripts/check_havok_threads.py` checks the launcher
+lines, the registration, the hook and the lifted body.
 
 ## Capture discipline
 
@@ -389,9 +469,20 @@ remain private; CI uploads authored-test logs/JSON only.
 
 For the default-off fingerprint-owned job experiment, pass `--native-owned-jobs` to [run.py](../scripts/run.py). The launcher clears inherited SPU flags, explicitly selects and records `SPU_NATIVE_OWNED_JOBS=1`, and retains required policy interpretation. Environment inheritance alone does not select this mode.
 
+Use `--native-owned-jobs --native-owned-image 210` to isolate compiled
+admission to the verified debug-US PVS image. The selected executable must
+record the image selector capability. Use a build without job capture, and
+keep native policy services off for this comparison. The launcher records
+`SPU_NATIVE_OWNED_IMAGE`. The runtime checks the first containing resident
+span and retains the original ownership, interrupt and observation guards.
+This selects compiled jobs for measurement. A typed batch has a separate
+input, output and completion contract.
+
 Pass `--jobmod-dispatch-log` to select and record `SPU_JOBMOD_DISPATCH_LOG=1` (default off; diagnostic). `spu_indirect_branch` then logs the first 16 and every 64th transfer per worker into a claimed job span that a lift serves, as `[pm-jobmod] DISPATCH ... resolver=lift`. Transfers the resolver misses (`resolver=MISS->interp`) always log. With lift hits logged, a MotorStorm race writes about 875,000 of these lines, and the SPU threads wait on stderr and the C runtime's stream lock. Any value other than unset, `0` or `1` aborts. [check_spu_native_owned.py](../scripts/check_spu_native_owned.py) covers the switch.
 
 Pass `--jobmod-header-fnv` as well to select and record `SPU_JOBMOD_HEADER_FNV=1` (default off). The staging matcher then also identifies a job image by the span its C0DEC0DE header declares (image minus the 0x20 trailer), once per burst. Without it, a job the policy module loads with tail padding never matches its registered identity and runs interpreted; the MP3 job objects (ids 217/218) are loaded this way. A header match logs `[pm-jobmod] header identity`. [check_spu_jobmod_identity.py](../scripts/check_spu_jobmod_identity.py) covers the matcher with authored images.
+
+Pass `--title TEXT` to set the base of the game window title (`PS3_TITLE`; default `ps3recomp`). The title then reads `TEXT | FPS: <n> | draws: <n> | <width>x<height>`. The base holds 127 characters. Name the arm and the switch under test, so a watcher can tie a visual fault to one run. The launcher replaces an inherited value and records the text.
 
 Pass `--pm-native-services` with `--native-owned-jobs` to select and record `SPU_PM_NATIVE_SVC=1` (default off). Native jobs call job manager services with `bisl` into the policy module's text, and under policy interpretation those services otherwise run in the interpreter. [spu_pm_services.cpp](../src/motorstorm/spu_pm_services.cpp) registers MotorStorm's job manager entries and the LS code ranges they reach. A call from compiled job code runs the lifted service while those ranges in LS equal the pristine text, copied from guest memory and checked against its fingerprint; the ranges stay admitted to the owned gate until the call's bracket ends, and every other owned-gate condition still applies. A LS mismatch logs `[pm-svc] LS ... differs` and that call stays interpreted. `SPU_PM_SVC_VERIFY=1` (diagnostic, set by hand) instead runs each call interpreted while recording its channel operations and their LS effects, replays the lifted service on a private context and LS fed those results, and logs `[pm-svc] VERIFY MISMATCH` if the operations, registers, pc or LS differ. [check_spu_pm_services.py](../scripts/check_spu_pm_services.py) covers admission, scope and the verifier with authored guest code.
 
@@ -463,25 +554,292 @@ the selection. `RSX_CPU_SURFACE_PROFILE=1` also prints `[CPUSURFACE_EAGER]`
 submit counts. Game-free coverage:
 [check_cpu_surface_eager.py](../scripts/check_cpu_surface_eager.py).
 
+`--eager-surface OFFSET` (hex, repeatable, at most 3) adds RSX surface
+offsets to the eager list of `--eager-surface-submit 1`. The default list
+holds only the 64x64 HDR exposure target (`02A30480`). The launcher clears an
+inherited list and records the selection.
+
+`--cpu-surface-fast 0|1` (default `0`) selects the coherent read fast path.
+With `1` a client read of a surface with no recorded write since its last
+copy is served on the calling thread from that copy. The feature is opt-in,
+as on `main` (#358). `0` queues every read for the renderer. A read that
+needs a copy still waits. Measured in a race: no gain (#326).
+
+`--cpu-surface-snapshot-fast 0|1` (default `0`) serves a snapshot request on
+its calling thread when no recorded draw targets a range and each range lies
+in one current surface that holds it fully, or in no surface. The client
+repeats the check after the read. Other requests take the FIFO boundary
+path. Measured in a race: it serves 95 percent of the requests and does not
+cut the frame time (#326). Game-free coverage:
+[check_cpu_surface_snapshot_fast.py](../scripts/check_cpu_surface_snapshot_fast.py).
+
+`--profile-cpu-surfaces` prints one `[CPUSURFACE_PROFILE]` line per request:
+address, bytes, match and copy counts, and the times in QPC ticks (queue,
+service, copy fence, packing). With `--cpu-surface-snapshot-fast 1` it also
+prints the `[CPUSURFACE_SNAPSHOT_FAST]` served and queued counters. It adds
+timing and logging overhead: use it to find the slow requests, then run the
+timing arm without it.
+
+`--profile-renderer-draws` needs `--profile-renderer`. It adds a GPU timestamp
+pair to each draw and writes `rsx_draws.csv` next to `rsx_phases.csv` (at most
+2,000,000 rows). The `rt0` to `rt3` columns are RSX surface offsets: a row
+with `rt0` equal to a listed offset selects the draws into that surface. The
+readback of a row is ready at the start of the next batch, and the timestamps
+add overhead. Game-free coverage:
+[check_rsx_draw_profile.py](../scripts/check_rsx_draw_profile.py).
+
+Four more columns tell whether a draw has the GPU state of the previous
+draw of the batch. `cmd` is a bit sum. Bit 1: the mid-batch snapshot sits
+before the draw. Bit 2: a clear record sits before the draw. Bit 4: the
+draw uses another sampler table. Bit 8: the draw uses another stencil
+reference. Bit 16: the draw is the first use of a depth surface.
+`vc_sig` and `fc_sig` are FNV-1a signatures of the vertex constant slot
+(b0) and of the fragment constants (b1) of the draw. `fc_sig` is 0 when
+the backend has no b1 buffer. `state_eq` is 1 when the row has no flag,
+`cmd` is 0 and both signatures are equal to those of the previous row of
+the file. The first row of a batch has `state_eq` 0. `barriers` is not
+part of `state_eq`. Two draws with `state_eq` 1 differ only in the vertex
+data that they read. The record reads the b0 slot (8224 bytes) and the b1
+constants of each draw for the signatures.
+
+`--spurs-kernel-notify 0|1` (default `0`) selects `SPURS_KERNEL_NOTIFY=1`.
+The SPURS coordinator thread looks for new job demand once per period. With
+the switch off, each period is a `Sleep(1)` call. With the switch on, the
+coordinator waits on a high-resolution waitable timer until the fallback
+deadline. The HLE calls that publish job demand or return a lane make the
+timer expire at once. The fallback deadline counts in
+`QueryPerformanceCounter` units. It ends after 1 ms and does not step with
+the system tick (15.6 ms on this machine). Before this change the deadline
+used `GetTickCount64`, which steps with the tick. Stores of the guest code
+into the ready counts are not seen at once; the timed pass finds them. The
+default clears an inherited value, and the launch record names the selection.
+The switch changes no job order. Measured in a race with lifted jobs before
+the timer change: no change (5.92 against 5.83 presents per second, median
+frame 165.6 against 165.8 ms; run `20261123T234752.038668Z` against
+`20261123T231436.539891Z`). The timer change has no measured run. Its
+expected saving is small: the game calls `timeBeginPeriod(1)` at start, so
+the tick in the game process can already be near 1 ms [INFERENCE]. The
+marker waits do not come from the coordinator wake-up
+([#327](https://github.com/robbe1912/motorstorm-mv-recomp/issues/327)).
+Game-free coverage: [check_spurs_notify_wait.py](../scripts/check_spurs_notify_wait.py).
+
+`--spurs-lanes N` (default `0`) sets `SPURS_LANES=N` with `N` from 1 to 6. It
+replaces the lane count that the game requests for each SPURS instance (5 in
+a race). Each lane is one host worker thread. The instance and
+`cellSpursGetInfo` report the effective count. The log line of the
+initialization shows both counts: `nSpus=6 requested=5`. Without the option
+the launcher clears an inherited value, because it does not clear the
+`SPURS_` prefix. The launch record names the key. More lanes shorten a marker
+wait only when jobs are ready and no lane is free. In a race, the first
+marker wait of the vehicle jobs has no free lane for 8.1 ms per frame while
+particle jobs hold the lanes
+([#327](https://github.com/robbe1912/motorstorm-mv-recomp/issues/327)).
+Measured result: no clear gain. Clean runs with the CPU deformation buffer on,
+by wall time: median dt 97.9, 100.1 and 91.6 ms in the windows 200, 300 and 390 s
+with six lanes (`20261124T094720`), against 98.6, 98.9 and 96.1 ms with five
+lanes (`20261124T065827`). Over the same race frames 1100 to 1400 (exe
+`8856e66571f07c3e`): median 99.3 ms against 100.5 ms, p95 108.2 ms against
+108.7 ms. Six lanes with the wait priority and the marker wake (exe
+`62fadf7802bd24e4`, run `20261124T111736`): median 97.9 and 96.5 ms in the
+ranges 1100 to 1400 and 1500 to 1800, against 103.6 to 108.5 ms in two control
+runs, but p95 141.8 and 162.9 ms against 115.8 to 121.0 ms. Game-free coverage:
+[check_spurs_lane_count.py](../scripts/check_spurs_lane_count.py).
+
+`--spurs-wait-priority 0|1` (default `0`) selects `SPURS_WAIT_PRIORITY=1`.
+The SPURS coordinator gives each free lane to the first workload that passes
+its admission checks, from a round-robin cursor. With the switch on, the job
+wait adapter tells the runtime the job list address of each marker wait of
+the game. The coordinator tests the workload of that job list at the first
+position of the scan of each free lane. The admission checks do not change,
+so the other workloads run later. With the switch on, the coordinator prints
+`[SPURS_WAIT_PRIORITY] waits=N boosted_jobs=M` at most one line per second.
+Without the option the launcher clears an inherited value, because it does
+not clear the `SPURS_` prefix. The launch record names the key. In a race,
+the vehicle marker wait takes 28.6 ms per frame. The marker 15 wait holds
+245 particle records against 13.6 vehicle records
+([#327](https://github.com/robbe1912/motorstorm-mv-recomp/issues/327)).
+Measured result (exe `62fadf7802bd24e4`, clean runs with the CPU deformation
+buffer on, same race frames): no gain in the median, and long frames. Frames
+1100 to 1400: median 104.4 ms against 103.6 and 106.0 ms in two control runs
+(`20261124T100551`, `20261124T111041`); p95 163.4 ms against 115.8 and
+118.9 ms. Frames 1500 to 1800: median 106.5 ms against 107.4 and 108.5 ms;
+p95 169.8 ms against 119.4 and 121.0 ms. Frames above 150 ms in the two
+ranges: 17 and 31, against 2 and 5 in the control run `20261124T111041`.
+One run counts 114,616 waits and 96,657 boosted jobs (run `20261124T101255`).
+Game-free coverage:
+[check_spurs_wait_priority.py](../scripts/check_spurs_wait_priority.py).
+
+`--spurs-marker-wake 0|1|2` (default `0`) selects `SPURS_MARKER_WAKE=1` or `2`.
+A marker wait of the game reads the counters of its job list 64 times, then
+sleeps 100 us in a high-resolution timer. On the build machine Windows wakes
+the timer after 0.52 ms at least, so each cooperation is late by about
+0.4 ms. With the switch on, the runtime calls a host hook after each commit
+of a guest line. The job wait adapter keeps the lines of the waited job list
+and signals an event when one of these lines commits. The wait blocks on the
+event and on the timer, so a lost wake-up cannot hang. Value `2` signals only
+when the committing thread reads the waited marker complete; a commit that
+does not complete the marker does not wake the wait. A value that is not
+`0`, `1` or `2` makes the adapter fall back to the guest wait and print an error
+line. Without the option the launcher clears an inherited value, because it
+does not clear the `SPURS_` prefix. The launch record names the key. In a
+race, one cooperation takes 0.52 to 0.59 ms for a due of 100 us, and a
+vehicle wait has 12 cooperations
+([#327](https://github.com/robbe1912/motorstorm-mv-recomp/issues/327)).
+Measured result (exe `62fadf7802bd24e4`, clean run with the switch on, the
+wait priority on and the CPU deformation buffer on, run `20261124T102359`,
+same race frames): no gain. Frames 1100 to 1400: median 106.1 ms, p95
+131.6 ms. Frames 1500 to 1800: median 105.3 ms, p95 169.9 ms; 30 of 300
+frames take more than 150 ms. That run has the wait priority on. Measured
+alone (value `1`, exe `af9167f5`, run `20261129T211942` against the control
+`20261129T203206` fifty minutes before, same options): race medians 73.1 /
+49.6 / 47.9 ms against 72.3 / 50.7 / 47.9 ms at race 5:20, 20:35 and 35:50,
+no change within 1.1 ms. The steps of the marker waits (the `cooperations`
+count of the log line) rise from about 30 to about 150 per race frame: each
+commit of a job of the waited list wakes the wait. Game-free coverage:
+[check_spurs_marker_wake.py](../scripts/check_spurs_marker_wake.py) and, for
+value `2`, [check_spurs_marker_wake_filter.py](../scripts/check_spurs_marker_wake_filter.py).
+
+`--rsx-switch KEY=VALUE` (repeatable) sets one `RSX_*` switch of the runtime
+that has no launcher option. Use it for a diagnostic arm. The key must start
+with `RSX_` and must not be a key that the launcher sets. Without the option
+the launcher clears every inherited `RSX_*` key. The launch record names each
+switch. Example: `--profile-renderer --rsx-switch RSX_DEFORM_CAPTURE=1
+--rsx-switch RSX_DEFORM_TARGETS=00A80500`.
+
+The CPU deformation buffer
+([#346](https://github.com/robbe1912/motorstorm-mv-recomp/issues/346)) has
+three run modes. Each needs `--rsx-switch RSX_DEFORM_TARGETS=00A80500`.
+Capture writes the paint draws to `rsx_deform_draws.txt`: add
+`--profile-renderer` and `RSX_DEFORM_CAPTURE=1`. On removes the GPU reads of
+the game: add `RSX_DEFORM_BUFFER=1`. The `cpu=` count of
+`[native-depth-query]` grows with each read from the buffer. Shadow is the
+proof of the mode on: add `RSX_DEFORM_BUFFER=1` and `RSX_DEFORM_SHADOW=1`.
+The game still reads the GPU bytes. A `[DEFORM_SHADOW]` line compares the
+painted columns with the GPU bytes once a frame. A `[DEFORM_WHEEL]` line
+holds the four bytes of one depth read from the CPU copy and from the GPU.
+The shadow lines stop after `RSX_DEFORM_LOG` frames (300).
+A `[DEFORM_SHADOW] start` line marks the frame in that the private copies
+start as the GPU bytes. That frame does not compare.
+Each shadow line and wheel line ends with `t_ms`: the performance clock
+of `rsx_phases.csv` in milliseconds. A run time is the value minus `t_ms`
+of the first row of that file. The wheel lines start with the first
+compare that found painted texels. The first painted texel of a run came
+22 s after the first paint draw: use `--seconds 300` for a shadow run.
+`RSX_DEFORM_DUMP=<frames>` writes the first frames with a difference to a
+file: `rsx_deform_dump.bin` next to `rsx_phases.csv` (`--profile-renderer`),
+else the file of `RSX_DEFORM_DUMP_FILE`. `RSX_DEFORM_DUMP_MIN=<k>` limits
+the dump to frames with a largest difference of at least `k`. Use `2` to
+catch a texel that differs by more than one. Without the switches the
+runtime takes the GPU path.
+
+`--fastmem-spin-detector 0|1` controls the spin detector of the PPU fast
+memory reads. The default `1` keeps the detector on. The value `0` sets
+`PPU_FM_SPINDET=0` and the launch record names the key. Without the option
+the launcher clears an inherited `PPU_FM_SPINDET`. Use `0` only for a profile
+of the lifted code. A guest loop that spins on one address then gets no
+yield and no hot-spin report.
+
+`--fastmem-gate 0|1` controls the fast memory paths of the PPU lifted code.
+The default `1` keeps them on. The value `0` sets `PPU_FM=0`: each guest
+memory access of the lifted code then takes the out-of-line family
+(`vm_read*`, `vm_write*`), and the launch record names the key. Without the
+option the launcher clears an inherited `PPU_FM`. Use `0` for the control
+arm of an A/B run of a fast memory change. Measured result (exe
+`7142478743adb8f5`, race frames 70 to 370 s): `0` gives median 142.4 ms and
+p95 229.1 ms. The default gives median 113.5 ms and p95 168.4 ms. Run
+`20261124T181357.162518Z` against run `20261124T180146.290644Z`.
+
+`--fastmem-count 0|1` turns on the call counter of the PPU fast memory
+accessors. The default `0` removes an inherited `PPU_FM_COUNT`. The value
+`1` sets `PPU_FM_COUNT=1`, and the launch record names the key. Each host
+thread that calls an accessor reads the clock one time per 16384 calls. The
+game log then gets one
+`[PPU_FM_COUNT]` line per second for each thread with calls, then one line
+with the sum of all threads. The line holds `seq`, `scope` (`thread` or
+`all`), `slot`, `tid` (host thread id), `guest` (guest thread id, or 0 for a
+thread without a guest context) and the calls of `read8` to `write64`. A
+line with `scope=all` also holds `start`, `end` and `frequency` in QPC
+ticks. The counter sends each access through the out-of-line family, so it
+costs speed. Use it only to learn which accessor and which thread make the
+calls. The class of a thread is not in the line. The `[thr]` lines of the
+log give the name of a host thread id. Game-free coverage:
+[check_ppu_fastmem_diet.py](../scripts/check_ppu_fastmem_diet.py).
+
+`PPU_FM=0` in the environment sends each guest memory access of the lifted
+code through the out-of-line family (`vm_read*`, `vm_write*`). The lifted
+code then makes no fast access. Use it for an A/B run of a fast memory
+change. Each other diagnostic key of the arm list of `ppu_fm_arm` does the
+same.
+
+`SPU_ATOM_EA=<address>` makes the stores of the lifted code take the
+out-of-line family. The reads keep the fast path.
+
+`--profile-ppu-waits` sets `PPU_WAIT_PROFILE=1`. Each call of a guest wait
+(condition, semaphore, mutex, event queue, event flag) that lasts at least
+1 ms writes one `[PPU_WAIT_PROFILE]` line to the game log: thread, kind,
+object id, caller address, start, end and frequency in QPC ticks. Set
+`PPU_WAIT_PROFILE_MIN_US=<microseconds>` in the environment to change the
+shortest wait; `0` writes a line for each call. The profile adds two clock
+reads per wait. Do not time a frame interval with it. Game-free coverage:
+[check_ppu_wait_profile.py](../scripts/check_ppu_wait_profile.py).
+
 `RSX_VP_COMPACT=1` lets the D3D12 VP path upload only the attribute slots
 that the vertex program reads when it can identify all of them. The default
 keeps all 16 slots so the fallback pipelines can still draw. See
 [Compact VP vertex layout](VENDOR.md#compact-vp-vertex-layout-339).
+
+`RSX_VP_RAW=1` turns on stage D0 of GPU-side vertex fetch. The default is
+off. An indexed strip or fan that passes the admission rule then also
+writes the raw bytes of its vertex arrays and a triangle index list next
+to the upload of today. The GPU does not read them in D0. The switch adds
+CPU time to each admitted draw, so do not use it for a frame-time result.
+The first four batches print `[VPRAWFETCH]` counts: raw strip draws,
+refused draws, raw bytes, index bytes, draws with 32-bit indices. See
+[Raw vertex fetch region for indexed strips (stage D0)](VENDOR.md#raw-vertex-fetch-region-for-indexed-strips-stage-d0).
 
 `--submit-draws N` (default `0`, off) sets `RSX_SUBMIT_DRAWS`. The renderer then
 submits the batch at the first draw boundary where it already holds `N` or
 more draws, through the same nonpresenting capacity path. Smaller batches can
 reduce the work that remains when a CPU read requests a recorded surface.
 Reads stay coherent, and each extra batch costs one `render_frame` and one GPU
-retirement. `N` is 16 up to the build's draw-record capacity (`PORT_RSX_MAX_DRAWS`,
-default 2048); the runtime reports anything else once and leaves the cap off.
+`N` is 16 up to the draw-record capacity in force (default 2048; see
+`RSX_DRAWS` below); the runtime reports anything else once and leaves the cap off.
 The launcher does not know that capacity, so it still records an `N` above it;
-check stderr for `the cap is off`. Measured result: none. No run yet.
+check stderr for `the cap is off`. Measured result (2026-11-26): one race run
+with `N=256` is slower. It has a median of 94.8 ms and p95 of 152.3 ms. The
+three runs without the cap have a median of 85.5 to 91.0 ms and p95 of 130 to
+142 ms. The cap stays off.
 The launcher clears an inherited cap and records the selection. Game-free
 coverage: [check_rsx_submit_draws.py](../scripts/check_rsx_submit_draws.py)
 and the cap case in [check_rsx_record_retire.py](../scripts/check_rsx_record_retire.py).
 
-`--spurs-marker-wake 0|1` (default `0`) selects `SPURS_MARKER_WAKE=1`.
+`--drain-overlap default|0|1` sets `RSX_DRAIN_OVERLAP` for `0` and `1`. With
+`1` the renderer records the next batch while a submitted capacity batch
+executes on the GPU. The GPU wait after the drain is skipped. At most one
+batch stays in flight. The backend default is `0`: the drain stays serialized.
+Measured result (2026-11-26), build `021a9dccf5bccc04`: three race runs with
+the switch have a median of 79.2 to 84.6 ms and p95 of 121 to 123 ms. Three
+runs without the switch have a median of 85.5 to 91.0 ms and p95 of 130 to
+142 ms. p95 improves. The median gain is within the run-to-run spread. State
+the switch with each frame-time result. See the measured result in
+[VENDOR.md](VENDOR.md), section "Early submission for pending CPU reads".
+
+`--rsx-switch RSX_DRAWS=N` sets the draw-record capacity of one batch
+(default 2048, the build value `PORT_RSX_MAX_DRAWS`). A full batch submits
+through the capacity path. With the default, a race frame fills the batch two
+or three times, and each fill costs one `render_frame` and one GPU retirement.
+`N` is a power of two from 16 up to the build ceiling (`RSX_DRAWS_LIMIT`,
+default 8192). The runtime reports anything else once and keeps the default
+capacity. Unset, the switch changes nothing: the default path keeps the
+2048-record batch and its allocations. The per-draw constant upload grows with
+`N`: 8192 asks for about 176 MB against 44 MB. A larger batch delays the
+read back of a CPU surface by up to `N` draws. Reads stay coherent.
+`--submit-draws` stays in record units. Its upper bound is the capacity in
+force. Game-free coverage:
+[check_rsx_record_capacity.py](../scripts/check_rsx_record_capacity.py) and
+[check_rsx_record_sizing.py](../scripts/check_rsx_record_sizing.py).
+
+`--spurs-marker-wake 0|1|2` (default `0`) selects `SPURS_MARKER_WAKE=1` or `2`.
 A marker wait of the game reads the counters of its job list 64 times, then
 sleeps 100 us in a high-resolution timer. On the build machine Windows wakes
 the timer after 0.52 ms at least, so each cooperation is late by about
@@ -489,7 +847,9 @@ the timer after 0.52 ms at least, so each cooperation is late by about
 of a guest line. The job wait adapter keeps the lines of the waited job list
 and signals an event when one of these lines commits. The wait blocks on the
 event and on the timer. If another thread owns the event or event creation
-fails, the wait uses the timer. A value that is not `0` or `1` makes the
+fails, the wait uses the timer. Value `2` signals only when the committing
+thread reads the waited marker complete; a commit that does not complete the
+marker does not wake the wait. A value that is not `0`, `1` or `2` makes the
 adapter fall back to the guest wait and print an error
 line. Without the option the launcher clears an inherited value, because it
 does not clear the `SPURS_` prefix. The launch record names the key. In a
@@ -497,6 +857,7 @@ race, one cooperation takes 0.52 to 0.59 ms for a due of 100 us, and a
 vehicle wait has 12 cooperations
 ([#327](https://github.com/robbe1912/motorstorm-mv-recomp/issues/327)).
 Measured result (one machine, i7-12700K + RTX 4070 SUPER, exe `c45ff520ed9c4e4d`, idle-vehicle race, window 100 to 130 s, 6 interleaved races per arm): 859.2 presents per 30 s with the switch on against 815.5 off (+5.4 percent; every race with the switch above every race without). The vehicle wait drops from 8.49 to 7.48 ms per presented frame and the PVS wait from 5.13 to 4.79 ms; main thread CPU is unchanged. Runs and setup: [#327](https://github.com/robbe1912/motorstorm-mv-recomp/issues/327). Game-free coverage:
+Measured alone on a second host (value `1`, exe `af9167f5`, run `20261129T211942` against the control `20261129T203206` fifty minutes before, same options): race medians 73.1 / 49.6 / 47.9 ms against 72.3 / 50.7 / 47.9 ms at race 5:20, 20:35 and 35:50, no change within 1.1 ms. The steps of the marker waits rise from about 30 to about 150 per race frame. Game-free coverage of value `2`: [check_spurs_marker_wake_filter.py](../scripts/check_spurs_marker_wake_filter.py).
 [check_spurs_marker_wake.py](../scripts/check_spurs_marker_wake.py).
 
 `--spurs-lanes N` (default `0`) sets `SPURS_LANES=N` with `N` from 1 to 6. It
@@ -546,6 +907,178 @@ measurements. Use the existing normal menu route and resource/ownership guards.
 
 The restored native visibility operation uses explicit `--native-visibility 0|shadow|1` during runs. The default `0` overrides inherited `MS_NATIVE_VISIBILITY`; nonzero choices require a matching `--native-visibility` build and recorded executable identity. Shadow/native preserve the original operation fallback and real completion. Treat shadow results and operation timings separately from gameplay frame-rate acceptance.
 
+Build with `--native-particle-collisions` and select
+`--native-particle-collisions 0|shadow|1`. The default `0` overrides inherited
+`MS_NATIVE_PARTICLE_COLLISIONS`; nonzero modes require the matching capability
+and executable identity. The build binds the lifted loop function `0xA87C`
+of SPU image 213. A wrapper of the adapter entry takes its symbol. The entry
+runs the standalone typed particle-box operation at the first entry of the
+loop and keeps the lifted preparation, epilogue, DMA, queue publication and
+marker commit. Mode 0, a loop re-entry and each unsupported state run the
+renamed lifted function. Shadow runs the lifted loop and the kernel on two
+copies of the caller and aborts on
+`NATIVE_PARTICLE_COLLISION_SHADOW_MISMATCH`. Count the
+`[native-particle-collision] mode=` line, the `completed=` lines (first run,
+then each 1024 runs) and the `fallbacks=` lines (first 16, then each 4096;
+`reason=` names the decline). Shadow and stage timings do not establish
+frame-time acceptance. See [the operation contract](NATIVE_GAME.md#particle-box-collision-batch-337).
+In race run `20261126T214201.306612Z` of 2026-11-26 (build `7a6af3d406deb5c2`,
+ports native) the entry completed 532,480 batches that held 60,941 particles
+in total, and the run ended with `fallbacks=135168`. The typed operation
+declines a batch with an unsupported number. [INFERENCE] The batches that
+hold particles are declined and run lifted, so the port has no gain in the
+game. This is a reading of the counters, not a traced fact.
+
+Build with `--native-particle-random` and select
+`--native-particle-random 0|shadow|1`. The default `0` overrides inherited
+`MS_NATIVE_PARTICLE_RANDOM`; nonzero modes require the matching capability and
+executable identity. The build binds the lifted functions `0x170D0` (run) and
+`0x17248` (init) of the random generator of SPU job image 213 (local store
+`0x170D0` to `0x17258`). Wrappers of the adapter entries take their symbols.
+Native writes the registers r2 to r11, the seed at `0x174A0` and the generator
+state at `0x17DD0` to `0x17E70`, then returns to r0. Mode 0 and each
+unsupported state run the renamed lifted function. Shadow runs the lifted
+function and the kernel on two copies of the caller, compares the whole local
+store and all registers, and keeps the original result. A difference aborts
+on `NATIVE_PARTICLE_RANDOM_SHADOW_MISMATCH`; an invalid mode aborts on
+`NATIVE_PARTICLE_ERROR`. Count the `[native-particle-random] mode=` line, the
+`calls=` lines (first call, then each 4096 calls) and the `fallbacks=` lines
+(first decline, then each 4096 declines; `reason=` names the decline). These
+lines do not establish frame-time acceptance.
+
+Build with `--native-particle-thresholds` and select
+`--native-particle-thresholds 0|shadow|1` during runs. The default `0`
+overrides inherited `MS_NATIVE_PARTICLE_THRESHOLDS`; shadow and native require
+the matching capability and executable hash in the adjacent build identity.
+Shadow checks the complete context against original instruction execution;
+native uses the guarded typed scan. Unsupported inputs retain interpretation,
+and original particle publication and completion remain in place. Inspect
+`[native-particle-threshold]` mode, completed, compared and fallback counters
+to verify actual coverage. Shadow checks add substantial diagnostic work;
+use native/reference modes for subsequent timing and keep the settings matched.
+
+Build with `--native-vehicle-update` and select
+`--native-vehicle-update 0|shadow|1` during runs. The default `0` overrides
+inherited `MS_NATIVE_VEHICLE_UPDATE`; shadow and native require the matching
+capability and executable hash in the adjacent build identity. The build
+binds the lifted function `0x11FE0` of SPU image 219 (`spuvehicle`) and adds
+the native kernel `vehicle_update.c`. The kernel is the native form of the
+vehicle update from `0x11FE0` to its return address `0x20CE0`. It is
+bit-exact on the 211 dumped jobs. An unknown module, a pending interrupt, a
+stall or a PM service keeps the lifted code. A reservation of the context and
+the walk-in span of the policy mode do not keep it: the job context of the
+game holds both. Mode 1 prints
+`[native-vehicle-update] completed=N compared=N fallbacks=N mismatches=N` at
+the first call and then each 256 calls. Each refusal prints
+`[native-vehicle-update] ORIGINAL fallback=N reason=<reason>` for the first 8
+refusals and then each 4096th, and runs the lifted function. Shadow runs the
+lifted code on the live context and the kernel on a copy. It ignores
+reservation loss from peer writes, but compares the other state. A difference
+counts and prints `NATIVE_VEHICLE_UPDATE_SHADOW_MISMATCH`; the first four of
+the process also write the entry state with both results to
+`temp/vehicle-shadow/`.
+Measured state (2026-11-27): on the 211 dumped jobs the kernel takes 0.416
+of the lifted time (117 us less per job). It covers each lifted function
+that the jobs run inside its bracket. In the game the kernel changes the
+vehicle marker waits little. Two diagnostic runs of one build with the wait
+profile (last 60 s of each run) show the waits at `0x8AC670` at 15.99 ms
+per frame with the kernel in mode 1 (run `20261127T143401.294991Z`) and at
+17.24 ms per frame in mode 0 (run `20261127T143808.157833Z`). The race
+medians of the 25:105 s window are 72.9 ms and 74.4 ms. That points to the
+dispatch of each job on its lane as the limit of the wait, not the compute
+of the job. The dispatch cost is not measured.
+The 0.416 is a measurement on a loaded host.
+These lines do not establish frame-time acceptance.
+
+Build with `--native-particle-kernel` and select
+`--native-particle-kernel 0|shadow|1` during runs. The default `0` overrides
+inherited `MS_NATIVE_PARTICLE_KERNEL`; shadow and native require the
+matching capability and executable hash in the adjacent build identity.
+The build binds the lifted function `0x12030` of SPU image 213
+(`spuparticlesystem`) and adds the native kernel `particle_kernel.c`.
+The kernel is the native form of the command interpreter. It starts at
+`0x12030` and ends at the return address in `$lr` (`0x15530` or `0x16558`).
+Each refusal runs the lifted function. The reasons are changed code, a call
+outside the lifted call bracket, a different return address, a context
+policy, a list stall or a saved interrupt state, a pending event or a
+reservation, a PM service, a local store probe, or a local store watch.
+A kernel that stops before its return also runs the lifted function.
+Mode 1 prints `[native-particle-kernel] completed=N compared=N fallbacks=N
+mismatches=N` at the first call and then each 256 calls. Each refusal prints
+`[native-particle-kernel] ORIGINAL fallbacks=N reason=<reason>` for the first
+refusal of each reason and then each 4096th refusal of that reason.
+Shadow runs the kernel on a copy and the lifted code on the live context.
+The game state comes from the lifted code. The compare does not read the
+local store address, the step counter, `wi_prev_pc`, the volatile registers
+`r3` to `r79`, a reservation loss by a peer, or the `SPU_EVENT_LR` bit. A
+difference counts and prints
+`NATIVE_PARTICLE_KERNEL_SHADOW_MISMATCH`; the program runs on. The first
+four differences, and the first four with 16 bytes or more, also write the
+entry state with both results to `temp/particle-shadow/`.
+Measured state (2026-11-27): the replay is bit-exact on 34 pairs. On the
+8 dumped jobs the kernel takes 0.777 of the lifted time over the whole job
+on a quiet host (lifted 2643 us, kernel 2054 us; the target is 0.700). A
+bench on a loaded host on the same day gave 0.684. Three race runs with the
+vehicle kernel and this kernel in mode 1 have medians 72.3, 70.4 and
+70.2 ms; mode 0 has 71.8, 72.0 and 77.8 ms (build `80537dd7`). That is
+inside the run-to-run spread. Keep the
+mode at `0`. A shadow run with that build showed a difference in 5.8
+percent of the calls, in registers `r3` to `r14` only (PS3). The lifted
+path of the game runs the native collision leaf (0xA700) in place of the
+lifted loop, and that leaf writes only its result registers. So the compare
+does not read `r3` to `r79`. Run PS4 (build `22bf84eb`,
+`20261127T142932.484998Z`): 210943 comparisons, 0 mismatches. From that
+build on each leaf option keeps its own mode: before, the first adapter
+that read its option set the mode of all three leaves.
+These lines do not establish frame-time acceptance.
+
+Build with `--native-pvs` and select `--native-pvs 0|shadow|1` during runs.
+The default `0` overrides inherited `MS_NATIVE_PVS`; shadow and native
+require the matching capability and executable hash in the adjacent build
+identity. The build binds the lifted function `0x4030` of SPU image 210
+(`spupvs`) and adds the native kernel `pvs_kernel.c`. The kernel is the
+native form of the job main. It starts at `0x4030` and ends at its return.
+Each refusal runs the lifted function from its start. A kernel that stops at
+a lifted function that it does not hold is also a refusal. The adapter then
+puts the changed local store pages back first. The other reasons are changed
+code, a context policy, an interrupt state, a pending event, an interpreter
+span, a PM service, a local store probe, an owned stop list, and a resident
+overlay. Each refusal prints
+`[native-pvs] entry=04030 fallback=N bails=N reason=<reason> pc=<pc>` for the
+first 8 refusals and then each 4096th. The counters line is
+`[native-pvs] calls=N native=N compared=N fallbacks=N bails=N` at the first
+call and then each 4096 calls. Shadow runs the kernel and the lifted code on
+two copies of the context. It keeps the result of the lifted copy. A
+difference or a kernel stop prints `NATIVE_PVS_SHADOW_MISMATCH` and stops the
+process. These lines do not establish frame-time acceptance.
+
+Build with `--native-visibility-batch` and run with
+`--native-visibility-batch 1` to try the debug-US batch classifier.
+Use `--native-visibility-batch shadow` to run the kernel beside the lifted
+code and compare each batch. Use `--native-visibility-batch 0` for a
+reference run with the same executable.
+The batch runs after input DMA for a recognized image and caller. It leaves
+the original epilogue and completion in place. A batch that may reach a
+16 KiB output PUT uses the original interpreter path.
+The batch build binds the lifted function `0x88F8` of SPU image 210. Mode 1
+prints `[native-visibility-batch] completed=N compared=0 fallbacks=0` at the
+first native run and then each 1024 runs. An unsupported state prints
+`[native-visibility-batch] ORIGINAL fallback=N reason=<reason>` (the first 8,
+then each 4096) and runs the original. Shadow mode aborts on
+`NATIVE_VISIBILITY_BATCH_SHADOW_MISMATCH`.
+In the same race run the batch completed 145,408 native runs with
+`fallbacks=4684` (reason `flushing batch`), so 96.9 % of its calls ran the
+kernel.
+The same opt-in also clears the recognized job's workspace natively before
+its original constructors and input DMA. Set `MS_NATIVE_VISIBILITY_INITIALIZE=0`
+before launching to retain just that initialization loop for a comparison.
+The launcher records this inherited selector in the run identity.
+The opt-in also prepares recognized aligned occluder objects natively after
+input DMA. It preserves the original next-object DMA, sorting and completion.
+Unsupported geometry retains the interpreter. Set
+`MS_NATIVE_VISIBILITY_OCCLUDERS=0` to retain this stage for a same-executable
+comparison; the inherited selector is recorded with the other native options.
+
 A profile may use a `kind: luminance_occupancy` secondary check for an animated
 preview, with explicit `luma_below`, `min_fraction` and `max_fraction` bounds.
 Every observed reference must qualify. The check cannot replace a primary
@@ -553,3 +1086,213 @@ button/target screen; independent text matching and owned completed-frame
 checks remain required. Validate real loaded/unloaded/distant/wrong-screen
 cases, preserve reference provenance, and inspect graphics separately: a
 readiness predicate is not graphics acceptance.
+
+
+## Native marker-wait timing
+
+`--profile-job-waits` records each completed native marker wait with its guest
+caller, queue object, physical owner, threshold, actual final minimum, thread,
+polls/cooperations and QPC start/finish/frequency. It selects native wait mode
+and records `MS_NATIVE_JOB_WAIT=1` and `MS_NATIVE_JOB_WAIT_PROFILE=1` in the owned
+launch packet. The launcher clears inherited values for both selectors.
+
+Admission uses the selected executable's adjacent identity. New builds record
+`native_job_wait_profile` alongside `native_job_wait`. Preserved earlier builds
+are admitted when their native wait is enabled and their recorded adapter hash
+matches the reviewed profiling implementation. Explicitly disabled capabilities
+and unknown older implementations require a matching rebuild.
+
+The actual adapter checks clock failures and reports original/reference fallback
+separately. Formatting happens after the measured wait completes. Preserve that
+logging overhead in the measurement conditions. Joining these QPC spans to job
+capture requires equal clock frequency and qualified queue/job lifetimes.
+A completed wrapper span supplies the actual wait interval and threshold;
+selected-job ownership and an exclusive frame-critical producer remain separate
+proof obligations under issue 219.
+
+## Dialogs of a diagnostic build
+
+The game is a debug build and links the debug CRT. Without a setting, each
+assertion, each invalid CRT parameter and each heap check of that runtime opens
+a modal dialog and stops its thread until a person clicks it. An owned run has
+nobody at the window.
+
+- `src/main.cpp` calls `motorstorm::no_dialogs()`
+  (`src/motorstorm/no_dialogs.h`) first. The game writes each report to
+  stderr, and the run directory keeps it in `native.err`. Windows Error
+  Reporting shows no box for the game.
+- Start each test program through `python scripts/quiet_run.py --timeout
+  <seconds> -- <command>`. The command runs on a private desktop, so its
+  dialogs are invisible. A command that blocks on a dialog ends at the time
+  limit with exit code 124. The output then names the windows of the command.
+  `quiet_run.py` passes stdout, stderr and the exit code of the command through
+  unchanged.
+- A test program that links the debug CRT includes `motorstorm/no_dialogs.h`
+  and calls `motorstorm::no_dialogs()` first in `main`.
+
+Check: `python scripts/quiet_run.py --timeout 900 -- python
+scripts/check_no_dialogs.py`. It compiles a fixture with the debug CRT and
+rejects 2 mutants of `main` and 3 mutants of the header.
+
+## Compare arms over the same race frames
+
+A window by wall time compares runs of different speed at different race
+positions: a faster run is further in the race at the same second. The race
+start is the first frame after which 50 frames each take more than 40 ms in
+`frames.csv`. Compare the same frames after that frame. Skip the first 1000
+race frames: two control runs of one executable differ by 33 ms in the median
+there (143.5 and 110.6 ms, runs `20261124T100551` and `20261124T111041`).
+Frames 1100 to 1400 and frames 1500 to 1800 gave medians within 12 ms for five
+runs with the same options class.
+
+State the median and the p95 of each range. The goal needs a p95 within
+20 percent of the median, so count the frames above 150 ms too.
+
+## Hardware budget of a run
+
+`--target-profile deck` runs the game inside the budget of a Steam Deck. A user
+process can apply part of that budget on a larger host. `scripts/target_profile.py`
+holds the code and `python scripts/check_target_profile.py` covers it.
+
+|Limit|Steam Deck|What the option applies|What stays open|
+|---|---|---|---|
+|CPU cores|4 cores, 8 threads|Affinity to 4 physical cores with their SMT siblings (`--target-cores`, default 4)|Cache size per core|
+|CPU speed|about half the clock of a desktop core per thread|A job hard cap on the sum of the CPU time of the game: 8 threads / `--target-cpu-scale` / machine processors, in percent of the machine (default scale 2.0)|One thread alone keeps the host speed|
+|Memory|16 GiB shared by system, CPU and GPU|A job commit limit of `--target-memory-gib` GiB (default 8)|The GPU memory of the host stays separate|
+|GPU|8 CU RDNA 2, about 4 to 6 times slower than an RTX 3080|Nothing. A clock lock needs administrator rights (`nvidia-smi -lgc`)|GPU time, memory bandwidth, present timing|
+
+`launch.json` holds the applied limits in `target`: profile, core count, logical
+processors, CPU share in percent, memory limit in bytes. Every twelfth second
+`resources.jsonl` adds `gpu_memory`: dedicated GPU memory of the game in bytes, 0
+when it uses none, absent when the host has no GPU counter.
+
+The default `--target-profile none` applies no limit and records `target: null`.
+A budget that cannot be applied stops the game at once. No process stays behind.
+
+## Bounded job timeline capture
+
+Issue #219 uses the opt-in capture build and an independently observed replay
+profile. Configure with `python scripts/project.py build --optimize
+--optimize-renderer --depth-observer --capture-jobs`. The selected executable must
+record capture and queue-wrapper capabilities. Lifted SPU inputs and all three
+toolkit observation options are required. A subsequent ordinary build explicitly
+turns those capture options off.
+
+Never time a capture build. Its capture filter stays on the SPU path for the
+whole run and keeps every SPU job in the interpreter
+([#345](https://github.com/robbe1912/motorstorm-mv-recomp/issues/345)). The
+launcher refuses `--native-owned-jobs` on a capture build. For timing, build
+without `--capture-jobs` and pass `--native-owned-jobs --jobmod-header-fnv`.
+Report the frame-interval spread with every FPS number: the median and the
+95th percentile of `dt` in `frames.csv`. An average hides uneven motion.
+
+Run with `--capture-jobs --job-capture-seconds 0.1 --menu-replay <private-profile>`
+and the selected native-depth, diagnostic and resource settings. The inherited
+`MS_JOB_CAPTURE_DIR` and `MS_JOB_CAPTURE_EXECUTION_PCS` are cleared. The launcher
+creates its own `job-capture` directory, waits for `[job-capture] armed`, then
+performs the screen-gated menu-start route. Reference `--original-intro` runs use
+an original-start profile and its observed intro action. After the target,
+exclusive `open` and `snapshot` signals produce `timing.json` and `snapshot.bin`. Explicit stop,
+resource, replay, acknowledgment and timeout failures retain their actual outcome.
+
+Capture builds record `job_capture_queue_history=true`. The controller reports
+`queue_history=1` and retains initialization/reset calls from startup in the same
+bounded buffer. Publication, atomic, execution and scheduler events wait for
+`open`. Downstream queue filters still apply. Earlier capture builds retain their
+recorded scope. Use valid `open_before_qpc`/`open_after_qpc` bounds in
+`timing.json` to distinguish startup lifecycle history from measured-window work.
+The earliest record can precede the requested interval. Retain and check buffer
+loss counters across both phases.
+
+Retain launch/final metadata, original logs, selected build identity, timing,
+snapshot and offline summary together. The snapshot uses native ABI/schema 8,
+raw context/entry-LR values, a partial reservation horizon and explicit coverage
+counts. Check clock validity, exclusions, pending records, loss, call-ID exhaustion
+and inline-path gaps before interpreting a queue generation. Measure observer
+overhead before a coordinated title capture. Wrapper return and marker progress
+require separate evidence to establish genuine job completion.
+
+
+Add `--job-capture-execution-pc <PC>` for each selected raw source or target PC
+to retain execution observations touching those values. Up to 32 aligned SPU
+PCs in `0..0x3fffc` are accepted. Omitting selection keeps full execution
+capture. Selection requires the admitted build identity's
+`job_capture_execution_filter` capability. The launcher records the canonical
+PC list and `MS_JOB_CAPTURE_EXECUTION_PCS`; the controller freezes it before
+installing producers and reports the count in its armed acknowledgment.
+
+Selection affects execution events while atomic, scheduler and queue-call
+capture retain their existing gates. Rejected execution events contribute to
+the saturating exclusion counters. Unknown raw zero PCs may match selected zero;
+retain event validity flags when interpreting that match. Keep launch metadata
+with the snapshot because selected PCs describe intentional coverage exclusions.
+All existing loss, partial-window, ownership and completion qualifications apply.
+
+
+Policy-state capture copies the running/store slots, physical lane, module data,
+three raw policy records, preferred r0/r3/r4/r5 values and dispatcher bytes at each
+admitted policy execution event. Capture builds record `job_capture_policy_state`
+and startup reports `policy_state=1`. Select raw PC `0x3094` to observe the original
+job-call boundary alongside the output/cleanup/marker PCs. The supplemental
+`policy` record retains its execution event and clock bounds around sequential
+copies. Only private `ls_store` backing is copied. Null/external backing and
+invalid clock bounds have explicit flags. Check original dispatcher identity and
+record/lane semantics offline before joining job ownership. Concurrent DMA and
+unobserved inline control paths still require lifetime/coverage qualification.
+
+Schema 7 adds module identity at an interpreted dispatcher call from `0x3094`.
+The inspector validates private backing, aligned module base, the existing SDK
+header span and the exact declared entry before reading the bounded image.
+It records the 48-byte header, up to 64 entry bytes and the SDK registry's existing
+64-bit fingerprint over the declared image minus its 32-byte trailer. Module
+status distinguishes unavailable base, invalid header and wrong entry. Capture
+builds record `job_capture_module_identity`. The copy clock bounds include the
+fingerprint calculation, so this diagnostic cost accompanies each observation.
+
+Larger policy records increase bounded recorder memory. Retain the matching
+decoder with each capture. Existing schema-5 and schema-6 evidence uses preserved
+decoders and decoded artifacts. Current module-fingerprint title validation and
+its overhead measurement remain pending.
+
+## SPU job dump
+
+`--job-dump <image>:<entry>[:<max jobs>[:<every n-th job>]]:<directory>`
+sets `SPU_JOB_DUMP` of the runtime. The launcher removes each inherited
+`SPU_` key, so an environment variable alone does not reach the game. The
+directory must be inside `temp/` of the worktree. One run with the dump
+writes the input files of the oracle for a native port of one SPU job. The
+dump is off by default.
+
+- `image` is the id of the job module image. `entry` is the local store
+  address of the job entry, decimal or `0x` hex. `210:0x16270` is the PVS job.
+- `max jobs` stops the dump after this number of jobs. The default is 64.
+  `every n-th job` dumps one entry of a context in `n`. The default is 1.
+  `directory` is the output directory. The dump makes it when it does not
+  exist. The rest of the value is the directory, so a drive letter works.
+- A job starts at the entry address inside the image span. It ends at the
+  next entry of the same context, when the policy module selects the next
+  workload, or at the exit of the process. The exit flush writes the open
+  jobs. A run that another process kills can lose the open job of a lane,
+  at most 6 files.
+- One file holds the local store at entry, the exit points, the local store
+  of the last exit, and the bytes of each DMA transfer. A file is about
+  520 KB without DMA bytes. Lock-line atomics and mailbox writes have no
+  record.
+- A job stays open until the next entry on its lane. Its DMA records after
+  the last exit point come from the later work of the lane. The time from the
+  entry to the last exit point is the duration of the job. The `spu` field of
+  the header is 0 for each SPURS lane; the host thread id tells the lane.
+- The title scene makes about 100 PVS jobs a second. A dump of jobs of the
+  race needs `every n-th job`. `400:50` gives about 130 jobs of the title
+  scene, then 2 jobs of each race frame.
+- The dump costs memory and disk time per job. Do not time a run with the
+  dump.
+- The launcher rejects a malformed value and a directory outside `temp/`
+  before it starts the game. An invalid value that reaches the runtime ends
+  the process with exit code 2. The log holds the message
+  `SPU_JOB_DUMP must be`. The launch record names the switch.
+
+Example for the PVS job: `--job-dump 210:0x16270:400:50:E:/<worktree>/temp/jobdump/pvs`.
+`python scripts/spu_job_dump.py <directory>` prints one line per job. Add
+`--dma` for the DMA records. The check is
+[check_spu_job_dump.py](../scripts/check_spu_job_dump.py).

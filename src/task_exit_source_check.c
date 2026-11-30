@@ -16,6 +16,12 @@ int spu_workload_dispatch_task(const uint8_t* p, uint32_t n, uint32_t a,
     const uint32_t* arg, uint32_t ea, uint32_t id) { (void)p; (void)n; (void)a; (void)arg; (void)ea; (void)id; abort(); }
 int spu_workload_dispatch_owned(const uint8_t* p, uint32_t n, uint32_t a,
     const uint32_t* arg, const spu_task_owner* o) { (void)p; (void)n; (void)a; (void)arg; (void)o; abort(); }
+/* spu_context.h holds static helpers that gcc keeps at -O0. They need these
+   definitions. The fixture calls no LS accessor and no policy service: a call
+   is an error. */
+int g_spu_ls_watch_n;
+void spu_ls_watch_slow(uint32_t lsa, int is_write, const uint8_t* p, uint32_t pc, uint32_t lr) { (void)lsa; (void)is_write; (void)p; (void)pc; (void)lr; abort(); }
+void spu_pm_fill_note(spu_context* ctx, uint32_t lsa, const void* bytes16, const char* src) { (void)ctx; (void)lsa; (void)bytes16; (void)src; abort(); }
 /* ACTUAL_COMPLETION */
 static void complete(const spu_task_owner* o, int exited)
 {

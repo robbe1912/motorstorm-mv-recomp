@@ -63,4 +63,36 @@ Directory links write through to their targets. Treat shared generated code, dep
 
 Before removing a worktree, identify its junctions and verify their targets. Remove only the links themselves without recursive deletion; preserve the source checkout and its input directories. Keep needed local evidence before cleanup.
 
+After merging a task branch into `main`, the merging agent retires its completed
+worktree in the same workflow. Preserve active work and required evidence, and
+unlink the inspected private-input junction entries before removal. Run these
+commands from a surviving checkout, supplying the completed worktree's path.
+
+```powershell
+git worktree remove <completed-worktree>
+git worktree prune
+```
+
 Serialize native builds and runs on the same host: the build wrapper uses an image-wide taskkill, while the launcher rejects another native instance. Other tasks can inspect source or existing evidence concurrently. Use a separate host or agree on an idle window for runtime verification.
+
+## SPU tree relink
+
+The lifted SPU tree is a local and ignored input, as every generated tree. `config/local.json` key `spu_generated` selects the tree. Without the key the build uses `<generated>/spu`, the tree below the selected PPU tree. With the key, `<generated>` may hold a `spu` directory too; that directory is then not an input. Do not stage or link a lifted tree.
+
+To replace one unit with a new lift and keep all other units byte-equal, run these steps from the worktree root. `<tree>` is the new tree. `<unit>` is the unit directory, for example `spu_0001_at_00F06000`.
+
+1. Copy the selected tree into a **new local ignored directory**. Make a real copy, not a junction.
+2. Extract the SPU images with `vendor/ps3recomp/tools/extract_spu_images.py <elf> --output <dir>`. `<elf>` is key `elf` of `config/local.json`. The image of a unit is `<dir>/<unit>.elf`.
+3. Lift the image again with the options that `vendor/ps3recomp/tools/build_spu_workloads.py` uses for each image:
+   ```powershell
+   python vendor/ps3recomp/tools/spu_lifter.py <elf> --auto-functions <elf> --symbol-prefix <unit>_ -o <tree>/<unit>
+   ```
+4. Rebase the include lines. The lifter writes `#include "../../runtime/spu/<name>.h"`. The build script changes each to `#include "<name>.h"` with `debase_includes`:
+   ```powershell
+   python -c "import sys; sys.path.insert(0, 'vendor/ps3recomp/tools'); import build_spu_workloads as b; [b.debase_includes(p) for p in sys.argv[1:]]" <tree>/<unit>/spu_recomp.h <tree>/<unit>/spu_recomp.c
+   ```
+5. Compare the other units with the source tree, one hash per file. Only the two files of the unit may differ.
+6. Set `"spu_generated"` in `config/local.json` to `<tree>`.
+7. Run `python scripts/check_spu_tree.py <tree>`. Exit 1 means that a unit is missing or stale. The table with the minimum function count of each unit is in the script.
+
+Reference for unit `spu_0001_at_00F06000` (Havok `hkspursconstraint`, 2026-11-28): the steps give 910 lifted functions. `spu_recomp.c` has SHA-256 `65269c0dfde72727a946f0f9164c20fe4f61eefdaa4d3ca1988053e3b011b39a` and 1,685,170 bytes. `spu_recomp.h` has SHA-256 `db2ad2d83954225580a90d9341fcd0a45543d26c8618d65803150f38a4efd801`. A different hash means that the lifter or the image changed. Explain the difference before a build uses the unit.

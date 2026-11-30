@@ -3,6 +3,13 @@
 #include "backend-static.c"
 #include <crtdbg.h>
 uint8_t* vm_base;
+/* The guest write watch of runtime/memory/vm_watch.h, which rsx_texture_watch.h
+ * uses for RSX_TEX_WATCH. This fixture installs no write watch, as production
+ * without PS3RECOMP_VM_WRITE_WATCH: the watch is inactive, so every
+ * held-texture bind hashes its source, exactly as before. */
+int vm_watch_enable(void){return 0;}
+uint64_t vm_watch(uint32_t ea,uint32_t len){(void)ea;(void)len;return 0;}
+int vm_clean_since(uint32_t ea,uint32_t len,uint64_t epoch){(void)ea;(void)len;(void)epoch;return 0;}
 /* Link-only diagnostic boundary: no VRAM relocation is part of this fixture. */
 u32 rsx_find_vram_upload(u32 bytes){(void)bytes;fprintf(stderr,"UNEXPECTED VRAM relocation boundary\n");abort();}
 static void gpu_errors(void){

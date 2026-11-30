@@ -1,5 +1,356 @@
 # Native game operations
 
+## Deformation depth sampling prototype (#302)
+
+The [typed depth sampler](../src/motorstorm/deformation_depth.h) accepts four
+byte-valued depth samples, two fractional coordinates and a point/bilinear mode.
+It uses ordinary sample data rather than guest registers, memory or GPU handles.
+Its arithmetic retains the original single-precision rounding boundaries and
+three double fused multiply-add operations. Inputs outside the admitted finite
+unit interval are rejected before calculation; caller FP rounding, exception
+flags and x86 DAZ/FTZ state are restored.
+
+`python scripts/check_deformation_depth.py` compares 1,317 authored cases across
+16 caller FP settings against an independent exact-rational rounding oracle. It
+rejects four actual-source mutants: omitted single rounding, a wrong corner,
+ignored filtering and lost caller MXCSR. A separate private check extracts the
+actual emitted arithmetic and its real generated helpers: all 1,302 admitted
+cases agree. That fixture uses authored storage and does not exercise the
+texture callbacks, coordinate transformation, borders or GPU synchronization.
+
+Original ELF instruction bytes match all 346 GetDepth, 144 TransformPoint and
+six pixel-size instructions exported from an isolated copy of the saved Ghidra
+project. Original project hashes remain unchanged. The recovered plan maps a
+successful normalized coordinate to `x * width` and `(1 - y) * height`, clamps
+only that top-left coordinate, calculates byte offsets with `NumBytes(format)`,
+then reads right/below neighbours without clamping them. It also caches the
+surface selected from `(arg >> 20) & 0x7ff` at manager offsets `0x44/0x4c`.
+`python scripts/check_deformation_depth_plan.py` independently checks this pure
+plan over 1,038 cases and 16 caller FP modes, rejecting lost V inversion,
+incorrect X clamping, an aliased right neighbour and lost caller MXCSR. It is
+still not a provider or a game binding: concrete
+live callback ownership, FIFO/GPU visibility, border allocation and the query
+ABI require proof. No readback wait is skipped and no frame-time improvement or
+stable 30 FPS is claimed; the full native query and coherent view remain open
+under [issue 302](https://github.com/robbe1912/motorstorm-mv-recomp/issues/302).
+
+Read-only Ghidra export now identifies the calls as `PixelBuffer::Lock` at
+`0x799db4` and `PixelBuffer::UnlockInternal` at `0x799728`. The former marks
+the buffer locked at object offset `0x38`, records the requested lock mode at
+`0x3c`, selects/retains a backing object from `0x8c` according to `0x70`, then
+writes that backing object's word-4 value to the output pointer and returns a
+masked status. Its two import thunks resolve to
+`GcTexture::GenericGetMipLevel` (`0xc84620`, 249 instructions) and
+`IntrusivePtrRelease(GcResource*)` (`0xc8107c`, 33 instructions), with the
+thunks changing the verified TOC from `0xe8a6c0` to `0xe9a128` first. Thus the
+callback acquires a retained mip-level resource view and releases temporary
+resource references; its return remains a status, not an allocation extent.
+`UnlockInternal` clears only the lock marker at `0x38`. `GetDepth` does not
+test that status before dereferencing the output pointer; a previous probe
+incorrectly treated it as an allocation extent and rejected all 32 numeric
+pairs. This is static ownership evidence, not live arithmetic-replay evidence:
+neighbour sampling can cross the logical image edge, and backing allocation
+extent, aliasing, FIFO/GPU visibility and lifetime proof remain necessary
+before binding.
+
+Eight complete original DWARF declarations agree on the 28-byte `GcResource`
+layout. Its allocation pointer, size, CPU address, RSX offset and parent handle
+occupy offsets `0x08/0x0c/0x10/0x14/0x18`. The byte-verified 27-instruction
+`SetEverythingFromParent` at `0xc81100` retains the parent and copies its size
+unchanged while adding the selected view offset to its CPU address and RSX
+offset. Complete byte-verified `SetUserSize` (`0xc80e64`), `SetUserAddress`
+(`0xc80ea8`) and `AllocateLinear` (`0xc816b4`) establish separate size assignment,
+address mapping and allocation paths. In particular, `SetUserSize` assigns the
+size word directly. An inherited size therefore needs its actual allocation
+and view-offset provenance before it can bound neighbour samples. Live alias,
+FIFO/GPU visibility and usable view lifetime remain required for admission.
+
+An observation-only next step is available only in an explicitly flagged build
+(`PORT_DEFORMATION_DEPTH_OBSERVER=ON`) and when its separate runtime switch
+`MS_DEPTH_OBSERVER=1` is set. Immediately after generated PPU registration and
+before guest dispatch, it enables observation for original-US `GetDepth`
+(`0x0029c684`) and shadows the registered `PixelBuffer::Lock` (`0x00799db4`)
+entry. The verified generated-input binding renames the exact GetDepth body in
+a worktree-local copy and routes both direct and registered callers through the
+observer. Disabled observation invokes that retained original directly. Enabled
+observation also invokes both retained originals and preserves their returned
+register state. The copied GetDepth body temporarily redirects its byte reads
+through a wrapper that calls the TU's original fast/slow reader exactly once,
+retaining synchronization, errors and returned bytes. The original memory macro
+is restored outside that verified function. Exact older prepared copies can
+upgrade to this recipe without changing the shared generated tree.
+
+Independent 64-call budgets cover completions with and without nested Lock,
+retaining at most 128 raw sample lines and announcing each exhausted class.
+The first 64 nested Lock attempts additionally retain format, dimensions, the
+written output pointer, transformed coordinate bits and root/parent resource
+headers through the normal VM metadata API. The root's remaining 13 words
+retain its complete 80-byte `GcTexture` layout, including type, hardware
+descriptor and face size. Original DWARF establishes this extent; the generic
+parent remains limited to its 28-byte resource header. Pinned instructions bind Lock's
+output to SP+0x70 and coordinates to SP+0x74/+0x78. Five original byte reads
+retain their actual addresses/results, including the interpolation-mode byte.
+Each metadata line carries its completing query sequence. Additional metadata
+reads and logging perturb timing. Resource headers are sequential observations;
+allocation suffix bounds, aliases and FIFO/GPU lifetime still require admission.
+The retained Lock status remains distinct from an allocation extent.
+
+Immediately after the fifth original byte read, while the original PixelBuffer
+Lock remains active, the observer submits the four corner addresses to the
+transactional renderer snapshot API. The same 64-query metadata budget bounds
+acquisition. A query sequence joins status and acquired bytes to original reads.
+Successful acquisition executes the typed native plan, checks all four addresses,
+and evaluates the native point or bilinear sampler. Completion logs compare
+acquired bytes and native result bits with the original query. The original
+Unlock completes normally. Incomplete captures skip acquisition, and wide
+addresses report invalid without truncation.
+
+The snapshot observes a subsequent renderer boundary within the original Lock
+interval. Input diversity, view identity, allocation ownership and producer
+ordering still require live validation before full native query admission.
+
+`scripts/check_deformation_depth_observer.py` compiles the actual observer
+against an authored generated-input binding and registry fixture. It checks
+disabled/missing-entry installation, direct/table fallback results, exact original
+byte-read counts and order, metadata/parent fields, legacy-copy upgrade, memory
+macro restoration and independent budgets. Sixty-five calls without Lock precede
+65 with Lock. Snapshot controls cover exact corner order, disabled/incomplete
+queries, 64-bit address rejection, successful differing bytes and unchanged
+fallback results for unavailable, invalid and failed requests. Nonzero point and
+bilinear controls check native results and sixteen caller FP environments.
+Ten mutants
+exercise bypassed entry, global-budget starvation, corrupted captured bytes,
+wrong coordinate offset, excess metadata reads, corrupted texture words and
+truncated probe addresses, acquisition after Unlock, corrupted native results
+and swapped interpolation corners.
+The earlier registry-only observer missed direct GetDepth calls; zero samples
+from that build leave operation presence unproven. Live numeric pairing,
+coherent-view admission and performance acceptance remain separate gates.
+
+### Experimental native GetDepth query
+
+An observer build also includes a handwritten GetDepth control path. Select
+`--depth-observer --native-depth 1` through the supported launcher. The launcher
+checks its native-query build marker and executable hash before creating the
+owned process. Mode `0` selects the original query and its observer.
+
+The native path performs manager readiness, cached or scanned surface selection,
+original virtual Lock, typed coordinate planning, transactional corner acquisition,
+point or bilinear evaluation, virtual Unlock and cache cleanup. It constructs the
+homogeneous point, reads both matrix rows and executes the
+typed native projection. Its native surface-table lookup selects the matrix,
+and original virtual Lock/Unlock callbacks acquire and release the pixel view.
+Queued PPU trampolines complete at those virtual call boundaries.
+Unavailable bulk acquisition uses the normal scalar services in
+original corner order. Invalid or failed acquisition raises a visible error with
+Lock, cache, stack and TOC cleanup. The original default-depth constant is 0.25.
+
+`scripts/check_deformation_query.py` exercises the actual adapter with authored
+objects and callbacks across sixteen caller FP environments, direct and deferred
+calls, cache paths, early returns, nonzero samples and twelve rejected mutants.
+Controls reject retained projection dispatch,
+a wrong homogeneous coordinate, matrix alignment/stride changes and ignored guest
+VSCR[NJ], alongside acquisition, fallback and cleanup failures.
+
+The matrix lookup decodes the sector and element selector, request bits, nullable
+sector entry, signed entry count and simple versus complex representation.
+Complex entries use an 80-byte record with its matrix at offset 16, retaining
+the original 32-bit address arithmetic. Sixteen table-selection cases and eight
+additional compiled mutants cover those boundaries and reject retained
+SurfaceQuery dispatch. The authored query fixture now supplies actual property
+tables and record-request flags instead of forcing a matrix through a stub.
+
+Private verification matches all 207 SurfaceQuery instructions and its 13-instruction
+pure interpolation helper against the selected original ELF. A 6,912-case
+comparison checks the native matrix selection against the pinned original,
+including query flags, sector/element boundaries, signed counts, representation,
+material combinations and address wrapping. Original writes stay within its
+local result and stack. TransformPoint consumes only that result's matrix field.
+The other material outputs remain unused by this native query. This isolated
+comparison preserves the retained pixel-ownership and GPU-lifetime requirements.
+The integrated source `82de9745488f6d50cd38d74e827ec8a2eb493aba` completed
+owned normal PLAY in `20261116T150333.476773Z`, using EXE
+`5c3a7c7476aaeb31b0482baf58d9c34285b65b9a757831765963d9bb65b4bab2`.
+Seven required menu inputs and one observed SONY skip were acknowledged. The
+240-second post-target observation closed through the owned guard after
+464.187 seconds, with no resource breach. Last logged counters were
+`completed=48128 sampled=10856 snapshots=10856 scalar=0 projected=10856`.
+This establishes current native matrix selection, projection and successful
+snapshot execution. The inspected final image shows timer 01:54.28, LAP 0/2,
+POS 15/15, rider near the start and AI traffic ahead. Ground, banner and vehicle
+shading defects remain visible.
+
+All 64 captured inputs matched the pinned original/native coordinate and result
+bits and original corner addresses. A corrupted-result control failed. The
+records contain 64 distinct world points but only zero matrix rows, coordinates
+and sample bytes. Property tables in the private comparison are reconstructed.
+Broad live numeric diversity and actual property-record pairing remain open.
+
+The final durable CSV window contained 168 successful Presents over 60.190749
+seconds, averaging 2.791127 Presents/s, with interval p50/p95/p99/max
+360.696/402.068/416.299/428.820 ms. Conditions were checked optimized Debug,
+general O1 with renderer-specific O2, API validation disabled, prompt byte-read
+service enabled, internal captures, CPU-surface diagnostics and required PM
+interpretation. This is one instrumented observation. Matched speedup evidence,
+minimum 30 FPS, graphics parity and interpreter removal remain open.
+
+The first 64 successful snapshot result records join one-to-one with request
+profiles through client/renderer IDs and absolute queued/started/finished QPC
+timestamps. Their 5.252211-second span contains 2.021320 seconds of request
+latency, including 1.878526 seconds queued and 0.142248 seconds of renderer
+service. These measure snapshot request waits and service. Total GetDepth
+operation timing and exclusive critical-path attribution remain open. The
+private pinned packet at
+`temp/depth-projection-evidence/20261116T150333.476773Z/` retains the launch,
+build identity, numeric comparison, request timing, unsuspended per-thread CPU
+observations and artifact hashes.
+
+Integration with prompt CPU byte-read service preserves queued snapshot
+requests and their suffix until the owned FIFO boundary. A regression with a
+snapshot between byte reads failed before applying the validated toolkit
+barrier and now rejects its omission. The GPU fixture includes the recorded
+draw height used to track pending colour ranges.
+
+With `MS_DEPTH_OBSERVER=1`, the first 64 successful native samples additionally
+record owned point/matrix bits, projected coordinates, dimensions, byte offsets,
+fractions, interpolation mode, four sample bytes and returned result bits.
+Records retain snapshot versus scalar-fallback status and an atomic sample
+sequence. Logging occurs after Unlock and adds no guest or GPU reads. Capture
+disabled and 80-call cap controls, authentic authored fields, fallback records
+and four additional capture mutants run in the query checker. These bounded
+records support private original/native numeric pairing from actual live inputs.
+An earlier private comparison with the pinned emitted original passed the control,
+output and ABI cases under nearest-even host rounding and four DAZ/FTZ settings.
+The emitted original changes results under non-nearest host rounding. These
+historical differences remain recorded in the private comparison. Diverse live
+inputs, producer lifetime and matched gameplay timing
+remain acceptance gates for issue 302 and the stable-30 goal.
+
+The original projection also exposes a fused-rounding dependency. A byte-verified
+144-instruction TransformPoint case wraps a cancellation result to 0.0 under the
+preserved emitted arithmetic and to the expected 1.0 using the canonical VMX
+fused helper. The lifter of `main` (commit `57eda4b`) emits a separate product and sum for
+`vmaddfp` and `vnmsubfp`; `scripts/check_ppu_vmx_float.py` covers that output.
+The exact fused oracle stays in `scripts/check_deformation_projection.py` for
+the typed projection below. The typed projection below carries the fused contract into the
+native query without regenerating the preserved input tree.
+
+The experimental native query now binds the typed projection directly. It retains
+binary32 fused multiply-add boundaries, the pairwise row reduction, VSCR[NJ]
+subnormal handling and signed fractional wrapping. The original caller's aligned
+point load supplies XYZ, and the verified homogeneous constant supplies W. Matrix
+views retain the original aligned vector loads. The query counter additionally
+records `projected`, and the launcher marker identifies typed projection.
+
+`python scripts/check_deformation_projection.py` checks 544 authored projections
+against an independent exact-rational binary32 oracle across sixteen host FP
+settings. Five source mutants reject unfused arithmetic, a wrong point lane,
+missing negative wrapping, ignored NJ and caller FP leakage. A private comparison
+passes the same cases against the byte-verified 144-instruction original using
+canonical VMX FMA/add helpers. This preserves the distinction between the original
+instruction contract and the saved generated arithmetic's cancellation error.
+The comparison requires exact finite output bits and matching NaN classification.
+
+Owned muted DX12 run `20261113T123822.614497Z`, EXE `147d0f56...6fc2`, used
+the proven v4 normal-PLAY profile with seven acknowledged required inputs and
+exactly one screen-gated SONY intro skip. It observed race HUD frame 35, whose
+timer reads 00:18.06, LAP 0/2 and POS 10/15. The last logged query counters were
+`completed=31744 sampled=28 snapshots=28 scalar=0 projected=28`, establishing
+at least 28 typed projections with successful transactional samples. The guard
+closed after 386.593 seconds, including 120 seconds after target observation,
+with no resource breach. The packet and local analysis are pinned. Dark ground
+patches remain visible. This binary predates the fragment-program bound fix in
+PR 317. Diverse live numeric pairing, graphics parity, matched operation timing,
+interpreter removal and minimum 30 FPS remain open.
+
+Integrated muted DX12 run `20261115T180150.936696Z`, EXE `8de408f2...9fbe`,
+reached the race HUD through normal PLAY with seven acknowledged required inputs
+and exactly one observed SONY skip. Its final logged checkpoint was
+`completed=52224 sampled=383 snapshots=383 scalar=0 projected=383`.
+Frame 44 shows timer 01:43.95, LAP 0/2 and POS 15/15, with the rider at the start
+and AI vehicles ahead. Ground, banner and vehicle shading defects remain.
+The guard closed after 428.031 seconds with no resource breach. The pinned
+packet includes its build identity and local analysis.
+
+The final acknowledged durable CSV window contains 142 successful Presents in
+60.089014 seconds, or 2.363 Presents/s. Median and p95 intervals are 430.928 and
+490.355 ms. This single instrumented window used checked optimized Debug with
+renderer optimization disabled, internal captures, CPU-surface diagnostics and
+required PM interpretation enabled. Native-query counters increased inside the
+window. Matched repetitions, separate operation timing, graphics acceptance,
+interpreter removal and minimum 30 FPS remain outstanding.
+
+Bounded-input run `20261115T185410.152811Z`, EXE `738eadc9...bd7d`,
+reached the race HUD through seven acknowledged required inputs and exactly one
+observed SONY skip. Its last logged counters were
+`completed=34816 sampled=1523 snapshots=1523 scalar=0 projected=1523`.
+The guard closed after 323.453 seconds without a resource breach. Frame 36 shows
+timer 01:51.94, LAP 0/2 and POS 15/15 with the rider near the start. Ground,
+banner and vehicle shading defects remain visible.
+
+A private replay of all 64 authentic input records matches original, native and
+logged coordinate/result bits, original scalar corner order and lease cleanup.
+A corrupted-result control fails. The records contain 64 distinct world points,
+but every matrix row, coordinate and sample byte is zero. Authored nonzero and
+NJ controls also pass. This live set therefore leaves broader numeric diversity
+and live GPU producer/lifetime acceptance open. The final durable instrumented
+window averages 2.376 successful Presents/s under the same checked optimized
+Debug, general O1 with renderer-specific optimization disabled, API validation,
+capture/diagnostic and required-interpreter settings.
+No matched comparison or minimum-30 acceptance follows from this run. Its pinned
+packet includes input records, comparison receipt, build identity and analysis.
+
+Owned DX12 run `20261109T094927.873395Z`, EXE `56fe9332...e909b`, reached
+race HUD frame 35 through seven acknowledged required inputs and one observed
+intro skip. The inspected HUD reads 00:28.44, LAP 0/2 and POS 12/15. Its original
+global budget retained 64 completed GetDepth entries, all with `lock-seen=0`;
+later Lock presence remains unknown. The post-target guard closed at 439.969 s
+with no resource breach. Service-failure and repeated-DMA diagnostics remain
+retained. Rectangular shading is visible; graphics, stable 30 FPS, successful
+numeric inputs and the coherent native query remain unaccepted.
+
+Owned run `20261109T102813.736399Z`, EXE `c3cacc3a...6af7`, reached the race
+through seven required inputs and one observed intro skip. Its post-target guard
+closed at 402.406 seconds without a resource breach. Fifty-nine complete queries
+join metadata, original byte addresses/results and original return values. The
+native plan matched all four sample addresses; plan and arithmetic controls
+retained exact results across 16 caller FP environments. This capture contains
+one distinct input: coordinates (0, 0), four zero bytes and zero return. Broader
+live numeric coverage remains required.
+
+Observed dimensions were 4096 by 4096 with one-byte samples. The unclamped
+neighbour row crosses the logical image edge while remaining inside the root's
+declared allocation span. Allocation/view provenance, aliases, target generation
+and renderer-managed FIFO/GPU visibility/lifetime remain admission gates.
+Metadata reads and captures perturb timing. The retained stderr includes 1,248
+service-failure and 229 repeated-DMA halt diagnostics. Race captures still show
+rectangular shading defects. Full native-query and stable-30 acceptance remain
+open.
+
+The existing CPU-surface readback wait now rechecks its own target fence after
+every event notification, retains the 30-second bound, and rejects device loss,
+the removed-fence sentinel and counter overflow. Older notifications cannot
+authorize mapping unfinished GPU work. `check_rsx_surface_fence.py` exercises
+nine authored wait/error outcomes and rejects three source mutants. Its optional
+`--gpu` test passes on an RTX 3080 with the D3D12 debug layer, a real blocked queue,
+stale notification and repeated fence reuse; the actual previous wait fails the
+target-completion assertion. This proves the fence protocol, not full snapshot
+pixels, native GetDepth admission or a frame-rate improvement.
+
+The next native trial (EXE `bd46a24c...59abdb`) reached original menu/bike/race
+through seven normal inputs and one observed intro skip, then stopped making
+logged presents. The process remained alive until its configured 432.813-second
+guard. Exact-symbol diagnostic stacks place main in Havok's
+`waitForStepWorldFinished`/`hkSemaphore::acquire` condition wait; renderer is
+mostly waiting and no readback-fence wait appears in that sample. The late
+GetDepth probe saw zero entries, not accepted live numeric pairs. This is the
+condition family tracked by issue 71; its current producer, object and release
+are not yet paired. One unmatched trial does not establish a causal regression
+or fix. Last available FPS groups ended well before termination and are not a
+final-minute benchmark. Sustained gameplay and the full native query are still
+unaccepted; graphics defects remain.
+
+
 ## PCM cubic DSP prototype (#288)
 
 The [typed PCM resampler](../src/motorstorm/pcm_cubic.h) accepts signed PCM16,
@@ -59,7 +410,7 @@ reference/guarded arithmetic practice, without importing its title ABI.
 
 ## Particle threshold scan (#204, acceptance pending)
 
-The next bounded operation under [#155](https://github.com/robbe1912/motorstorm-mv-recomp/issues/155)
+The guarded threshold operation under [#155](https://github.com/robbe1912/motorstorm-mv-recomp/issues/155)
 is the particle module's threshold scan, tracked in [#204](https://github.com/robbe1912/motorstorm-mv-recomp/issues/204).
 `threshold_scan.cpp` operates on typed float records and four thresholds. It reduces
 complete records once, handles partial cyclic views, and retains an already-set
@@ -71,10 +422,14 @@ Each back edge scans eight components in 50 original instructions. The adapter
 materializes all lanes of r2/r4/r5/r6/r7/r8/r9/r15 and the last policy PC; it writes
 no LS memory. Other offsets, wrapping extents and oversized input remain original.
 
-The build option `--native-particle-thresholds` is off by default. When enabled,
-`MS_NATIVE_PARTICLE_THRESHOLDS=reference` (also unset/`0`) retains interpretation,
-`shadow` compares complete cloned contexts and executes the original, and `1`/`native`
-selects the validated operation. Invalid mode values and parity failures abort
+The build option `--native-particle-thresholds` is off by default. In the supported
+runner, select `--native-particle-thresholds 0|shadow|1`: `0` retains interpretation,
+`shadow` compares complete cloned contexts and executes the original, and `1`
+selects the validated operation. The runner overrides inherited
+`MS_NATIVE_PARTICLE_THRESHOLDS`, records the choice, and requires matching build
+capability and executable identity for either nonzero mode. Direct executable
+launches also accept `reference` and `native` through that environment variable.
+Invalid mode values and parity failures abort
 visibly. Unsupported numeric ranges, extents, code identities, IRQ/DMA ownership,
 resident boundaries or instruction budgets retain original execution. Reference
 interpretation policy remains required. The generic fork-native-leaf seam is reused;
@@ -253,3 +608,275 @@ This diagnostic is not a controlled speed comparison. Its late Present API inter
 The public binding was then validated in run `20261021T170403.252995Z`, executable SHA256 `e0a6fd2ca779b07fa886a87c7a0d883e5034d3c540daff5582b297cfc23916aa`. The build compiled one copied PPU TU and three handwritten sources; original configuration and protected binaries were restored. Original menu assets and a live bike/opponents/terrain/HUD were observed. The last checkpoint recorded 19,968 native operations, 2,653,364 nodes and 12 visible numeric fallbacks. The controller stopped its owned process explicitly after 424.328 seconds; return code 1 is that diagnostic stop.
 
 Matched-PDB main/all-thread sampling succeeded for ten seconds each. The main capture contained vehicle-completion and PVS-visibility marker waits, CPU-surface readback waits and flip waits. Its marker stacks did not contain the former XForm submission caller. Sampling includes waits and perturbs execution; this is a lead for issue 155, not exclusive frame-time attribution or a controlled speedup. The late Present API interval median remained 576.480 ms, with 43 single-flip and two double-flip rows in that window. Sustained 30 FPS and topology-dirty gameplay parity remain unproven.
+
+
+## Particle-box collision batch (#337)
+
+The current measured upstream particle cost is tracked in
+[#337](https://github.com/robbe1912/motorstorm-mv-recomp/issues/337), following
+[#331](https://github.com/robbe1912/motorstorm-mv-recomp/issues/331) and the
+threshold activation. [The standalone core](../src/motorstorm/particle_box_collision.c)
+accepts immutable typed positions, motion, enable flags, prepared box columns,
+extents, step and contact metadata. It returns per-index hits and contact
+payloads for at most 256 records. It owns no guest memory, scheduler or renderer.
+Unsupported inputs/aliases decline without modifying output; its FP scope is
+restored. The arithmetic retains the original estimates, fused order, slab
+predicates and payload formula rather than substituting ideal ray-hit math.
+
+[The adapter](../src/motorstorm/particle_box_collision_adapter.cpp) recognizes
+the original debug-US module through the build-time code and data identity
+that `scripts/native_game_binding.py` binds at build time. The binding renames
+the lifted loop function `0xA87C` to `game_original_particle_collision_loop`
+and defines its symbol as a wrapper of the adapter entry. The entry acts at
+the first entry of the loop (r85 is 0). It validates the first iteration,
+owned LS, original saved caller, independent input/output/stack extents
+and counts/capacity. The native kernel runs the complete nonempty record
+loop, then the lifted epilogue returns to the caller. Output visits records
+backwards, appends only within capacity, and preserves optional
+swap-with-last removal and the temporary payload even when full. The caller
+consumes no volatile register result; the original saved-register
+restoration remains intact. Original DMA and real queue completion are
+retained. Mode 0, a loop re-entry, an active interrupt frame, a pending DMA
+or event, active instrumentation, an unsupported batch or a different code
+and data identity calls the renamed lifted function.
+
+Build `--native-particle-collisions`, then run with
+`--native-particle-collisions 0|shadow|1`. Defaults remain reference; inherited
+environment choices are overridden and selected executable identity is checked.
+Shadow runs the lifted original and the kernel on two copies of the caller,
+compares the whole local store, r0, r1, r80 to r127 and the stop PC, and
+keeps the original result. A difference aborts the process. The authored
+standalone/adapter fixtures run with
+`python scripts/check_native_particle_collision.py`;
+`python scripts/check_particle_bound_entries.py` runs the real adapter entry
+against the lifted unit of the generated tree on constructed batches over
+the dumped jobs of `temp/jobdump/particles213`. The dumps are private. The [measurement record](research/NATIVE_JOB_TIMELINE.md#standalone-particle-box-collision-batch)
+separates stage evidence from the still-open 33 ms gameplay goal.
+
+`python scripts/check_particle_batches.py`.
+
+## Particle random generator (SPU image 213)
+
+The particle job of SPU image 213 (`jobmod_556b30b5e654_e12e20`) takes its
+random numbers from a table generator at local store `0x170D0` to `0x17258`:
+a linear step on four lanes, a table of 32 numbers and an index.
+[The kernel](../src/motorstorm/particle_random.c) computes one call of the
+generator in native C. The registers r2 to r11, the seed at `0x174A0` and the
+state at `0x17DD0` to `0x17E70` equal the values that the original
+instructions leave. The binding (`scripts/native_game_binding.py`) renames
+the lifted functions `0x170D0` (run) and `0x17248` (init) to
+`game_original_particle_random_run` and `game_original_particle_random_init`
+and defines their symbols as wrappers of the two entries of
+[the adapter](../src/motorstorm/particle_random_adapter.cpp).
+`MS_NATIVE_PARTICLE_RANDOM` selects the mode: unset or `0` keeps the lifted
+code, `shadow` runs the lifted original and the kernel on two copies of the
+caller and compares the whole local store and all registers, `1` uses the
+native result. Mode 0, a local store that the job does not own, an active
+interrupt frame, a pending DMA or event, active instrumentation or a
+different code identity calls the renamed lifted function. A difference
+writes `NATIVE_PARTICLE_RANDOM_SHADOW_MISMATCH` and aborts the process. An
+invalid mode writes `NATIVE_PARTICLE_ERROR` and aborts the process.
+`python scripts/check_particle_random.py` replays 8 dumped jobs of a race:
+3,252 native calls equal the lifted code and 7 mutants are rejected.
+`python scripts/check_particle_bound_entries.py` runs the two real adapter
+entries against the lifted unit of the generated tree on 6,498 recorded calls
+of 5 dumped jobs. The dumps are private, so the checks read them from
+`temp/jobdump/particles213`. Measured gain in the game: open until a game
+runs with the binding.
+
+## PPU fast memory step 3: alias window and gate
+
+The lifted code reads guest memory through the accessors of
+`vendor/ps3recomp/include/ps3emu/ppu_fastmem.h`. Before this step each read
+was a call of an out-of-line copy of the accessor. The read accessors held
+the address of a label and a thread-local access, and Clang 17 does not
+inline such a function. Each access of a page of the alias window
+(`0x45000000` to `0x50000000`) went out of line to `sysmem_spu_alias_fixup`.
+
+The step makes two changes. The read accessors hold no label address, so
+Clang inlines them as it inlines the write accessors. The fire half of the
+spin detector is a separate function that reads its own return address, so
+the report gets the same caller function. The gate reads the page answer of
+the alias window. An IDENTITY page and an ALIAS page stay inline. A MIXED
+page, each page with another flag and each diagnostic bit go out of line.
+
+Build with `--ppu-fastmem3 1` (the default) or `--ppu-fastmem3 0` (the path
+before this step) to compare both paths in two builds. `PPU_FM=0`
+(`--fastmem-gate 0`) keeps its meaning: each access goes to the family.
+
+`python scripts/check_ppu_fastmem3.py` builds both paths in two layouts and
+rejects 29 mutants. The access classes are plain page, null page, IDENTITY
+page, ALIAS page, MIXED page, EA bit 31, raw SPU problem-state register, GCM
+ref-poll address, out of bounds and each diagnostic bit, for reads and
+writes of each width.
+
+Measured result of step 3 (lead, game HEAD `5d88051`): no gain. Race
+frames over the same race time: 213, 204, 201 against 208, 212, 209 (race
+time 10 to 40 seconds), three runs each. Static cost: 52.1 x86
+instructions at each `lwz` site of `0xCAFF28`, against 4 plus 34 (call
+site plus callee) before. Exe size 360,416,768 bytes against 148,481,536
+bytes.
+
+## PPU fast memory step 4: lean gate
+
+The gate of step 3 makes three exact tests at each call site before the
+inline path: the bounds test, the compare with the GCM ref-poll address
+(`read32`) and the test of the read sync. The lean gate moves these three
+decisions into the page byte. The page byte gets two route bits:
+`PPU_FM_K_READ` (`0x08`) and `PPU_FM_K_WRITE` (`0x10`). `PPU_FM4` is 1 by
+default and selects the lean gate. `--ppu-fastmem3 0` (the path before
+step 3) forces it off. No build option is new: the header default applies
+to the runtime and to each lifted unit.
+
+The call site computes `(page byte | ppu_fm_slow) & (read mask or write
+mask)`. A nonzero result sends the access to the out-of-line function.
+That function keeps each exact test: the bounds test with the width of
+the access, the ref-poll compare and `vm_cpu_read_sync` for a read of a
+marked page.
+
+`ppu_fm_arm` fills the page byte at boot. It flags each page that is not
+entirely inside `ppu_vm_size`, and the page before the end. The read sync
+and the alias table are the two writers at run time.
+`vm_read_sync_mark_range` calls the hook
+`ppu_fm_mark_sync` after its marks and after its flag. The hook sets
+`PPU_FM_K_READ | PPU_FM_K_SYNC` on the pages of its range and
+`PPU_FM_K_READ` on the page before the range. Each writer changes the
+byte with one atomic operation.
+
+Move 2 puts the answer of the alias window into the page byte. The bit
+`PPU_FM_K_ALIAS` (`0x40`) marks a window page with the page answer ALIAS.
+The first test of the call site has the bit in its mask. A plain page
+costs no instruction more. The access then subtracts `0x05000000` and
+tests the page byte of the primary address. A MIXED page keeps the route
+bits, so its access goes to the out-of-line function. The writer is
+`spu_alias_page_update` (`runtime/syscalls/spu_ea_alias.c`). It calls
+`ppu_fm_window_begin` before it stores the page answer, and
+`ppu_fm_window_end` after it. The first call sets the route bits. So each
+access of the page goes out of line until the page byte holds the new
+answer. The second call sets the final form with one compare-and-swap
+loop.
+
+`python scripts/check_ppu_fastmem3.py` builds three paths in two layouts:
+the lean gate, step 3 (`PPU_FM4=0`) and the path before step 3
+(`PPU_FM3=0`). It rejects 55 mutants: 29 of step 3 and 26 of this step.
+The lean path has three more modes. `leanbits` checks each bit of the page
+byte after the arm. `leansync` checks the read sync and the order of its
+hook. `leanalias` checks the answer of the window in the page byte.
+
+Measured result of step 4: none. No run yet.
+
+## SPU lane trace gate
+
+`SPU_LANE_TRACE` controls the diagnostic lines of the SPU lane hot paths.
+The default run prints no line of these nine kinds: `[pm-fetch]`,
+`[spurs-pm] poll`, `[pm-fill]`, `[modspan-w]`, `[spurs-pm] DMA`,
+`[taskset] built`, the `[spu_workload] dispatch HIT` and async `RETURNED`
+lines, and `[WAIT] semaphore_wait`. The variable is on when it is set, not
+empty and not `0`. `SPU_LANE_TRACE=1` prints all nine kinds. The probes
+`SPU_LS_LOWREAD`, `SPU_SMC_WATCH` and `SPU_LS_WATCH` work without it.
+Error lines, halt lines, `[pm-end]` lines and `[svc-fail]` lines stay
+unconditional.
+
+The clean run `20261125T001941.414142Z` wrote 11,384 `[WAIT] semaphore`
+lines and 4,096 `[spurs-pm] DMA` lines to `native.err` before the gate.
+
+`python scripts/check_spu_lane_trace.py` builds the fixture with the
+production runtime. It runs 10 environment cases and rejects 21 mutants.
+
+Measured result: none. No run yet.
+
+## SPU SIMD helper forms
+
+The lifted SPU units compile with SSSE3 enabled. With the build switch
+`SPU_SIMD=1` (default), `rotqby`, `rotqbyi`, `shufb`, `cwd`, `cwx`, `fm`
+and the local store quadword swap of `spu_ls_read128` and `spu_ls_write128`
+use x86 SIMD forms. Each form is bit-exact to its scalar body. The forms
+change no guest state. `fm` uses integer code only: no floating-point
+instruction and no change of MXCSR. The commits are in
+[vendor provenance](VENDOR.md#spu-simd-helper-forms).
+
+`python scripts/project.py build --no-spu-simd` builds the scalar bodies for
+a comparison run. The launch record holds `spu_simd` (`0` or `1`).
+`python scripts/check_spu_simd.py` runs the oracle.
+
+Measured result: none. No run yet.
+
+## SPU float fast forms
+
+Inside a float scope, `fa`, `fs`, `fm`, `fma`, `fms` and `fnms` use one x86
+operation on the default path. The form applies when a scope is active, the
+host mode is the mode of the scope and no result lane reaches 2^127. An input
+with exponent field 255 gives such a host result and takes the earlier path.
+The fused family also needs FMA3 in the host, admitted by CPUID.
+Each other call takes the earlier path. The result is bit-exact to the
+earlier path for every input. The forms change no guest state. The probe of
+the host mode raises the underflow and inexact flags of the MXCSR inside the
+scope. The scope restores the MXCSR of the caller at leave. The commits are
+in [vendor provenance](VENDOR.md#spu-float-fast-forms).
+
+`python scripts/project.py build --no-spu-float-fast` builds the earlier path
+for a comparison run. The launch record holds `spu_float_fast` (`0` or `1`).
+`python scripts/check_spu_float_fast.py` runs the oracle.
+
+Measured result: none. No run yet.
+
+## Compressor block loop leaf (SPU image 20)
+
+The mstream DSP compressor (`mstream_dsp_dbg_compressor`, SPU lift image 20) has a
+block loop that the interpreter runs when a stage-probe miss ends lifted dispatch.
+The loop is LS `0x2F078..0x2F340` of the staged image (image base `0x2EF80`, module
+offset `0xF8`). `compressor_block_leaf.c` runs it as one native leaf through the seam
+of the particle threshold scan (`vendor/ps3recomp/runtime/spu/spu_native_leaf.h`).
+The leaf covers the 32 iterations of one block (90 instructions each) and the exit
+block (87 instructions). The call `bi $r0` at `0x2F338` stays with the dispatcher:
+the leaf sets the resume pc from the link register.
+
+Identity: the module is the private capture `mstream_dsp_dbg_compressor.pic` (sha256
+`d12836c68f68a920f151dd45a4e1af1ec91db61d7547a0529d73e57711d0bb25`). Its PT_LOAD of
+3328 bytes at LS `0x2F000` has FNV-1a-64 `0x3F57764801E41780`, the registered
+stage-probe fingerprint of image 20. The extent is 712 bytes with FNV-1a-64
+`0x27428AB310A9FC48`. The leaf computes this hash of LS `0x2F078..0x2F340` at every
+call and declines on any other byte. The repository holds no guest bytes:
+`compressor_block_body.inc` is the C transcription of the extent that
+`scripts/spu/transcribe_spu_leaf.py` makes from the private image.
+
+The guard declines, and the interpreter keeps the step, when the mode is reference,
+the pc is not `0x2F078`, an interrupt return is pending, the link register points
+inside the extent, the code identity differs, the loop counter r36 is not on the
+lattice of 8 below 256 (the loop then never ends), a store of the loop would write
+into the extent, or the step count exceeds the instruction budget. The dispatcher
+declines before the guard on a channel stall, a pending unmasked interrupt, a stop pc
+inside the extent or an active trace option.
+
+Build: `python scripts/project.py build --native-compressor-block` sets
+`PORT_NATIVE_COMPRESSOR_BLOCK`, which adds `compressor_block_leaf.c` and
+`compressor_block_adapter.cpp` to the target (`src/motorstorm/native_world.cmake`).
+The runtime mode is the environment variable `MS_NATIVE_COMPRESSOR_BLOCK`. Unset,
+`0` or `reference` keeps the interpreter. `shadow` runs the interpreter and the leaf
+on two copies of the context, compares all bytes and aborts with
+`NATIVE_COMPRESSOR_BLOCK_DIFF byte=%zu native=%02x reference=%02x`. `1` or `native`
+runs the leaf. `scripts/run.py` has no flag for this mode: set the variable in the
+environment of the run. An invalid value aborts with `NATIVE_COMPRESSOR_BLOCK_ERROR`.
+The leaf prints `[native-compressor-block] mode=%s` at the first call,
+`completed=%llu instructions=%llu instructions_total=%llu` at the first call and
+every 1024th, and `INTERPRETER fallback=%llu reason=%s` at the first decline and
+every 1024th.
+
+Check: `python scripts/check_compressor_block.py`. It needs `MV_CLANG` and the
+private image (`--image`, `MV_COMPRESSOR_IMAGE`, or
+`build/extracted/debug_dsp/mstream_dsp_dbg_compressor.pic`); without the image it
+prints SKIP. It binds the committed files to the image, compiles the interpreter and
+the leaf with the production compile options of the Debug build, and runs
+`scripts/fixtures/compressor_block_fixture.c`: the real prologue at `0x2F010` with
+the leaf behind it; 5 input shapes with 6 counters and 6 parameters; 11 local
+budgets; 4 legacy ceilings; the state guards; resume at the leaf entry; a stop inside
+the extent; four patched words; self-modifying stores; a link inside the extent; a
+link at the call site `0x2F95C`; four counter values at the entry. Every case runs
+in 4 host rounding modes and in reference, native and shadow mode. It then rejects
+23 mutant runs: kernel statements, loop condition, last pc, step count, resume pc,
+every guard, the identity constant and the shadow comparison. Two mutants survive by
+design (`no-pc-guard`, `no-remaining-check`): the dispatcher enforces both.
+
+Measured result: none. No game run with the leaf exists. The cost share of the loop
+is an inference from the offline samples of the audio thread; no interpreter pc
+histogram exists.
