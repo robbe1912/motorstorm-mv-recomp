@@ -78,7 +78,8 @@ motorstorm_guest_compile_options("${lifted}")
         lifted, runtime = actual[LIFTED], actual[RUNTIME]
         assert runtime == baseline[RUNTIME], 'The runtime command changed'
         for cmd in (lifted, runtime):
-            assert '-ffp-contract=off' in cmd and '-fno-strict-aliasing' in cmd
+            assert re.findall(r'-ffp-contract=(off|on|fast)', cmd)[-1] == 'off'
+            assert '-fno-strict-aliasing' in cmd
             assert '-fno-inline' not in cmd
             assert not re.search(r'[-/]DNDEBUG|[-/]ffast-math', cmd)
         expected = ('/clang:-O2' if os.name == 'nt' else '-O2') if active else last_level(runtime)
@@ -113,7 +114,7 @@ motorstorm_guest_compile_options("${lifted}")
     if os.name == 'nt':
         mutants['lost-bigobj'] = helper.replace('"/w;/bigobj;/clang:-O2;/Ob2"', '"/w;/clang:-O2;/Ob2"')
     else:
-        mutants['contraction-on'] = helper.replace('"-w;-ffp-contract=off;-O2"', '"-w;-O2"')
+        mutants['contraction-on'] = helper.replace('"-w;-ffp-contract=off;-O2"', '"-w;-ffp-contract=fast;-O2"')
     for label, mutant in mutants.items():
         assert mutant != helper, label
         accepted = True
