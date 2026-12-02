@@ -535,19 +535,19 @@ an inherited value, and the launch record names the key.
 Measured result (one machine, i7-12700K + RTX 4070 SUPER, exe `6f74b6df855236d2`, built from a local tree that also carries #360 with compact vertex upload on; idle-vehicle race, window 120 to 150 s, the same exe with the switch on and off, three rounds of 8 alternating races per arm): 956.6 presents per 30 s with the pool against 939.6 without (+0.57 fps, standard error 0.24, one-sided permutation p = 0.012); each round favoured the pool (+0.49, +0.47 and +0.74 fps). In the check race 10,000 tasks ran on 13 created threads. Game-free coverage:
 [check_spu_task_pool.py](../scripts/check_spu_task_pool.py).
 
-`--spu-inplace-merge 0|1` (default `1`) sets `SPU_INPLACE_MERGE=1` and
-`SPU_INPLACE_MERGE_IMAGES=211`. A job that fetches a buffer, changes part
-of it and writes the whole buffer back then stores only the 16-byte chunks
-it changed, so a PPU store made while the job ran is not overwritten with
-the bytes the job fetched. In MotorStorm the spuconstraints job (image 211)
-fetches each constrained hierarchy's local-transform array and writes it
-back; when that straddles the PPU's node-0 store, the vehicle is drawn one
-frame behind (#365). With `0` the launcher clears inherited
-`SPU_INPLACE_MERGE*` values, and the launch record names both keys. The
-runtime logs `[ipm] learned` for each learned range and `[ipm] merged PUT`
-when a write-back kept a newer chunk. Game-free coverage:
-[check_spu_inplace_merge.py](../scripts/check_spu_inplace_merge.py); see
-`docs/VENDOR.md` for the runtime source and measured result.
+`--spu-inplace-merge 0|1` defaults to `0`. The launcher clears inherited
+`SPU_INPLACE_MERGE*` values. Explicit `1` sets `SPU_INPLACE_MERGE=1` and
+`SPU_INPLACE_MERGE_IMAGES=211`. The launch record records the selected keys.
+This is a scheduling experiment, not hardware DMA semantics. An eligible
+write-back skips unchanged 16-byte chunks. A changed chunk still overwrites
+all 16 bytes, including competing PPU writes. Learned keys have no guest
+allocation lifetime, so address reuse can apply the policy to a different
+object. Do not enable this as a general correctness fix.
+
+The curated runtime selectively carries the reviewed own-fork corrections.
+See [VENDOR.md](VENDOR.md#in-place-job-write-back-merge-365) for exact
+provenance, retained game-side differences and the focused fixture command.
+The game-free checks do not establish full gameplay or performance acceptance.
 
 
 Use identical cache targets, validation and profiling settings for comparisons.

@@ -115,8 +115,7 @@ class ExecutionProfileTests(unittest.TestCase):
     def test_default_baseline_exact_environment_and_record(self):
         record, env = self.launch()
         expected = {'SPU_PM_INTERP': '1', 'SPU_PROBE_INTERP': '0', **{k: '0' for k in profile.DISABLED_PROBES}}
-        merge = {'SPU_INPLACE_MERGE': '1', 'SPU_INPLACE_MERGE_IMAGES': '211'}
-        self.assertEqual({k: v for k, v in env.items() if k.startswith('SPU_')}, {**expected, **merge})
+        self.assertEqual({k: v for k, v in env.items() if k.startswith('SPU_')}, expected)
         self.assertNotIn('FLOW_FSDBG', env)
         self.assertEqual(record['execution_profile'], 'baseline-interpreter')
         self.assertEqual(record['execution_environment'], expected)
@@ -286,8 +285,8 @@ class ExecutionProfileTests(unittest.TestCase):
     def test_spu_inplace_merge_off_clears_inherited_selection(self):
         self.check_spu_inplace_merge(('--spu-inplace-merge', '0'), {})
 
-    def test_spu_inplace_merge_default_learns_from_spuconstraints(self):
-        self.check_spu_inplace_merge((), {'SPU_INPLACE_MERGE': '1', 'SPU_INPLACE_MERGE_IMAGES': '211'})
+    def test_spu_inplace_merge_default_clears_inherited_selection(self):
+        self.check_spu_inplace_merge((), {})
 
     def test_spu_inplace_merge_learns_from_spuconstraints(self):
         self.check_spu_inplace_merge(('--spu-inplace-merge', '1'),

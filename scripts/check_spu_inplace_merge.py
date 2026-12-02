@@ -1,8 +1,13 @@
-"""Check SPU_INPLACE_MERGE: compile the production merge functions from
-spu_dma.h into fixtures/spu_inplace_merge.c.in, which replays a job's
-GET / PPU store / SPU change / PUT order, and reject source mutants that
-drop a guard. Also check the DMA call sites, the context fields and the
-snapshot release."""
+"""Check SPU_INPLACE_MERGE: compile the production merge helpers from
+spu_inplace_merge.h (and its runtime include) into
+fixtures/spu_inplace_merge.c.in, which replays a job's
+GET / PPU store / SPU change / PUT order with the production helpers, and
+reject source mutants that drop a guard. Also check the DMA call sites, the
+context fields, the atomic call site and the snapshot release.
+
+The source tree is the one that holds the given --source header, so a fork
+worktree can be checked before a vendor sync.
+"""
 import argparse
 import datetime
 import hashlib
@@ -15,8 +20,6 @@ import sys
 ROOT = Path(__file__).resolve().parent.parent
 SPU = ROOT / 'vendor/ps3recomp/runtime/spu'
 FIXTURE = ROOT / 'scripts/fixtures/spu_inplace_merge.c.in'
-BEGIN = '/* SPU_INPLACE_MERGE=1: a job'
-END = 'static inline int mfc_do_transfer('
 
 # Each removes one guard; the fixture must fail on every one.
 MUTANTS = [
@@ -24,13 +27,48 @@ MUTANTS = [
      'memcpy(dst + o, ls + o, 16); if (0) {}'),
     ('changed-chunk-dropped', 'if (memcmp(ls + o, snap + o, 16)) memcpy(dst + o, ls + o, 16);',
      'if (memcmp(ls + o, snap + o, 16)) {}'),
-    ('overwritten-record-kept', '            && spu->ipm[i].lsa < lsa + size)\n            spu->ipm[i].has = 0;',
-     '            && spu->ipm[i].lsa < lsa + size)\n            {}'),
-    ('address-offset-unchecked', 'if (lsa < gl || lsa + size > gl + gs || ea - ge != lsa - gl) continue;',
-     'if (lsa < gl || lsa + size > gl + gs) continue;'),
-    ('snapshot-offset-dropped', 'return spu->ipm[i].snap + (lsa - gl);', 'return spu->ipm[i].snap;'),
-    ('image-filter-ignored', 'if (spu_ipm_image_ok(spu)) spu_ipm_learn(', 'if (1) spu_ipm_learn('),
-    ('never-learned', 'if (spu_ipm_image_ok(spu)) spu_ipm_learn(', 'if (0) spu_ipm_learn('),
+    ('overwritten-record-kept', '        if (r->has && lsa < r->lsa + r->size && r->lsa < lsa + size)\n            r->has = 0;',
+     '        if (r->has && lsa < r->lsa + r->size && r->lsa < lsa + size)\n            {}'),
+    ('address-offset-unchecked', '            ea - r->ea == lsa - r->lsa) {',
+     '            1) {'),
+    ('snapshot-offset-dropped', '            if (learned && !overlap) return r->snap + offset;',
+     '            if (learned && !overlap) return r->snap;'),
+    ('image-filter-ignored', '    if (!s_ipm_config.count) return 1;',
+     '    return 1;'),
+    ('never-learned', '        if (allowed && !learned) spu_ipm_learn(key, image);',
+     '        if (0) spu_ipm_learn(key, image);'),
+    ('noncanonical-switch-enabled', 's_ipm_config.on = e && strcmp(e, "1") == 0;',
+     's_ipm_config.on = e && *e;'),
+    # Guards added with the fork contract.
+    ('consumed-bitmap-ignored', '            if (learned && !overlap) return r->snap + offset;',
+     '            if (learned) return r->snap + offset;'),
+    ('alias-put-keeps-record', '        } else if ((lsa < r->lsa + r->size && r->lsa < lsa + size) ||\n'
+     '                   ((uint64_t)ea < (uint64_t)r->ea + r->size &&\n'
+     '                    (uint64_t)r->ea < (uint64_t)ea + size)) {\n'
+     '            r->has = 0;\n'
+     '        }',
+     '        } else if ((lsa < r->lsa + r->size && r->lsa < lsa + size) ||\n'
+     '                   ((uint64_t)ea < (uint64_t)r->ea + r->size &&\n'
+     '                    (uint64_t)r->ea < (uint64_t)ea + size)) {\n'
+     '        }'),
+    ('exposed-context-merges', '    if (!spu_ipm_on() || spu->ls != spu->ls_store ||\n'
+     '        __atomic_load_n(&spu->ipm_ls_exposed, __ATOMIC_ACQUIRE)) return NULL;',
+     '    if (!spu_ipm_on() || spu->ls != spu->ls_store) return NULL;'),
+    ('exposed-at-get-ignored', '    if (!spu_ipm_on() || spu->ls != spu->ls_store || size < 16 || size > 0x10000u ||\n'
+     '        __atomic_load_n(&spu->ipm_ls_exposed, __ATOMIC_ACQUIRE)) return;',
+     '    if (!spu_ipm_on() || spu->ls != spu->ls_store || size < 16 || size > 0x10000u) return;'),
+    ('mode-0-merges', '    int image = allow_merge ? spu_ipm_issuing_image(spu) : -1;\n'
+     '    int allowed = allow_merge && spu_ipm_image_allowed(image);',
+     '    int image = spu_ipm_issuing_image(spu);\n'
+     '    int allowed = spu_ipm_image_allowed(image);'),
+    ('no-span-issuer-merges', '    if (spu->resident_task || spu->resident_ovl || spu->image_id == 0) return -1;',
+     '    if (0) return -1;'),
+    ('invalidate-removed', '    spu_ipm_invalidate(spu, lsa, size);\n    if (!spu_ipm_on() || spu->ls != spu->ls_store || size < 16',
+     '    if (!spu_ipm_on() || spu->ls != spu->ls_store || size < 16'),
+    ('resumed-get-trains', '            if (allow_merge)\n'
+     '                spu_ipm_note_get',
+     '            if (1)\n'
+     '                spu_ipm_note_get'),
 ]
 
 
@@ -39,54 +77,88 @@ def require(cond, what):
         raise SystemExit('FAIL source: ' + what)
 
 
-def source_checks(dma, ctx, reg, chan):
-    require(dma.count(BEGIN) == 1 and dma.index(BEGIN) < dma.index(END), 'merge block precedes mfc_do_transfer')
-    require(dma.count('        memcpy(ls_ptr, ea_ptr, size);\n'
-                      '        if (spu_ipm_on()) spu_ipm_note_get(spu, lsa, (uint32_t)ea, size, (const uint8_t*)ls_ptr);') == 1,
-            'GET records the range right after the copy')
-    require(dma.count('const uint8_t* ipm = spu_ipm_on() ? spu_ipm_put_snap(spu, lsa, (uint32_t)ea, size) : NULL;') == 1,
-            'PUT looks the range up once, only with the switch')
-    require(dma.count('spu_ipm_copy((uint8_t*)ea_ptr, (const uint8_t*)ls_ptr, size, ipm);') == 2,
+def source_checks(spu, inc, ctx, reg, chan, dma):
+    require(dma.count('            if (allow_merge)\n'
+                      '                spu_ipm_note_get(spu, lsa, (uint32_t)ea, size, ls_ptr);') == 1,
+            'only an initial GET can establish a merge baseline')
+    require(dma.count('spu_ipm_put_snap_mode(spu, lsa, (uint32_t)ea, size, allow_merge)') == 1,
+            'the PUT path selects the snapshot once, only with the switch, with allow_merge')
+    require(dma.count('spu_ipm_copy(ea_ptr, ls_ptr, size, ipm_snap);') == 2,
             'both PUT copies (reserved-line and plain) go through spu_ipm_copy')
     require('memcpy(ea_ptr, ls_ptr, size);' not in dma, 'no PUT copy bypasses the merge')
-    require('struct { uint32_t ea, lsa, size, cap; uint8_t* snap; int has; } ipm[64];' in ctx
-            and 'uint32_t ipm_next;' in ctx, 'context holds SPU_IPM_RING records')
-    require('#define SPU_IPM_RING 64u' in dma, 'ring size matches the context')
-    require('free(ctx->ipm[i].snap);' in chan and 'SPU_MFC_RELEASE_EXTRA(ctx);' in reg
-            and chan.index('#define SPU_MFC_RELEASE_EXTRA(ctx) spu_ipm_release(ctx)') < chan.index('#include "spu_mfc_registry.h"'),
-            'spu_mfc_release frees the snapshots')
-    for decl in ('uint64_t g_spu_ipm_keys[4096];', 'long long g_spu_ipm_stat[4];', 'long long g_spu_ipm_kept_puts;'):
-        require(decl in chan, 'spu_channels.c defines ' + decl)
-    require('#define SPU_IPM_KEYS 4096u' in dma, 'key table size matches its definition')
+    require(spu.count('#define SPU_IPM_RING 64u') == 1, 'ring size is defined once')
+    require('ipm_ls_exposed' in ctx, 'context holds ipm_ls_exposed')
+    require('spu_ipm_state ipm;' in dma, 'the MFC engine owns the merge state')
+    require(dma.count('spu_ipm_release(&mfc->ipm);') == 1, 'engine destruction releases the snapshots')
+    require('mfc_engine_destroy(' in reg, 'registry teardown destroys private engine state')
+    require(chan.count('(void)spu_ipm_put_snap_mode(ctx, lsa, ea, MFC_ATOMIC_LINE, 0)') == 2,
+            'both atomic commit paths consume merge eligibility (PUTLLC and PUTLLUC/PUTQLLUC)')
+    require('if (cmd == MFC_GETLLAR_CMD) spu_ipm_invalidate(ctx, lsa, MFC_ATOMIC_LINE);' in chan,
+            'GETLLAR invalidates the line')
+    require(chan.index('spu_ipm_state* spu_ipm_for(spu_context* spu)') < chan.index('#include "spu_inplace_merge_runtime.inc"'),
+            'the channel runtime defines spu_ipm_for before the runtime include')
+    require('long long g_spu_ipm_stat[4];' in inc,
+            'spu_inplace_merge_runtime.inc defines the merge counters')
+    require('#define SPU_IPM_KEYS 4096u' in spu, 'key table size matches its definition')
 
 
-def build_run(out, name, block, env):
+def build_run(out, name, mutation, spu_dir, platform_dir, env):
     d = out / name
     d.mkdir()
     src, exe = d / 'check.c', d / ('check.exe' if os.name == 'nt' else 'check')
-    src.write_text(FIXTURE.read_text(encoding='utf-8').replace('@IPM_BLOCK@', block), encoding='utf-8')
+    # Copy only the header chain that reaches spu_inplace_merge.h so mutated
+    # helpers shadow the tree while spu_context.h keeps its ../../include path.
+    for header in ('spu_inplace_merge.h', 'spu_inplace_merge_runtime.inc', 'spu_dma.h'):
+        (d / header).write_bytes((spu_dir / header).read_bytes())
+    if mutation is not None:
+        old, new = mutation
+        target = d / ('spu_inplace_merge_runtime.inc' if name in
+                      ('image-filter-ignored', 'noncanonical-switch-enabled')
+                      else 'spu_dma.h' if name == 'resumed-get-trains'
+                      else 'spu_inplace_merge.h')
+        text = target.read_text(encoding='utf-8').replace('\r\n', '\n')
+        target.write_text(text.replace(old, new, 1), encoding='utf-8')
+    src.write_text(FIXTURE.read_text(encoding='utf-8').replace(
+        '@IPM_INCLUDES@', '#include "spu_inplace_merge_runtime.inc"'), encoding='utf-8')
     if os.name == 'nt' and not os.environ.get('CC'):
-        cmd = [env['MV_CLANG'], '/nologo', '/O1', '/D_CRT_SECURE_NO_WARNINGS', str(src), '/Fe' + str(exe), '/Fo' + str(d) + os.sep]
+        cmd = [env['MV_CLANG'], '/nologo', '/std:c17', '/TC', '/O2', '/UNDEBUG', '/D_CRT_SECURE_NO_WARNINGS',
+               '/I' + str(d), '/I' + str(spu_dir), '/I' + str(platform_dir),
+               str(src), '/Fe' + str(exe), '/Fo' + str(d) + os.sep]
     else:
-        cmd = [env.get('CC', 'cc'), '-std=gnu11', '-O1', '-o', str(exe), str(src)]
+        cmd = [env.get('CC', 'cc'), '-std=c11', '-D_GNU_SOURCE', '-O2', '-UNDEBUG', '-pthread',
+               '-I' + str(d), '-I' + str(spu_dir), '-I' + str(platform_dir),
+               str(src), str(platform_dir / 'win32_compat.c'), '-o', str(exe)]
     with (d / 'build.log').open('wb') as log:
-        build = subprocess.run(cmd, env=env, stdout=log, stderr=subprocess.STDOUT, timeout=300)
+        build = subprocess.run(cmd, env=env, cwd=d, stdout=log, stderr=subprocess.STDOUT, timeout=30)
     if build.returncode:
         return dict(name=name, build=build.returncode, log=(d / 'build.log').read_text(encoding='utf-8', errors='replace')[-3000:])
-    run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60,
-                         env={k: v for k, v in env.items() if not k.startswith('SPU_')})
-    return dict(name=name, build=0, run=run.returncode, out=(run.stdout + run.stderr).strip()[-600:],
+    clean_env = {k: v for k, v in env.items() if not k.startswith('SPU_')}
+    runs = [subprocess.run([str(exe)], capture_output=True, text=True, timeout=10,
+                           env=clean_env, cwd=d)]
+    # Each child publishes its configuration once. Test disabled and invalid
+    # settings in separate processes, not by resetting production state.
+    for selection in ({}, {'SPU_INPLACE_MERGE': '0'}, {'SPU_INPLACE_MERGE': 'true'},
+                      {'SPU_INPLACE_MERGE': '1', 'SPU_INPLACE_MERGE_IMAGES': '211,'},
+                      {'SPU_INPLACE_MERGE': '1', 'SPU_INPLACE_MERGE_IMAGES': '211x'},
+                      {'SPU_INPLACE_MERGE': '1', 'SPU_INPLACE_MERGE_IMAGES': '-1'}):
+        runs.append(subprocess.run([str(exe), '--off'], capture_output=True, text=True,
+                                   timeout=10, env={**clean_env, **selection}, cwd=d))
+    return dict(name=name, build=0, run=next((r.returncode for r in runs if r.returncode), 0),
+                out='\n'.join(r.stdout + r.stderr for r in runs).strip()[-3000:],
                 exe_sha256=hashlib.sha256(exe.read_bytes()).hexdigest())
-
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--source', type=Path, default=SPU / 'spu_dma.h')
+    parser.add_argument('--source', type=Path, default=SPU / 'spu_inplace_merge.h',
+                        help='spu_inplace_merge.h of the runtime tree to check')
     args = parser.parse_args()
+    spu_dir = args.source.resolve().parent
+    runtime = spu_dir.parent
     read = lambda p: p.read_text(encoding='utf-8').replace('\r\n', '\n')
-    dma = read(args.source.resolve())
-    source_checks(dma, read(SPU / 'spu_context.h'), read(SPU / 'spu_mfc_registry.h'), read(SPU / 'spu_channels.c'))
-    block = dma[dma.index(BEGIN):dma.index(END)]
+    spu, inc, ctx, reg, chan, dma = (read(spu_dir / n) for n in
+                                     ('spu_inplace_merge.h', 'spu_inplace_merge_runtime.inc',
+                                      'spu_context.h', 'spu_mfc_registry.h', 'spu_channels.c', 'spu_dma.h'))
+    source_checks(spu, inc, ctx, reg, chan, dma)
     env = os.environ.copy()
     if os.name == 'nt' and not env.get('CC'):
         sys.path.insert(0, str(ROOT / 'scripts'))
@@ -95,20 +167,26 @@ def main():
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%S.%fZ')
     out = ROOT / 'temp/checks' / ('spu-inplace-merge-' + stamp)
     out.mkdir(parents=True)
-    results = [build_run(out, 'current', block, env)]
+    platform_dir = runtime / 'platform'
+    results = [build_run(out, 'current', None, spu_dir, platform_dir, env)]
     ok = results[0].get('build') == 0 and results[0].get('run') == 0
-    print(('PASS ' if ok else 'FAIL ') + 'current: ' + (results[0].get('out') or results[0].get('log', ''))[-300:])
+    first_log = str(results[0].get('out') or results[0].get('log') or '')
+    print(('PASS ' if ok else 'FAIL ') + 'current: ' + first_log[-300:])
     for name, old, new in MUTANTS:
-        if block.count(old) != 1:
-            print(f'FAIL mutant {name}: anchor found {block.count(old)} times'); ok = False; continue
-        r = build_run(out, name, block.replace(old, new), env)
+        source = (inc if name in ('image-filter-ignored', 'noncanonical-switch-enabled')
+                  else dma if name == 'resumed-get-trains' else spu)
+        if source.count(old) != 1:
+            print(f'FAIL mutant {name}: anchor found {source.count(old)} times'); ok = False; continue
+        r = build_run(out, name, (old, new), spu_dir, platform_dir, env)
         results.append(r)
         caught = r.get('build') == 0 and r.get('run') == 1
+        log_text = str(r.get('out') or r.get('log') or '')
         print(f"{'mutant' if caught else 'FAIL mutant'} {name} {'caught' if caught else 'NOT caught'}: "
-              f"{[l for l in r.get('out', r.get('log', '')).splitlines() if l.startswith('FAIL')][:2]}")
+              f"{[l for l in log_text.splitlines() if l.startswith('FAIL')][:2]}")
         ok = ok and caught
-    inputs = [args.source.resolve(), SPU / 'spu_context.h', SPU / 'spu_mfc_registry.h', SPU / 'spu_channels.c',
-              FIXTURE, Path(__file__)]
+    inputs = [spu_dir / n for n in ('spu_inplace_merge.h', 'spu_context.h', 'spu_mfc_registry.h',
+                                    'spu_channels.c', 'spu_dma.h', 'spu_inplace_merge_runtime.inc')]
+    inputs += [FIXTURE, Path(__file__)]
     (out / 'result.json').write_text(json.dumps(dict(ok=ok, game_inputs=False, results=results,
         source_hashes={str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in inputs}), indent=2), encoding='utf-8')
     print('Evidence:', out)

@@ -740,17 +740,14 @@ int spu_run_with_halt(void (*entry)(spu_context*), spu_context* ctx)
 }
 
 /* Private ownership and generation-validated warm engine lookup. */
-/* SPU_INPLACE_MERGE (spu_dma.h): the GET-time copies belong to the context
- * and go with its MFC state. */
-static void spu_ipm_release(spu_context* ctx)
-{
-    for (unsigned i = 0; i < sizeof ctx->ipm / sizeof ctx->ipm[0]; i++) {
-        free(ctx->ipm[i].snap);
-        ctx->ipm[i].snap = NULL; ctx->ipm[i].cap = 0; ctx->ipm[i].has = 0;
-    }
-}
-#define SPU_MFC_RELEASE_EXTRA(ctx) spu_ipm_release(ctx)
 #include "spu_mfc_registry.h"
+
+spu_ipm_state* spu_ipm_for(spu_context* spu)
+{
+    return &mfc_for(spu)->ipm;
+}
+
+#include "spu_inplace_merge_runtime.inc"
 
 /* ===========================================================================
  * Atomic reservation (GETLLAR / PUTLLC / PUTLLUC) -- real lock-line semantics
@@ -826,12 +823,6 @@ void spu_pm_fill_note(spu_context* ctx, uint32_t lsa, const void* bytes16, const
  * are the FINAL memory bytes exactly as the following memcpy will land
  * them (raw BE). First healthy-phase baseline of who advances the gate.
  * SPU_WP=0 disables both sides; default ON. */
-/* SPU_INPLACE_MERGE (spu_dma.h): learned in-place ranges, (ea << 32 | size)
- * in an open-addressed table, and counters: merged PUTs, chunks skipped,
- * chunks that kept a newer value, learned ranges; PUTs that kept one. */
-uint64_t g_spu_ipm_keys[4096];
-long long g_spu_ipm_stat[4];
-long long g_spu_ipm_kept_puts;
 void spu_wp_note(const spu_context* ctx, uint32_t ea, uint32_t size,
                  const void* new_bytes, const char* by)
 {
@@ -907,6 +898,8 @@ static int spu_mfc_atomic(spu_context* ctx, uint32_t cmd)
 
     uint32_t ea  = ctx->mfc_eal & ~(uint32_t)(MFC_ATOMIC_LINE - 1);
     uint32_t lsa = ctx->mfc_lsa & SPU_LS_MASK;
+    /* Atomic GET replaces LS but does not establish a merge baseline. */
+    if (cmd == MFC_GETLLAR_CMD) spu_ipm_invalidate(ctx, lsa, MFC_ATOMIC_LINE);
     /* LV1 dual mapping (see spu_dma.h): SPURS lock-line ops on work-area EAs
      * arrive as base|0x05000000; normalize to the registered allocation. */
     { extern uint32_t sysmem_spu_alias_fixup(uint32_t);
@@ -1224,6 +1217,7 @@ static int spu_mfc_atomic(spu_context* ctx, uint32_t cmd)
                           __builtin_bswap32(o[1]), __builtin_bswap32(w[1]));
                   fflush(stderr);
               } }
+            (void)spu_ipm_put_snap_mode(ctx, lsa, ea, MFC_ATOMIC_LINE, 0);
             memcpy(mem, ls, MFC_ATOMIC_LINE);          /* commit local store */
             /* A committing PUTLLC is a line write like any other, so every
              * PEER reservation on it is lost and its SPU takes SPU_EVENT_LR.
@@ -1336,6 +1330,7 @@ static int spu_mfc_atomic(spu_context* ctx, uint32_t cmd)
           spu_lockguard_check(ctx, ea, ls, MFC_ATOMIC_LINE, "PUTLLUC"); }
         spu_pm_store_note(ctx, ea, lsa, "PUTLLUC");
         spu_wp_note(ctx, ea, MFC_ATOMIC_LINE, ls, "putlluc");
+        (void)spu_ipm_put_snap_mode(ctx, lsa, ea, MFC_ATOMIC_LINE, 0);
         memcpy(mem, ls, MFC_ATOMIC_LINE);              /* unconditional store */
         /* Unconditional, so it invalidates EVERY reservation on the line --
          * this SPU's included, which is why the notify runs before the
@@ -3552,6 +3547,7 @@ void spu_indirect_branch(spu_context* ctx)
              * the game's real taskset (0x45F1B000) -> policy DMA'd garbage. */
             extern uint32_t g_ydkj_real_taskset_ea;
             uint32_t ts = g_ydkj_real_taskset_ea ? g_ydkj_real_taskset_ea : 0x0F000000u;
+            spu_ipm_invalidate(ctx, 0x27B8u, 8u);
             ctx->ls[0x27B8]=0x00; ctx->ls[0x27B9]=0x00; ctx->ls[0x27BA]=0x00; ctx->ls[0x27BB]=0x00;
             ctx->ls[0x27BC]=(uint8_t)(ts>>24); ctx->ls[0x27BD]=(uint8_t)(ts>>16); ctx->ls[0x27BE]=(uint8_t)(ts>>8); ctx->ls[0x27BF]=(uint8_t)ts;
             if (ctx->pc == 0xA00u) { static int _n=0; if (_n++ < 4)

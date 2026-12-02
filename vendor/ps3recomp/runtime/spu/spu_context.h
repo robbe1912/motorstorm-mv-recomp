@@ -491,12 +491,8 @@ typedef struct spu_context {
      * and died in its own assert (the song-freeze). */
     uint32_t drain_ret_pc; /* 0: none; SPU_LS_SIZE: a live return to LS 0 */
 
-    /* SPU_INPLACE_MERGE=1 (spu_dma.h): the last GETs of this context, so a
-     * PUT that writes a fetched range back stores only the 16-byte chunks
-     * the SPU changed since the GET. snap holds the GET-time bytes when the
-     * range is a learned in-place buffer (fetched and written back before). */
-    struct { uint32_t ea, lsa, size, cap; uint8_t* snap; int has; } ipm[64];
-    uint32_t ipm_next;
+    /* Host-visible contexts use ordinary DMA before execution starts. */
+    uint32_t ipm_ls_exposed;
 } spu_context;
 
 /* Reserved LS addresses (inside the kernel area, below the 0xA00 policy-module
@@ -526,6 +522,8 @@ typedef struct spu_context {
 /* Release private DMA state only when the execution owner has stopped using
  * the context. Pair with spu_coh_unregister before a reset or destruction. */
 void spu_mfc_release(spu_context* ctx);
+/* Retire stopped owners on an abandoned host stack without reading ctx. */
+void spu_mfc_forget_range(uintptr_t lo, uintptr_t hi);
 
 static inline void spu_context_init(spu_context* ctx, uint32_t spu_id)
 {

@@ -2,52 +2,68 @@
 
 ## In-place job write-back merge (#365)
 
-Game source commit: this branch. Not in the fork: the change is in
-`runtime/spu/spu_dma.h` (merge functions and the GET and PUT call sites),
-`spu_context.h` (64 GET records per context), `spu_channels.c` (key table
-and counters; it frees the snapshots through `spu_mfc_release`, which
-`spu_mfc_registry.h` gives a default-empty `SPU_MFC_RELEASE_EXTRA` hook).
-Off unless `SPU_INPLACE_MERGE=1`; `scripts/run.py` sets it by default
-(`--spu-inplace-merge 0` turns it off).
+PR [#369](https://github.com/robbe1912/motorstorm-mv-recomp/pull/369)
+head `17ae424b80ff4dcdc436d8c903a3141b1e9b1ff5` adds a scheduling experiment.
+It is not hardware DMA semantics. The launcher defaults to off.
+Explicit `--spu-inplace-merge 1` selects image 211.
 
-With `SPU_INPLACE_MERGE=1`, each SPU context records its last 64 GETs
-(EA, local-store address, size). A later GET that lands on a recorded
-local-store range ends that record. A PUT whose source lies inside a
-recorded range at the same EA offset is a write-back. The first write-back
-of an (EA, size) range teaches the range; `SPU_INPLACE_MERGE_IMAGES` limits
-learning to PUTs issued from the listed staged job images. A GET of a
-learned range keeps a copy of the bytes it fetched, and the PUT that writes
-it back stores only the 16-byte chunks whose local-store bytes differ from
-that copy. Chunks the job changed are written even if the PPU changed them
-too. Ranges are learned from 16 bytes to 64 KiB; the table holds 4096.
+The runtime selectively carries own-fork commit
+[`ea4510204f9b0f0232a52febdc971ac1e39ae883`](https://github.com/robbe1912/ps3recomp/commit/ea4510204f9b0f0232a52febdc971ac1e39ae883),
+from branch `fix/pr369-ipm-20261202`. The helper header and runtime include
+come from that commit. The port retains the curated DMA alignment, address
+aliasing, explicit tag argument, diagnostics and eight-slot-plus-overflow
+MFC registry. It adapts snapshot destruction and abandoned-stack cleanup
+to that registry. Stack-job returns, context resets and destruction release
+the private state. This is a selective port, not a whole-runtime replacement.
 
-MotorStorm evidence (local diagnostic builds, not in this PR): per frame,
-the job kernel GETs the player hierarchy's 101 x 64-byte local array and
-spuconstraints PUTs it back about 0.1 ms later, carrying the fetched node-0
-bytes unchanged. In an unattended drive without the merge, 156 of 1120
-scene evaluates read a node 0 that the PUT had put back after the PPU's
-SetLocalToWorld, and every one matched that PUT. With the merge, 0 of 1001,
-although 67 of those frames still had the GET before and the PUT after the
-store. Learning from every image found more than 4096 in-place ranges
-(particle and vertex jobs) and cost frame time, hence the image list.
+The trial applies the image filter at learning and at each PUT. It consumes
+each written subrange until another eligible GET. Overlapping GETs, atomic
+GETs, LS replacements and EA aliases invalidate eligibility. Committed
+atomic PUTs consume it; failed atomic PUTs do not. Resumed lists do not
+establish eligibility, merge or learn from the acknowledging image.
+Raw LS mappings and host-published contexts use ordinary copies.
+Configuration publishes once under a lock. Only the exact switch value `1`
+enables it. Invalid image filters disable it.
 
-Measured result (one machine, i7-12700K + RTX 4070 SUPER, exe
-`98731577410eea096e3d59123ca987f4b16eb4c5d3a0bed895b0e7314476c29f` built
-from `c4c197df` plus two local input aids; idle-vehicle race, window 120 to
-150 s, the same exe with the switch on and off, 8 alternating races per
-arm): 884.3 presents per 30 s with the merge against 878.1 without
-(+0.20 fps, standard error 0.38, two-sided permutation p = 0.64), so no
-measurable cost. Each merge race learned 16 or more ranges and none filled
-the table.
+The table holds up to 4096 learned `(EA, size, image)` keys. Each engine has
+64 GET records. Only learned ranges retain snapshot bytes. These limits
+bound storage; they do not prove that the learned policy is correct.
 
-[check_spu_inplace_merge.py](../scripts/check_spu_inplace_merge.py) pastes
-the merge functions into a fixture that replays GET, PPU store, SPU change
-and PUT: a PPU store survives, a changed chunk is written, a partial PUT
-merges at its offset, an overwritten local copy and a PUT to another EA
-copy every byte, a write-back from an unlisted image is not learned, and
-another context reuses a learned range. Seven mutants, each removing one
-guard, must fail. The check also pins the call sites, the record count
-and the snapshot release. It uses no game data.
+Two known limits remain:
+
+- Learned keys have no guest allocation generation. Reusing an address can
+  apply the policy to an unrelated object. Host MFC lifetime cleanup does
+  not solve guest allocation reuse.
+- A changed 16-byte chunk writes all its bytes. It can overwrite a competing
+  PPU write to another byte in that chunk. Even byte-level comparison would
+  not prove store intent when the SPU writes a value equal to its GET value.
+
+The PR reports local diagnostics for the node-0 overwrite in issue #365.
+Those reports motivate the experiment. They do not prove general DMA
+equivalence, full gameplay correctness or a performance result for this
+corrected trial. The [author response](https://github.com/robbe1912/motorstorm-mv-recomp/pull/369#issuecomment-7351700151)
+accepts holding default-on integration and identifies allocation reuse as
+unproven.
+
+Run the game-free helper contract against the curated runtime:
+
+```text
+python scripts/check_spu_inplace_merge.py
+```
+
+The fixture includes production helpers and checks synthetic GET/PUT byte
+results, partial and repeated writes, aliases, image exclusions, exposed
+contexts, disabled configuration and guard mutations. It also drives the
+curated list walker and stall acknowledgement. The own-fork check
+`python tools/test_spu_sdcrz.py` exercises real channels for storage controls,
+atomics and resumed lists on POSIX. The curated vendor does not yet include
+the fork's SDCRZ implementation. A future SDCRZ port must invalidate
+overlapping merge records with `spu_ipm_invalidate_ea` before zeroing memory.
+The authored fixture inputs
+use synthetic fill bytes, descriptors and instruction encodings. They do
+not contain copied game images or generated guest source. These checks do
+not establish safe allocation reuse or simultaneous host-write behavior.
+Full gameplay and performance acceptance remain separate.
 
 ## SPURS lane count override (#327)
 
