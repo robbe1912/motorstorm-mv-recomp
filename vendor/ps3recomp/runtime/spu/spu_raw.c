@@ -239,6 +239,9 @@ static DWORD WINAPI raw_spu_thread(LPVOID arg)
     publish(s);
 
     int halted = spu_run_with_halt(s->entry, c);
+    /* Execution has stopped. Retire private state before a restart. */
+    spu_coh_unregister(c);
+    spu_mfc_release(c);
 
     /* A raw SPU that returns has executed `stop`. Report it the way hardware
      * does -- run bit clear, stop bit set, stop code in the high half -- so the
@@ -298,6 +301,9 @@ static void raw_spu_start(raw_spu* s)
     if (!s->ctx) {
         s->ctx = (spu_context*)malloc(sizeof(spu_context));
         if (!s->ctx) return;
+    } else {
+        spu_coh_unregister(s->ctx);
+        spu_mfc_release(s->ctx);
     }
     spu_context_init(s->ctx, n);
 

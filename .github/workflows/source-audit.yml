@@ -268,6 +268,8 @@ jobs:
             build/self-tests/spurs-scheduler/**/*.json
       - name: Concurrent policy counters and persistent productivity
         run: python scripts/check_spurs_policy_counters.py --mutants
+      - name: SPU in-place write-back merge
+        run: python scripts/check_spu_inplace_merge.py
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -592,6 +594,8 @@ jobs:
             build/self-tests/spurs-scheduler/**/*.json
       - name: Concurrent policy counters and persistent productivity
         run: python scripts/check_spurs_policy_counters.py --mutants
+      - name: SPU in-place write-back merge
+        run: python scripts/check_spu_inplace_merge.py
       - uses: actions/upload-artifact@v4
         if: always()
         with:

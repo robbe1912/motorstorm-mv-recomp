@@ -9,9 +9,25 @@
 #else
 #define SPU_THREAD_LOCAL __thread
 #endif
-typedef struct { unsigned identity; } spu_context;
-typedef struct { unsigned tag_mask, queue_count; } mfc_engine;
+static volatile LONG snapshots_freed;
+static void snapshot_free(void* p) {
+    if (p) InterlockedIncrement(&snapshots_freed);
+    free(p);
+}
+#define free snapshot_free
+#include "spu_inplace_merge.h"
+#undef free
+typedef struct { unsigned tag_mask, queue_count; spu_ipm_state ipm; } mfc_engine;
 static void mfc_engine_init(mfc_engine *e) { memset(e, 0, sizeof(*e)); }
+static void mfc_engine_destroy(mfc_engine *e) { spu_ipm_release(&e->ipm); }
+static unsigned snapshots_allocated;
+static void retain_snapshot(mfc_engine* e) {
+    spu_ipm_record* r = &e->ipm.records[snapshots_allocated % SPU_IPM_RING];
+    r->snap = (uint8_t*)malloc(32);
+    if (!r->snap) abort();
+    r->cap = 32; r->has = 2;
+    ++snapshots_allocated;
+}
 static volatile LONG locks;
 static void counted_lock(SRWLOCK *lock) {
     InterlockedIncrement(&locks);
@@ -70,7 +86,10 @@ int main(void) {
     }
     check(unique, "32 retained contexts own distinct engines");
     check(fresh, "new engines start with empty queues and tags");
-    for (unsigned i = 0; i < 32; ++i) engines[i]->tag_mask = 0x100 + i;
+    for (unsigned i = 0; i < 32; ++i) {
+        engines[i]->tag_mask = 0x100 + i;
+        retain_snapshot(engines[i]);
+    }
     int stable = 1, private = 1, warm_locks = 0;
     for (unsigned i = 0; i < 32; ++i) {
         if (mfc_for(&contexts[i]) != engines[i]) stable = 0; /* warm this host */
@@ -100,6 +119,7 @@ int main(void) {
     check(reused->tag_mask == 0 && reused->queue_count == 0,
           "cross-thread release invalidates cached pointer and address reuse");
     reused->tag_mask = 0x800;
+    retain_snapshot(reused);
     spu_mfc_release(&contexts[31]); /* also invalidate an unrelated cache */
     if (victim != 31)
         check(mfc_for(&contexts[victim])->tag_mask == 0x800,
@@ -125,6 +145,36 @@ int main(void) {
     for (unsigned i = 0; i < SPU_MAX_CONTEXTS; ++i) if (s_mfc_slots[i].ctx) empty = 0;
     check(empty, "all inline owners released");
     check(s_mfc_overflow == NULL, "all private overflow engines released");
+    check((unsigned)snapshots_freed == snapshots_allocated,
+          "registry releases snapshot ownership");
+    /* A stopped stack owner can be unreadable. The range operation must use
+     * only its address, and must preserve owners at and beyond the upper bound. */
+    for (unsigned i = 0; i < 32; ++i) {
+        engines[i] = mfc_for(&contexts[i]);
+        engines[i]->tag_mask = 0x900 + i;
+        retain_snapshot(engines[i]);
+    }
+    (void)mfc_for(&contexts[0]);
+    memset(contexts, 0xA5, sizeof(contexts[0]) * 16);
+    unsigned before = (unsigned)snapshots_freed;
+    spu_mfc_forget_range((uintptr_t)&contexts[0], (uintptr_t)&contexts[16]);
+    check((unsigned)snapshots_freed == before + 16,
+          "range cleanup frees inline and overflow snapshots");
+    int preserved = 1, reset = 1;
+    for (unsigned i = 16; i < 32; ++i)
+        if (mfc_for(&contexts[i]) != engines[i] || engines[i]->tag_mask != 0x900 + i)
+            preserved = 0;
+    check(preserved, "range upper bound and disjoint owners remain live");
+    for (unsigned i = 0; i < 16; ++i) {
+        mfc_engine* e = mfc_for(&contexts[i]);
+        if (e->tag_mask || e->queue_count || e->ipm.next) reset = 0;
+        for (unsigned j = 0; j < SPU_IPM_RING; ++j)
+            if (e->ipm.records[j].snap) reset = 0;
+    }
+    check(reset, "range cleanup invalidates cached state before address reuse");
+    for (unsigned i = 0; i < 32; ++i) spu_mfc_release(&contexts[i]);
+    check((unsigned)snapshots_freed == snapshots_allocated,
+          "all snapshot allocations leave registry ownership");
     printf("checks=%u failures=%u warm_locks=%d\n", checks, failures, warm_locks);
     return failures ? 1 : 0;
 }

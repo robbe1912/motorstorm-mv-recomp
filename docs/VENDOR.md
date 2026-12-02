@@ -1,5 +1,72 @@
 # Vendor provenance and upstream
 
+## In-place job write-back merge (#365)
+
+PR [#369](https://github.com/robbe1912/motorstorm-mv-recomp/pull/369)
+head `17ae424b80ff4dcdc436d8c903a3141b1e9b1ff5` adds a scheduling experiment.
+It is not hardware DMA semantics. The launcher defaults to off.
+Explicit `--spu-inplace-merge 1` selects image 211.
+
+The runtime selectively carries own-fork commit
+[`ea4510204f9b0f0232a52febdc971ac1e39ae883`](https://github.com/robbe1912/ps3recomp/commit/ea4510204f9b0f0232a52febdc971ac1e39ae883)
+and atomic-fixture update [`5f37f7b9`](https://github.com/robbe1912/ps3recomp/commit/5f37f7b95ddb55b5236f54129a840a7807e1525d),
+integrated on own-fork `combined` at [`b020a148`](https://github.com/robbe1912/ps3recomp/commit/b020a1483cc9d6f2bd96547824cb10a6a40a8003).
+The helper header and runtime include come from `ea451020`. The port retains
+the curated DMA alignment, address
+aliasing, explicit tag argument, diagnostics and eight-slot-plus-overflow
+MFC registry. It adapts snapshot destruction and abandoned-stack cleanup
+to that registry. Stack-job returns, context resets and destruction release
+the private state. This is a selective port, not a whole-runtime replacement.
+
+The trial applies the image filter at learning and at each PUT. It consumes
+each written subrange until another eligible GET. Overlapping GETs, atomic
+GETs, LS replacements and EA aliases invalidate eligibility. Committed
+atomic PUTs consume it; failed atomic PUTs do not. Resumed lists do not
+establish eligibility, merge or learn from the acknowledging image.
+Raw LS mappings and host-published contexts use ordinary copies.
+Configuration publishes once under a lock. Only the exact switch value `1`
+enables it. Invalid image filters disable it.
+
+The table holds up to 4096 learned `(EA, size, image)` keys. Each engine has
+64 GET records. Only learned ranges retain snapshot bytes. These limits
+bound storage; they do not prove that the learned policy is correct.
+
+Two known limits remain:
+
+- Learned keys have no guest allocation generation. Reusing an address can
+  apply the policy to an unrelated object. Host MFC lifetime cleanup does
+  not solve guest allocation reuse.
+- A changed 16-byte chunk writes all its bytes. It can overwrite a competing
+  PPU write to another byte in that chunk. Even byte-level comparison would
+  not prove store intent when the SPU writes a value equal to its GET value.
+
+The PR reports local diagnostics for the node-0 overwrite in issue #365.
+Those reports motivate the experiment. They do not prove general DMA
+equivalence, full gameplay correctness or a performance result for this
+corrected trial. The [author response](https://github.com/robbe1912/motorstorm-mv-recomp/pull/369#issuecomment-7351700151)
+accepts holding default-on integration and identifies allocation reuse as
+unproven.
+
+Run the game-free helper contract against the curated runtime:
+
+```text
+python scripts/check_spu_inplace_merge.py
+```
+
+The fixture includes production helpers and checks synthetic GET/PUT byte
+results, partial and repeated writes, aliases, image exclusions, exposed
+contexts, disabled configuration and guard mutations. It also drives the
+curated list walker and stall acknowledgement. The own-fork check
+`python tools/test_spu_sdcrz.py` exercises real channels for storage controls,
+atomics and resumed lists on POSIX. The curated vendor does not yet include
+the fork's SDCRZ implementation. A future SDCRZ port must invalidate
+overlapping merge records with `spu_ipm_invalidate_ea` before zeroing memory.
+The authored fixture inputs
+use synthetic fill bytes, descriptors and instruction encodings. They do
+not contain copied game images or generated guest source. These checks do
+not establish safe allocation reuse or simultaneous host-write behavior.
+Full gameplay and performance acceptance remain separate.
+
 ## SPURS lane count override (#327)
 
 Fork branch `codex/spurs-lane-count` on `combined` `79e7bb4c`: `d3067667`

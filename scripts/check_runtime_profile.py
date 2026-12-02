@@ -292,6 +292,25 @@ class ExecutionProfileTests(unittest.TestCase):
     def test_spu_task_pool_enabled(self):
         self.check_spu_task_pool('1')
 
+    IPM_KEYS = ('SPU_INPLACE_MERGE', 'SPU_INPLACE_MERGE_IMAGES')
+
+    def check_spu_inplace_merge(self, options, expected):
+        with patch.dict(os.environ, {k: 'inherited' for k in self.IPM_KEYS}):
+            record, env = self.launch(*options)
+        for key in self.IPM_KEYS:
+            self.assertEqual(env.get(key), expected.get(key), key)
+            self.assertEqual(record['environment'].get(key), expected.get(key), key)
+
+    def test_spu_inplace_merge_off_clears_inherited_selection(self):
+        self.check_spu_inplace_merge(('--spu-inplace-merge', '0'), {})
+
+    def test_spu_inplace_merge_default_clears_inherited_selection(self):
+        self.check_spu_inplace_merge((), {})
+
+    def test_spu_inplace_merge_learns_from_spuconstraints(self):
+        self.check_spu_inplace_merge(('--spu-inplace-merge', '1'),
+                                     {'SPU_INPLACE_MERGE': '1', 'SPU_INPLACE_MERGE_IMAGES': '211'})
+
     def test_pm_native_services_require_owned_jobs(self):
         self.rejected('Native policy services require --native-owned-jobs', '--pm-native-services')
     def check_surface_batch_selection(self, flush, overlap):
