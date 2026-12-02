@@ -91,6 +91,7 @@ def main():
     ap.add_argument('--fastmem-count',choices=('0','1'),default='0',help='1: PPU_FM_COUNT=1 turns on the call counter of the PPU fast memory accessors (a diagnostic: it costs speed); 0: default')
     ap.add_argument('--submit-draws',type=int,default=0,help='Submit the batch at the first draw boundary holding this many draws (0 = off, the default; otherwise 16 up to the build draw-record capacity)')
     ap.add_argument('--spu-task-pool',choices=('0','1'),default='0',help='Run async SPU tasks on reused host threads instead of a new thread per task (default 0)')
+    ap.add_argument('--spu-inplace-merge',choices=('0','1'),default='0',help='Opt-in scheduling experiment for image 211: skip unchanged 16-byte chunks on learned write-backs (default 0). Allocation reuse and competing writes within a changed chunk remain unsafe.')
     ap.add_argument('--cpu-surface-prompt',choices=('default','0','1'),default='default',help='Prompt disjoint CPU surface reads; default preserves backend policy, 0 uses batch-end service')
     ap.add_argument('--cpu-surface-flush',choices=('default','0','1'),default='default',help='Submit recorded writes needed by queued CPU reads at the next draw boundary or idle pump')
     ap.add_argument('--prompt-flip',action='store_true',help='Deliver the drained frame completion at take and wake its guest waiter at the original refresh limit')
@@ -98,6 +99,7 @@ def main():
     ap.add_argument('--drain-overlap',choices=('default','0','1'),default='default',help='Overlap recording with a submitted capacity batch; default preserves backend policy')
     ap.add_argument('--texture-retention',choices=('0','1'),default='0',help='Explicit reference or bounded persistent DX12 texture cache')
     ap.add_argument('--texture-watch',choices=('0','1','verify'),default='0',help='With --texture-retention 1: skip re-hashing held textures whose guest pages are unwritten since the last hash (guest write watch); verify also hashes every skip and reports misses, with strict OS-write checks (default 0: hash every held texture)')
+    ap.add_argument('--vertex-cache',choices=('0','1','verify'),default='0',help='Reuse converted indexed vertex uploads whose index and vertex guest pages are unwritten since conversion (guest write watch); verify also converts 1 in 512 hits again and reports differences (default 0: convert every draw)')
     ap.add_argument('--texture-cache-mib',type=int,default=512,help='Default+upload allocation target, 0..4096 MiB; live batch pins may exceed it')
     ap.add_argument('--texture-mips',choices=('0','1'),default='0',help='Upload the guest mip chain below level 0 for 2D/cube textures (default 0: level 0 only)')
     ap.add_argument('--profile-renderer',action='store_true',help='CPU renderer phases and per-batch GPU timestamps, without broad asset/Havok probes')
@@ -257,6 +259,7 @@ def main():
     if args.pm_native_services:env['SPU_PM_NATIVE_SVC']='1'
     env.pop('PS3RECOMP_SPU_TASK_POOL',None)
     if args.spu_task_pool=='1':env['PS3RECOMP_SPU_TASK_POOL']='1'
+    if args.spu_inplace_merge=='1':env.update(SPU_INPLACE_MERGE='1',SPU_INPLACE_MERGE_IMAGES='211')
     env['PS3_KEYS_FILE']=str(c.get('keys',ROOT/'game/private_keys')/'keys.json')
     if args.trace_task_lifecycle:
         env['SPU_TASK_LIFECYCLE_TRACE']=str(args.trace_task_lifecycle)
@@ -318,6 +321,8 @@ def main():
     if args.submit_draws:env['RSX_SUBMIT_DRAWS']=str(args.submit_draws)
     if args.texture_watch!='0':env.update(PS3RECOMP_VM_WRITE_WATCH='1',RSX_TEX_WATCH='1')
     if args.texture_watch=='verify':env.update(RSX_TEX_WATCH_VERIFY='1',PS3RECOMP_VM_WRITE_WATCH_STRICT='1')
+    if args.vertex_cache!='0':env.update(PS3RECOMP_VM_WRITE_WATCH='1',RSX_VC_CACHE='1')
+    if args.vertex_cache=='verify':env['RSX_VC_CACHE_VERIFY']='1'
     if args.cpu_surface_flush != 'default':env['RSX_CPU_SURFACE_FLUSH']=args.cpu_surface_flush
     if args.profile_flip:
         env['FLIP_LAT'] = '1'
@@ -399,8 +404,8 @@ def main():
     record['profile_textures']=args.profile_textures
     record['d3d12_debug']=args.d3d12_debug
     record['replay_observe_seconds']=args.replay_observe_seconds
-    record['environment'].update({k:v for k,v in env.items() if k in ('FLIP_LAT','GCM_FLIP_PROMPT','GCM_FLIP_AT_TAKE','PERF','D3D12_DBG','RSX_TEXTURE_RETENTION','RSX_TEXTURE_CACHE_MIB','RSX_TEX_MIPS','RSX_CPU_SURFACE_PROFILE','MS_DEPTH_OBSERVER') or k.startswith(('MS_NATIVE_','PS3RECOMP_VM_WRITE_WATCH'))})
-    record['environment'].update({k:env[k] for k in ('SPU_TASK_LIFECYCLE_TRACE','SPU_TASK_LIFECYCLE_IMAGE') if k in env})
+    record['environment'].update({k:v for k,v in env.items() if k in ('FLIP_LAT','GCM_FLIP_PROMPT','GCM_FLIP_AT_TAKE','PERF','D3D12_DBG','RSX_TEXTURE_RETENTION','RSX_TEXTURE_CACHE_MIB','RSX_TEX_MIPS','RSX_CPU_SURFACE_PROFILE','MS_DEPTH_OBSERVER') or k.startswith(('MS_NATIVE_','PS3RECOMP_VM_WRITE_WATCH','RSX_VC_'))})
+    record['environment'].update({k:env[k] for k in ('SPU_TASK_LIFECYCLE_TRACE','SPU_TASK_LIFECYCLE_IMAGE','SPU_INPLACE_MERGE','SPU_INPLACE_MERGE_IMAGES') if k in env})
     (out/'launch.json').write_text(json.dumps(record,indent=2)); print('Owned native PID',p.pid,'output',out,flush=True)
     window_ready=False
     job_capture_armed = not args.capture_jobs

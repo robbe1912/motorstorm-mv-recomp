@@ -66,6 +66,7 @@ static void fetch_commands(spu_context* c) {
     c->mfc_lsa=0xC00;c->mfc_eah=0;c->mfc_eal=0x10000;c->mfc_size=16;c->mfc_tag=0;
     for (unsigned i=0;i<7;i++) require(mfc_submit(&engine,c,0x40)==0,"actual command GET");
     require(memcmp(c->ls+0xC00,vm_base+0x10000,16)==0,"actual command bytes");
+    mfc_engine_destroy(&engine);
     c->image_id=image_id;
 }
 static struct SpursInst* round_instance;

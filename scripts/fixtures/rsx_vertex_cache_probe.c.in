@@ -1,0 +1,299 @@
+/* Probe fixture from the #363 review (robbe1912/motorstorm-mv-recomp#363,
+ * maintainer coding agent, 30 Nov 2026); compiled by
+ * scripts/check_rsx_vertex_cache.py once per case. */
+/* VCProbe: the production vertex cache (vc_upload, vc_frame) with the real
+ * attribute prepare, authored uploaders and arenas, a write watch with the
+ * vm_watch contract, and a MAIN memory window modelled on cellGcmSys.c: an IO
+ * offset resolves through a table of 1 MiB pages, LOCAL is linear.
+ * Each case records one conversion, changes only what the case names, converts
+ * again, and compares the cached output with a fresh conversion of the call.
+ * VC_PROBE_CASE: 1 restart-valued vertex in TRIANGLES, 2 MAIN remap with the
+ * indices in LOCAL memory, 3 noncontiguous interior page.
+ * Exit code: 0 correct (a miss with fresh bytes), 1 the cache reuses outdated
+ * data, 2 the probe is invalid, 3 a conversion mismatch. */
+#ifndef VC_PROBE_CASE
+#error "define VC_PROBE_CASE (1, 2 or 3)"
+#endif
+#include "rsx_commands.h"
+#include "rsx_vertex_fetch.h"
+#include "rsx_index_strip.h"
+#include "rsx_vp_layout.h"
+#define XXH_INLINE_ALL
+#include "third_party/xxhash/xxhash.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#define VP_VERT_STRIDE 256u
+typedef rsx_vertex_value VPSlot;
+typedef struct ID3D12Resource ID3D12Resource;
+typedef u64 D3D12_GPU_VIRTUAL_ADDRESS;
+typedef union { long long QuadPart; } LARGE_INTEGER;
+static int QueryPerformanceCounter(LARGE_INTEGER* t) { t->QuadPart = 0; return 1; }
+static int QueryPerformanceFrequency(LARGE_INTEGER* f) { f->QuadPart = 1; return 1; }
+static u8 ring[1u << 20];
+static struct { void* vp_vb_mapped; u32 vp_vb_offset, vp_parity, vp_capacity, draw_count; } s_d3d = { ring, 0, 0, (1u << 20) / VP_VERT_STRIDE, 0 };
+static rsx_vp_layout s_vp_layout = RSX_VP_LAYOUT_FULL;
+static struct { VPSlot* dst; u64 room; rsx_index_strip cursor; const rsx_state* owner; u32 epoch; int fan; } s_vc_io;
+
+/* Guest memory, 4 KiB pages, and a write watch with the vm_watch contract:
+ * an epoch from vm_watch stays clean until a page of the range is written. */
+#define GUEST_BYTES (64u << 20)
+static u8 guest[GUEST_BYTES];
+uint8_t* vm_base = guest;
+static u64 s_clock = 1, s_written[GUEST_BYTES >> 12];
+static unsigned s_watches;
+uint64_t vm_watch(uint32_t ea, uint32_t len) { (void)ea; (void)len; ++s_watches; return ++s_clock; }
+int vm_clean_since(uint32_t ea, uint32_t len, uint64_t epoch)
+{
+    if (!epoch) return 0;
+    for (u32 p = ea >> 12; p <= (ea + len - 1) >> 12; ++p) if (s_written[p] > epoch) return 0;
+    return 1;
+}
+static void guest_write(u32 ea, const void* bytes, u32 n)
+{
+    memcpy(guest + ea, bytes, n); ++s_clock;
+    for (u32 p = ea >> 12; p <= (ea + n - 1) >> 12; ++p) s_written[p] = s_clock;
+}
+static void guest_fill(u32 ea, u32 n) { for (u32 i = 0; i < n; ++i) guest[ea + i] = (u8)((ea + i) * 7u + (ea + i) / 251u); }
+/* New data on one guest byte: always different from what is there. */
+static void flip(u32 ea) { u8 b = (u8)(guest[ea] ^ 0xA5u); guest_write(ea, &b, 1); }
+
+/* MAIN memory window, as cellGcmSys.c keeps it (populate_offset_table,
+ * clear_offset_table, cellGcmResolveLocated): an IO offset resolves through a
+ * table of 1 MiB pages; a page that is not mapped resolves as LOCAL. iomap
+ * and iounmap set or clear whole pages, as sys_rsx_context_iomap does. */
+#define WINDOW_PAGE 0x100000u
+#define LOCAL_BASE 0x800000u
+static u16 s_ea_address_table[65536];
+static void iomap(u32 ea, u32 io, u32 size)
+{
+    for (u32 i = 0; i < ((size + WINDOW_PAGE - 1u) >> 20); ++i) s_ea_address_table[(io >> 20) + i] = (u16)((ea >> 20) + i);
+}
+static void iounmap(u32 io, u32 size)
+{
+    for (u32 i = 0; i < (size >> 20); ++i) s_ea_address_table[(io >> 20) + i] = 0xFFFF;
+}
+u32 cellGcmResolveLocated(int location, u32 offset)
+{
+    if (location) return LOCAL_BASE + offset;
+    const u16 ea_page = s_ea_address_table[offset >> 20];
+    return ea_page && ea_page != 0xFFFF ? ((u32)ea_page << 20) | (offset & (WINDOW_PAGE - 1u)) : LOCAL_BASE + offset;
+}
+
+/* Authored uploaders with the production contract: write the triangle list
+ * to s_vc_io.dst when set (else the ring, advancing it), and continue the
+ * strip cursor across the calls of one BEGIN. A vertex is the 16 guest bytes
+ * at each carried attribute's element, resolved per element as
+ * rsx_fetch_attrib does. Every index is fetched; a restart index is consumed
+ * by rsx_index_strip_push only. */
+static unsigned s_uploads;
+static rsx_state state;
+static u32 index_at(const rsx_state* s, u32 k)
+{
+    const u8* p = guest + cellGcmResolveLocated((s->index_array_dma & 0xF) == 0, s->index_array_offset);
+    return ((s->index_array_dma >> 4) & 15u) == 1 ? ((u32)p[2*k] << 8 | p[2*k+1])
+        : ((u32)p[4*k] << 24 | (u32)p[4*k+1] << 16 | (u32)p[4*k+2] << 8 | p[4*k+3]);
+}
+static void emit(const rsx_state* s, u32 index, u8* out)
+{
+    for (u32 k = 0; k < s_vp_layout.count; ++k) {
+        const rsx_vertex_attrib* a = &s->vertex_attribs[s_vp_layout.slot[k]];
+        memcpy(out + 16 * k, guest + cellGcmResolveLocated((a->offset & 0x80000000u) ? 0 : 1,
+               (a->offset & 0x7FFFFFFFu) + index * a->stride), 16);
+    }
+}
+static u8* out_base(void) { return s_vc_io.dst ? (u8*)s_vc_io.dst : ring + s_d3d.vp_vb_offset; }
+static u32 upload_tris_vp_indexed(const rsx_state* s, u32 first, u32 count)
+{
+    ++s_uploads; u8* out = out_base();
+    for (u32 k = 0; k < count; ++k) emit(s, index_at(s, first + k), out + (u64)k * s_vp_layout.stride);
+    if (!s_vc_io.dst) s_d3d.vp_vb_offset += count * s_vp_layout.stride;
+    return count;
+}
+static u32 upload_strip_vp_indexed(const rsx_state* s, u32 first, u32 count, int fan)
+{
+    ++s_uploads; u8* out = out_base(); u32 o = 0;
+    if (s_vc_io.owner != s || s_vc_io.epoch != s->begin_epoch || s_vc_io.fan != fan) {
+        memset(&s_vc_io.cursor, 0, sizeof s_vc_io.cursor);
+        s_vc_io.owner = s; s_vc_io.epoch = s->begin_epoch; s_vc_io.fan = fan;
+    }
+    for (u32 k = 0; k < count; ++k) {
+        u32 t[3];
+        if (!rsx_index_strip_push(&s_vc_io.cursor, index_at(s, first + k), fan, s->restart_index_enable,
+                s->restart_index, ((s->index_array_dma >> 4) & 15u) != 1, t)) continue;
+        for (int v = 0; v < 3; ++v) emit(s, t[v], out + (u64)(o++) * s_vp_layout.stride);
+    }
+    if (!s_vc_io.dst) s_d3d.vp_vb_offset += o * s_vp_layout.stride;
+    return o;
+}
+static u32 vc_test_other(void);
+static void wait_for_gpu_required(void) { (void)vc_test_other(); }
+
+@VC_DECLS@
+@VC_FRAME@
+@VC_RING@
+@VC_UPLOAD@
+static u32 vc_test_other(void) { return s_vca[s_vca_active ^ 1].top; }
+
+/* Attribute 0: MAIN array at raw IO offset s_attr0_io (stride 16). Attribute 1:
+ * LOCAL array (stride 8). Indices: u16 or u32, big-endian, in LOCAL memory. */
+static u32 s_attr0_io = 0x1000000u, s_idx_isz = 2;
+#define ATTR1_OFF 0x20000u
+#define IDX_EA (LOCAL_BASE + 0x40000u)
+static const u8* at(u32 rec, u32 buf) { return buf ? s_vca[buf - 1].mem + rec : ring + rec; }
+static u32 call(int kind, u32 first, u32 count, u32* rec, u32* buf)
+{ *rec = s_d3d.vp_vb_offset; *buf = 0; return vc_upload(&state, first, count, kind, 0, rec, buf); }
+static void put_index(u32 k, u32 v)
+{
+    if (s_idx_isz == 4) { u8 b[4] = { (u8)(v >> 24), (u8)(v >> 16), (u8)(v >> 8), (u8)v }; guest_write(IDX_EA + 4 * k, b, 4); }
+    else { u8 b[2] = { (u8)(v >> 8), (u8)v }; guest_write(IDX_EA + 2 * k, b, 2); }
+}
+static void set_indices(u32 k, const u32* v, u32 n) { for (u32 i = 0; i < n; ++i) put_index(k + i, v[i]); }
+static u32 a0(u32 index) { return cellGcmResolveLocated(0, s_attr0_io + index * 16u); }
+static u32 a1(u32 index) { return LOCAL_BASE + ATTR1_OFF + index * 8u; }
+
+/* A fresh conversion of the same call: every index through emit. */
+static u8 expect[1u << 16], fresh0[1u << 16];
+static u32 reference(int kind, const u32* idx, u32 n)
+{
+    rsx_index_strip c = {0}; u32 o = 0;
+    for (u32 k = 0; k < n; ++k) {
+        if (!kind) { emit(&state, idx[k], expect + (u64)(o++) * s_vp_layout.stride); continue; }
+        u32 t[3];
+        if (!rsx_index_strip_push(&c, idx[k], kind == 2, 0, 0, 0, t)) continue;
+        for (int v = 0; v < 3; ++v) emit(&state, t[v], expect + (u64)(o++) * s_vp_layout.stride);
+    }
+    return o;
+}
+
+/* One cached conversion, reported against a fresh conversion of the call.
+ * Returns 1 when the call was a hit or a fill (not a bypass) and its output
+ * has the size of the fresh conversion. */
+static int step(const char* name, int kind, u32 first, u32 count, const u32* idx, int* hit, int* eq)
+{
+    const u64 h0 = s_vcs.hit, f0 = s_vcs.fill, b0 = s_vcs.bypass, n0 = s_vcs.noncontig, u0 = s_vcs.unwatched;
+    u32 rec, buf;
+    const u32 n = call(kind, first, count, &rec, &buf);
+    const u32 e = reference(kind, idx, count), bytes = n * s_vp_layout.stride;
+    *hit = s_vcs.hit != h0;
+    *eq = n == e && !memcmp(at(rec, buf), expect, bytes);
+    const int fill = s_vcs.fill != f0;
+    printf("step=%-26s hit=%d fill=%d out=%u rec=%u buf=%u noncontig=%llu unwatched=%llu "
+           "cached_bytes_equal_fresh=%d cached_bytes_equal_earlier_fresh=%d fresh_differs_from_earlier=%d\n",
+           name, *hit, fill, n, rec, buf, (unsigned long long)(s_vcs.noncontig - n0),
+           (unsigned long long)(s_vcs.unwatched - u0), *eq, n == e && !memcmp(at(rec, buf), fresh0, bytes),
+           n == e && memcmp(expect, fresh0, bytes) != 0);
+    return s_vcs.bypass == b0 && n == e && *hit != fill;
+}
+
+static int verdict(int valid, int hit, int eq)
+{
+    if (!valid) { printf("CASE %d VERDICT: probe invalid\n", VC_PROBE_CASE); return 2; }
+    if (hit && !eq) { printf("CASE %d VERDICT: reuses outdated data (hit, bytes differ from a fresh conversion)\n", VC_PROBE_CASE); return 1; }
+    if (!eq) { printf("CASE %d VERDICT: conversion mismatch (fill, bytes differ from a fresh conversion)\n", VC_PROBE_CASE); return 3; }
+    printf("CASE %d VERDICT: correct (%s)\n", VC_PROBE_CASE, hit ? "hit, bytes equal a fresh conversion" : "miss with fresh bytes");
+    return 0;
+}
+
+#if VC_PROBE_CASE == 1
+/* TRIANGLES with primitive restart enabled. The converter fetches every
+ * index, the restart-valued one too. That vertex, 0xFFFF, has its data on a
+ * 4 KiB page of each array that no other index of the draw reaches. */
+static int probe(void)
+{
+    const u32 R = 0xFFFFu, tri[7] = { 0, 1, 2, R, 3, 4, 5 }, n = 7;
+    s_attr0_io = 0x1000000u; state.vertex_attribs[0].offset = 0x80000000u | s_attr0_io;   /* MAIN, IO page 0x10 */
+    state.restart_index_enable = 1; state.restart_index = R;
+    set_indices(0, tri, n);
+    int hit, eq, valid = a0(R) >> 12 != a0(0) >> 12 && a1(R) >> 12 != a1(0) >> 12;
+    printf("restart index %04X: attribute 0 element at EA %08X (others from %08X), attribute 1 element at EA %08X (others from %08X)\n",
+           R, a0(R), a0(0), a1(R), a1(0));
+    valid &= step("fill", 0, 0, n, tri, &hit, &eq) && !hit && eq;
+    memcpy(fresh0, expect, n * 32);
+    /* Control: a write to a vertex the dependency scan reaches is a miss. */
+    flip(a0(2) + 1);
+    valid &= step("control: reached vertex", 0, 0, n, tri, &hit, &eq) && !hit && eq;
+    memcpy(fresh0, expect, n * 32);
+    /* New data in the restart-valued vertex only: one byte of each array. */
+    flip(a0(R) + 3); flip(a1(R) + 5);
+    valid &= step("write restart vertex", 0, 0, n, tri, &hit, &eq);
+    valid &= memcmp(expect, fresh0, n * 32) != 0;
+    return verdict(valid, hit, eq);
+}
+#elif VC_PROBE_CASE == 2
+/* The indices stay in LOCAL memory and do not change. The MAIN memory window
+ * is remapped (sys_rsx_context_iomap): the raw offsets of attribute 0 now
+ * translate to other data. The key holds the raw offsets; the recorded EAs
+ * are the old ones and stay clean. No guest memory is written. */
+static int probe(void)
+{
+    const u32 tri[6] = { 2, 3, 4, 4, 3, 5 }, n = 6;
+    s_attr0_io = 0x10FFFE0u; state.vertex_attribs[0].offset = 0x80000000u | s_attr0_io;   /* element 0 in IO page 0x10; elements 2..5 in IO page 0x11 */
+    set_indices(0, tri, n);
+    const u32 before = a0(2);
+    int hit, eq, valid = step("fill", 0, 0, n, tri, &hit, &eq) && !hit && eq;
+    memcpy(fresh0, expect, n * 32);
+    iomap(0x1200000u, 0x1100000u, WINDOW_PAGE);   /* IO page 0x11 shows EA page 0x12 while element 0 stays in page 0x10 */
+    valid &= a0(2) != before;
+    printf("MAIN window: raw offset %08X vertex 2 resolved to EA %08X, now EA %08X; no guest write\n", s_attr0_io, before, a0(2));
+    valid &= step("MAIN remap", 0, 0, n, tri, &hit, &eq);
+    valid &= memcmp(expect, fresh0, n * 32) != 0;
+    return verdict(valid, hit, eq);
+}
+#else
+/* Attribute 0 spans three IO pages of the MAIN window. The first and the last
+ * page resolve in sequence, so the endpoint test passes; the interior page
+ * maps elsewhere. New data goes through the interior mapping. */
+static int probe(void)
+{
+    const u32 tri[3] = { 0, 65536, 131072 }, n = 3;
+    s_attr0_io = 0x2000000u; state.vertex_attribs[0].offset = 0x80000000u | s_attr0_io;   /* MAIN, IO pages 0x20..0x22 */
+    iomap(0x3000000u, s_attr0_io + WINDOW_PAGE, WINDOW_PAGE);    /* IO page 0x21 shows EA page 0x30 */
+    set_indices(0, tri, n);
+    int hit, eq, valid = a0(131072) - a0(0) == 0x200000u && a0(65536) != a0(0) + WINDOW_PAGE;
+    printf("attribute 0: vertex 0 at EA %08X, vertex 65536 at EA %08X, vertex 131072 at EA %08X (endpoints %d bytes apart, span %d)\n",
+           a0(0), a0(65536), a0(131072), a0(131072) - a0(0), 131072 * 16);
+    valid &= step("fill", 0, 0, n, tri, &hit, &eq) && !hit && eq;
+    memcpy(fresh0, expect, n * 32);
+    /* Control: a write to the first page (in the recorded span) is a miss. */
+    flip(a0(0) + 2);
+    valid &= step("control: first page", 0, 0, n, tri, &hit, &eq) && !hit && eq;
+    memcpy(fresh0, expect, n * 32);
+    /* New data in vertex 65536 of attribute 0: through the interior mapping. */
+    flip(a0(65536) + 4);
+    valid &= step("write interior page", 0, 0, n, tri, &hit, &eq);
+    valid &= memcmp(expect, fresh0, n * 32) != 0;
+    return verdict(valid, hit, eq);
+}
+#endif
+
+int main(void)
+{
+    memset(s_ea_address_table, 0xFF, sizeof s_ea_address_table);
+    iomap(0x1000000u, 0x1000000u, 0x3000000u);   /* IO pages 0x10..0x3F show EA pages 0x10..0x3F */
+    guest_fill(0x1000000u, 0x1201000u); guest_fill(0x3000000u, 0x1000u); guest_fill(LOCAL_BASE, 0x400000u);
+    state.vertex_attribs[0].enabled = 1; state.vertex_attribs[0].type = 2; state.vertex_attribs[0].size = 4;
+    state.vertex_attribs[0].stride = 16;
+    state.vertex_attribs[1].enabled = 1; state.vertex_attribs[1].type = 4; state.vertex_attribs[1].size = 3;
+    state.vertex_attribs[1].stride = 8; state.vertex_attribs[1].offset = ATTR1_OFF;
+    s_idx_isz = VC_PROBE_CASE == 3 ? 4u : 2u;   /* case 3 indices do not fit u16 */
+    state.index_array_dma = s_idx_isz == 4 ? 0x00u : 0x10u;   /* u32 / u16 indices in LOCAL memory */
+    state.index_array_offset = 0x40000u;
+    state.begin_epoch = 1;
+    rsx_vp_layout_init(&s_vp_layout, 0x3);
+    s_vc = (vc_ent*)calloc(VC_N, sizeof *s_vc);
+    s_vca_bytes = 64u << 10;
+    for (int i = 0; i < 2; ++i) { s_vca[i].mem = (u8*)malloc(s_vca_bytes); s_vca[i].gen = 1; }
+    s_vc_on = 1;
+    if (!(s_vc && s_vca[0].mem && s_vca[1].mem && s_vp_layout.stride == 32)) { puts("CASE VERDICT: probe invalid (setup)"); return 2; }
+    printf("VCProbe case %d: %s\n", VC_PROBE_CASE,
+#if VC_PROBE_CASE == 1
+        "restart-valued vertex in TRIANGLES"
+#elif VC_PROBE_CASE == 2
+        "MAIN remap with unchanged LOCAL indices"
+#else
+        "noncontiguous interior mapping"
+#endif
+        );
+    return probe();
+}

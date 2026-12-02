@@ -37,6 +37,7 @@ static struct {
     D3D12DrawRecord draws[MAX_DRAWS];
 } s_d3d;
 static rsx_vp_layout s_vp_layout = RSX_VP_LAYOUT_FULL;
+static struct { VPSlot* dst; u64 room; rsx_index_strip cursor; const rsx_state* owner; u32 epoch; int fan; } s_vc_io;
 static int upload_allocate(void* c,uint64_t bytes,rsx_upload_buffer* b)
 {(void)c;b->memory=malloc((size_t)bytes);b->resource=b->memory;if(b->memory)memset(b->memory,0xcd,(size_t)bytes);return b->memory!=NULL;}
 static int upload_retire(void* c){(void)c;return 1;}
@@ -226,11 +227,11 @@ static int check_merge(void)
     pv->begin_epoch=previous.begin_epoch;pv->vb_stride=s_vp_layout.stride;pv->vertex_count=3;
     const u32 rec=3*pv->vb_stride;
     /* Expanded upload into an expanded record: the merge is allowed. */
-    if(!vp_triangle_can_merge(RSX_PRIMITIVE_TRIANGLES,3,rec,0,0)){fprintf(stderr,"FAIL merge of two expanded records refused\n");return 1;}
+    if(!vp_triangle_can_merge(RSX_PRIMITIVE_TRIANGLES,3,rec,0,0,1,0)){fprintf(stderr,"FAIL merge of two expanded records refused\n");return 1;}
     pv->index_count=9;
-    if(vp_triangle_can_merge(RSX_PRIMITIVE_TRIANGLES,3,rec,0,0)){fprintf(stderr,"FAIL merge into an indexed record\n");return 1;}
+    if(vp_triangle_can_merge(RSX_PRIMITIVE_TRIANGLES,3,rec,0,0,1,0)){fprintf(stderr,"FAIL merge into an indexed record\n");return 1;}
     pv->index_count=0;
-    if(vp_triangle_can_merge(RSX_PRIMITIVE_TRIANGLES,3,rec,0,9)){fprintf(stderr,"FAIL merge of an indexed upload\n");return 1;}
+    if(vp_triangle_can_merge(RSX_PRIMITIVE_TRIANGLES,3,rec,0,0,1,9)){fprintf(stderr,"FAIL merge of an indexed upload\n");return 1;}
     printf("PASS merge predicate: expanded records merge, indexed records never\n");
     return 0;
 }

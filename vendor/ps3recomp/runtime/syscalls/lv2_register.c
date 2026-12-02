@@ -1291,6 +1291,8 @@ static int64_t sys_spu_thread_group_destroy_handler(ppu_context* ctx)
                     t->local_store = NULL;
                 }
                 if (t->sctx) {
+                    spu_coh_unregister(t->sctx);
+                    spu_mfc_release(t->sctx);
                     free(t->sctx);
                     t->sctx = NULL;
                 }
@@ -1878,7 +1880,11 @@ uint32_t spu_thread_get_group_id(uint32_t tid)
 void spu_thread_publish_ctx(uint32_t tid, void* c)
 {
     spu_thread_t* t = spu_find_thread(tid);
-    if (t) t->live_ctx = c;
+    if (t) {
+        /* Exclude this context before another thread can access its LS. */
+        if (c) __atomic_store_n(&((spu_context*)c)->ipm_ls_exposed, 1, __ATOMIC_RELEASE);
+        t->live_ctx = c;
+    }
 }
 
 /* Phantom SPU-thread identities for fingerprint-dispatched SPURS tasks.

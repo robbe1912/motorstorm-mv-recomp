@@ -51,6 +51,10 @@ jobs:
         run: python scripts/check_rsx_texture_mips.py
       - name: Held-texture validation by guest write watch
         run: python scripts/check_rsx_texture_watch.py
+      - name: Vertex upload cache by guest write watch
+        run: python scripts/check_rsx_vertex_cache.py
+      - name: Vertex cache continuation with captured bytes
+        run: python scripts/check_rsx_vertex_continuation.py
 
       - name: Read-once renderer switches and hot-path getenv audit
         run: python scripts/check_rsx_env_once.py
@@ -312,6 +316,8 @@ jobs:
             build/self-tests/spurs-scheduler/**/*.json
       - name: Concurrent policy counters and persistent productivity
         run: python scripts/check_spurs_policy_counters.py --mutants
+      - name: SPU in-place write-back merge
+        run: python scripts/check_spu_inplace_merge.py
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -490,6 +496,10 @@ jobs:
         run: python scripts/check_rsx_texture_mips.py
       - name: Held-texture validation by guest write watch
         run: python scripts/check_rsx_texture_watch.py
+      - name: Vertex upload cache by guest write watch
+        run: python scripts/check_rsx_vertex_cache.py
+      - name: Vertex cache continuation with captured bytes
+        run: python scripts/check_rsx_vertex_continuation.py
 
       - name: Read-once renderer switches and hot-path getenv audit
         run: python scripts/check_rsx_env_once.py
@@ -689,6 +699,8 @@ jobs:
             build/self-tests/spurs-scheduler/**/*.json
       - name: Concurrent policy counters and persistent productivity
         run: python scripts/check_spurs_policy_counters.py --mutants
+      - name: SPU in-place write-back merge
+        run: python scripts/check_spu_inplace_merge.py
       - uses: actions/upload-artifact@v4
         if: always()
         with:

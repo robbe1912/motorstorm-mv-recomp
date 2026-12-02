@@ -121,7 +121,8 @@ def main():
         profile_start = text.index('/* RSX_VERTEX_PROFILE=1:')
         profile = text[profile_start:text.index('static void rsx_vertex_profile_finish(', profile_start)]
         profile += 'static double perf_now(void) { return 0.0; }\n'
-    c.write_text(prefix + layout + profile + include + body + CHECK, encoding='utf-8')
+    vc_io = "static struct { VPSlot* dst; u64 room; rsx_index_strip cursor; const rsx_state* owner; u32 epoch; int fan; } s_vc_io;   /* the uploaders' vertex-cache state (rsx_d3d12_backend.c) */\n" if 's_vc_io' in body else ''
+    c.write_text(prefix + layout + profile + include + vc_io + body + CHECK, encoding='utf-8')
     env = os.environ.copy()
     if os.name == 'nt' and not env.get('CC'):
         from project import build_environment

@@ -88,6 +88,10 @@ static int vp_raw_on(void){return 0;}
 static const void* upload_strip_vp_raw(const rsx_state*s,u32 first,u32 count,u32 primitive,u32 slot)
 {(void)s;(void)first;(void)count;(void)primitive;(void)slot;return NULL;}
 
+/* The vertex cache (RSX_VC_CACHE) stays off here: these must never run. */
+static int vc_enabled(void){return 0;}
+static u32 vc_upload(const rsx_state*s,u32 f,u32 n,int kind,int bypass,u32*rec,u32*buf){(void)s;(void)f;(void)n;(void)kind;(void)bypass;(void)rec;(void)buf;abort();}
+static void vc_join_run(u32 rec,u32 buf,u32 n){(void)rec;(void)buf;(void)n;abort();}
 @HELPER@
 @IDXBUF@
 @LAYOUT@
@@ -226,17 +230,17 @@ static int check_index_merge(void)
     const u32 rec = 3 * pv->vb_stride;
     int failed = 0;
     /* Expanded upload into an expanded record: the merge is allowed. */
-    if (!vp_triangle_can_merge(RSX_PRIMITIVE_TRIANGLES, 3, rec, 0, 0)) {
+    if (!vp_triangle_can_merge(RSX_PRIMITIVE_TRIANGLES, 3, rec, 0, 0, 1, 0)) {
         fprintf(stderr, "FAIL merge of two expanded records refused\n");
         failed = 1;
     }
     pv->index_count = 9;
-    if (vp_triangle_can_merge(RSX_PRIMITIVE_TRIANGLES, 3, rec, 0, 0)) {
+    if (vp_triangle_can_merge(RSX_PRIMITIVE_TRIANGLES, 3, rec, 0, 0, 1, 0)) {
         fprintf(stderr, "FAIL merge into an indexed record\n");
         failed = 1;
     }
     pv->index_count = 0;
-    if (vp_triangle_can_merge(RSX_PRIMITIVE_TRIANGLES, 3, rec, 0, 9)) {
+    if (vp_triangle_can_merge(RSX_PRIMITIVE_TRIANGLES, 3, rec, 0, 0, 1, 9)) {
         fprintf(stderr, "FAIL merge of an indexed upload\n");
         failed = 1;
     }

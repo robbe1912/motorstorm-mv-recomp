@@ -1,0 +1,173 @@
+"""Check captured indexed packets through production CPU draw functions.
+
+This test does not compile D3D12 or run the game. It uses real conversion,
+cache lookup, layout alignment and two-parity preservation. The seams model
+shader selection, GPU retirement, sampler equality and capacity submission.
+"""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+
+ROOT = Path(__file__).resolve().parent
+VIDEO = ROOT.parent / 'vendor/ps3recomp/libs/video'
+INCLUDE = ROOT.parent / 'vendor/ps3recomp/include'
+if not VIDEO.is_dir():
+    VIDEO = INCLUDE = ROOT
+FIXTURES = ROOT / 'fixtures' if (ROOT / 'fixtures').is_dir() else ROOT
+
+
+def function(source, signature):
+    start = source.index(signature)
+    while source.find(';', start) < source.find('{', start):
+        start = source.index(signature, start + len(signature))
+    end = source.index('\n}\n', start) + 3
+    return source[start:end]
+
+
+def unit(backend, baseline=None):
+    record_start = backend.index('typedef struct {\n    u32 vb_byte_offset;')
+    record_end = backend.index('} D3D12DrawRecord;', record_start) + len('} D3D12DrawRecord;')
+    decl_start = backend.index('enum { VC_N')
+    decl_end = backend.index('static void vc_arena_view(', decl_start)
+    parts = [(FIXTURES / 'rsx_vertex_continuation_prelude.c.in').read_text(), backend[record_start:record_end],
+             (FIXTURES / 'rsx_vertex_continuation_seams.c.in').read_text()]
+    profile_start = backend.index('/* RSX_VERTEX_PROFILE=1:')
+    profile = backend[profile_start:backend.index('static void rsx_vertex_profile_finish(', profile_start)]
+    parts += [profile, 'static struct { VPSlot* dst; u64 room; rsx_index_strip cursor; const rsx_state* owner; u32 epoch; int fan; } s_vc_io;']
+    signatures = ['static void vp_upload_reserve_bytes(', 'static void vp_upload_reserve(',
+                  'static void vp_vs_unref(', 'static void vp_layout_begin(',
+                  'static u32 rsx_record_color_masks(', 'static u32 rsx_cull_key(',
+                  'static u64 rsx_polygon_offset_key(', 'static int vtx_pos_cap(',
+                  'static void read_vp_vertex(', 'static void read_vp_vertex_packed(',
+                  'static void vp_put_vertex(', 'static u32 index_array_base(',
+                  'static u32 read_guest_index(']
+    parts += [function(backend, sig) for sig in signatures]
+    parts += [function(backend, 'static u32 upload_tris_vp_indexed('),
+              function(backend, 'static u32 upload_strip_vp_indexed('), backend[decl_start:decl_end]]
+    cache_helpers = ['static int vc_enabled(void)\n{', 'static u32 vc_ring(', 'static u32 vc_upload(']
+    cache_helpers += (['static void vc_join_run('] if 'static void vc_join_run(' in backend else
+                      ['static int vc_reemit_run(', 'static void vc_note_record('])
+    parts += [function(backend, sig) for sig in cache_helpers]
+    draw_source = baseline if baseline is not None else backend
+    parts += [function(draw_source, 'static int vp_triangle_can_merge('),
+              function(draw_source, 'static void d3d12_draw_indexed('),
+              (FIXTURES / 'rsx_vertex_continuation_cases.c.in').read_text()]
+    return '\n\n'.join(parts)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    default_backend = ROOT / 'backend.c' if (ROOT / 'backend.c').is_file() else VIDEO / 'rsx_d3d12_backend.c'
+    parser.add_argument('--backend', type=Path, default=default_backend)
+    parser.add_argument('--baseline', type=Path)
+    parser.add_argument('--pr-head', type=Path)
+    parser.add_argument('--out', type=Path, default=ROOT.parent / 'temp/checks/rsx-vertex-continuation')
+    args = parser.parse_args()
+    args.out.mkdir(parents=True, exist_ok=True)
+    backend = args.backend.read_text(encoding='utf-8').replace('\r\n', '\n')
+    report = {'backend': str(args.backend), 'sha256': hashlib.sha256(args.backend.read_bytes()).hexdigest(),
+              'cases': [], 'baseline_characterization': []}
+    inputs = [Path(__file__), args.backend, VIDEO / 'rsx_vertex_fetch.c', VIDEO / 'rsx_vertex_fetch.h',
+              VIDEO / 'rsx_commands.h', VIDEO / 'rsx_index_strip.h', VIDEO / 'rsx_vp_layout.h',
+              VIDEO / 'rsx_upload_buffer.h', VIDEO / 'rsx_record_batch.h', VIDEO / 'rsx_mrt_masks.h',
+              VIDEO / 'rsx_vertex_decode_tables.h', VIDEO / 'third_party/xxhash/xxhash.h',
+              INCLUDE / 'ps3emu/ps3types.h', INCLUDE / 'ps3emu/error_codes.h', INCLUDE / 'ps3emu/endian.h',
+              *(FIXTURES / f'rsx_vertex_continuation_{part}.c.in' for part in ['prelude', 'seams', 'cases'])]
+    report['source_hashes'] = {str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in inputs}
+    env = os.environ.copy()
+    use_clang_cl = False
+    if os.name == 'nt' and not env.get('CC'):
+        try:
+            from project import build_environment
+            env = build_environment()
+            compiler = env['MV_CLANG']
+            use_clang_cl = True
+        except Exception:
+            compiler = shutil.which('clang') or shutil.which('cc')
+    else:
+        compiler = env.get('CC') or shutil.which('clang') or shutil.which('cc')
+    if not compiler:
+        raise SystemExit('A C compiler is required')
+
+    def build(name, source):
+        cfile = args.out / (name + '.c')
+        exe = args.out / (name + ('.exe' if os.name == 'nt' else ''))
+        cfile.write_text(source, encoding='utf-8')
+        if use_clang_cl:
+            command = [compiler, '/nologo', '/O1', '/I' + str(VIDEO), '/I' + str(INCLUDE),
+                       str(cfile), str(VIDEO / 'rsx_vertex_fetch.c'),
+                       '/Fe' + str(exe), '/Fo' + str(args.out) + os.sep]
+        else:
+            command = [compiler, '-std=c11', '-O1', '-g', '-I' + str(VIDEO), '-I' + str(INCLUDE),
+                       str(cfile), str(VIDEO / 'rsx_vertex_fetch.c'), '-o', str(exe), '-lm']
+        result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=60)
+        (args.out / (name + '-build.log')).write_text(result.stdout + result.stderr, encoding='utf-8')
+        report[name + '_build'] = {'command': command, 'returncode': result.returncode}
+        if result.returncode:
+            print(result.stdout + result.stderr)
+            raise SystemExit(result.returncode)
+        return exe
+    def run(exe, case):
+        result = subprocess.run([str(exe), *map(str, case)], capture_output=True, text=True, timeout=3)
+        return {'case': case, 'returncode': result.returncode, 'stdout': result.stdout, 'stderr': result.stderr}
+
+    exe = build('continuation', unit(backend))
+    cases = []
+    # Changed old bytes and current bytes must both retain their packet values.
+    # Exercise a warmed hit with a gap, arena exhaustion, and contiguous fills.
+    for placement in ['hit', 'full', 'contiguous']:
+        for change in ['unchanged', 'source', 'constant', 'index']:
+            for cache in [0, 1]:
+                for parity in [0, 1]:
+                    cases.append([placement, change, cache, parity, 0, 0])
+    # Force growth inside the join, on either parity. Repeat at record capacity.
+    for placement in ['hit', 'full']:
+        for parity in [0, 1]:
+            for fullrecords in [0, 1]:
+                cases.append([placement, 'constant', 1, parity, 1, fullrecords])
+    for change in ['begin', 'vs', 'layout', 'sampler', 'cull', 'mask', 'bias', 'zeta', 'fp']:
+        for cache in [0, 1]:
+            for fullrecords in [0, 1]:
+                cases.append(['hit', change, cache, 1, 0, fullrecords])
+    for case in cases:
+        row = run(exe, case)
+        report['cases'].append(row)
+        if row['returncode']:
+            print('FAIL', case, row['stdout'], row['stderr'])
+    if args.baseline:
+        baseline = args.baseline.read_text(encoding='utf-8').replace('\r\n', '\n')
+        report['baseline_sha256'] = hashlib.sha256(args.baseline.read_bytes()).hexdigest()
+        old = build('baseline-merge', unit(backend, baseline))
+        # These are negative diagnostics, not passing regression requirements.
+        # They ask each source to keep distinct state in two records.
+        for name in ['alpha', 'fpctrl', 'viewport', 'depth', 'target']:
+            case = ['contiguous', name, 0, 0, 0, 0]
+            for label, executable in [('base', old), ('corrected', exe)]:
+                row = run(executable, case)
+                row['source'] = label
+                report['baseline_characterization'].append(row)
+                print('BASELINE-DIAGNOSTIC', label, name, 'exit', row['returncode'])
+        if args.pr_head:
+            original = build('pr-head', unit(args.pr_head.read_text(encoding='utf-8').replace('\r\n', '\n')))
+            report['pr_head_sha256'] = hashlib.sha256(args.pr_head.read_bytes()).hexdigest()
+            for name in ['vs', 'layout']:
+                for enabled in [0, 1]:
+                    case = ['contiguous', name, enabled, 0, 0, 0]
+                    for label, executable in [('base', old), ('pr-head', original), ('corrected', exe)]:
+                        row = run(executable, case)
+                        row['source'] = label
+                        report['state_comparison'].append(row)
+                        print('STATE-COMPARISON', label, name, 'cache', enabled, 'exit', row['returncode'])
+    (args.out / 'results.json').write_text(json.dumps(report, indent=2))
+    failed = sum(row['returncode'] != 0 for row in report['cases'])
+    print(f'continuation cases={len(cases)} failed={failed}')
+    print('Limits: CPU record bytes only; authored watch, shader, sampler and submission adapters; no GPU or game run.')
+    return bool(failed)
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

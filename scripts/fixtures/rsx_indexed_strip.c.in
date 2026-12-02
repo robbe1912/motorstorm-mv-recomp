@@ -42,6 +42,7 @@ static double perf_now(void) { return 0.0; }
  * count those vertices here (a function-like macro does not expand itself). */
 #define rsx_fetch_vertex_slots(...) (++fetches,rsx_fetch_vertex_slots(__VA_ARGS__))
 @FETCH_VERTEX_FUNCTION@
+static struct { VPSlot* dst; u64 room; rsx_index_strip cursor; const rsx_state* owner; u32 epoch; int fan; } s_vc_io;   /* the uploaders' vertex-cache state (rsx_d3d12_backend.c) */
 @INDEXED_STRIP_FUNCTION@
 @INDEX_BUFFER_FUNCTION@
 #define CHECK(x) do{if(!(x)){fprintf(stderr,"FAIL line%d: %s\n",__LINE__,#x);return 1;}}while(0)

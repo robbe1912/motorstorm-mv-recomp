@@ -13,6 +13,8 @@ static void entry(spu_context* c) {
 }
 int spu_run_with_halt(spu_lifted_entry_fn fn, spu_context* c) { fn(c); return exit_next; }
 void spu_coh_unregister(spu_context* c) { (void)c; }
+static int mfc_releases;
+void spu_mfc_release(spu_context* c) { (void)c; mfc_releases++; }
 int main(void)
 {
     uint32_t reason = 99;
@@ -25,5 +27,6 @@ int main(void)
     exit_next = 0;
     assert(spu_run_lifted_job_abi_result(entry, NULL, 0, 0, 0, NULL, NULL, &reason) == 0 && reason == 0);
     assert(spu_run_lifted_job_abi_result(NULL, NULL, 0, 0, 0, NULL, NULL, &reason) == -1 && reason == 0);
+    assert(mfc_releases == 4);
     puts("PASS actual runner: return/EXIT/return/no-entry result, fresh context"); return 0;
 }

@@ -53,7 +53,8 @@ def audit(text):
     body = function(text, IDXBUF)
     expanded = function(text, 'static u32 upload_strip_vp_indexed(')
     push = 'rsx_index_strip_push(&cursor, read_guest_index(state, first + k), fan,\n'
-    assert body.count(push) == 1 and expanded.count(push) == 1
+    expanded_push = 'rsx_index_strip_push(&s_vc_io.cursor, read_guest_index(state, first + k), fan,\n'
+    assert body.count(push) == 1 and expanded.count(expanded_push) == 1
     assert 'state->restart_index_enable, state->restart_index,\n' in body
     assert 'if (owner != state || epoch != state->begin_epoch || previous_fan != fan) {' in body
     assert 'vp_put_vertex(state, &fetch_batch, triangle[v], out, o);\n                number = o++;' in body

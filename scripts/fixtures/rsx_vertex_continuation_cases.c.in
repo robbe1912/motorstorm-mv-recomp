@@ -1,0 +1,134 @@
+static const u8* record_bytes(const D3D12DrawRecord* dr) {
+    if(dr->vb_buf) return s_vca[dr->vb_buf-1].mem+dr->vb_byte_offset;
+    return (const u8*)s_d3d.vp_vb_mapped+(u64)s_d3d.vp_parity*s_d3d.vp_capacity*VP_VERT_STRIDE+dr->vb_byte_offset;
+}
+static void put_float(u32 ea,float value) {
+    u32 bits; memcpy(&bits,&value,4);
+    u8 bytes[4]={(u8)(bits>>24),(u8)(bits>>16),(u8)(bits>>8),(u8)bits};
+    guest_write(ea,bytes,4);
+}
+static void put_index(u32 k,u32 value) {
+    u8 bytes[2]={(u8)(value>>8),(u8)value}; guest_write(0x840000+2*k,bytes,2);
+}
+static void expect_vertex(const u8* bytes,u32 stride,float x,float constant) {
+    float expected[12]={x,0,0,1,constant,0,0,0,0,0,0,0};
+    assert(stride==32 || stride==48);
+    assert(!memcmp(bytes,expected,stride));
+}
+static void change_state(const char* name) {
+    if(!strcmp(name,"begin")) state.begin_epoch++;
+    else if(!strcmp(name,"vs")) selected_vs=1;
+    else if(!strcmp(name,"layout")) { selected_vs=1; s_d3d.vp_vs[1].input_mask=7; }
+    else if(!strcmp(name,"sampler")) s_d3d.cur_texs[0].off=0x20000;
+    else if(!strcmp(name,"cull")) state.cull_face_enable=1;
+    else if(!strcmp(name,"mask")) state.color_mask=0x01000000;
+    else if(!strcmp(name,"bias")) { state.poly_offset_fill=1; state.poly_offset_factor=1; }
+    else if(!strcmp(name,"zeta")) state.surface_zeta_offset=0x30000;
+    else if(!strcmp(name,"fp")) state.shader_program=0x40000;
+    else if(!strcmp(name,"alpha")) state.alpha_test_enable=1;
+    else if(!strcmp(name,"fpctrl")) state.shader_control=64;
+    else if(!strcmp(name,"viewport")) state.viewport_x=100;
+    else if(!strcmp(name,"depth")) state.depth_test_enable=1;
+    else if(!strcmp(name,"target")) state.surface_color_offset[0]=0x50000;
+    else abort();
+}
+int main(int argc,char** argv) {
+    assert(argc==7);
+    const char* placement=argv[1], *change=argv[2];
+    const int cache=atoi(argv[3]), parity=atoi(argv[4]);
+    const int growth=atoi(argv[5]), fullrecords=atoi(argv[6]);
+    const int packet=!strcmp(change,"unchanged") || !strcmp(change,"source") ||
+        !strcmp(change,"constant") || !strcmp(change,"index");
+    const int hit=!strcmp(placement,"hit"), full=!strcmp(placement,"full");
+    state.vertex_attribs[0].enabled=1;
+    state.vertex_attribs[0].type=2; state.vertex_attribs[0].size=4;
+    state.vertex_attribs[0].stride=16; state.vertex_attribs[0].offset=0x80010000;
+    state.vertex_data4f[1][0]=7;
+    state.index_array_dma=0x10; state.index_array_offset=0x40000; state.begin_epoch=1;
+    state.color_mask=0x01010101;
+    for(u32 i=0;i<8;i++) { put_float(0x10000+16*i,(float)(10*(i+1))); put_float(0x10000+16*i+12,1); put_index(i,i); }
+    for(u32 i=16;i<26;i++) put_index(i,i%8);
+    rsx_vp_layout_init(&s_vp_layout,3);
+    s_d3d.vp_capacity=2; s_d3d.vp_parity=(u32)parity;
+    s_d3d.vp_vb_mapped=calloc(2,512); assert(s_d3d.vp_vb_mapped);
+    s_d3d.vp_vb=(ID3D12Resource*)s_d3d.vp_vb_mapped;
+    memset((u8*)s_d3d.vp_vb_mapped+(1-parity)*512,0xA5,512);
+    if(growth) {
+        s_d3d.vp_vb_offset=352;
+        memset((u8*)s_d3d.vp_vb_mapped+parity*512,0x5A,352);
+    }
+    s_d3d.pipeline_ready=1; s_d3d.vp_root_sig=&state; s_d3d.current_rsx_state=&state;
+    s_d3d.vp_vs_n=2; s_d3d.vp_vs[0].input_mask=s_d3d.vp_vs[1].input_mask=3;
+    s_vc_on=cache; s_vc=calloc(VC_N,sizeof *s_vc);
+    s_vca_bytes=(full?12:64)*s_vp_layout.stride;
+    for(int i=0;i<2;i++) { s_vca[i].mem=calloc(1,s_vca_bytes);s_vca[i].gen=1; }
+    assert(s_vc&&s_vca[0].mem&&s_vca[1].mem);
+    if(cache && (hit || full)) {
+        u32 rec=0,buf=0;
+        if(hit) { assert(vc_upload(&state,0,2,0,0,&rec,&buf)==2);assert(buf==1); }
+        assert(vc_upload(&state,16,hit?3:10,0,0,&rec,&buf)==(u32)(hit?3:10));
+        assert(buf==1);
+    }
+    d3d12_draw_indexed(NULL,RSX_PRIMITIVE_TRIANGLES,0,2);
+    assert(s_d3d.draw_count==1 && s_d3d.draws[0].vertex_count==2);
+    u8 captured[64]; memcpy(captured,record_bytes(&s_d3d.draws[0]),64);
+    expect_vertex(captured,32,10,7); expect_vertex(captured+32,32,20,7);
+    if(fullrecords) {
+        s_d3d.draws[MAX_DRAWS-1]=s_d3d.draws[0];
+        for(u32 i=0;i<MAX_DRAWS-1;i++) { memset(&s_d3d.draws[i],0,sizeof s_d3d.draws[i]);s_d3d.draws[i].is_clear=1; }
+        s_d3d.draw_count=MAX_DRAWS;
+    }
+    if(!strcmp(change,"source")) { put_float(0x10000,99);put_float(0x10020,77); }
+    else if(!strcmp(change,"constant")) state.vertex_data4f[1][0]=9;
+    else if(!strcmp(change,"index")) { put_index(0,5);put_index(2,7); }
+    else if(!packet) change_state(change);
+    const u32 before_allocations=allocations;
+    d3d12_draw_indexed(NULL,RSX_PRIMITIVE_TRIANGLES,2,4);
+    const u32 expected_records=packet?(fullrecords?MAX_DRAWS:1):(fullrecords?1:2);
+    printf("CASE placement=%s change=%s cache=%d parity=%d growth=%d fullrecords=%d records=%u expected=%u drains=%u\n",
+        placement,change,cache,parity,growth,fullrecords,s_d3d.draw_count,expected_records,drains);
+    fflush(stdout);
+    if(s_d3d.draw_count!=expected_records) return 2;
+    const D3D12DrawRecord* dr=&s_d3d.draws[s_d3d.draw_count-1];
+    if(packet) {
+        assert(!drains && dr->vertex_count==6);
+        assert(!memcmp(record_bytes(dr),captured,64));
+        for(u32 i=2;i<6;i++) {
+            float x=(float)(10*(i+1));
+            if(i==2 && !strcmp(change,"source")) x=77;
+            if(i==2 && !strcmp(change,"index")) x=80;
+            expect_vertex(record_bytes(dr)+i*dr->vb_stride,dr->vb_stride,x,!strcmp(change,"constant")?9:7);
+        }
+        if(cache && hit) assert(s_vcs.hit>=1);
+        if(cache && full) assert(s_vcs.full==1);
+        /* A third packet must append to the joined ring run without changing
+         * either earlier packet, even when guest values change again. */
+        u8 captured_run[192]; memcpy(captured_run,record_bytes(dr),192);
+        put_float(0x10020,55); state.vertex_data4f[1][0]=11;
+        d3d12_draw_indexed(NULL,RSX_PRIMITIVE_TRIANGLES,6,2);
+        assert(s_d3d.draw_count==expected_records && dr->vertex_count==8);
+        assert(!memcmp(record_bytes(dr),captured_run,192));
+        expect_vertex(record_bytes(dr)+192,32,70,11);
+        expect_vertex(record_bytes(dr)+224,32,80,11);
+        assert(s_d3d.vp_vs[0].refs==1 && !s_d3d.vp_vs[1].refs);
+        if(growth) {
+            assert(allocations>before_allocations && allocations==retirements);
+            const u8* ring=(const u8*)s_d3d.vp_vb_mapped;
+            for(u32 i=0;i<352;i++) assert(ring[(u64)parity*s_d3d.vp_capacity*256+i]==0x5A);
+            for(u32 i=0;i<512;i++) assert(ring[(u64)(1-parity)*s_d3d.vp_capacity*256+i]==0xA5);
+        }
+    } else {
+        assert(dr->vertex_count==4);
+        assert(dr->vs_idx==selected_vs && dr->vb_stride==(!strcmp(change,"layout")?48u:32u));
+        if(fullrecords) {
+            assert(drains==1 && submitted_vertices==2 && submitted_stride==32);
+            assert(!memcmp(submitted,captured,64));
+        } else {
+            assert(!drains && !memcmp(record_bytes(&s_d3d.draws[0]),captured,64));
+        }
+        for(u32 i=0;i<4;i++) expect_vertex(record_bytes(dr)+i*dr->vb_stride,dr->vb_stride,(float)(10*(i+3)),7);
+        assert(s_d3d.vp_vs[0].refs+s_d3d.vp_vs[1].refs==(u32)(fullrecords?1:2));
+    }
+    free(s_d3d.vp_vb_mapped);free(s_vc);free(s_vca[0].mem);free(s_vca[1].mem);
+    puts("PASS"); return 0;
+}

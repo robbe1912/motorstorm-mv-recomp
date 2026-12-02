@@ -650,6 +650,73 @@ calls and overlapping owners. The policy service fixture also checks that a
 resident job can enter compiled code while its service stays interpreted.
 The Windows MRT fixture also aligns each readback placement to the D3D12
 placement requirement while preserving its pixel and blend checks.
+## In-place job write-back merge (#365)
+
+PR [#369](https://github.com/robbe1912/motorstorm-mv-recomp/pull/369)
+head `17ae424b80ff4dcdc436d8c903a3141b1e9b1ff5` adds a scheduling experiment.
+It is not hardware DMA semantics. The launcher defaults to off.
+Explicit `--spu-inplace-merge 1` selects image 211.
+
+The runtime selectively carries own-fork commit
+[`ea4510204f9b0f0232a52febdc971ac1e39ae883`](https://github.com/robbe1912/ps3recomp/commit/ea4510204f9b0f0232a52febdc971ac1e39ae883)
+and atomic-fixture update [`5f37f7b9`](https://github.com/robbe1912/ps3recomp/commit/5f37f7b95ddb55b5236f54129a840a7807e1525d),
+integrated on own-fork `combined` at [`b020a148`](https://github.com/robbe1912/ps3recomp/commit/b020a1483cc9d6f2bd96547824cb10a6a40a8003).
+The helper header and runtime include come from `ea451020`. The port retains
+the curated DMA alignment, address
+aliasing, explicit tag argument, diagnostics and eight-slot-plus-overflow
+MFC registry. It adapts snapshot destruction and abandoned-stack cleanup
+to that registry. Stack-job returns, context resets and destruction release
+the private state. This is a selective port, not a whole-runtime replacement.
+
+The trial applies the image filter at learning and at each PUT. It consumes
+each written subrange until another eligible GET. Overlapping GETs, atomic
+GETs, LS replacements and EA aliases invalidate eligibility. Committed
+atomic PUTs consume it; failed atomic PUTs do not. Resumed lists do not
+establish eligibility, merge or learn from the acknowledging image.
+Raw LS mappings and host-published contexts use ordinary copies.
+Configuration publishes once under a lock. Only the exact switch value `1`
+enables it. Invalid image filters disable it.
+
+The table holds up to 4096 learned `(EA, size, image)` keys. Each engine has
+64 GET records. Only learned ranges retain snapshot bytes. These limits
+bound storage; they do not prove that the learned policy is correct.
+
+Two known limits remain:
+
+- Learned keys have no guest allocation generation. Reusing an address can
+  apply the policy to an unrelated object. Host MFC lifetime cleanup does
+  not solve guest allocation reuse.
+- A changed 16-byte chunk writes all its bytes. It can overwrite a competing
+  PPU write to another byte in that chunk. Even byte-level comparison would
+  not prove store intent when the SPU writes a value equal to its GET value.
+
+The PR reports local diagnostics for the node-0 overwrite in issue #365.
+Those reports motivate the experiment. They do not prove general DMA
+equivalence, full gameplay correctness or a performance result for this
+corrected trial. The [author response](https://github.com/robbe1912/motorstorm-mv-recomp/pull/369#issuecomment-7351700151)
+accepts holding default-on integration and identifies allocation reuse as
+unproven.
+
+Run the game-free helper contract against the curated runtime:
+
+```text
+python scripts/check_spu_inplace_merge.py
+```
+
+The fixture includes production helpers and checks synthetic GET/PUT byte
+results, partial and repeated writes, aliases, image exclusions, exposed
+contexts, disabled configuration and guard mutations. It also drives the
+curated list walker and stall acknowledgement. The own-fork check
+`python tools/test_spu_sdcrz.py` exercises real channels for storage controls,
+atomics and resumed lists on POSIX. The curated vendor does not yet include
+the fork's SDCRZ implementation. A future SDCRZ port must invalidate
+overlapping merge records with `spu_ipm_invalidate_ea` before zeroing memory.
+The authored fixture inputs
+use synthetic fill bytes, descriptors and instruction encodings. They do
+not contain copied game images or generated guest source. These checks do
+not establish safe allocation reuse or simultaneous host-write behavior.
+Full gameplay and performance acceptance remain separate.
+
 ## SPURS lane count override (#327)
 
 Fork branch `codex/spurs-lane-count` on `combined` `79e7bb4c`: `d3067667`
@@ -772,6 +839,77 @@ the write and protection paths, plus reuse, re-arming and hash fallback.
 It uses no game data. The author reported race results on the original
 implementation in [#332](https://github.com/robbe1912/motorstorm-mv-recomp/issues/332#issuecomment-7183145446).
 Those results do not measure the reviewed version.
+
+## Indexed vertex upload cache
+
+Game source commit: this branch. Reusable fork validation: `robbe1912/ps3recomp`
+branch `fix/pr363-captured-packets` (`3f0566a8` write watch and `7221e204`
+fixed-stride vertex cache; SDK Release run `46954195345` passed on Windows,
+Linux and macOS). The game copy adapts the same cache and captured-byte
+continuation to `rsx_vp_layout.h` compact vertex strides and uses the guest
+write watch of #332 (above). sp00nznet/ps3recomp#718 keys a cross-frame vertex
+cache by a content hash; hashing the vertex ranges cost 9.3 ms per frame in a
+MotorStorm diagnostic, so this cache uses the watch instead of a hash.
+
+`RSX_VC_CACHE=1` (with `PS3RECOMP_VM_WRITE_WATCH=1`) in
+`libs/video/rsx_d3d12_backend.c` keeps converted indexed VP uploads
+(triangles, strips and fans; not quads). The key hashes the draw kind, index
+address, count and size, restart state, the attribute layout, every active
+slot's address, format and stride, and the constant attributes. Strips and
+fans also key the cursor they continue from. An entry is reused only if the
+watch reports its index span and each slot's referenced vertex span clean
+since the epoch armed before conversion. A strip entry's span also covers the
+held first and previous vertices. A TRIANGLES list fetches a restart-valued
+index, so only strips and fans leave the restart index out of the span. The
+key holds raw slot offsets, so a hit resolves each range again and requires
+the recorded address: a remapped MAIN window misses. A fill requires every
+1 MiB MAIN page of a range to resolve in sequence; a range that does not is
+converted into the ring at each call. These three rules come from the #363
+review. Conversion writes straight into one of two
+persistent upload-heap arenas. Arenas are bump-allocated and never rewritten
+in place. At a present with no recorded draws, when the active arena is over
+3/4 full, the renderer waits for the GPU and switches to the other arena,
+which it resets and whose entries the new generation invalidates. Switches
+stay at least 120 presents apart; until then a full arena sends fills to
+the ring, so a live set larger than an arena cannot switch every present.
+Replayed records name their buffer (ring or arena) and rebind the vertex
+buffer view when it changes. Triangle records merge only when contiguous in
+the same buffer. A continuation that would mix ring and arena output copies
+the already-captured bytes into the ring (`vc_join_run`) without re-reading
+guest vertex, index or constant state. A draw with no arena room, or whose
+span the watch refuses, converts into the ring as before.
+
+[check_rsx_vertex_cache.py](../scripts/check_rsx_vertex_cache.py) compiles
+the production cache with the real attribute prepare and authored memory,
+watch and uploaders. It covers reuse, element, index, local-array and
+constant changes, strip cursor and held vertices, arena switch draining and
+invalidation, ring fallback and verify mode. It also rejects twelve source mutants that
+drop a guard. Three probes from the #363 review
+([fixtures/rsx_vertex_cache_probe.c.in](../scripts/fixtures/rsx_vertex_cache_probe.c.in))
+write a restart-valued vertex of a TRIANGLES list, remap the MAIN window under
+unchanged LOCAL indices, and write through a noncontiguous interior MAIN
+page. Each must miss with fresh bytes, and each reuses outdated data when its
+rule is removed (three more mutants). It uses no game data.
+
+[check_rsx_vertex_continuation.py](../scripts/check_rsx_vertex_continuation.py)
+checks 92 captured-byte continuation cases across arena hits, full-arena
+fallbacks, contiguous fills, ring growth on both parities, record capacity and
+draw-state boundaries. It uses no game data.
+
+Measured result (one machine, i7-12700K + RTX 4070 SUPER; exe
+`708ed319182811a3`, built from this branch at `db2746bb` plus two local input
+aids that are not in the branch; idle-vehicle race, window 120 to 150 s, the
+same exe with the cache on and off, 8 alternating races per arm): 938.1
+presents per 30 s with the cache against 870.4 without (+2.26 fps, standard
+error 0.54, Mann-Whitney U 62/64, one-sided permutation p = 0.0001; ranges
+908-968 and 796-917). Frame_clock CPU per present falls from 27.3 to 17.2 ms;
+the main thread, which limits the frame rate, moves from 16.6 to 16.1 ms. In
+the cache races: about 1.11 M hits per 600 presents, hit path 0.54 ms per
+present, 0-2 arena switches, `full=0`, `noncontig=0`. A verify-mode race on
+the same exe: `BAD=0` over 1.1 M hits per 600 presents (1 in 512 compared).
+Run-to-run variation on this machine is up to about 0.8 fps between sessions.
+That race measurement ran on `db2746bb` before the captured-byte continuation
+fix (`vc_join_run`).
 
 ## Coherent surface prefetch (#322)
 

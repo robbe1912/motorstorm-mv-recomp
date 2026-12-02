@@ -519,6 +519,18 @@ destinations. Textures that use those pages still need a hash.
 [check_rsx_texture_watch.py](../scripts/check_rsx_texture_watch.py); see
 `docs/VENDOR.md` for the runtime source and measured result.
 
+`--vertex-cache 0|1|verify` (default `0`) sets `PS3RECOMP_VM_WRITE_WATCH=1`
+and `RSX_VC_CACHE=1`: an indexed triangle, strip or fan upload whose index
+span and vertex spans have not been written since it was converted is drawn
+from the stored conversion instead of converting it again. Stored output
+lives in two upload-heap arenas of `RSX_VC_CACHE_MB` MiB each (default 256).
+`verify` also sets `RSX_VC_CACHE_VERIFY=1`: 1 in 512 hits is converted again
+and compared, and a difference is counted as `BAD=` in the stats line.
+`RSX_VC_CACHE_STATS=1` prints `[VCACHE]` counts every 600 presents. The
+launcher clears inherited `RSX_VC_*` selections and records them. Game-free
+coverage: [check_rsx_vertex_cache.py](../scripts/check_rsx_vertex_cache.py);
+see `docs/VENDOR.md` for the runtime source and measured result.
+
 `--surface-prefetch 0|1` (default `0`) sets `RSX_CPU_SURFACE_PREFETCH` to
 MotorStorm's three race feedback surfaces: the 2048x2048 deformation surface
 (`01A80500`), a 1280x720 surface the game probes at varying points
@@ -895,6 +907,20 @@ as a task thread does when it exits. Without the option the launcher clears
 an inherited value, and the launch record names the key.
 Measured result (one machine, i7-12700K + RTX 4070 SUPER, exe `6f74b6df855236d2`, built from a local tree that also carries #360 with compact vertex upload on; idle-vehicle race, window 120 to 150 s, the same exe with the switch on and off, three rounds of 8 alternating races per arm): 956.6 presents per 30 s with the pool against 939.6 without (+0.57 fps, standard error 0.24, one-sided permutation p = 0.012); each round favoured the pool (+0.49, +0.47 and +0.74 fps). In the check race 10,000 tasks ran on 13 created threads. Game-free coverage:
 [check_spu_task_pool.py](../scripts/check_spu_task_pool.py).
+
+`--spu-inplace-merge 0|1` defaults to `0`. The launcher clears inherited
+`SPU_INPLACE_MERGE*` values. Explicit `1` sets `SPU_INPLACE_MERGE=1` and
+`SPU_INPLACE_MERGE_IMAGES=211`. The launch record records the selected keys.
+This is a scheduling experiment, not hardware DMA semantics. An eligible
+write-back skips unchanged 16-byte chunks. A changed chunk still overwrites
+all 16 bytes, including competing PPU writes. Learned keys have no guest
+allocation lifetime, so address reuse can apply the policy to a different
+object. Do not enable this as a general correctness fix.
+
+The curated runtime selectively carries the reviewed own-fork corrections.
+See [VENDOR.md](VENDOR.md#in-place-job-write-back-merge-365) for exact
+provenance, retained game-side differences and the focused fixture command.
+The game-free checks do not establish full gameplay or performance acceptance.
 
 
 Use identical cache targets, validation and profiling settings for comparisons.

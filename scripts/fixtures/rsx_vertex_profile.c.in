@@ -11,6 +11,7 @@ typedef rsx_vertex_value VPSlot;
 /* The production copy packs the full 16-slot layout of main (#339). */
 static rsx_vp_layout s_vp_layout = RSX_VP_LAYOUT_FULL;
 static struct { void* vp_vb_mapped; u32 vp_vb_offset, vp_parity, vp_capacity; } s_d3d;
+static struct { VPSlot* dst; u64 room; rsx_index_strip cursor; const rsx_state* owner; u32 epoch; int fan; } s_vc_io;
 static u8 guest[256 * 16];
 uint8_t* vm_base = guest;
 static u32 indices[4096];

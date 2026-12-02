@@ -94,19 +94,57 @@ static mfc_engine* mfc_for(spu_context* ctx)
 void spu_mfc_release(spu_context* ctx)
 {
     if (!ctx) return;
+    spu_mfc_overflow* released = NULL;
     AcquireSRWLockExclusive(&s_mfc_claim_lock);
     InterlockedIncrement64(&s_mfc_generation);
     for (int i = 0; i < SPU_MAX_CONTEXTS; i++) {
         if (ReadPointerAcquire(&s_mfc_slots[i].ctx) != ctx) continue;
+        mfc_engine_destroy(&s_mfc_slots[i].mfc);
         WritePointerRelease(&s_mfc_slots[i].ctx, NULL);
         break;
     }
     for (spu_mfc_overflow** link = &s_mfc_overflow; *link; link = &(*link)->next) {
         if ((*link)->ctx != ctx) continue;
-        spu_mfc_overflow* n = *link;
-        *link = n->next;
-        free(n);
+        released = *link;
+        *link = released->next;
         break;
     }
     ReleaseSRWLockExclusive(&s_mfc_claim_lock);
+    if (released) {
+        mfc_engine_destroy(&released->mfc);
+        free(released);
+    }
+}
+
+/* The owners in this range have stopped. The context bytes can be unreadable. */
+void spu_mfc_forget_range(uintptr_t lo, uintptr_t hi)
+{
+    spu_mfc_overflow* released = NULL;
+    AcquireSRWLockExclusive(&s_mfc_claim_lock);
+    InterlockedIncrement64(&s_mfc_generation);
+    for (int i = 0; i < SPU_MAX_CONTEXTS; ++i) {
+        uintptr_t owner = (uintptr_t)ReadPointerAcquire(&s_mfc_slots[i].ctx);
+        if (owner && owner >= lo && owner < hi) {
+            mfc_engine_destroy(&s_mfc_slots[i].mfc);
+            WritePointerRelease(&s_mfc_slots[i].ctx, NULL);
+        }
+    }
+    for (spu_mfc_overflow** link = &s_mfc_overflow; *link;) {
+        spu_mfc_overflow* slot = *link;
+        uintptr_t owner = (uintptr_t)slot->ctx;
+        if (owner >= lo && owner < hi) {
+            *link = slot->next;
+            slot->next = released;
+            released = slot;
+        } else {
+            link = &slot->next;
+        }
+    }
+    ReleaseSRWLockExclusive(&s_mfc_claim_lock);
+    while (released) {
+        spu_mfc_overflow* slot = released;
+        released = slot->next;
+        mfc_engine_destroy(&slot->mfc);
+        free(slot);
+    }
 }
