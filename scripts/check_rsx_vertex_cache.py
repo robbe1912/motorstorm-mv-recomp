@@ -62,7 +62,6 @@ def source_checks(text):
     assert 'pv->vb_buf == buf' in merge, 'a merge never spans two buffers'
     indexed = function(text, 'static void d3d12_draw_indexed(')
     assert 'const int bypass = vc_cont && s_d3d.draws[s_d3d.draw_count - 1].vb_buf == 0;' in indexed, 'ring continuations stay in the ring'
-    assert indexed.index('vp_triangle_can_merge(primitive, first, rec, rec_buf, 0, 1)') < indexed.index('vc_reemit_run(first, count)'), 'merge before re-emit'
     assert 'dr->vb_byte_offset = rec; dr->vb_buf = rec_buf;' in indexed, 'indexed records carry their buffer'
     assert text.count('dr->vb_byte_offset = rec; dr->vb_buf = 0;') == 2, 'array records name the ring'
     present = text.index('rsx_fps_stats_on_present();')

@@ -117,8 +117,7 @@ static void vc_arena_view(u32 arena, D3D12_GPU_VIRTUAL_ADDRESS* loc, UINT* size)
 static void vc_frame(void);
 static int vc_enabled(void);
 static u32 vc_upload(const rsx_state* state, u32 first, u32 count, int kind, int bypass, u32* rec, u32* buf);
-static int vc_reemit_run(u32 first, u32 count);
-static void vc_note_record(u32 first);
+static void vc_join_run(u32 rec, u32 rec_buf, u32 emitted);
 #define VERTEX_STRIDE       36  /* bytes per host vertex: pos3 + col4 + uv2 */
 
 typedef struct {
@@ -8806,13 +8805,6 @@ static void d3d12_draw_indexed(void* ud, u32 primitive, u32 first, u32 count)
     if (!s_d3d.pipeline_ready) return;
     if (count == 0 || count > MAX_VERTICES) return;
     if (!s_d3d.vp_vb_mapped || !s_d3d.vp_root_sig) return;
-    const int vc = primitive != RSX_PRIMITIVE_QUADS && vc_enabled();
-    const int vc_cont = vc && vp_triangle_can_merge(primitive, first, 0, 0, 0, 0);
-    /* With the vertex cache the output's position is known only after the
-     * upload, so a state-compatible continuation must not drain here. */
-    if (!vp_triangle_can_merge(primitive, first, s_d3d.vp_vb_offset, 0, 0, !vc))
-        ensure_draw_record_capacity();
-
     /* Expand through the VP path (indices resolved CPU-side): QUADS -> two
      * triangles per quad, TRIANGLES straight through, STRIP/FAN -> triangle
      * list. Other primitives are skipped rather than drawn wrong. */
@@ -8824,8 +8816,26 @@ static void d3d12_draw_indexed(void* ud, u32 primitive, u32 first, u32 count)
             printf("[D3D12] draw_indexed: skipping prim=%u (not wired)\n", primitive);
         return;
     }
-    int vs_idx = vp_get_vs(s_d3d.current_rsx_state);
-    vp_layout_begin(vs_idx);
+    const int vc = primitive != RSX_PRIMITIVE_QUADS && vc_enabled();
+    int vs_idx = -1;
+    int can_merge_pre = 0;
+    /* Select the final VP layout before the merge and capacity check.
+     * An arena-backed continuation resolves its final buffer position during upload. */
+    if (primitive == RSX_PRIMITIVE_TRIANGLES && s_d3d.merge_prev_draw &&
+        s_d3d.draw_count && s_d3d.merge_first_end == first) {
+        vs_idx = vp_get_vs(s_d3d.current_rsx_state);
+        vp_layout_begin(vs_idx);
+        const int check_pos = !vc || s_d3d.draws[s_d3d.draw_count - 1].vb_buf == 0;
+        can_merge_pre = vp_triangle_can_merge(primitive, first, s_d3d.vp_vb_offset, 0, 0, check_pos) &&
+            s_d3d.draws[s_d3d.draw_count - 1].vs_idx == vs_idx;
+    }
+    if (!can_merge_pre) {
+        vp_vs_unref(vs_idx);
+        ensure_draw_record_capacity();
+        vs_idx = vp_get_vs(s_d3d.current_rsx_state);
+        vp_layout_begin(vs_idx);
+    }
+    const int vc_cont = vc && can_merge_pre;
     u32 rec = s_d3d.vp_vb_offset, rec_buf = 0;
     if (primitive == RSX_PRIMITIVE_QUADS)             emitted = upload_quads_vp_indexed(s_d3d.current_rsx_state, first, count);
     else if (vc) {
@@ -8840,13 +8850,14 @@ static void d3d12_draw_indexed(void* ud, u32 primitive, u32 first, u32 count)
     /* Same BEGIN/END batch concatenation as the non-indexed path: this title's
      * fluid arrives as ~3000 DRAW_INDEX_ARRAY batches of 256, and 256 is not a
      * multiple of 3, so every batch after the first assembled out of phase. */
-    if (emitted && vp_triangle_can_merge(primitive, first, rec, rec_buf, 0, 1)) {
+    if (emitted && can_merge_pre && vp_triangle_can_merge(primitive, first, rec, rec_buf, 0, 1)) {
         s_d3d.draws[s_d3d.draw_count - 1].vertex_count += emitted;
         s_d3d.merge_first_end = first + count;
         vp_vs_unref(vs_idx);
         return;
     }
-    if (emitted && vc_cont && vc_reemit_run(first, count)) {
+    if (emitted && vc_cont) {
+        vc_join_run(rec, rec_buf, emitted);
         s_d3d.merge_first_end = first + count;
         vp_vs_unref(vs_idx);
         return;
@@ -8854,7 +8865,6 @@ static void d3d12_draw_indexed(void* ud, u32 primitive, u32 first, u32 count)
     if (emitted && s_d3d.draw_count < MAX_DRAWS) {
         D3D12DrawRecord* dr = &s_d3d.draws[s_d3d.draw_count];
         dr->vb_byte_offset = rec; dr->vb_buf = rec_buf;
-        if (vc) vc_note_record(first);
         dr->vertex_count   = emitted;
         dr->topology       = RSX_TOPOLOGY_TRIANGLES;
         dr->textured       = s_d3d.tex_bound;
@@ -9435,7 +9445,6 @@ static vc_ent* s_vc;
 static vc_arena s_vca[2];
 static u32 s_vca_bytes, s_vca_active, s_vc_frame = 1, s_vc_last_switch;
 static int s_vc_on = -1, s_vc_verify, s_vc_stats;
-static u32 s_vc_run_first, s_vc_run_draw = 0xFFFFFFFFu, s_vc_run_epoch;
 static struct { u64 calls, hit, hit_v, fill, fill_v, dirty, bypass, full, unwatched, noncontig, reemit, reemit_v, switches,
                 verified, bad, t_hit, t_fill; } s_vcs;
 /* The EA of vertex mn of slot sl (*lo) when every 1 MiB page of the window
@@ -9553,7 +9562,7 @@ static u32 vc_upload(const rsx_state* state, u32 first, u32 count, int kind, int
     st.kind = (u32)kind; st.idx_ea = idx_ea; st.count = count; st.isz = isz;
     st.restart_en = state->restart_index_enable; st.restart = state->restart_index;
     st.mask = s_vp_layout.mask; st.stride = s_vp_layout.stride; st.n = b.count; st.nofreq = (u32)b.nofreq;
-    memcpy(st.active, b.active, sizeof st.active);
+    memcpy(st.active, b.active, b.count);
     memcpy(st.sl, b.slots, sizeof(rsx_vertex_fetch_slot) * b.count);
     memcpy(st.c, b.constants, sizeof st.c);
     u64 key = XXH3_64bits(&st, sizeof st); if (!key) key = 1;
@@ -9654,28 +9663,31 @@ static u32 vc_upload(const rsx_state* state, u32 first, u32 count, int kind, int
     QueryPerformanceCounter(&t1); s_vcs.t_fill += (u64)(t1.QuadPart - t0.QuadPart);
     return n;
 }
-/* A TRIANGLES continuation whose output did not land right after its run's
- * (a cached part next to a refilled one) would split the triangle stream out
- * of phase: convert the whole run again into the ring as the one record. */
-static int vc_reemit_run(u32 first, u32 count)
+/* Join captured TRIANGLES packets when the arena offsets are not contiguous.
+ * The merge check guarantees one layout and an arena-backed prior record.
+ * A ring-backed prior record bypasses the cache and appends directly. */
+static void vc_join_run(u32 rec, u32 rec_buf, u32 emitted)
 {
-    if (!s_d3d.draw_count) return 0;
     D3D12DrawRecord* pv = &s_d3d.draws[s_d3d.draw_count - 1];
-    const rsx_state* state = s_d3d.current_rsx_state;
-    if (!pv->vb_buf || s_vc_run_draw != s_d3d.draw_count - 1 || !state ||
-        s_vc_run_epoch != state->begin_epoch || first <= s_vc_run_first) return 0;
-    const u32 off = s_d3d.vp_vb_offset;
-    const u32 n = upload_tris_vp_indexed(state, s_vc_run_first, first + count - s_vc_run_first);
-    if (!n) return 0;
-    pv->vb_buf = 0; pv->vb_byte_offset = off; pv->vertex_count = n;
-    s_vcs.reemit++; s_vcs.reemit_v += n;
-    return 1;
-}
-/* The indexed record just written starts a run that later calls may extend. */
-static void vc_note_record(u32 first)
-{
-    s_vc_run_first = first; s_vc_run_draw = s_d3d.draw_count;
-    s_vc_run_epoch = s_d3d.current_rsx_state ? s_d3d.current_rsx_state->begin_epoch : 0;
+    const u64 prior_bytes = (u64)pv->vertex_count * pv->vb_stride;
+    const u64 cur_bytes = (u64)emitted * pv->vb_stride;
+    const u32 dst = rec_buf ? s_d3d.vp_vb_offset : rec;
+    /* Growth can replace the mapping and move parity 1. Reserve before
+     * taking pointers. A failed reservation stops recording, not the merge. */
+    vp_upload_reserve_bytes(prior_bytes + (rec_buf ? cur_bytes : 0));
+    u8* ring = (u8*)s_d3d.vp_vb_mapped +
+        (u64)s_d3d.vp_parity * s_d3d.vp_capacity * VP_VERT_STRIDE;
+    if (rec_buf)
+        memcpy(ring + dst + prior_bytes, s_vca[rec_buf - 1u].mem + rec, (size_t)cur_bytes);
+    else
+        memmove(ring + dst + prior_bytes, ring + rec, (size_t)cur_bytes);
+    memcpy(ring + dst, s_vca[pv->vb_buf - 1u].mem + pv->vb_byte_offset, (size_t)prior_bytes);
+    s_d3d.vp_vb_offset = (u32)((u64)dst + prior_bytes + cur_bytes);
+    pv->vb_buf = 0;
+    pv->vb_byte_offset = dst;
+    pv->vertex_count += emitted;
+    s_vcs.reemit++;
+    s_vcs.reemit_v += pv->vertex_count;
 }
 
 #else /* !_WIN32 */

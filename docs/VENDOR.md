@@ -125,11 +125,14 @@ Those results do not measure the reviewed version.
 
 ## Indexed vertex upload cache
 
-Game source commit: this branch. Not in the fork: `robbe1912/ps3recomp` has
-no converted-vertex cache. Validity comes from the guest write watch of #332
-(above). sp00nznet/ps3recomp#718 keys a cross-frame vertex cache by a content
-hash; hashing the vertex ranges cost 9.3 ms per frame in a MotorStorm
-diagnostic, so this cache uses the watch instead of a hash.
+Game source commit: this branch. Reusable fork validation: `robbe1912/ps3recomp`
+branch `fix/pr363-captured-packets` (`3f0566a8` write watch and `7221e204`
+fixed-stride vertex cache; SDK Release run `46954195345` passed on Windows,
+Linux and macOS). The game copy adapts the same cache and captured-byte
+continuation to `rsx_vp_layout.h` compact vertex strides and uses the guest
+write watch of #332 (above). sp00nznet/ps3recomp#718 keys a cross-frame vertex
+cache by a content hash; hashing the vertex ranges cost 9.3 ms per frame in a
+MotorStorm diagnostic, so this cache uses the watch instead of a hash.
 
 `RSX_VC_CACHE=1` (with `PS3RECOMP_VM_WRITE_WATCH=1`) in
 `libs/video/rsx_d3d12_backend.c` keeps converted indexed VP uploads
@@ -153,10 +156,11 @@ which it resets and whose entries the new generation invalidates. Switches
 stay at least 120 presents apart; until then a full arena sends fills to
 the ring, so a live set larger than an arena cannot switch every present.
 Replayed records name their buffer (ring or arena) and rebind the vertex
-buffer view when it changes. Triangle records merge only when contiguous in the same
-buffer. A run that would mix ring and arena output is emitted again into the
-ring. A draw with no arena room, or whose span the watch refuses, converts
-into the ring as before.
+buffer view when it changes. Triangle records merge only when contiguous in
+the same buffer. A continuation that would mix ring and arena output copies
+the already-captured bytes into the ring (`vc_join_run`) without re-reading
+guest vertex, index or constant state. A draw with no arena room, or whose
+span the watch refuses, converts into the ring as before.
 
 [check_rsx_vertex_cache.py](../scripts/check_rsx_vertex_cache.py) compiles
 the production cache with the real attribute prepare and authored memory,
@@ -170,6 +174,11 @@ unchanged LOCAL indices, and write through a noncontiguous interior MAIN
 page. Each must miss with fresh bytes, and each reuses outdated data when its
 rule is removed (three more mutants). It uses no game data.
 
+[check_rsx_vertex_continuation.py](../scripts/check_rsx_vertex_continuation.py)
+checks 92 captured-byte continuation cases across arena hits, full-arena
+fallbacks, contiguous fills, ring growth on both parities, record capacity and
+draw-state boundaries. It uses no game data.
+
 Measured result (one machine, i7-12700K + RTX 4070 SUPER; exe
 `708ed319182811a3`, built from this branch at `db2746bb` plus two local input
 aids that are not in the branch; idle-vehicle race, window 120 to 150 s, the
@@ -182,6 +191,8 @@ the cache races: about 1.11 M hits per 600 presents, hit path 0.54 ms per
 present, 0-2 arena switches, `full=0`, `noncontig=0`. A verify-mode race on
 the same exe: `BAD=0` over 1.1 M hits per 600 presents (1 in 512 compared).
 Run-to-run variation on this machine is up to about 0.8 fps between sessions.
+That race measurement ran on `db2746bb` before the captured-byte continuation
+fix (`vc_join_run`).
 
 ## Coherent surface prefetch (#322)
 

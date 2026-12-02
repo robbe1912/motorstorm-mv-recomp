@@ -39,8 +39,10 @@ def main():
     # An unconditional capacity reservation restores the original ordering defect.
     import re
     mutant, substitutions = re.subn(r'    if \(![^\n]*vp_triangle_can_merge[^\n]*\n        ensure_draw_record_capacity\(\);', '    ensure_draw_record_capacity();', current)
-    if substitutions != 2:
+    indexed_anchor = '    if (!can_merge_pre) {'
+    if substitutions != 1 or mutant.count(indexed_anchor) != 1:
         raise RuntimeError('preflight control did not modify source')
+    mutant = mutant.replace(indexed_anchor, '    if (1) {')
     cases.append(('reservation-before-merge', mutant, True))
     if args.baseline:
         old = subprocess.check_output(['git', 'show', args.baseline + ':vendor/ps3recomp/libs/video/rsx_d3d12_backend.c'], cwd=ROOT).decode()

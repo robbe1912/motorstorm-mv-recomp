@@ -1,0 +1,63 @@
+static struct {
+    ID3D12Resource* vp_vb; void* vp_vb_mapped;
+    u32 vp_vb_offset,vp_parity,vp_capacity,draw_count;
+    int pipeline_ready,merge_prev_draw,tex_bound,vp_vs_n; void* vp_root_sig;
+    u32 merge_first_end; const rsx_state* current_rsx_state;
+    struct { u32 input_mask,refs; } vp_vs[2];
+    D3D12DrawRecord draws[MAX_DRAWS];
+    struct { u32 off,raw,w,h,fmt,ctrl1,mips,depth; int cube,set; } cur_texs[16];
+} s_d3d;
+static unsigned allocations,retirements,drains;
+static int selected_vs;
+static u32 submitted_vertices,submitted_stride;
+static u8 submitted[2048];
+static int vp_upload_allocate(void* context,u64 bytes,rsx_upload_buffer* b) {
+    (void)context; b->memory=calloc(1,(size_t)bytes); b->resource=b->memory;
+    allocations++; return b->memory!=NULL;
+}
+static int vp_upload_retire(void* context) { (void)context; retirements++; return 1; }
+static void vp_upload_dispose(void* context,rsx_upload_buffer* b) {
+    (void)context; free(b->memory);
+}
+static int vm_watch_enable(void) { abort(); }
+static const u8* record_bytes(const D3D12DrawRecord* dr);
+/* This adapter models submission after rsx_record_batch_room requests a drain.
+ * It captures consumer bytes before reuse. It does not execute GPU commands. */
+static void submit_capacity(void* context,int present) {
+    (void)context; assert(!present); drains++;
+    const D3D12DrawRecord* dr=&s_d3d.draws[s_d3d.draw_count-1];
+    submitted_vertices=dr->vertex_count; submitted_stride=dr->vb_stride;
+    assert((u64)submitted_vertices*submitted_stride<=sizeof submitted);
+    memcpy(submitted,record_bytes(dr),(size_t)submitted_vertices*submitted_stride);
+    for(u32 i=0;i<s_d3d.draw_count;i++)
+        if(!s_d3d.draws[i].is_clear && s_d3d.draws[i].vs_idx>=0) {
+            assert(s_d3d.vp_vs[s_d3d.draws[i].vs_idx].refs);
+            s_d3d.vp_vs[s_d3d.draws[i].vs_idx].refs--;
+        }
+    s_d3d.draw_count=0; s_d3d.merge_prev_draw=0;
+    s_d3d.vp_vb_offset=0; s_d3d.vp_parity^=1;
+}
+static void ensure_draw_record_capacity(void) {
+    assert(rsx_record_batch_room(&s_d3d.draw_count,MAX_DRAWS,NULL,submit_capacity));
+}
+/* Shader compilation is outside the fixture. The two slots have independent
+ * references and input masks. Production layout selection uses these masks. */
+static int vp_get_vs(const rsx_state* s) {
+    assert(s==&state); s_d3d.vp_vs[selected_vs].refs++; return selected_vs;
+}
+static u32 upload_quads_vp_indexed(const rsx_state* s,u32 first,u32 count) {
+    (void)s;(void)first;(void)count; abort();
+}
+/* Sample one bound texture field to exercise the production predicate's
+ * sampler decision. Full sampler decoding belongs to the sampler fixtures. */
+static int guest_sampler_matches(const D3D12DrawRecord* dr) {
+    return dr->tex[0].off==s_d3d.cur_texs[0].off;
+}
+static u32 rsx_blend_key(const rsx_state* s,int enabled) { (void)s; return (u32)enabled; }
+static u64 rsx_depth_stencil_key(const rsx_state* s) { return s ? (u64)s->depth_test_enable : 0; }
+static u32 vp_fp_snap_for(u32 addr) { return addr; }
+static u32 current_rt_off(u32* width,u32* height,u32* mrt) {
+    *width=64;*height=64;memset(mrt,0,3*sizeof *mrt);return state.surface_color_offset[0];
+}
+static void cpu_surface_capture(D3D12DrawRecord* dr) { (void)dr; }
+static void vp_record_cb(u32 index,int vs,D3D12DrawRecord* dr) { (void)index;(void)vs;(void)dr; }
