@@ -8,9 +8,11 @@ It is not hardware DMA semantics. The launcher defaults to off.
 Explicit `--spu-inplace-merge 1` selects image 211.
 
 The runtime selectively carries own-fork commit
-[`ea4510204f9b0f0232a52febdc971ac1e39ae883`](https://github.com/robbe1912/ps3recomp/commit/ea4510204f9b0f0232a52febdc971ac1e39ae883),
-from branch `fix/pr369-ipm-20261202`. The helper header and runtime include
-come from that commit. The port retains the curated DMA alignment, address
+[`ea4510204f9b0f0232a52febdc971ac1e39ae883`](https://github.com/robbe1912/ps3recomp/commit/ea4510204f9b0f0232a52febdc971ac1e39ae883)
+and atomic-fixture update [`5f37f7b9`](https://github.com/robbe1912/ps3recomp/commit/5f37f7b95ddb55b5236f54129a840a7807e1525d),
+integrated on own-fork `combined` at [`b020a148`](https://github.com/robbe1912/ps3recomp/commit/b020a1483cc9d6f2bd96547824cb10a6a40a8003).
+The helper header and runtime include come from `ea451020`. The port retains
+the curated DMA alignment, address
 aliasing, explicit tag argument, diagnostics and eight-slot-plus-overflow
 MFC registry. It adapts snapshot destruction and abandoned-stack cleanup
 to that registry. Stack-job returns, context resets and destruction release

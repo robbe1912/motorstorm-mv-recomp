@@ -44,7 +44,8 @@ WIRING = [
      '    spu_async_run((spu_async_job*)p);\n'
      '    { ULONG_PTR lo, hi; GetCurrentThreadStackLimits(&lo, &hi);\n'
      '      extern void spu_coh_forget_range(uintptr_t, uintptr_t);\n'
-     '      spu_coh_forget_range((uintptr_t)lo, (uintptr_t)hi); }\n', 1),
+     '      spu_coh_forget_range((uintptr_t)lo, (uintptr_t)hi);\n'
+     '      spu_mfc_forget_range((uintptr_t)lo, (uintptr_t)hi); }\n', 1),
     ('        if (!spu_task_pool_submit_ex(&s_spu_task_pool, &j->pool_item, spu_async_pool_run, j, &nt)) {\n', 1),
     ('        if (nt) { ps3_thread_setname((uintptr_t)nt, "spu_async"); CloseHandle(nt); }\n', 1),
     ('        if (!spu_task_pool_submit(&s_spu_task_pool, &j->pool_item, spu_async_pool_run, j)) {\n', 1),
@@ -55,7 +56,8 @@ WIRING_MUTANTS = [
      '    spu_async_run((spu_async_job*)p);\n'
      '    { ULONG_PTR lo, hi; GetCurrentThreadStackLimits(&lo, &hi);\n'
      '      extern void spu_coh_forget_range(uintptr_t, uintptr_t);\n'
-     '      spu_coh_forget_range((uintptr_t)lo, (uintptr_t)hi); }\n}\n#else',
+     '      spu_coh_forget_range((uintptr_t)lo, (uintptr_t)hi);\n'
+     '      spu_mfc_forget_range((uintptr_t)lo, (uintptr_t)hi); }\n}\n#else',
      '    spu_async_run((spu_async_job*)p);\n}\n#else'),
     ('switch-accepts-any-value', "        v = e && e[0] == '1' && !e[1];\n", "        v = e != NULL;\n"),
 ]

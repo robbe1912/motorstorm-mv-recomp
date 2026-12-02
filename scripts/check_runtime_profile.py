@@ -330,10 +330,8 @@ class ExecutionProfileTests(unittest.TestCase):
         self.assertEqual(record['execution_profile'], 'toolkit-default')
         self.assertEqual(record['execution_environment'], {})
         self.assertEqual(record['build_identity'], self.record)
-        # The in-place merge is a launcher default, not a curated probe.
-        merge = {'SPU_INPLACE_MERGE': '1', 'SPU_INPLACE_MERGE_IMAGES': '211'}
-        self.assertEqual({k: v for k, v in env.items() if k.startswith('SPU_')}, merge)
-        self.assertEqual({k: v for k, v in record['environment'].items() if k.startswith('SPU_')}, merge)
+        self.assertFalse(any(k.startswith('SPU_') for k in env))
+        self.assertFalse(any(k.startswith('SPU_') for k in record['environment']))
 
     def test_explicit_selection_and_adjacent_identity_for_alternate_executable(self):
         other = self.root / 'separate build/ms1_recomp.exe'
@@ -499,9 +497,7 @@ class ExecutionProfileTests(unittest.TestCase):
         self.rejected('does not support.*toolkit-default')
         record, env = self.launch('--execution-profile', 'toolkit-default')
         self.assertEqual(record['build_identity'], self.record)
-        # The in-place merge is a launcher default, not a curated probe.
-        self.assertEqual({k: v for k, v in env.items() if k.startswith('SPU_')},
-                         {'SPU_INPLACE_MERGE': '1', 'SPU_INPLACE_MERGE_IMAGES': '211'})
+        self.assertFalse(any(k.startswith('SPU_') for k in env))
 
 
     def test_menu_build_rejects_original_replay_before_launch(self):
