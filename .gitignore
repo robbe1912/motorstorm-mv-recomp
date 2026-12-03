@@ -59,6 +59,7 @@
 **/*.pam
 **/*.png
 **/*.jpg
+!/docs/images/ingame-race.jpg
 **/*.dds
 **/*.gsh
 **/ppu_recomp.*

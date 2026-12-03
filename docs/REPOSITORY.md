@@ -2,7 +2,7 @@
 
 Fresh main repository has no old game-bearing history. Allowed content: handwritten src/scripts, root build/config example, docs and curated vendor runtime/lifter source. build/, temp/, game/ and config/local.json are private. Original migration archives, old history and external original inputs remain local.
 
-The audit checks the **actual Git index**, including force-added files. It rejects unapproved paths, binaries/media, private folders/config, generated guest names/headers and known bundled key signatures. Local pre-commit hook and GitHub source-audit workflow run the same check. Documentation links/source ownership are checked separately.
+The audit checks the **actual Git index**, including force-added files. It rejects unapproved paths, binaries/media (except the curated README showcase screenshot `docs/images/ingame-race.jpg`), private folders/config, generated guest names/headers and known bundled key signatures. Local pre-commit hook and GitHub source-audit workflow run the same check. Documentation links/source ownership are checked separately.
 
 It also checks staged workflow YAML syntax and job/step shapes using PyYAML
 from `requirements.txt`, not just the working-tree copy. The self-test rejects

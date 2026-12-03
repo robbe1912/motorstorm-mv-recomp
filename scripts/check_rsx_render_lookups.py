@@ -202,6 +202,7 @@ INDEX = r'''
 typedef uint32_t u32;
 typedef struct { void* res; u32 off; } OffRT;         /* the fields the index reads */
 static struct { OffRT* off_rt; int off_rt_cap; } s_d3d;
+static uint64_t s_srv_res_gen;
 static int fail_alloc;                                 /* refuse the next N allocations */
 static unsigned refused;
 static void* test_malloc(size_t n) { if (fail_alloc > 0) { --fail_alloc; ++refused; return NULL; } return malloc(n); }

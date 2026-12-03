@@ -500,7 +500,15 @@ ANNOUNCED = {
 
 def wiring(backend):
     cmake = (ROOT / 'CMakeLists.txt').read_text(encoding='utf-8')
-    assert '"${PS3RECOMP_DIR}/runtime/memory/vm_watch.c"' in cmake, 'vm_watch.c is not built'
+    vendor_cmake = (VENDOR / 'CMakeLists.txt').read_text(encoding='utf-8')
+    built_in_root = '"${PS3RECOMP_DIR}/runtime/memory/vm_watch.c"' in cmake
+    built_in_runtime = (
+        'ps3recomp_runtime' in cmake
+        and '"runtime/*.c"' in vendor_cmake
+        and 'vm_watch' not in vendor_cmake
+        and (MEMORY / 'vm_watch.c').is_file()
+    )
+    assert built_in_root or built_in_runtime, 'vm_watch.c is not built'
     main_cpp = (ROOT / 'src/main.cpp').read_text(encoding='utf-8')
     veh = function(main_cpp, 'static LONG WINAPI vm_commit_veh(')
     assert (veh.index('vm_watch_change_begin(page, 0x10000);') <

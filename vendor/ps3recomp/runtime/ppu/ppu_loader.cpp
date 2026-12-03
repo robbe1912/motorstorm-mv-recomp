@@ -2110,6 +2110,8 @@ extern "C" void ppu_fm_arm(void)
 #if PPU_FM4
     vm_read_sync_set_mark_hook(ppu_fm_mark_sync);
     vm_read_sync_set_edge_hook(ppu_fm_mark_sync_edge);
+#endif
+#if PPU_FM4
     spu_coh_set_mark_hook(ppu_fm_mark_coh);
 #endif
     ppu_fm_refpoll_page = refpoll;

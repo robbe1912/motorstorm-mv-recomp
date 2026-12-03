@@ -23,6 +23,8 @@ static struct {
 int s_fp_bytecode, s_fp_blob_ops;
 static unsigned releases, failures, retire_calls;
 static int failure_mode;
+static u64 s_vp_fp_evictions, s_srv_res_gen;
+static void srv_persist_reset(void) {}
 void cpu_surface_shutdown(void) {}
 void shader_forget_vs_source(void* source) { (void)source; }
 void shader_pool_finish(void) {}

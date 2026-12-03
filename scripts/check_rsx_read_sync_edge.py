@@ -109,6 +109,7 @@ static int vm_read_sync_mark_range(uint32_t address, uint64_t bytes)
 #define PPU_FM_K_WRITE    @K_WRITE@
 #define PPU_FM_K_SYNC     @K_SYNC@
 #define PPU_FM_K_ALIAS    @K_ALIAS@
+#define PPU_FM_K_COH      @K_COH@
 #define PPU_FM_ALIAS_IDENTITY 0u
 #define PPU_FM_ALIAS_ALIAS    1u
 #define PPU_FM_ALIAS_MIXED    2u
@@ -352,7 +353,7 @@ def parts():
         assert match, name
         return match.group(1)
 
-    names = ('PPU_FM_K_READ', 'PPU_FM_K_WRITE', 'PPU_FM_K_SYNC', 'PPU_FM_K_ALIAS')
+    names = ('PPU_FM_K_READ', 'PPU_FM_K_WRITE', 'PPU_FM_K_SYNC', 'PPU_FM_K_ALIAS', 'PPU_FM_K_COH')
     return {'page_or': function(header, 'static __inline void ppu_fm_page_or('),
             'mark': function(loader, 'static void ppu_fm_mark_sync('),
             'edge': function(loader, 'static void ppu_fm_mark_sync_edge('),

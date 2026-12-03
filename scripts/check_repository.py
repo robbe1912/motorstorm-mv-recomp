@@ -13,6 +13,7 @@ except ImportError:
 ROOT = Path(__file__).resolve().parents[1]
 TOP = {'.gitignore', 'README.md', 'AGENTS.md', 'LICENSE', 'CMakeLists.txt', 'requirements.txt'}
 DIRS = {'src', 'scripts', 'config', 'docs', 'vendor'}
+README_MEDIA = {'docs/images/ingame-race.jpg'}
 BAD = {'.elf','.self','.prx','.sprx','.bin','.edat','.rpk','.dat','.cnk','.psarc','.pkg','.sfo',
        '.exe','.dll','.pdb','.obj','.lib','.ogg','.mp3','.at3','.wav','.f32','.mp4','.pam',
        '.png','.jpg','.dds','.gsh','.ttf','.zip','.7z','.gz','.dmp','.bmp','.pyc','.key'}
@@ -46,6 +47,8 @@ def problem(name, data):
         return 'not a reviewed generation dependency; preserve in temp/legacy/vendor_reference/'
     if name.startswith('config/') and name != 'config/local.example.json':
         return 'only config/local.example.json is publishable'
+    if name in README_MEDIA:
+        return None if data.startswith(b'\xff\xd8\xff') and len(data) <= 512 * 1024 else 'curated README media must be a JPEG <= 512 KiB'
     if p.suffix.lower() in BAD:
         return 'game/binary/media/capture/key payload'
     if p.name in {'ps3_edat_keys.h','ps3_sdata_keys.h','keys.json'}:
