@@ -28,6 +28,13 @@ REFRESH_NOTE = "if(view && cpu_surface_view_exchange(&view->noted,0))e->wanted=1
 REFRESH_VIEW = "        CpuSurfaceView *view=r?cpu_surface_view_entry(cpu_surface_view_index(r)):NULL;\n"
 RECORD = "fast.profile.matched=fast.profile.hits=hits;cpu_surface_profile_emit(&fast);"
 FAST_LINE = re.compile(r"^FAST address=([0-9A-F]{8}) bytes=(\d+) hits=(\d+)$", re.M)
+PENDING_START = "#define CPU_SURFACE_PENDING_MAX"
+PENDING_STOP = "/* Client thread. 1 when the renderer holds nothing for the bytes of the"
+PENDING_CHECK = "if(pending&1 || cpu_surface_pending_overlaps(address,bytes) || "
+PENDING_RECHECK = (
+    "        if(pending&1 || cpu_surface_pending_overlaps(address,bytes) || "
+    "cpu_surface_view_load(&s_cpu_surface_pending_sequence)!=pending)return 0;\n"
+)
 
 
 def function(source, name):
@@ -52,6 +59,9 @@ def wiring(source, region, request, init, backend):
     assert init.count(SWITCH) == 1, "only RSX_CPU_SURFACE_FAST=1 enables caller-side reads"
     assert init.count("vm_read_sync_set_handler(cpu_surface_request,NULL);") == 1, "one coherent read handler"
     assert region.count(RECHECK) == 1, "a client uses a view only when its sequence number did not change"
+    assert region.count(PENDING_RECHECK) == 1, (
+        "a client reads the recorded targets only between two steps of their sequence number"
+    )
     for name in ("cpu_surface_copy", "cpu_surface_prefetch_take"):
         body = function(region, name)
         assert body.index("rsx_surface_readback_rows(") < body.index("cpu_surface_view_update(r);"), (
@@ -145,6 +155,9 @@ MUTANTS = [
        "")]),
     ("growth-keeps-count", "region",
      [("(uintptr_t)table|next<<CPU_SURFACE_VIEW_COUNT", "(uintptr_t)table|count<<CPU_SURFACE_VIEW_COUNT")]),
+    ("ignores-recorded-target", "region", [(PENDING_CHECK, "if(pending&1 || ")]),
+    ("serves-changing-targets", "region",
+     [(PENDING_CHECK, "if(cpu_surface_pending_overlaps(address,bytes) || ")]),
 ]
 # Mutants of order and hooks that only the wiring check sees.
 def in_function(text, name, before, after):
@@ -164,6 +177,7 @@ WIRING_MUTANTS = [
     ("copy-publishes-before-pack", {"region": lambda text: in_function(
         text, "cpu_surface_copy", "    D3D12_RANGE range={0,(SIZE_T)bytes};void *mapped=NULL;\n",
         "    cpu_surface_view_update(r);\n    D3D12_RANGE range={0,(SIZE_T)bytes};void *mapped=NULL;\n")}),
+    ("pending-change-served", {"region": lambda text: text.replace(PENDING_RECHECK, "")}),
 ]
 
 
@@ -186,12 +200,17 @@ def main():
     for marker in ("/* PREFETCH_MODEL */", "/* PRODUCTION_REGION */", "/* PRODUCTION_TAIL */",
                    "/* PREFETCH_HELPERS */"):
         assert fixture.count(marker) == 1, marker
+    assert fixture.count("/* PRODUCTION_PENDING */") == 1, "/* PRODUCTION_PENDING */"
     assert prefetch.count("/* PRODUCTION */") == 1
     model = prefetch[: prefetch.index("/* PRODUCTION */")]
     helpers = prefetch[prefetch.index("/* ---- Scenario helpers ---- */"): prefetch.index("int main(int argc")]
     assert "static OffRT *surface(" in helpers and "static void boot(" in helpers
     for marker in (START, STOP):
         assert source.count(marker) == 1, marker
+    for marker in (PENDING_START, PENDING_STOP):
+        assert source.count(marker) == 1, marker
+    pending = source[source.index(PENDING_START): source.index(PENDING_STOP)] + "\n" + function(
+        source, "cpu_surface_batch_submitted")
     region = source[source.index(START): source.index(STOP)]
     tail = "\n".join(function(source, name) for name in TAIL)
     request = function(source, "cpu_surface_request")
@@ -231,7 +250,8 @@ def main():
         c = folder / "check.c"
         text = fixture
         for marker, value in (("/* PREFETCH_MODEL */", model), ("/* PRODUCTION_REGION */", region_text),
-                              ("/* PRODUCTION_TAIL */", tail_text), ("/* PREFETCH_HELPERS */", helpers)):
+                              ("/* PRODUCTION_TAIL */", tail_text), ("/* PRODUCTION_PENDING */", pending),
+                              ("/* PREFETCH_HELPERS */", helpers)):
             text = text.replace(marker, value)
         c.write_text(text, encoding="utf-8")
         exe = folder / ("check.exe" if os.name == "nt" else "check")

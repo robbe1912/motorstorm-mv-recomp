@@ -138,7 +138,9 @@ static int cpu_surface_view_probe(const CpuSurfaceView *v,u32 address,u32 bytes)
 }
 /* Client thread. Returns 1 when it served the read, so no request is queued.
  * A view that changes or waits for a copy makes the read take the queued
- * path. A read that touches no surface takes the queued path too. */
+ * path. A read that touches no surface takes the queued path too. While the
+ * renderer holds recorded draws, only a read that meets one of their colour
+ * targets takes the queued path. */
 /* Hooks of rsx_deform_surface.inc, the CPU buffer of a paint target. They
  * are NULL while that file is not in the build, or until its init runs:
  * then every path below is as it was. */
@@ -147,11 +149,23 @@ static struct {
     int (*owned)(u32 rsx_offset);          /* 1: level 0 of a listed surface, buffer mode on   */
     u64 (*sequence)(void);                 /* sum of the paint sequence numbers               */
 } s_cpu_surface_deform;
+/* Defined with the prompt service: the recorded draws of the current batch. */
+static _Atomic u64 s_cpu_surface_pending_sequence;
+static int cpu_surface_pending_overlaps(u32 address,u32 bytes);
 static int cpu_surface_fast_request(u32 address,u32 bytes,u32 client_thread) {
     if(!s_cpu_surface_fast)return 0;
     if(s_cpu_surface_deform.serve&&s_cpu_surface_deform.serve(address,bytes))return 1;
     u64 revision=cpu_surface_view_load(&s_cpu_surface_view_state);
-    if(revision&(CPU_SURFACE_VIEW_UPDATING|CPU_SURFACE_VIEW_RECORDED|CPU_SURFACE_VIEW_INCOMPLETE))return 0;
+    if(revision&(CPU_SURFACE_VIEW_UPDATING|CPU_SURFACE_VIEW_INCOMPLETE))return 0;
+    /* A recorded draw that is not submitted can change each surface it
+     * targets. A read that meets none of their targets sees the same bytes
+     * now as at the batch end. The renderer changes the list of targets
+     * between two steps of its sequence number: read one even number before
+     * and after the list. */
+    if(revision&CPU_SURFACE_VIEW_RECORDED){
+        u64 pending=cpu_surface_view_load(&s_cpu_surface_pending_sequence);
+        if(pending&1 || cpu_surface_pending_overlaps(address,bytes) || cpu_surface_view_load(&s_cpu_surface_pending_sequence)!=pending)return 0;
+    }
     u64 views=cpu_surface_view_load(&s_cpu_surface_views);
     CpuSurfaceView *v=(CpuSurfaceView *)(uintptr_t)(views&CPU_SURFACE_VIEW_ADDRESS);
     u64 hits=0;
