@@ -43,7 +43,6 @@ void evaluate_world_transforms(WorldTransforms& h) {
     }
 
     FloatScope floating;
-    std::vector<Float4> translations(h.count);
     const auto exponent = _mm_set1_epi32(0x7f800000);
     for (std::uint32_t i = 0; i < h.count; ++i) {
         for (const auto& row : h.local[i].row) {
@@ -52,8 +51,6 @@ void evaluate_world_transforms(WorldTransforms& h) {
                 throw std::domain_error("World transform non-finite input");
         }
         if (h.parent[i] == i) {
-            translations[i] = h.local[i].row[3];
-            translations[i].value[3] = 0;
             h.world[i] = h.local[i];
             h.world[i].row[3] = Float4{{0, 0, 0, 1}};
             continue;
@@ -76,10 +73,11 @@ void evaluate_world_transforms(WorldTransforms& h) {
         }
     }
 
+    const auto mask_xyz = _mm_castsi128_ps(_mm_setr_epi32(-1, -1, -1, 0));
     for (std::uint32_t i = 0; i < h.count; ++i) {
+        const auto root_t = _mm_and_ps(_mm_loadu_ps(h.local[h.root[i]].row[3].value), mask_xyz);
         _mm_storeu_ps(h.world[i].row[3].value,
-            _mm_add_ps(_mm_loadu_ps(h.world[i].row[3].value),
-                       _mm_loadu_ps(translations[h.root[i]].value)));
+            _mm_add_ps(_mm_loadu_ps(h.world[i].row[3].value), root_t));
     }
     if (_mm_getcsr() & 0x1du)
         throw std::domain_error("World transform floating-point range");

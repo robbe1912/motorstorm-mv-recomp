@@ -57,7 +57,7 @@ struct Snapshot {
     bool dirty=false,topology=false,expected_dirty=false,expected_topology=false;
     std::vector<Matrix4> local,before_world,expected_world;
     std::vector<std::uint32_t> parent,before_root,expected_root;
-    std::vector<Float4> before_translation,expected_translation;
+    std::vector<Float4> before_translation;
 };
 Snapshot capture(std::uint32_t object) {
     Snapshot s;s.object=object;s.hierarchy=object+12;range(s.hierarchy,36);
@@ -74,7 +74,6 @@ Snapshot capture(std::uint32_t object) {
     s.before_root=read_array<std::uint32_t>(s.root_ea,s.count);
     s.before_translation=read_array<Float4>(s.translation_ea,s.count);
     s.expected_world=s.before_world;s.expected_root=s.before_root;
-    s.expected_translation=s.before_translation;
     motorstorm::game::WorldTransforms view{s.count,s.local.data(),s.expected_world.data(),s.parent.data(),
         s.expected_root.data(),s.dirty,s.topology};
     motorstorm::game::evaluate_world_transforms(view);
@@ -88,6 +87,19 @@ template<class T> std::size_t different_words(const std::vector<T>& a,const std:
         different+=std::memcmp(reinterpret_cast<const char*>(a.data())+i,
                               reinterpret_cast<const char*>(b.data())+i,4)!=0;
     return different;
+}
+template<class T> bool guest_array_differs(const std::vector<T>& expected,std::uint32_t address) {
+    static_assert(sizeof(T)%4==0);
+    const std::size_t bytes=expected.size()*sizeof(T);
+    range(address,bytes);
+    const auto* exp=reinterpret_cast<const unsigned char*>(expected.data());
+    for(std::size_t i=0;i<bytes;i+=4) {
+        std::uint32_t gword,eword;
+        std::memcpy(&gword,vm_base+address+i,4);
+        std::memcpy(&eword,exp+i,4);
+        if(swap32(gword)!=eword)return true;
+    }
+    return false;
 }
 template<class T> void native_commit_array(std::uint32_t address,const std::vector<T>& values) {
     const auto* source=reinterpret_cast<const unsigned char*>(values.data());
@@ -149,11 +161,11 @@ NativeWork native_scene(std::uint32_t list) {
            vm_read32(h.hierarchy+16)!=h.world_ea||vm_read32(h.hierarchy+20)!=h.root_ea||
            vm_read32(h.hierarchy+24)!=h.parent_ea||vm_read32(h.hierarchy+32)!=h.translation_ea)
             throw std::runtime_error("Native scene hierarchy ownership changed");
-        if(different_words(h.local,read_array<Matrix4>(h.local_ea,h.count))||
-           different_words(h.parent,read_array<std::uint32_t>(h.parent_ea,h.count))||
-           different_words(h.before_world,read_array<Matrix4>(h.world_ea,h.count))||
-           different_words(h.before_root,read_array<std::uint32_t>(h.root_ea,h.count))||
-           different_words(h.before_translation,read_array<Float4>(h.translation_ea,h.count)))
+        if(guest_array_differs(h.local,h.local_ea)||
+           guest_array_differs(h.parent,h.parent_ea)||
+           guest_array_differs(h.before_world,h.world_ea)||
+           guest_array_differs(h.before_root,h.root_ea)||
+           guest_array_differs(h.before_translation,h.translation_ea))
             throw std::runtime_error("Native scene data ownership changed");
         if(different_words(h.before_root,h.expected_root))
             throw std::logic_error("Native clean topology changed roots");

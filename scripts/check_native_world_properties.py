@@ -131,7 +131,7 @@ def main(argv=None):
             return 0
         original = SOURCE.read_text(encoding='utf-8')
         mutations = {
-            'wrong-root-translation': [('translations[h.root[i]].value', 'translations[0].value')],
+            'wrong-root-translation': [('h.local[h.root[i]].row[3].value', 'h.local[0].row[3].value')],
             'reversed-parent-local': [
                 ('const auto& parent = h.world[h.parent[i]];', 'const auto& parent = h.local[i];'),
                 ('const auto* a = h.local[i].row[row].value;', 'const auto* a = h.world[h.parent[i]].row[row].value;'),
