@@ -168,22 +168,22 @@ def main():
     mutants = [
         (
             "adjacent-below-overlaps",
-            "(u64)address+bytes>s_cpu_surface_pending[i].begin",
-            "(u64)address+bytes>=s_cpu_surface_pending[i].begin",
+            "(u64)address+bytes>cpu_surface_view_load(&s_cpu_surface_pending[i].begin)",
+            "(u64)address+bytes>=cpu_surface_view_load(&s_cpu_surface_pending[i].begin)",
         ),
         (
             "adjacent-above-overlaps",
-            "if((u64)address<s_cpu_surface_pending[i].end",
-            "if((u64)address<=s_cpu_surface_pending[i].end",
+            "if((u64)address<cpu_surface_view_load(&s_cpu_surface_pending[i].end)",
+            "if((u64)address<=cpu_surface_view_load(&s_cpu_surface_pending[i].end)",
         ),
         (
             "no-submit-reset",
-            "    s_cpu_surface_pending_count=0;s_cpu_surface_pending_overflow=0;\n",
+            "    cpu_surface_view_store(&s_cpu_surface_pending_count,0);cpu_surface_view_store(&s_cpu_surface_pending_overflow,0);\n",
             "    (void)0;\n",
         ),
         ("stale-tail", "    s_cpu_surface_tail=kept;\n", "    (void)kept;\n"),
         ("serves-during-replay", "    if(s_cpu_surface_recording)return;", ""),
-        ("ignores-overflow", "    if(s_cpu_surface_pending_overflow)return 1;\n", ""),
+        ("ignores-overflow", "    if(cpu_surface_view_load(&s_cpu_surface_pending_overflow))return 1;\n", ""),
         (
             "flush-ignores-overlap",
             "wanted=cpu_surface_pending_overlaps(request->address,request->bytes);",
