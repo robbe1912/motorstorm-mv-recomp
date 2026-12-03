@@ -51,6 +51,11 @@ void spu_lockline_unlock(void);
  * mark costs one locked PPU store to a line the kernel owns anyway. */
 void spu_coh_reserve(spu_context* ctx, uint32_t ea);
 
+/* Optional page-table hook called with `ea >> 12` after a reservation is
+ * recorded in `g_spu_coh_bitmap` and `g_spu_coh_armed` is set. */
+typedef void (*spu_coh_mark_fn)(uint32_t page);
+void spu_coh_set_mark_hook(spu_coh_mark_fn fn);
+
 /* Is `addr`'s line marked? The PPU store fast path -- a range-free O(1) bitmap
  * lookup guarded by a global that is zero until the first GETLLAR. */
 int spu_coh_is_reserved(uint32_t addr);

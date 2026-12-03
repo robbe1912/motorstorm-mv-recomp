@@ -10,6 +10,9 @@
 #include "spu_context.h"
 #include <setjmp.h>
 #include <stdatomic.h>
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 /* See spu_context.h `irq_frame`. */
 typedef struct spu_irq_frame {
@@ -433,8 +436,159 @@ typedef void (*spu_drain_fn)(spu_context*);
 extern spu_drain_fn spu_lookup(uint32_t addr, int image_id);
 extern void (*spu_lifted_lookup(const spu_context* ctx, uint32_t lsa))(spu_context*); /* spu_channels.c */
 
-static void spu_drain_call_scoped_body(spu_context* ctx, uint32_t return_pc)
+#ifdef _WIN32
+/* SPU_INTERP_STATS=1 also times the drain loop. When no timed frame is
+ * active and one second has passed, the thread prints one head line and then
+ * one line per dispatch entry with the most self time:
+ *   [lanetime] tid=<n> qpc=<ticks> win_ms=<ms> cycles=<c> outer_ms=<ms>
+ *            outer_n=<n> all_n=<n> drain_ms=<ms> drain_n=<n> unwinds=<n>
+ *            d1= d2= d3= d4= d5=
+ *   [lanetime] tid=<n> img=<i> pc=0x<ls> ms=<self ms> n=<n>
+ * A dispatch is one call of a lifted function or of the resolver
+ * spu_indirect_branch (img 4294967295) from a drain body. outer: the
+ * dispatches of depth 1, inclusive. all: the dispatches at every depth; d1 to
+ * d5 count them by depth 1, 2, 3 to 4, 5 to 8, 9 and more. The self time of a
+ * dispatch is its inclusive time less the inclusive time of the dispatches
+ * that it started. drain: the time inside the drain bodies that is not inside
+ * their own dispatches. A drain body that starts inside a dispatch is part of
+ * the inclusive time of that dispatch. unwinds: the halts and the restarts
+ * that dropped every timed frame of the thread. The clock is the TSC,
+ * calibrated once per thread on QPC. The epoch of a thread does not change. */
+#include <intrin.h>
+enum { LT_SLOTS = 64, LT_TOP = 12, LT_DB = 5 };
+typedef struct { uint32_t image, pc, n; double ms; } LtSlot;
+static SPU_THREAD_LOCAL int           lt_on = -1;
+static SPU_THREAD_LOCAL double        lt_hz;          /* TSC ticks per second */
+static SPU_THREAD_LOCAL int64_t       lt_tsc0;        /* TSC at the epoch of the thread */
+static SPU_THREAD_LOCAL ULONGLONG     lt_cycles;      /* thread cycles at the window start */
+static SPU_THREAD_LOCAL double        lt_due;         /* next report time in seconds */
+static SPU_THREAD_LOCAL int32_t       lt_depth, lt_bodies;
+static SPU_THREAD_LOCAL uint32_t      lt_n, lt_all, lt_drain_n, lt_unwinds;
+static SPU_THREAD_LOCAL uint32_t      lt_depth_n[LT_DB];
+static SPU_THREAD_LOCAL double        lt_ms;          /* inclusive time of the depth 1 dispatches */
+static SPU_THREAD_LOCAL double        lt_child_ms;    /* inclusive time of the dispatches that the running dispatch started */
+static SPU_THREAD_LOCAL double        lt_disp_ms;     /* inclusive time of the dispatches of the running drain body */
+static SPU_THREAD_LOCAL double        lt_drain_ms;
+static SPU_THREAD_LOCAL LtSlot        lt_slot[LT_SLOTS];
+
+static int lt_enabled(void)
 {
+    if (lt_on < 0) { const char* e = getenv("SPU_INTERP_STATS"); lt_on = e && atoi(e) != 0; }
+    return lt_on;
+}
+
+static void lt_init(void)
+{
+    LARGE_INTEGER q0, q1, f;
+    ULONGLONG t0, t1;
+    QueryPerformanceFrequency(&f);
+    QueryPerformanceCounter(&q0);
+    t0 = __rdtsc();
+    Sleep(2);
+    t1 = __rdtsc();
+    QueryPerformanceCounter(&q1);
+    lt_hz = q1.QuadPart > q0.QuadPart
+        ? (double)(t1 - t0) * (double)f.QuadPart / (double)(q1.QuadPart - q0.QuadPart) : 3.5e9;
+    QueryThreadCycleTime(GetCurrentThread(), &lt_cycles);
+    lt_tsc0 = (int64_t)__rdtsc();
+    lt_due = 1.0;
+}
+
+static double lt_now(void)             /* seconds since the epoch of the thread */
+{
+    return (double)((int64_t)__rdtsc() - lt_tsc0) / lt_hz;
+}
+
+static void lt_report(void)
+{
+    LARGE_INTEGER qpc;
+    ULONGLONG cycles = 0;
+    const double now = lt_now();
+    QueryPerformanceCounter(&qpc);
+    QueryThreadCycleTime(GetCurrentThread(), &cycles);
+    fprintf(stderr, "[lanetime] tid=%lu qpc=%lld win_ms=%.1f cycles=%llu outer_ms=%.3f outer_n=%u all_n=%u "
+            "drain_ms=%.3f drain_n=%u unwinds=%u d1=%u d2=%u d3=%u d4=%u d5=%u\n",
+            GetCurrentThreadId(), (long long)qpc.QuadPart, (now - (lt_due - 1.0)) * 1000.0,
+            (unsigned long long)(cycles - lt_cycles), lt_ms * 1000.0, lt_n, lt_all,
+            lt_drain_ms * 1000.0, lt_drain_n, lt_unwinds,
+            lt_depth_n[0], lt_depth_n[1], lt_depth_n[2], lt_depth_n[3], lt_depth_n[4]);
+    for (int shown = 0; shown < LT_TOP; shown++) {
+        int best = -1;
+        for (int j = 0; j < LT_SLOTS; j++)
+            if (lt_slot[j].n && (best < 0 || lt_slot[best].ms < lt_slot[j].ms)) best = j;
+        if (best < 0) break;
+        fprintf(stderr, "[lanetime] tid=%lu img=%u pc=0x%05X ms=%.3f n=%u\n",
+                GetCurrentThreadId(), lt_slot[best].image, lt_slot[best].pc,
+                lt_slot[best].ms * 1000.0, lt_slot[best].n);
+    }
+    for (int j = 0; j < LT_SLOTS; j++) { lt_slot[j].n = 0; lt_slot[j].ms = 0; }
+    lt_ms = lt_child_ms = lt_drain_ms = 0;
+    lt_n = lt_all = lt_drain_n = lt_unwinds = 0;
+    for (int j = 0; j < LT_DB; j++) lt_depth_n[j] = 0;
+    lt_due = now + 1.0;
+    lt_cycles = cycles;
+}
+
+/* A halt or a restart of the thread dropped every timed frame. */
+void spu_lt_unwind(void)
+{
+    if (!lt_enabled()) return;
+    lt_depth = 0; lt_bodies = 0;
+    lt_child_ms = 0; lt_disp_ms = 0;
+    lt_unwinds++;
+}
+
+static void lt_dispatch(spu_context* ctx, void (*fn)(spu_context*))
+{
+    uint32_t image, pc, h, d;
+    int j;
+    double child_saved, a, b, inc, self;
+    if (!lt_enabled()) { fn(ctx); return; }
+    if (!lt_hz) lt_init();
+    /* The entry is read before the call: the callee moves pc and image. */
+    image = fn == spu_indirect_branch ? 0xFFFFFFFFu : (uint32_t)ctx->image_id;
+    pc = ctx->pc & SPU_LS_MASK;
+    child_saved = lt_child_ms;
+    lt_child_ms = 0;
+    lt_depth++;
+    d = (uint32_t)lt_depth;
+    lt_depth_n[d <= 2 ? d - 1 : d <= 4 ? 2 : d <= 8 ? 3 : 4]++;
+    a = lt_now();
+    fn(ctx);
+    b = lt_now();
+    inc = b - a;
+    self = inc - lt_child_ms;
+    if (self < 0) self = 0;
+    lt_child_ms = child_saved + inc;
+    lt_disp_ms += inc;
+    if (lt_depth > 0) lt_depth--;
+    lt_all++;
+    h = (pc >> 2) * 2654435761u;
+    for (j = 0; j < LT_SLOTS; j++) {
+        int k = (int)((h + (uint32_t)j) & (LT_SLOTS - 1));
+        if (!lt_slot[k].n || (lt_slot[k].image == image && lt_slot[k].pc == pc)) break;
+    }
+    if (j == LT_SLOTS) { j = 0; lt_slot[0].n = 0; lt_slot[0].ms = 0; }
+    lt_slot[j].image = image; lt_slot[j].pc = pc;
+    lt_slot[j].ms += self; lt_slot[j].n++;
+    if (!lt_depth) { lt_ms += inc; lt_n++; }
+    /* A report runs only when no timed frame is active. */
+    if (!lt_depth && !lt_bodies && b >= lt_due) lt_report();
+}
+#else
+#define lt_dispatch(ctx, fn) (fn)(ctx)
+void spu_lt_unwind(void) {}
+#endif
+
+
+static void spu_drain_call_scoped_body_impl(spu_context* ctx, uint32_t return_pc)
+{
+#ifdef _WIN32
+    /* Timing state at the interrupt frame of this body. The iret landing
+     * abandons every timed frame that is deeper than that frame. */
+    uint32_t lt_snap_depth = 0, lt_snap_bodies = 0;
+    double lt_snap_child = 0, lt_snap_disp = 0, lt_snap_t = 0;
+#endif
     spu_depth_guard(ctx);
     /* The frame an interrupt taken in THIS loop returns to. It stays armed
      * after the handler's first host function returns -- the handler keeps
@@ -669,6 +823,12 @@ static void spu_drain_call_scoped_body(spu_context* ctx, uint32_t return_pc)
                         ctx->irq_frame = &f;
                     }
                     if (setjmp(f.env) == 0) {
+#ifdef _WIN32
+                        if (lt_on > 0) {
+                            lt_snap_depth = lt_depth; lt_snap_bodies = lt_bodies;
+                            lt_snap_child = lt_child_ms; lt_snap_disp = lt_disp_ms; lt_snap_t = lt_now();
+                        }
+#endif
                         if (owned && !spu_native_owned_run_ok(ctx,ctx->pc))
                             vf=spu_indirect_branch;
                         PS3_SPU_DISPATCH(ctx, vf);
@@ -676,6 +836,14 @@ static void spu_drain_call_scoped_body(spu_context* ctx, uint32_t return_pc)
                     { static int _vt = 0; if (ctx->policy_mode && ctx->image_id == 200 && _vt++ < 24) fprintf(stderr, "[vfret] post-take pc=0x%05X tramp=%d r0=0x%05X\n", ctx->pc & SPU_LS_MASK, g_spu_trampoline_fn != 0, ctx->gpr[0]._u32[0] & SPU_LS_MASK); }
                     } else {
                         /* iret fired deeper: registers restored, pc = srr0 */
+#ifdef _WIN32
+                        if (lt_on > 0) {
+                            /* The abandoned frames count as one dispatch of this body. */
+                            lt_depth = lt_snap_depth; lt_bodies = lt_snap_bodies;
+                            lt_child_ms = lt_snap_child;
+                            lt_disp_ms = lt_snap_disp + (lt_now() - lt_snap_t);
+                        }
+#endif
                         ctx->host_depth = f.depth;
                         ctx->image_id = f.image_id;
                         /* Forced-interp PM resumes the srr0 continuation
@@ -690,7 +858,7 @@ static void spu_drain_call_scoped_body(spu_context* ctx, uint32_t return_pc)
                 }
             }
             PS3_SPU_DISPATCH(ctx, fn);
-            fn(ctx);
+            lt_dispatch(ctx, fn);
         }
         if ((ctx->pc & SPU_LS_MASK) == (return_pc & SPU_LS_MASK)) {
             SPU_DRAIN_POP_IRQ();
@@ -734,6 +902,31 @@ static void spu_drain_call_scoped_body(spu_context* ctx, uint32_t return_pc)
 #undef SPU_DRAIN_POP_IRQ
 }
 
+#ifdef _WIN32
+/* Timed entry of the drain body. A nested body restores the dispatch time of
+ * its parent and adds nothing: the dispatch that runs the body holds that
+ * time. The report waits for the end of the outermost body. */
+static void spu_drain_call_scoped_body(spu_context* ctx, uint32_t return_pc)
+{
+    double disp_saved, a, inc;
+    if (!lt_enabled()) { spu_drain_call_scoped_body_impl(ctx, return_pc); return; }
+    if (!lt_hz) lt_init();
+    disp_saved = lt_disp_ms;
+    lt_disp_ms = 0;
+    lt_bodies++;
+    a = lt_now();
+    spu_drain_call_scoped_body_impl(ctx, return_pc);
+    inc = lt_now() - a;
+    lt_drain_ms += inc - lt_disp_ms;
+    lt_disp_ms = disp_saved;
+    lt_bodies--;
+    lt_drain_n++;
+    if (!lt_depth && !lt_bodies && lt_now() >= lt_due) lt_report();
+}
+#else
+#define spu_drain_call_scoped_body(ctx, return_pc) spu_drain_call_scoped_body_impl(ctx, return_pc)
+void spu_lt_unwind(void) {}
+#endif
 void spu_drain_call(spu_context* ctx, uint32_t return_pc) {
     uint64_t saved=spu_sf_simd_enter();
     spu_drain_call_scoped_body(ctx,return_pc);

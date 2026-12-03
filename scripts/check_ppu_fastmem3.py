@@ -768,6 +768,9 @@ static void set_line(uint32_t ea, int on)
     if (on) { spu_coh_reserve(0, ea); return; }
     uint32_t line = ea >> 7;
     g_spu_coh_bitmap[line >> 3] &= (unsigned char)~(1u << (line & 7));
+#if PPU_FM4
+    ppu_fm_kind[ea >> PPU_FM_PAGE_SHIFT] &= (unsigned char)~(PPU_FM_K_WRITE | PPU_FM_K_COH);
+#endif
 }
 
 /* A store on a reserved line goes to the family with the address of the
@@ -983,6 +986,31 @@ static int lean_alias(void)
     return 0;
 }
 
+/* Step 4, move 3: SPU lock-line coherency in the page byte. */
+static int lean_coh(void)
+{
+    const uint32_t plain = 0x22001080u;
+    const uint32_t page = 0x45600000u;
+    const uint32_t prim = page - PPU_FM_ALIAS_DELTA;
+    unsigned char got;
+    if (page_byte("coh_before", plain, 0)) return 1;
+    spu_coh_reserve(0, plain);
+    if (page_byte("coh_marked", plain, PPU_FM_K_WRITE | PPU_FM_K_COH)) return 1;
+    if (page_byte("coh_prev", plain - 0x1000u, 0)) return 1;
+    if (page_byte("coh_next", plain + 0x1000u, 0)) return 1;
+    /* Window update (ppu_fm_window_end) preserves K_WRITE | K_COH on a coherent page. */
+    sysmem_alias_record(prim, 0x1000u);
+    spu_coh_reserve(0, page + 0x80u);
+    got = ppu_fm_kind[page >> PPU_FM_PAGE_SHIFT];
+    if (got != (PPU_FM_K_ALIAS | PPU_FM_K_WRITE | PPU_FM_K_COH))
+        return fail("coh_win_alias_bits", got, PPU_FM_K_ALIAS | PPU_FM_K_WRITE | PPU_FM_K_COH);
+    sysmem_alias_record(page + 0x800u, 0x800u);
+    got = ppu_fm_kind[page >> PPU_FM_PAGE_SHIFT];
+    if (got != (PPU_FM_K_READ | PPU_FM_K_WRITE | PPU_FM_K_COH))
+        return fail("coh_win_mixed_bits", got, PPU_FM_K_READ | PPU_FM_K_WRITE | PPU_FM_K_COH);
+    return 0;
+}
+
 #endif
 
 int main(int argc, char** argv)
@@ -1033,6 +1061,7 @@ int main(int argc, char** argv)
     if (!strcmp(mode, "leanbits")) return lean_bits();
     if (!strcmp(mode, "leansync")) return lean_sync();
     if (!strcmp(mode, "leanalias")) return lean_alias();
+    if (!strcmp(mode, "leancoh")) return lean_coh();
 #endif
     printf("FAIL mode %s unknown\n", mode);
     return 1;
@@ -1040,7 +1069,7 @@ int main(int argc, char** argv)
 '''
 
 MODES = ("unarmed", "all", "count", "diag", "kill", "watch", "bounds", "spin", "spinoff", "coh")
-LEAN_MODES = ("leanbits", "leansync", "leanalias")     # the lean gate (PPU_FM4)
+LEAN_MODES = ("leanbits", "leansync", "leanalias", "leancoh")     # the lean gate (PPU_FM4)
 LAYOUTS = (1, 0)     # PPU_FM_INLINE_FAST: inline at each call site, then one copy per unit
 # The paths, as lists of defines: the lean gate (the default of the header),
 # step 3 (PPU_FM4 0), and the path before step 3 (PPU_FM3 0).
@@ -1150,6 +1179,18 @@ ARM_WINDOW_MUTANTS = [
      "        if (ppu_fm_kind[p] & PPU_FM_K_ALIAS) kind = 0;\n", "        if (0) kind = 0;\n", (1,), "lean"),
 ]
 
+# Step 4, move 3: coherency in the page byte.
+COH_ARM_MUTANTS = [
+    ("coh hook not installed", "    spu_coh_set_mark_hook(ppu_fm_mark_coh);\n", "", (1,), "lean"),
+    ("coh owner bit lost on window end",
+     "        if (old & PPU_FM_K_COH)\n"
+     "            next |= (unsigned char)(PPU_FM_K_WRITE | PPU_FM_K_COH);\n", "", (1,), "lean"),
+]
+COH_FILE_MUTANTS = [
+    ("coh reserve does not call mark hook",
+     "    if (s_coh_mark_hook) s_coh_mark_hook(ea >> 12);\n", "", (1,), "lean"),
+]
+
 # The mutants of the paths before PPU_FM4 that must fail on the lean path too:
 # their code is the same there.
 ALSO_LEAN = ("read32: ref-poll fence skipped", "fire helper passes a null caller address",
@@ -1163,7 +1204,8 @@ GROUPS = (("header", HEADER_MUTANTS, "header"), ("alias", ALIAS_MUTANTS, "alias"
           ("arm", ARM_MUTANTS, "arm"), ("header", HEADER_LEAN_MUTANTS, "header"),
           ("arm", ARM_LEAN_MUTANTS, "arm"), ("sync", SYNC_MUTANTS, "sync"),
           ("header", WINDOW_HEADER_MUTANTS, "header"), ("arm", WINDOW_ARM_MUTANTS, "arm"),
-          ("alias", WINDOW_ALIAS_MUTANTS, "alias"), ("arm", ARM_WINDOW_MUTANTS, "arm"))
+          ("alias", WINDOW_ALIAS_MUTANTS, "alias"), ("arm", ARM_WINDOW_MUTANTS, "arm"),
+          ("arm", COH_ARM_MUTANTS, "arm"), ("coh", COH_FILE_MUTANTS, "coh"))
 
 # The externals of the coherency file that the fixture does not use. The
 # file links whole: its reserve function is a writer of the page byte. The

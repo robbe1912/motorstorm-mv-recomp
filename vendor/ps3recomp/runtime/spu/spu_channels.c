@@ -580,6 +580,7 @@ void spu_native_owned_interpret(spu_context* ctx) {
     spu_pm_interp_trampoline(ctx);
 }
 
+extern void spu_lt_unwind(void); /* spu_drain.c: a halt or a restart drops the lane timing frames */
 int spu_run_with_halt(void (*entry)(spu_context*), spu_context* ctx)
 {
     int halted = 0;
@@ -630,12 +631,14 @@ int spu_run_with_halt(void (*entry)(spu_context*), spu_context* ctx)
     case 1:
         spu_sf_simd_leave(sf_mark);
         spu_interp_stats_unwind(stats_mark);
+        spu_lt_unwind();
         halted = 1;
         g_spu_trampoline_fn = 0;
         break;
     case 2: {
         spu_sf_simd_leave(sf_mark);
         spu_interp_stats_unwind(stats_mark);
+        spu_lt_unwind();
         /* A one-way guest stack reset invalidates every lifted host caller.
          * Re-enter its target with the same guest state on the driver stack. */
         ctx->host_depth = 0;
@@ -1948,6 +1951,12 @@ int spu_registry_entry(uint32_t i, void** host, uint32_t* ls_addr)
     return 1;
 }
 
+/* Image id of a registry entry (0 when out of range); for the profiler. */
+uint32_t spu_registry_image(uint32_t i)
+{
+    return i < s_registry_count ? (uint32_t)s_registry[i].image_id : 0u;
+}
+
 /* Hash index over the registry. spu_lookup runs on EVERY guest indirect
  * branch -- with the Bink decoder live that is millions of dispatches per
  * second, and the old linear scan (~950 binkspu entries walked per branch)
@@ -2400,17 +2409,23 @@ static unsigned s_stage_good_n;
  * the header key is complete at the end of this call. */
 static int stage_hash_bytes(spu_context* ctx, const uint8_t* ls, uint32_t size)
 {
-    for (uint32_t i = 0; i < size; ++i)
-        ctx->stage_fnv = (ctx->stage_fnv ^ ls[i]) * 1099511628211ULL;
+    uint64_t h = ctx->stage_fnv;
     int header_ready = 0;
     if (ctx->stage_hdr_len < ctx->stage_hdr_span) {
         uint32_t take = ctx->stage_hdr_span - ctx->stage_hdr_len;
         if (take > size) take = size;
         for (uint32_t i = 0; i < take; ++i)
-            ctx->stage_hdr_fnv = (ctx->stage_hdr_fnv ^ ls[i]) * 1099511628211ULL;
+            h = (h ^ ls[i]) * 1099511628211ULL;
+        ctx->stage_hdr_fnv = h;
         ctx->stage_hdr_len += take;
         header_ready = ctx->stage_hdr_len == ctx->stage_hdr_span;
+        for (uint32_t i = take; i < size; ++i)
+            h = (h ^ ls[i]) * 1099511628211ULL;
+    } else {
+        for (uint32_t i = 0; i < size; ++i)
+            h = (h ^ ls[i]) * 1099511628211ULL;
     }
+    ctx->stage_fnv = h;
     return header_ready;
 }
 /* Account one policy-mode transfer into LS [lsa, lsa+size). Writes the

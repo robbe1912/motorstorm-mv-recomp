@@ -276,6 +276,9 @@ extern volatile uint32_t ppu_fm_slow;
  * for it. Valid when no route bit is set: a set route bit sends the
  * access out of line, which has the exact answer. */
 #define PPU_FM_K_ALIAS 0x40u
+/* Owner bit for SPU lock-line coherency: spu_coh_reserve sets K_WRITE | K_COH
+ * on the page so plain stores need no inline bitmap check. */
+#define PPU_FM_K_COH   0x80u
 #endif
 extern unsigned char ppu_fm_kind[PPU_FM_PAGES];
 
@@ -309,6 +312,7 @@ extern void ppu_fm_count_hit(unsigned accessor);
  * volatile: flips at RUNTIME mid-session (see above). */
 extern volatile int    g_spu_coh_armed;
 extern int       spu_coh_is_reserved(uint32_t addr);
+extern void      spu_coh_set_mark_hook(void (*fn)(uint32_t page));
 
 /* Reserved-line bitmap of runtime/spu/spu_coherency.h, declared here without
  * its include chain: that header pulls the SPU context into lifted guest
@@ -499,9 +503,9 @@ static __inline unsigned char ppu_fm_page(uint32_t index)
  * byte, and only the flag bits of the mask from the word. */
 #define PPU_FM_LEAN(k, kind, mask)                                              \
     ((unsigned char)((k) | (unsigned char)ppu_fm_slow) & (unsigned char)((kind) | (mask)))
-typedef char ppu_fm_lean_read_mask[((PPU_FM_K_READ | PPU_FM_S_READ) & (PPU_FM_K_WRITE | PPU_FM_K_SYNC | PPU_FM_K_ALIAS)) == 0 ? 1 : -1];
-typedef char ppu_fm_lean_write_mask[((PPU_FM_K_WRITE | PPU_FM_S_WRITE) & (PPU_FM_K_READ | PPU_FM_K_SYNC | PPU_FM_K_ALIAS)) == 0 ? 1 : -1];
-typedef char ppu_fm_lean_alias_bit[(PPU_FM_K_ALIAS & (PPU_FM_K_READ | PPU_FM_K_WRITE | PPU_FM_K_SYNC | PPU_FM_S_ALL)) == 0 ? 1 : -1];
+typedef char ppu_fm_lean_read_mask[((PPU_FM_K_READ | PPU_FM_S_READ) & (PPU_FM_K_WRITE | PPU_FM_K_SYNC | PPU_FM_K_ALIAS | PPU_FM_K_COH)) == 0 ? 1 : -1];
+typedef char ppu_fm_lean_write_mask[((PPU_FM_K_WRITE | PPU_FM_S_WRITE) & (PPU_FM_K_READ | PPU_FM_K_SYNC | PPU_FM_K_ALIAS | PPU_FM_K_COH)) == 0 ? 1 : -1];
+typedef char ppu_fm_lean_alias_bit[(PPU_FM_K_ALIAS & (PPU_FM_K_READ | PPU_FM_K_WRITE | PPU_FM_K_SYNC | PPU_FM_K_COH | PPU_FM_S_ALL)) == 0 ? 1 : -1];
 /* PPU_FM4: the alias answer of the call site. The site comes here with the
  * page byte of the EA, a set K_ALIAS, and no route bit and no flag bit
  * for the kind: the lean gate has made that test. The access runs on the
@@ -564,8 +568,8 @@ struct PPU_FM_SPIN {
 };
 #define PPU_FM_SPIN_DET(state, ea, fire_args)                               \
     do {                                                                   \
-        struct PPU_FM_SPIN* fm_ = (state);                                 \
         if (PPU_FM_LIKELY(!ppu_fm_spin_det)) break;                        \
+        struct PPU_FM_SPIN* fm_ = (state);                                 \
         if ((uint32_t)(ea) == fm_->last) {                                 \
             if (PPU_FM_UNLIKELY(++fm_->n == 200000)) { fire_args; fm_->n = 0; } \
         } else { fm_->last = (uint32_t)(ea); fm_->n = 0; }                 \
@@ -692,6 +696,33 @@ static __inline PPU_FM_ALWAYS_INLINE void ppu_fm_write64_body(uint64_t a, uint32
     uint64_t b = PPU_FM_BSWAP64(v);
     PPU_FM_ST64(vm_base + ea, b);
 }
+
+#if PPU_FM4
+/* PPU_FM4: lean store bodies. Coherent pages carry PPU_FM_K_WRITE | PPU_FM_K_COH
+ * in ppu_fm_kind and route through ppu_fm_writeN_out -> ppu_fm_writeN_body. */
+static __inline PPU_FM_ALWAYS_INLINE void ppu_fm_write8_lean(uint32_t ea, uint8_t v)
+{
+    PPU_FM_ST8(vm_base + ea, v);
+}
+
+static __inline PPU_FM_ALWAYS_INLINE void ppu_fm_write16_lean(uint32_t ea, uint16_t v)
+{
+    uint16_t b = (uint16_t)PPU_FM_BSWAP16(v);
+    PPU_FM_ST16(vm_base + ea, b);
+}
+
+static __inline PPU_FM_ALWAYS_INLINE void ppu_fm_write32_lean(uint32_t ea, uint32_t v)
+{
+    uint32_t b = PPU_FM_BSWAP32(v);
+    PPU_FM_ST32(vm_base + ea, b);
+}
+
+static __inline PPU_FM_ALWAYS_INLINE void ppu_fm_write64_lean(uint32_t ea, uint64_t v)
+{
+    uint64_t b = PPU_FM_BSWAP64(v);
+    PPU_FM_ST64(vm_base + ea, b);
+}
+#endif
 
 /* ----------------------------------------------------------------------- */
 /* out-of-line functions: one copy per unit                                 */
@@ -856,7 +887,7 @@ static __inline PPU_FM_NOINLINE void ppu_fm_write64_out(uint64_t a, uint64_t v)
             name##_out(a, v);                                                 \
             return;                                                           \
         }                                                                     \
-        name##_body(a, ea, v);                                                \
+        name##_lean(ea, v);                                                   \
     }
 
 

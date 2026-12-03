@@ -114,6 +114,10 @@ unsigned cellGcm_flip_request_count(void);
 void*    cellGcm_fifo_kick_event(void);
 }
 
+/* ppu_loader.cpp: the opt-in PS3_SAMPLE profiler over the guest and runtime
+ * code of every thread. Inert unless PS3_SAMPLE is set. C++ linkage. */
+void ps3_sampler_start(void);
+
 /* ---------------------------------------------------------------------------
  * RSX present backend
  * -----------------------------------------------------------------------*/
@@ -456,6 +460,9 @@ int main(int argc, char** argv)
     g_ps3_guest_caller = harness_guest_caller;
     { HANDLE _fc = CreateThread(NULL, 4u * 1024 * 1024, frame_clock, NULL, 0, NULL);
       ps3_thread_setname((uintptr_t)_fc, "frame_clock"); }
+    /* Opt-in sampling profiler (PS3_SAMPLE=<ms>): after the lifted tables are
+     * registered, before the first guest instruction. */
+    ps3_sampler_start();
 
     printf("\n[boot] dispatching entry OPD 0x%08X (stack top 0x%08X)\n\n",
            entry, STACK_TOP);

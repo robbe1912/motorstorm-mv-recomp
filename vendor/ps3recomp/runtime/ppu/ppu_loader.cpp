@@ -390,15 +390,40 @@ static void sc_trace(uint64_t num, ppu_context* ctx, uint64_t a3, uint64_t a4,
 struct SampHG { uintptr_t h; uint32_t g; int spu; };
 extern "C" uint32_t spu_registry_size(void);
 extern "C" int      spu_registry_entry(uint32_t i, void** host, uint32_t* ls_addr);
+extern "C" uint32_t spu_registry_image(uint32_t i);
+
+/* Sampler key: a lifted PPU function is its guest address; a lifted SPU body
+ * is bit 31 plus the image id and the local-store address, because every
+ * image numbers its local store from zero. */
+static uint32_t samp_spu_key(uint32_t image, uint32_t ls)
+{
+    return 0x80000000u | ((image & 0x1FFFu) << 18) | (ls & 0x3FFFFu);
+}
+
+static void samp_fmt(char* out, size_t cap, uint32_t g)
+{
+    if (g & 0x80000000u)
+        _snprintf_s(out, cap, _TRUNCATE, "spu%u_LS_%05X", (g >> 18) & 0x1FFFu, g & 0x3FFFFu);
+    else
+        _snprintf_s(out, cap, _TRUNCATE, "func_%08X", g);
+}
 static SampHG*  s_samp_map = nullptr;
 static uint64_t s_samp_n   = 0;
+static uint64_t s_samp_map_ppu = 0;      /* the two tables the map holds */
+static uint32_t s_samp_map_spu = 0;
 
 static void samp_build_map(void)
 {
-    if (s_samp_map || !function_table_count) return;
+    /* The title loads its SPU images and registers PPU entry points after
+     * boot, so rebuild when either table grew. Only the sampler thread reads
+     * the map, between two samples. */
+    if (!function_table_count) return;
     uint32_t nspu = spu_registry_size();
-    s_samp_map = (SampHG*)malloc(((size_t)function_table_count + nspu) * sizeof(SampHG));
-    if (!s_samp_map) return;
+    if (s_samp_map && nspu == s_samp_map_spu && function_table_count == s_samp_map_ppu) return;
+    SampHG* fresh = (SampHG*)malloc(((size_t)function_table_count + nspu) * sizeof(SampHG));
+    if (!fresh) return;
+    free(s_samp_map); s_samp_map = fresh;
+    s_samp_map_ppu = function_table_count; s_samp_map_spu = nspu;
     uint64_t n = 0;
     for (uint64_t k = 0; k < function_table_count; k++) {
         s_samp_map[n].h   = (uintptr_t)function_table[k].func;
@@ -411,7 +436,7 @@ static void samp_build_map(void)
         void* host = 0; uint32_t ls = 0;
         if (!spu_registry_entry(k, &host, &ls) || !host) continue;
         s_samp_map[n].h   = (uintptr_t)host;
-        s_samp_map[n].g   = ls;
+        s_samp_map[n].g   = samp_spu_key(spu_registry_image(k), ls);
         s_samp_map[n].spu = 1; n++;
     }
     s_samp_n = n;
@@ -498,19 +523,48 @@ static uint64_t s_tid_ct[SAMP_TIDS];
  * thread", because it contributes no guest samples at all -- it is alive,
  * not dispatching, and not burning CPU, which means it is blocked in host
  * code. Counting ntdll vs everything else per thread says so directly. */
-#define SAMP_TIDS2 32
+#define SAMP_TIDS2 96
 static uint32_t s_t2_id[SAMP_TIDS2];
 static uint64_t s_t2_guest[SAMP_TIDS2], s_t2_ntdll[SAMP_TIDS2], s_t2_other[SAMP_TIDS2];
 
-static void samp_tid2(uint32_t tid, int guest, int ntdll)
+/* Per thread: the guest functions and the main-module code buckets it runs.
+ * One hot function on the main thread and another on an SPU lane are
+ * different findings, so each thread keeps its own counters. */
+#define SAMP_TFN 64
+#define SAMP_TRVA 256
+static uint32_t s_tfn_key[SAMP_TIDS2][SAMP_TFN];
+static uint32_t s_tfn_ct[SAMP_TIDS2][SAMP_TFN];
+static uint32_t s_trva_key[SAMP_TIDS2][SAMP_TRVA];
+static uint32_t s_trva_ct[SAMP_TIDS2][SAMP_TRVA];
+#define SAMP_TST 96
+static uint32_t s_tst_key[SAMP_TIDS2][SAMP_TST];
+static uint32_t s_tst_ct[SAMP_TIDS2][SAMP_TST];
+/* Program counter inside ntdll, 16-byte buckets (a system-call stub is 32
+ * bytes): the return address of a blocked thread names the system call it
+ * waits in. Resolved offline against the ntdll export table. */
+#define SAMP_TNT 128
+static uint32_t s_tnt_key[SAMP_TIDS2][SAMP_TNT];
+static uint32_t s_tnt_ct[SAMP_TIDS2][SAMP_TNT];
+
+static int samp_tid_slot(uint32_t tid)
 {
     for (int k = 0; k < SAMP_TIDS2; k++) {
         if (!s_t2_id[k] && !s_t2_guest[k] && !s_t2_ntdll[k] && !s_t2_other[k]) s_t2_id[k] = tid;
-        if (s_t2_id[k] == tid) {
-            if (guest) s_t2_guest[k]++; else if (ntdll) s_t2_ntdll[k]++; else s_t2_other[k]++;
-            return;
-        }
+        if (s_t2_id[k] == tid) return k;
     }
+    return -1;
+}
+
+/* Fixed-capacity counted set: a key that does not fit replaces the smallest
+ * count, so hot keys stay and a cold key costs one sample. Zero is no key. */
+static void samp_count(uint32_t* key, uint32_t* ct, int cap, uint32_t value)
+{
+    int low = 0;
+    for (int i = 0; i < cap; i++) {
+        if (key[i] == value) { ct[i]++; return; }
+        if (ct[i] < ct[low]) low = i;
+    }
+    key[low] = value; ct[low] = 1;
 }
 
 static void samp_tid_hit(uint32_t tid)
@@ -521,12 +575,13 @@ static void samp_tid_hit(uint32_t tid)
     }
 }
 
-static int samp_mod_hit(uintptr_t rip)
+static int samp_mod_hit(uintptr_t rip, uintptr_t* module)
 {
     HMODULE h = NULL;
     if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
                             GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                             (LPCSTR)rip, &h) || !h) return 0;
+    if (module) *module = (uintptr_t)h;
     char path[MAX_PATH]; if (!GetModuleFileNameA(h, path, sizeof path)) return 0;
     const char* base = strrchr(path, 92); base = base ? base + 1 : path;
     for (int k = 0; k < SAMP_MODS; k++) {
@@ -546,13 +601,18 @@ static int samp_mod_hit(uintptr_t rip)
 static uint32_t s_rva_key[SAMP_RVAS];
 static uint64_t s_rva_ct[SAMP_RVAS];
 
-static void samp_rva_hit(uintptr_t rip)
+static uint32_t samp_rva_key_of(uintptr_t rip)
 {
     static uintptr_t base;
     if (!base) base = (uintptr_t)GetModuleHandleA(NULL);
     uintptr_t off = rip - base;
-    if (off >= 0x40000000u) return;
-    uint32_t key = (uint32_t)(off >> 4) + 1;
+    if (off >= 0x40000000u) return 0;
+    return (uint32_t)(off >> 4) + 1;
+}
+
+static void samp_rva_hit(uint32_t key)
+{
+    if (!key) return;
     for (uint32_t i = (key * 2654435761u) % SAMP_RVAS, n = 0; n < SAMP_RVAS; n++, i = (i + 1) % SAMP_RVAS) {
         if (s_rva_key[i] == key) { s_rva_ct[i]++; return; }
         if (!s_rva_key[i]) { s_rva_key[i] = key; s_rva_ct[i] = 1; return; }
@@ -569,10 +629,10 @@ static void samp_report(void)
         for (int k = 0; k < SAMP_SLOTS; k++)
             if (s_samp_ct[k] > best) { best = s_samp_ct[k]; bi = k; }
         if (bi < 0 || !best) break;
-        fprintf(stderr, "[samp]   %5.1f%%  %s%08X  (%llu)\n",
+        char name[32]; samp_fmt(name, sizeof name, s_samp_fn[bi]);
+        fprintf(stderr, "[samp]   %5.1f%%  %-14s (%llu)\n",
                 s_samp_guest ? 100.0 * (double)best / (double)s_samp_guest : 0.0,
-                (s_samp_fn[bi] & 0x80000000u) ? "spu_LS_" : "func_",
-                s_samp_fn[bi] & 0x7FFFFFFFu, (unsigned long long)best);
+                name, (unsigned long long)best);
         s_samp_ct[bi] = 0;                      /* consume for the next rank */
     }
     for (int rank = 0; rank < 8; rank++) {
@@ -601,6 +661,48 @@ static void samp_report(void)
         fprintf(stderr, "[samp] tid %-6u guest=%-5llu ntdll=%-5llu other=%-5llu\n",
                 s_t2_id[k], (unsigned long long)s_t2_guest[k],
                 (unsigned long long)s_t2_ntdll[k], (unsigned long long)s_t2_other[k]);
+        for (int rank = 0; rank < 8; rank++) {
+            uint64_t best = 0; int bi = -1;
+            for (int i = 0; i < SAMP_TFN; i++)
+                if (s_tfn_ct[k][i] > best) { best = s_tfn_ct[k][i]; bi = i; }
+            if (bi < 0) break;
+            char name[32]; samp_fmt(name, sizeof name, s_tfn_key[k][bi]);
+            fprintf(stderr, "[samp]   tid %u guest-fn %5.1f%%  %-14s (%llu)\n", s_t2_id[k],
+                    100.0 * (double)best / (double)tot, name, (unsigned long long)best);
+            s_tfn_ct[k][bi] = 0;
+        }
+        /* Every bucket above 0.3 % of the thread, so the whole host-side
+         * cost of a thread is visible offline, not only its top 12. */
+        for (int rank = 0; rank < 96; rank++) {
+            uint64_t best = 0; int bi = -1;
+            for (int i = 0; i < SAMP_TRVA; i++)
+                if (s_trva_ct[k][i] > best) { best = s_trva_ct[k][i]; bi = i; }
+            if (bi < 0 || best * 300 < tot) break;
+            fprintf(stderr, "[samp]   tid %u rva 0x%08X %5.1f%% (%llu)\n", s_t2_id[k],
+                    (s_trva_key[k][bi] - 1) << 4, 100.0 * (double)best / (double)tot,
+                    (unsigned long long)best);
+            s_trva_ct[k][bi] = 0;
+        }
+        for (int rank = 0; rank < 48; rank++) {
+            uint64_t best = 0; int bi = -1;
+            for (int i = 0; i < SAMP_TST; i++)
+                if (s_tst_ct[k][i] > best) { best = s_tst_ct[k][i]; bi = i; }
+            if (bi < 0 || best * 100 < tot) break;
+            fprintf(stderr, "[samp]   tid %u st 0x%08X %5.1f%% (%llu)\n", s_t2_id[k],
+                    (s_tst_key[k][bi] - 1) << 4, 100.0 * (double)best / (double)tot,
+                    (unsigned long long)best);
+            s_tst_ct[k][bi] = 0;
+        }
+        for (int rank = 0; rank < 6; rank++) {
+            uint64_t best = 0; int bi = -1;
+            for (int i = 0; i < SAMP_TNT; i++)
+                if (s_tnt_ct[k][i] > best) { best = s_tnt_ct[k][i]; bi = i; }
+            if (bi < 0) break;
+            fprintf(stderr, "[samp]   tid %u nt 0x%08X %5.1f%% (%llu)\n", s_t2_id[k],
+                    (s_tnt_key[k][bi] - 1) << 4, 100.0 * (double)best / (double)tot,
+                    (unsigned long long)best);
+            s_tnt_ct[k][bi] = 0;
+        }
     }
     for (int rank = 0; rank < 25; rank++) {
         uint64_t best = 0; int bi = -1;
@@ -615,6 +717,10 @@ static void samp_report(void)
     memset(s_rva_key, 0, sizeof s_rva_key); memset(s_rva_ct, 0, sizeof s_rva_ct);
     memset(s_t2_id, 0, sizeof s_t2_id); memset(s_t2_guest, 0, sizeof s_t2_guest);
     memset(s_t2_ntdll, 0, sizeof s_t2_ntdll); memset(s_t2_other, 0, sizeof s_t2_other);
+    memset(s_tfn_key, 0, sizeof s_tfn_key); memset(s_tfn_ct, 0, sizeof s_tfn_ct);
+    memset(s_trva_key, 0, sizeof s_trva_key); memset(s_trva_ct, 0, sizeof s_trva_ct);
+    memset(s_tst_key, 0, sizeof s_tst_key); memset(s_tst_ct, 0, sizeof s_tst_ct);
+    memset(s_tnt_key, 0, sizeof s_tnt_key); memset(s_tnt_ct, 0, sizeof s_tnt_ct);
     s_samp_total = s_samp_guest = 0;
     fflush(stderr);
 }
@@ -640,6 +746,29 @@ static uint32_t samp_stack_guest(HANDLE h, const CONTEXT* c)
     return 0;
 }
 
+/* Return addresses on the stack of a suspended thread name the host and
+ * lifted callers that led to the sampled program counter; for a thread inside
+ * a system call this is the only way to learn what it waits for. Each distinct
+ * code address counts once per sample. Values left by earlier calls add noise
+ * below the true chain. */
+static void samp_stack_scan(const CONTEXT* c, uint32_t* key, uint32_t* ct, int cap)
+{
+    uintptr_t stack[128];
+    SIZE_T got = 0;
+    if (!ReadProcessMemory(GetCurrentProcess(), (LPCVOID)c->Rsp, stack, sizeof stack, &got)) return;
+    uint32_t seen[64]; int nseen = 0;
+    for (SIZE_T i = 0; i < got / sizeof stack[0]; i++) {
+        uint32_t s = samp_rva_key_of(stack[i]);
+        if (!s) continue;
+        int j = 0;
+        while (j < nseen && seen[j] != s) j++;
+        if (j < nseen) continue;
+        if (nseen >= (int)(sizeof seen / sizeof seen[0])) break;
+        seen[nseen++] = s;
+    }
+    for (int j = 0; j < nseen; j++) samp_count(key, ct, cap, seen[j]);
+}
+
 static DWORD WINAPI samp_thread(LPVOID p)
 {
     unsigned period = (unsigned)(uintptr_t)p;
@@ -663,21 +792,42 @@ static DWORD WINAPI samp_thread(LPVOID p)
                 HANDLE h = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT,
                                       FALSE, te.th32ThreadID);
                 if (!h) continue;
+                int k = samp_tid_slot(te.th32ThreadID);
+                CONTEXT c; c.ContextFlags = CONTEXT_CONTROL;
+                int got = 0;
                 if (SuspendThread(h) != (DWORD)-1) {
-                    CONTEXT c; c.ContextFlags = CONTEXT_CONTROL;
                     if (GetThreadContext(h, &c)) {
-                        s_samp_total++;
-                        uint32_t g = samp_lookup((uintptr_t)c.Rip);
-                        if (!g && s_samp_main > 0) g = samp_stack_guest(h, &c);
-                        if (g) { s_samp_guest++; samp_hit(g); samp_tid_hit(te.th32ThreadID);
-                                 samp_tid2(te.th32ThreadID, 1, 0); }
-                        else { int nt = samp_mod_hit((uintptr_t)c.Rip);
-                               if (!nt) samp_rva_hit((uintptr_t)c.Rip);
-                               samp_tid2(te.th32ThreadID, 0, nt); }
+                        got = 1;
+                        /* Under suspension only a copy of the stack, and only
+                         * for a thread that has run in this report window: a
+                         * thread-pool thread that never runs needs no callers.
+                         * Module lookups run after the resume. */
+                        if (!s_samp_main && k >= 0 && (s_t2_guest[k] || s_t2_other[k]))
+                            samp_stack_scan(&c, s_tst_key[k], s_tst_ct[k], SAMP_TST);
                     }
                     ResumeThread(h);
                 }
                 CloseHandle(h);
+                if (!got) continue;
+                {
+                    s_samp_total++;
+                    uint32_t g = samp_lookup((uintptr_t)c.Rip);
+                    if (!g && s_samp_main > 0) g = samp_stack_guest(NULL, &c);
+                    /* Guest code is in this module too, so every running
+                     * sample lands in a code bucket for offline symbols. */
+                    uintptr_t mb = 0;
+                    int nt = g ? 0 : samp_mod_hit((uintptr_t)c.Rip, &mb);
+                    uint32_t rk = nt ? 0 : samp_rva_key_of((uintptr_t)c.Rip);
+                    if (g) { s_samp_guest++; samp_hit(g); samp_tid_hit(te.th32ThreadID); }
+                    if (rk) samp_rva_hit(rk);
+                    if (k >= 0) {
+                        if (g) s_t2_guest[k]++; else if (nt) s_t2_ntdll[k]++; else s_t2_other[k]++;
+                        if (g) samp_count(s_tfn_key[k], s_tfn_ct[k], SAMP_TFN, g);
+                        if (rk) samp_count(s_trva_key[k], s_trva_ct[k], SAMP_TRVA, rk);
+                        if (nt) samp_count(s_tnt_key[k], s_tnt_ct[k], SAMP_TNT,
+                                           (uint32_t)(((uintptr_t)c.Rip - mb) >> 4) + 1);
+                    }
+                }
             } while (Thread32Next(snap, &te));
             CloseHandle(snap);
         }
@@ -685,6 +835,7 @@ static DWORD WINAPI samp_thread(LPVOID p)
         if (GetTickCount64() >= next_report) {
             fprintf(stderr, "[samp] --- report at t=%llums ---\n",
                     (unsigned long long)(GetTickCount64() - t0));
+            samp_build_map();
             samp_report();
             if (ei + 1 < sizeof early / sizeof early[0]) { ei++; next_report = t0 + early[ei]; }
             else next_report = GetTickCount64() + 10000;
@@ -1885,6 +2036,11 @@ static void ppu_fm_mark_sync_edge(unsigned first)
     ppu_fm_page_or(first - 1u, (unsigned char)PPU_FM_K_READ);
 }
 
+static void ppu_fm_mark_coh(uint32_t page)
+{
+    ppu_fm_page_or(page, (unsigned char)(PPU_FM_K_WRITE | PPU_FM_K_COH));
+}
+
 /* PPU_FM4: the page byte of a page of the alias window. The alias table
  * (runtime/syscalls/spu_ea_alias.c) calls the two functions when it
  * computes the page answer of a page: begin, then it stores the answer,
@@ -1914,6 +2070,8 @@ extern "C" void ppu_fm_window_end(unsigned page, int state)
     do {
         old = ppu_fm_kind[page];
         next = (old & PPU_FM_K_SYNC) ? (unsigned char)(old & sync) : 0;
+        if (old & PPU_FM_K_COH)
+            next |= (unsigned char)(PPU_FM_K_WRITE | PPU_FM_K_COH);
         if (state == PPU_FM_ALIAS_MIXED)
             next |= (unsigned char)(PPU_FM_K_READ | PPU_FM_K_WRITE);
         else if (state == PPU_FM_ALIAS_ALIAS)
@@ -1952,6 +2110,7 @@ extern "C" void ppu_fm_arm(void)
 #if PPU_FM4
     vm_read_sync_set_mark_hook(ppu_fm_mark_sync);
     vm_read_sync_set_edge_hook(ppu_fm_mark_sync_edge);
+    spu_coh_set_mark_hook(ppu_fm_mark_coh);
 #endif
     ppu_fm_refpoll_page = refpoll;
     for (uint32_t p = 0; p < PPU_FM_PAGES; p++) {
