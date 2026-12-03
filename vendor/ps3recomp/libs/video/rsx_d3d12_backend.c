@@ -3060,6 +3060,7 @@ static void vp_layout_begin(int vs_idx)
         ? s_d3d.vp_vs[vs_idx].input_mask : 0xFFFFu;
     if (rsx_vp_layout_mask(mask) != s_vp_layout.mask)
         rsx_vp_layout_init(&s_vp_layout, mask);
+    if (!s_d3d.vp_vb_offset) return;
     u32 aligned;
     if (!rsx_vp_layout_align(s_d3d.vp_vb_offset, s_vp_layout.stride, &aligned)) {
         fprintf(stderr, "[VPVB] cannot align upload offset %u to stride %u\n",
@@ -9036,8 +9037,18 @@ static u32 upload_tris_vp_indexed(const rsx_state* state, u32 first, u32 count)
     s_req_verts += count; s_req_draws++;
     if (!state || !vm_base || !s_d3d.vp_vb_mapped) return 0;
     if (!state->vertex_attribs[0].enabled) return 0;
+    const u32 nslots = s_vp_layout.count;
+    const u32 stride = s_vp_layout.stride;
+#ifdef PS3RECOMP_RSX_VERTEX_FETCH_H
+    rsx_vertex_fetch_plan fetch_plan;
+    rsx_vertex_fetch_batch fetch_batch;
+    const int use_plan = (nslots < 16u);
+    if (use_plan) rsx_vertex_fetch_plan_init(&fetch_plan, state, s_vp_layout.slot, nslots);
+    else rsx_vertex_fetch_prepare(&fetch_batch, state);
+#else
     rsx_vertex_fetch_batch fetch_batch;
     rsx_vertex_fetch_prepare(&fetch_batch, state);
+#endif
     vp_attrs_dbg(state);
     VPSlot* out;
     if (s_vc_io.dst) out = s_vc_io.dst;
@@ -9047,8 +9058,50 @@ static u32 upload_tris_vp_indexed(const rsx_state* state, u32 first, u32 count)
             + (u64)s_d3d.vp_parity * s_d3d.vp_capacity * VP_VERT_STRIDE + s_d3d.vp_vb_offset);
     }
     { double _tv = perf_on() ? perf_now() : 0.0;
-      for (u32 k = 0; k < count; k++)
-          vp_put_vertex(state, &fetch_batch, read_guest_index(state, first + k), out, k);
+      u8* dst_v = (u8*)out;
+      if (count <= 3) {
+          for (u32 k = 0; k < count; k++, dst_v += stride) {
+              const u32 vi = read_guest_index(state, first + k);
+#ifdef PS3RECOMP_RSX_VERTEX_FETCH_H
+              if (use_plan) {
+                  VPSlot packed[16];
+                  rsx_fetch_vertex_plan(&fetch_plan, vi, nslots, (rsx_vertex_value*)packed);
+                  VPSlot* dv = (VPSlot*)dst_v;
+                  for (u32 j = 0; j < nslots; j++) dv[j] = packed[j];
+              } else
+#endif
+              vp_put_vertex(state, &fetch_batch, vi, out, k);
+          }
+      } else {
+          enum { VP_TRI_SETS = 32 };
+          VPSlot cached_vertices[VP_TRI_SETS * 2 * 16];
+          u32 cached_indices[VP_TRI_SETS][2];
+          u8 cached_state[VP_TRI_SETS];
+          memset(cached_state, 0, sizeof cached_state);
+          for (u32 k = 0; k < count; k++, dst_v += stride) {
+              const u32 vi = read_guest_index(state, first + k);
+              const u32 set = vi & (VP_TRI_SETS - 1);
+              u32 bits = cached_state[set], way;
+              if ((bits & 1u) && cached_indices[set][0] == vi) way = 0;
+              else if ((bits & 2u) && cached_indices[set][1] == vi) way = 1;
+              else {
+                  way = !(bits & 1u) ? 0u : !(bits & 2u) ? 1u : (bits >> 2) & 1u;
+                  VPSlot* cv = &cached_vertices[(size_t)((set << 1) | way) * nslots];
+#ifdef PS3RECOMP_RSX_VERTEX_FETCH_H
+                  if (use_plan)
+                      rsx_fetch_vertex_plan(&fetch_plan, vi, nslots, (rsx_vertex_value*)cv);
+                  else
+#endif
+                  read_vp_vertex_packed(state, &fetch_batch, vi, cv);
+                  cached_indices[set][way] = vi;
+                  bits |= 1u << way;
+              }
+              cached_state[set] = (u8)((bits & 3u) | ((way ^ 1u) << 2));
+              VPSlot* dv = (VPSlot*)dst_v;
+              const VPSlot* sv = &cached_vertices[(size_t)((set << 1) | way) * nslots];
+              for (u32 j = 0; j < nslots; j++) dv[j] = sv[j];
+          }
+      }
       if (perf_on()) { s_perf_vtx += perf_now() - _tv; s_perf_nverts += count; } }
     /* IDXDBG=<hex shader_program>: index range for that program's draws. An
      * index past the vertex array reads unmapped guest memory as zero, which
@@ -9253,8 +9306,18 @@ static u32 upload_strip_vp_indexed(const rsx_state* state, u32 first, u32 count,
     extern uint8_t* vm_base;
     if (!state || !vm_base || !s_d3d.vp_vb_mapped) return 0;
     if (!state->vertex_attribs[0].enabled) return 0;
+    const u32 nslots = s_vp_layout.count;
+    const u32 stride = s_vp_layout.stride;
+#ifdef PS3RECOMP_RSX_VERTEX_FETCH_H
+    rsx_vertex_fetch_plan fetch_plan;
+    rsx_vertex_fetch_batch fetch_batch;
+    const int use_plan = (nslots < 16u);
+    if (use_plan) rsx_vertex_fetch_plan_init(&fetch_plan, state, s_vp_layout.slot, nslots);
+    else rsx_vertex_fetch_prepare(&fetch_batch, state);
+#else
     rsx_vertex_fetch_batch fetch_batch;
     rsx_vertex_fetch_prepare(&fetch_batch, state);
+#endif
     if (s_vertex_profile_enabled) {
         ++s_vertex_profile.draws;
         if (s_vertex_profile.draws > 1) ++s_vertex_profile.repeats;
@@ -9267,14 +9330,15 @@ static u32 upload_strip_vp_indexed(const rsx_state* state, u32 first, u32 count,
     VPSlot* out;
     if (s_vc_io.dst) {
         out = s_vc_io.dst;
-        maxv = (u32)(s_vc_io.room / s_vp_layout.stride);
+        maxv = (u32)(s_vc_io.room / stride);
     } else {
         vp_upload_reserve((u64)count * 3);
-        maxv = (u32)(((u64)s_d3d.vp_capacity * VP_VERT_STRIDE - s_d3d.vp_vb_offset) / s_vp_layout.stride);
+        maxv = (u32)(((u64)s_d3d.vp_capacity * VP_VERT_STRIDE - s_d3d.vp_vb_offset) / stride);
         out = (VPSlot*)((u8*)s_d3d.vp_vb_mapped
             + (u64)s_d3d.vp_parity * s_d3d.vp_capacity * VP_VERT_STRIDE + s_d3d.vp_vb_offset);
     }
     u32 o = 0;
+    u8* dst_v = (u8*)out;
     /* Strip/fan triangles share vertices. Reuse their exact decoded bytes
      * only within this callback: all attribute/base/frequency state is fixed,
      * and nothing survives a later draw or guest-memory update. 64 entries,
@@ -9301,11 +9365,21 @@ static u32 upload_strip_vp_indexed(const rsx_state* state, u32 first, u32 count,
         if (!use_cache) {
             if (s_vertex_profile_enabled)
                 s_vertex_profile.direct_bytes += 3u * s_vp_layout.stride;
-            for (u32 v = 0; v < 3; ++v)
+            for (u32 v = 0; v < 3; ++v, dst_v += stride) {
+#ifdef PS3RECOMP_RSX_VERTEX_FETCH_H
+                if (use_plan) {
+                    VPSlot packed[16];
+                    rsx_fetch_vertex_plan(&fetch_plan, triangle[v], nslots, (rsx_vertex_value*)packed);
+                    VPSlot* dv = (VPSlot*)dst_v;
+                    for (u32 j = 0; j < nslots; j++) dv[j] = packed[j];
+                    ++o;
+                } else
+#endif
                 vp_put_vertex(state, &fetch_batch, triangle[v], out, o++);
+            }
             continue;
         }
-        for (u32 v = 0; v < 3; v++) {
+        for (u32 v = 0; v < 3; v++, dst_v += stride) {
             const u32 set = triangle[v] & (VP_STRIP_SETS - 1);
             u32 bits = cached_state[set], way;
             int hit = 0;
@@ -9313,6 +9387,11 @@ static u32 upload_strip_vp_indexed(const rsx_state* state, u32 first, u32 count,
             else if ((bits & 2u) && cached_indices[set][1] == triangle[v]) { way = 1; hit = 1; }
             else {
                 way = !(bits & 1u) ? 0u : !(bits & 2u) ? 1u : (bits >> 2) & 1u;
+#ifdef PS3RECOMP_RSX_VERTEX_FETCH_H
+                if (use_plan)
+                    rsx_fetch_vertex_plan(&fetch_plan, triangle[v], nslots, (rsx_vertex_value*)cached_vertices[set][way]);
+                else
+#endif
                 read_vp_vertex_packed(state, &fetch_batch, triangle[v], cached_vertices[set][way]);
                 cached_indices[set][way] = triangle[v];
                 bits |= 1u << way;
@@ -9323,8 +9402,9 @@ static u32 upload_strip_vp_indexed(const rsx_state* state, u32 first, u32 count,
             }
             cached_state[set] = (u8)((bits & 3u) | ((way ^ 1u) << 2));
             const double started = s_vertex_profile_enabled ? perf_now() : 0.0;
-            rsx_vp_layout_copy(&s_vp_layout, rsx_vp_layout_at(&s_vp_layout, out, o),
-                               cached_vertices[set][way]);
+            VPSlot* dv = (VPSlot*)dst_v;
+            const VPSlot* sv = cached_vertices[set][way];
+            for (u32 j = 0; j < nslots; j++) dv[j] = sv[j];
             if (s_vertex_profile_enabled) {
                 s_vertex_profile.copy_bytes += s_vp_layout.stride;
                 s_vertex_profile.copy_seconds += perf_now() - started;
@@ -9332,7 +9412,7 @@ static u32 upload_strip_vp_indexed(const rsx_state* state, u32 first, u32 count,
             ++o;
         }
     }
-    if (!s_vc_io.dst) s_d3d.vp_vb_offset += o * s_vp_layout.stride;
+    if (!s_vc_io.dst) s_d3d.vp_vb_offset += o * stride;
     return o;
 }
 
@@ -10600,32 +10680,243 @@ void rsx_d3d12_backend_present(void)
  * compared. RSX_VC_CACHE_STATS=1: a [VCACHE] line every 600 presents. */
 enum { VC_N = 1u << 18, VC_PROBE = 16, VC_SWITCH_GAP = 120, VC_VERIFY_EVERY = 512 };
 typedef struct {
-    u64 key, ep_idx, ep[8];
-    u32 idx_ea, idx_len, ea[8], len[8];
-    u32 off, out, stride, gen, last_frame, mn;
+    u64 key, ep_idx, ep0;
+    u32 idx_ea, idx_len, ea0, len0, off, out, last_frame, gen;
+    u16 stride;
+    u8 arena, nspan, valid, pad_[3];
+    u32 mn, mx;
+    struct { u64 ep; u32 ea, len; } sp[7];
     rsx_index_strip cur_in, cur_out;
-    u8 used, arena, nspan, valid;
+    u32 main_ea[8];
+    u32 pad_end_[2];
 } vc_ent;
+_Static_assert(sizeof(vc_ent) == 256, "vc_ent cache-line layout");
+typedef struct { u32 offset, stride; u8 location; } vc_slot;
 typedef struct { ID3D12Resource* res; u8* mem; D3D12_GPU_VIRTUAL_ADDRESS gpu; u32 top, gen; } vc_arena;
+#if defined(_MSC_VER) && !defined(__clang__)
+#define VC_NOINLINE __declspec(noinline)
+#elif defined(__GNUC__) || defined(__clang__)
+#define VC_NOINLINE __attribute__((noinline))
+#else
+#define VC_NOINLINE
+#endif
 static vc_ent* s_vc;
 static vc_arena s_vca[2];
 static u32 s_vca_bytes, s_vca_active, s_vc_frame = 1, s_vc_last_switch;
 static int s_vc_on = -1, s_vc_verify, s_vc_stats;
 static struct { u64 calls, hit, hit_v, fill, fill_v, dirty, bypass, full, unwatched, noncontig, reemit, reemit_v, switches,
                 verified, bad, t_hit, t_fill; } s_vcs;
+static u32 vc_convert(const rsx_state* state, u32 first, u32 count, int kind)
+{
+    return kind ? upload_strip_vp_indexed(state, first, count, kind == 2) : upload_tris_vp_indexed(state, first, count);
+}
 /* The EA of vertex mn of slot sl (*lo) when every 1 MiB page of the window
  * from that element to the end of the range (span bytes; the last element
  * reads 16 more) resolves in sequence. cellGcmResolveOffset maps MAIN per
  * 1 MiB page (sys_rsx_context_iomap), so two endpoints in sequence do not
  * say what the pages between them show. 0 when a page resolves elsewhere. */
-static int vc_slot_span(const rsx_vertex_fetch_slot* sl, u32 mn, u64 span, u32* lo)
+static int vc_slot_span(const vc_slot* sl, u32 mn, u64 span, u32* lo)
 {
     extern u32 cellGcmResolveLocated(int local, u32 offset);
     const u32 off = sl->offset + mn * sl->stride;
     *lo = cellGcmResolveLocated(sl->location, off);
-    for (u64 p = off & ~0xFFFFFu; p < (u64)off + span + 16u; p += 0x100000u)
-        if (cellGcmResolveLocated(sl->location, (u32)p) != (u64)(*lo & ~0xFFFFFu) + (p - (off & ~0xFFFFFu))) return 0;
+    const u64 end = (u64)off + span + 16u;
+    const u64 p0 = off & ~0xFFFFFu;
+    if (sl->location) return end <= 0x100000000ull && (u64)(*lo & ~0xFFFFFu) + (end - 1u - p0) < 0x100000000ull;
+    if (end <= p0 + 0x100000u) return 1;
+    for (u64 p = p0 + 0x100000u; p < end; p += 0x100000u)
+        if (cellGcmResolveLocated(0, (u32)p) != (u64)(*lo & ~0xFFFFFu) + (p - p0)) return 0;
     return 1;
+}
+static inline u32 vc_ctz16(u32 bits)
+{
+#if defined(__clang__) || defined(__GNUC__)
+    return (u32)__builtin_ctz(bits);
+#else
+    u32 i = 0;
+    while (!(bits & 1u)) { bits >>= 1; i++; }
+    return i;
+#endif
+}
+static inline u32 vc_popcnt16(u32 bits)
+{
+#if defined(__clang__) || defined(__GNUC__)
+    return (u32)__builtin_popcount(bits);
+#else
+    bits -= (bits >> 1) & 0x5555u;
+    bits = (bits & 0x3333u) + ((bits >> 2) & 0x3333u);
+    return (((bits + (bits >> 4)) & 0x0F0Fu) * 0x0101u) >> 8;
+#endif
+}
+static VC_NOINLINE int vc_nofreq(void)
+{
+    static int nofreq = -1;
+    if (nofreq < 0) nofreq = getenv("VP_NOFREQ") ? 1 : 0;
+    return nofreq;
+}
+static VC_NOINLINE int vc_check_main_spans(const vc_ent* e, const rsx_state* state, u32 main_mask)
+{
+    u32 m = 0;
+    const u32 mn = e->mn, delta = e->mx - mn;
+    for (u32 bits = main_mask; bits; bits &= bits - 1u) {
+        const u32 a = vc_ctz16(bits);
+        const rsx_vertex_attrib* att = &state->vertex_attribs[a];
+        const vc_slot sl = { att->offset & 0x7FFFFFFFu, att->stride, 0u };
+        u32 lo;
+        if (!vc_slot_span(&sl, mn, (u64)delta * sl.stride, &lo) || lo != e->main_ea[m++]) return 0;
+    }
+    return 1;
+}
+static VC_NOINLINE void vc_verify_hit(const vc_ent* e, const rsx_state* state, u32 first, u32 count, int kind, u32 idx_ea)
+{
+    /* Convert again into cached scratch memory and compare. The
+     * ring and the arenas are upload-heap (write-combined) memory,
+     * slow to read, so the compare reads only the stored copy and
+     * only for 1 hit in VC_VERIFY_EVERY. */
+    static VPSlot* scratch; static u64 scratch_bytes;
+    const u32 stride = e->stride;
+    const u64 vneed = (u64)(kind ? 3u : 1u) * count * stride;
+    if (vneed > scratch_bytes) {
+        free(scratch); scratch = (VPSlot*)malloc((size_t)vneed); scratch_bytes = scratch ? vneed : 0;
+    }
+    if (scratch) {
+        if (kind) s_vc_io.cursor = e->cur_in;
+        s_vc_io.dst = scratch; s_vc_io.room = vneed;
+        const u32 n = vc_convert(state, first, count, kind);
+        s_vc_io.dst = NULL;
+        if (n != e->out || memcmp(scratch, s_vca[e->arena].mem + e->off, (size_t)n * stride) ||
+            (kind && memcmp(&s_vc_io.cursor, &e->cur_out, sizeof s_vc_io.cursor))) {
+            if (s_vcs.bad++ < 16)
+                fprintf(stderr, "[VCACHE] BAD kind=%d first=%u count=%u out=%u/%u idx_ea=%08X ea0=%08X len0=%u\n",
+                        kind, first, count, n, e->out, idx_ea, e->ea0, e->len0);
+        }
+    }
+}
+static VC_NOINLINE u32 vc_fill(vc_ent* e, vc_ent* victim, u64 key, const rsx_state* state,
+                               u32 first, u32 count, int kind, int skip_restart,
+                               u32 idx_ea, u32 idx_len, u32 isz, u32 stride,
+                               u32 active_mask, long long t0_q, u32* rec, u32* buf)
+{
+    extern uint8_t* vm_base;
+    /* Fill: room for the worst case in the active arena, else the ring. */
+    vc_arena* a = &s_vca[s_vca_active];
+    const u64 need = (u64)(kind ? 3u : 1u) * count * stride;
+    const u64 at = ((u64)a->top + stride - 1) / stride * stride;
+    if (at + need > s_vca_bytes) { s_vcs.full++; return vc_convert(state, first, count, kind); }
+    if (e) s_vcs.dirty++;
+    else { e = victim; memset(e, 0, sizeof *e); e->key = key; }
+    e->valid = 1; e->nspan = 0;
+    e->idx_ea = idx_ea; e->idx_len = idx_len;
+    /* Arm every watch before the conversion reads the bytes. */
+    e->ep_idx = vm_watch(idx_ea, idx_len);
+    if (!e->ep_idx) e->valid = 0;
+    const u8* ip = vm_base + idx_ea;
+    u32 mn = 0xFFFFFFFFu, mx = 0;
+    if (isz == 2) {
+        if (skip_restart) {
+            const u32 ri = state->restart_index;
+            for (u32 k = 0; k < count; k++) {
+                u16 raw; memcpy(&raw, ip + (size_t)k * 2, 2);
+                const u32 v = (u32)(u16)((raw >> 8) | (raw << 8));
+                if (v == ri) continue;
+                if (v < mn) mn = v;
+                if (v > mx) mx = v;
+            }
+        } else if (count) {
+            u16 mn16 = 0xFFFFu, mx16 = 0;
+            for (u32 k = 0; k < count; k++) {
+                u16 raw; memcpy(&raw, ip + (size_t)k * 2, 2);
+                const u16 v = (u16)((raw >> 8) | (raw << 8));
+                if (v < mn16) mn16 = v;
+                if (v > mx16) mx16 = v;
+            }
+            mn = mn16; mx = mx16;
+        }
+    } else {
+        if (skip_restart) {
+            const u32 ri = state->restart_index;
+            for (u32 k = 0; k < count; k++) {
+                u32 raw; memcpy(&raw, ip + (size_t)k * 4, 4);
+                const u32 v = ((raw >> 24) & 0xFFu) | ((raw >> 8) & 0xFF00u) | ((raw << 8) & 0xFF0000u) | (raw << 24);
+                if (v == ri) continue;
+                if (v < mn) mn = v;
+                if (v > mx) mx = v;
+            }
+        } else {
+            for (u32 k = 0; k < count; k++) {
+                u32 raw; memcpy(&raw, ip + (size_t)k * 4, 4);
+                const u32 v = ((raw >> 24) & 0xFFu) | ((raw >> 8) & 0xFF00u) | ((raw << 8) & 0xFF0000u) | (raw << 24);
+                if (v < mn) mn = v;
+                if (v > mx) mx = v;
+            }
+        }
+    }
+    if (kind) {   /* held strip/fan vertices from earlier calls are read too */
+        if (s_vc_io.cursor.held >= 1) { if (s_vc_io.cursor.first < mn) mn = s_vc_io.cursor.first; if (s_vc_io.cursor.first > mx) mx = s_vc_io.cursor.first; }
+        if (s_vc_io.cursor.held >= 2) { if (s_vc_io.cursor.previous < mn) mn = s_vc_io.cursor.previous; if (s_vc_io.cursor.previous > mx) mx = s_vc_io.cursor.previous; }
+    }
+    e->mn = mn; e->mx = mx;
+    /* Coalesce overlapping or same-4 KiB-page spans so interleaved attributes
+     * share one watch and one clean check without adding any unreached page. */
+    u32 seg_ea[8], seg_end[8];
+    u32 nseg = 0, nmain = 0;
+    if (mn <= mx) for (u32 bits = active_mask; bits; bits &= bits - 1u) {
+        const u32 a = vc_ctz16(bits);
+        const rsx_vertex_attrib* att = &state->vertex_attribs[a];
+        const vc_slot sl = { att->offset & 0x7FFFFFFFu, att->stride, (att->offset & 0x80000000u) ? 0u : 1u };
+        const u64 span = (u64)(mx - mn) * sl.stride;
+        u32 lo;
+        if (span > (64u << 20) || !vc_slot_span(&sl, mn, span, &lo)) { s_vcs.noncontig++; e->valid = 0; break; }
+        const u32 len = (u32)span + 16u;
+        if ((u64)lo + len > 0x100000000ull) { s_vcs.noncontig++; e->valid = 0; break; }
+        if (!sl.location) e->main_ea[nmain++] = lo;
+        const u32 end = lo + len - 1u;
+        u32 j = nseg++;
+        while (j > 0 && seg_ea[j - 1] > lo) {
+            seg_ea[j] = seg_ea[j - 1];
+            seg_end[j] = seg_end[j - 1];
+            j--;
+        }
+        seg_ea[j] = lo; seg_end[j] = end;
+    }
+    if (e->valid && nseg) {
+        u32 w = 0;
+        for (u32 i = 1; i < nseg; i++) {
+            if ((seg_ea[i] >> 12) <= (seg_end[w] >> 12)) {
+                if (seg_end[i] > seg_end[w]) seg_end[w] = seg_end[i];
+            } else {
+                w++;
+                seg_ea[w] = seg_ea[i];
+                seg_end[w] = seg_end[i];
+            }
+        }
+        const u32 nw = w + 1u;
+        e->ea0 = seg_ea[0];
+        e->len0 = seg_end[0] - seg_ea[0] + 1u;
+        e->ep0 = vm_watch(e->ea0, e->len0);
+        if (!e->ep0) e->valid = 0;
+        for (u32 i = 1; i < nw; i++) {
+            e->sp[i - 1].ea = seg_ea[i];
+            e->sp[i - 1].len = seg_end[i] - seg_ea[i] + 1u;
+            e->sp[i - 1].ep = vm_watch(e->sp[i - 1].ea, e->sp[i - 1].len);
+            if (!e->sp[i - 1].ep) e->valid = 0;
+        }
+        e->nspan = (u8)nw;
+    }
+    if (!e->valid) s_vcs.unwatched++;
+    if (kind) e->cur_in = s_vc_io.cursor;
+    s_vc_io.dst = (VPSlot*)(a->mem + at);
+    s_vc_io.room = need;
+    const u32 n = vc_convert(state, first, count, kind);
+    s_vc_io.dst = NULL;
+    if (kind) e->cur_out = s_vc_io.cursor;
+    e->off = (u32)at; e->out = n; e->stride = (u16)stride;
+    e->arena = (u8)s_vca_active; e->gen = a->gen; e->last_frame = s_vc_frame;
+    a->top = (u32)(at + (u64)n * stride);
+    *rec = (u32)at; *buf = s_vca_active + 1u;
+    s_vcs.fill++; s_vcs.fill_v += n;
+    if (s_vc_stats) { LARGE_INTEGER t1; QueryPerformanceCounter(&t1); s_vcs.t_fill += (u64)(t1.QuadPart - t0_q); }
+    return n;
 }
 
 static void vc_arena_view(u32 arena, D3D12_GPU_VIRTUAL_ADDRESS* loc, UINT* size)
@@ -10708,126 +10999,100 @@ static u32 vc_upload(const rsx_state* state, u32 first, u32 count, int kind, int
         s_vcs.bypass++;
         return vc_ring(state, first, count, kind);
     }
-    LARGE_INTEGER t0, t1; QueryPerformanceCounter(&t0);
+    LARGE_INTEGER t0 = {0};
+    if (s_vc_stats) QueryPerformanceCounter(&t0);
     s_vcs.calls++;
-    rsx_vertex_fetch_batch b; rsx_vertex_fetch_prepare(&b, state);
-    if (b.count > 8) { s_vcs.bypass++; return vc_ring(state, first, count, kind); }
-    for (u32 i = 0; i < b.count; i++)
-        if (b.slots[i].frequency > 1 && !b.nofreq) { s_vcs.bypass++; return vc_ring(state, first, count, kind); }
     if (kind && (s_vc_io.owner != state || s_vc_io.epoch != state->begin_epoch || s_vc_io.fan != (kind == 2))) {
         memset(&s_vc_io.cursor, 0, sizeof s_vc_io.cursor);   /* as upload_strip_vp_indexed resets it */
         s_vc_io.owner = state; s_vc_io.epoch = state->begin_epoch; s_vc_io.fan = kind == 2;
     }
+    const u32 ncarry = s_vp_layout.count;
+    const int skip_restart = kind && state->restart_index_enable;
+    u32 keybuf[96];
+    u32* kp = keybuf + 4;
+    if (skip_restart) *kp++ = state->restart_index;
+    if (kind) {
+        *kp++ = s_vc_io.cursor.first;
+        *kp++ = s_vc_io.cursor.previous;
+        *kp++ = s_vc_io.cursor.held;
+        *kp++ = s_vc_io.cursor.odd;
+    }
+    u32 masks = 0, bad_stride = 0, any_freq = 0;
+    for (u32 k = 0; k < ncarry; k++) {
+        const u32 a = s_vp_layout.slot[k];
+        const rsx_vertex_attrib* att = &state->vertex_attribs[a];
+        if (att->enabled && att->stride) {
+            const u32 bit = 1u << a;
+            masks |= bit;
+            if (att->offset & 0x80000000u) masks |= bit << 16;
+            bad_stride |= att->stride;
+            any_freq |= att->frequency;
+            u32 n = att->size ? att->size : 4u;
+            if (n > 4u) n = 4u;
+            const u32 type = att->type <= 7u ? att->type : 0u;
+            *kp++ = att->offset;
+            *kp++ = (att->stride << 8) | (n << 4) | type;
+            if (n < 4u && type != 6u) {
+                if (n <= 1u) { memcpy(kp, &state->vertex_data4f[a][1], 4); kp++; }
+                if (n <= 2u) { memcpy(kp, &state->vertex_data4f[a][2], 4); kp++; }
+                memcpy(kp, &state->vertex_data4f[a][3], 4); kp++;
+            }
+        } else {
+            memcpy(kp, state->vertex_data4f[a], 16);
+            kp += 4;
+        }
+    }
+    const u32 active_mask = masks & 0xFFFFu;
+    const u32 main_mask = masks >> 16;
+    if (vc_popcnt16(active_mask) > 8u || bad_stride > 0xFFFFFFu || (any_freq > 1u && !vc_nofreq())) {
+        s_vcs.bypass++;
+        return vc_ring(state, first, count, kind);
+    }
     const u32 isz = ((state->index_array_dma >> 4) & 15u) == 1 ? 2u : 4u;
     const u32 idx_ea = cellGcmResolveLocated((state->index_array_dma & 0xF) == 0, state->index_array_offset) + first * isz;
     const u32 idx_len = count * isz;
-    struct { rsx_index_strip cur; u32 kind, idx_ea, count, isz, restart_en, restart, mask, stride, n, nofreq; u8 active[16];
-             rsx_vertex_fetch_slot sl[8]; rsx_vertex_value c[16]; } st;
-    memset(&st, 0, sizeof st);
-    if (kind) st.cur = s_vc_io.cursor;
-    st.kind = (u32)kind; st.idx_ea = idx_ea; st.count = count; st.isz = isz;
-    st.restart_en = state->restart_index_enable; st.restart = state->restart_index;
-    st.mask = s_vp_layout.mask; st.stride = s_vp_layout.stride; st.n = b.count; st.nofreq = (u32)b.nofreq;
-    memcpy(st.active, b.active, b.count);
-    memcpy(st.sl, b.slots, sizeof(rsx_vertex_fetch_slot) * b.count);
-    memcpy(st.c, b.constants, sizeof st.c);
-    u64 key = XXH3_64bits(&st, sizeof st); if (!key) key = 1;
+    keybuf[0] = (u32)kind | ((isz == 4u ? 1u : 0u) << 2) | ((u32)(skip_restart != 0) << 3) | (active_mask << 16);
+    keybuf[1] = idx_ea;
+    keybuf[2] = count;
+    keybuf[3] = s_vp_layout.mask;
+    u64 key = XXH3_64bits(keybuf, (size_t)(kp - keybuf) * sizeof(u32)); if (!key) key = 1;
     vc_ent* e = NULL; vc_ent* victim = NULL;
     for (u32 n = 0; n < VC_PROBE; n++) {
         vc_ent* c = &s_vc[((u32)key + n) & (VC_N - 1)];
-        if (c->used && c->key == key) { e = c; break; }
-        if (!c->used) { if (!victim || victim->used) victim = c; }
-        else if (!victim || (victim->used && c->last_frame < victim->last_frame)) victim = c;
+        if (c->key == key) { e = c; break; }
+        if (!c->key) { victim = c; break; }
+        if (!victim || c->last_frame < victim->last_frame) victim = c;
     }
     const u32 stride = s_vp_layout.stride;
     if (e && e->valid && e->gen == s_vca[e->arena].gen && e->stride == stride &&
         (!kind || !memcmp(&e->cur_in, &s_vc_io.cursor, sizeof s_vc_io.cursor))) {
         int clean = vm_clean_since(e->idx_ea, e->idx_len, e->ep_idx);
-        for (u32 i = 0; clean && i < e->nspan; i++) clean = vm_clean_since(e->ea[i], e->len[i], e->ep[i]);
+        if (clean && e->nspan) {
+            const u32 nspan = e->nspan;
+            clean = vm_clean_since(e->ea0, e->len0, e->ep0);
+            if (clean && nspan > 1u) {
+                for (u32 i = 1; clean && i < nspan; i++)
+                    clean = vm_clean_since(e->sp[i - 1].ea, e->sp[i - 1].len, e->sp[i - 1].ep);
+            }
+        }
         /* The MAIN window can be remapped (sys_rsx_context_iomap): the key
          * holds the raw offsets and the recorded EAs stay clean while the
          * offsets now show other data. */
-        for (u32 i = 0; clean && i < e->nspan; i++) { u32 lo; clean = vc_slot_span(&b.slots[i], e->mn, e->len[i] - 16u, &lo) && lo == e->ea[i]; }
+        if (clean && main_mask && e->mn <= e->mx)
+            clean = vc_check_main_spans(e, state, main_mask);
         if (clean) {
-            e->last_frame = s_vc_frame;
-            if (s_vc_verify && ++s_vcs.verified % VC_VERIFY_EVERY == 0) {
-                /* Convert again into cached scratch memory and compare. The
-                 * ring and the arenas are upload-heap (write-combined) memory,
-                 * slow to read, so the compare reads only the stored copy and
-                 * only for 1 hit in VC_VERIFY_EVERY. */
-                static VPSlot* scratch; static u64 scratch_bytes;
-                const u64 vneed = (u64)(kind ? 3u : 1u) * count * stride;
-                if (vneed > scratch_bytes) {
-                    free(scratch); scratch = (VPSlot*)malloc((size_t)vneed); scratch_bytes = scratch ? vneed : 0;
-                }
-                if (scratch) {
-                    if (kind) s_vc_io.cursor = e->cur_in;
-                    s_vc_io.dst = scratch; s_vc_io.room = vneed;
-                    const u32 n = vc_ring(state, first, count, kind);
-                    s_vc_io.dst = NULL;
-                    if (n != e->out || memcmp(scratch, s_vca[e->arena].mem + e->off, (size_t)n * stride) ||
-                        (kind && memcmp(&s_vc_io.cursor, &e->cur_out, sizeof s_vc_io.cursor))) {
-                        if (s_vcs.bad++ < 16)
-                            fprintf(stderr, "[VCACHE] BAD kind=%d first=%u count=%u out=%u/%u idx_ea=%08X ea0=%08X len0=%u\n",
-                                    kind, first, count, n, e->out, idx_ea, e->ea[0], e->len[0]);
-                    }
-                }
-            }
+            if (e->last_frame != s_vc_frame) e->last_frame = s_vc_frame;
+            if (s_vc_verify && ++s_vcs.verified % VC_VERIFY_EVERY == 0)
+                vc_verify_hit(e, state, first, count, kind, idx_ea);
             if (kind) s_vc_io.cursor = e->cur_out;
             *rec = e->off; *buf = e->arena + 1u;
             s_vcs.hit++; s_vcs.hit_v += e->out;
-            QueryPerformanceCounter(&t1); s_vcs.t_hit += (u64)(t1.QuadPart - t0.QuadPart);
+            if (s_vc_stats) { LARGE_INTEGER t1; QueryPerformanceCounter(&t1); s_vcs.t_hit += (u64)(t1.QuadPart - t0.QuadPart); }
             return e->out;
         }
     }
-    /* Fill: room for the worst case in the active arena, else the ring. */
-    vc_arena* a = &s_vca[s_vca_active];
-    const u64 need = (u64)(kind ? 3u : 1u) * count * stride;
-    const u64 at = ((u64)a->top + stride - 1) / stride * stride;
-    if (at + need > s_vca_bytes) { s_vcs.full++; return vc_ring(state, first, count, kind); }
-    if (e) s_vcs.dirty++;
-    else { e = victim; memset(e, 0, sizeof *e); e->key = key; e->used = 1; }
-    e->valid = 1; e->nspan = 0;
-    e->idx_ea = idx_ea; e->idx_len = idx_len;
-    /* Arm every watch before the conversion reads the bytes. */
-    e->ep_idx = vm_watch(idx_ea, idx_len);
-    if (!e->ep_idx) e->valid = 0;
-    const u8* ip = vm_base + idx_ea;
-    u32 mn = 0xFFFFFFFFu, mx = 0;
-    for (u32 k = 0; k < count; k++) {
-        u32 v = isz == 2 ? ((u32)ip[2*k] << 8 | ip[2*k+1]) : ((u32)ip[4*k] << 24 | (u32)ip[4*k+1] << 16 | (u32)ip[4*k+2] << 8 | ip[4*k+3]);
-        if (kind && state->restart_index_enable && v == state->restart_index) continue;   /* a TRIANGLES list fetches it */
-        if (v < mn) mn = v;
-        if (v > mx) mx = v;
-    }
-    if (kind) {   /* held strip/fan vertices from earlier calls are read too */
-        if (s_vc_io.cursor.held >= 1) { if (s_vc_io.cursor.first < mn) mn = s_vc_io.cursor.first; if (s_vc_io.cursor.first > mx) mx = s_vc_io.cursor.first; }
-        if (s_vc_io.cursor.held >= 2) { if (s_vc_io.cursor.previous < mn) mn = s_vc_io.cursor.previous; if (s_vc_io.cursor.previous > mx) mx = s_vc_io.cursor.previous; }
-    }
-    e->mn = mn;
-    if (mn <= mx) for (u32 i = 0; i < b.count; i++) {
-        const rsx_vertex_fetch_slot* sl = &b.slots[i];
-        const u64 span = (u64)(mx - mn) * sl->stride;
-        u32 lo;
-        if (span > (64u << 20) || !vc_slot_span(sl, mn, span, &lo)) { s_vcs.noncontig++; e->valid = 0; break; }
-        e->ea[i] = lo; e->len[i] = (u32)span + 16u; e->nspan = (u8)(i + 1);
-        e->ep[i] = vm_watch(lo, e->len[i]);
-        if (!e->ep[i]) e->valid = 0;
-    }
-    if (!e->valid) s_vcs.unwatched++;
-    if (kind) e->cur_in = s_vc_io.cursor;
-    s_vc_io.dst = (VPSlot*)(a->mem + at);
-    s_vc_io.room = need;
-    const u32 n = vc_ring(state, first, count, kind);
-    s_vc_io.dst = NULL;
-    if (kind) e->cur_out = s_vc_io.cursor;
-    e->off = (u32)at; e->out = n; e->stride = stride;
-    e->arena = (u8)s_vca_active; e->gen = a->gen; e->last_frame = s_vc_frame;
-    a->top = (u32)(at + (u64)n * stride);
-    *rec = (u32)at; *buf = s_vca_active + 1u;
-    s_vcs.fill++; s_vcs.fill_v += n;
-    QueryPerformanceCounter(&t1); s_vcs.t_fill += (u64)(t1.QuadPart - t0.QuadPart);
-    return n;
+    return vc_fill(e, victim, key, state, first, count, kind, skip_restart,
+                   idx_ea, idx_len, isz, stride, active_mask, t0.QuadPart, rec, buf);
 }
 /* Join captured TRIANGLES packets when the arena offsets are not contiguous.
  * The merge check guarantees one layout and an arena-backed prior record.

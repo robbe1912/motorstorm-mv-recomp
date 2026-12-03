@@ -20,14 +20,15 @@ VIDEO = ROOT / 'vendor/ps3recomp/libs/video'
 # Each removes one guard; the fixture must fail on every one.
 MUTANTS = [
     ('index-span-unchecked', 'int clean = vm_clean_since(e->idx_ea, e->idx_len, e->ep_idx);', 'int clean = 1;'),
-    ('vertex-spans-unchecked', 'for (u32 i = 0; clean && i < e->nspan; i++) clean = vm_clean_since(e->ea[i], e->len[i], e->ep[i]);', ''),
+    ('vertex-spans-unchecked', 'if (clean && e->nspan)', 'if (0 && clean && e->nspan)'),
     ('held-vertices-unwatched', 'if (kind) {   /* held strip/fan vertices', 'if (0) {   /* held strip/fan vertices'),
     ('generation-ignored', 'e->gen == s_vca[e->arena].gen && ', ''),
     ('switch-without-drain', '        wait_for_gpu_required();\n        s_vc_last_switch = s_vc_frame;\n', '        s_vc_last_switch = s_vc_frame;\n'),
     ('switch-with-records-pending', ' && s_d3d.draw_count == 0) {', ') {'),
     ('switch-unthrottled', ' && s_vc_frame - s_vc_last_switch >= VC_SWITCH_GAP', ''),
     ('cursor-not-restored', '            if (kind) s_vc_io.cursor = e->cur_out;\n', ''),
-    ('constants-not-keyed', '    memcpy(st.c, b.constants, sizeof st.c);\n', ''),
+    ('constants-not-keyed', '            if (n < 4u && type != 6u) {\n                if (n <= 1u) { memcpy(kp, &state->vertex_data4f[a][1], 4); kp++; }\n                if (n <= 2u) { memcpy(kp, &state->vertex_data4f[a][2], 4); kp++; }\n                memcpy(kp, &state->vertex_data4f[a][3], 4); kp++;\n            }\n', ''),
+    ('disabled-constants-not-keyed', '        } else {\n            memcpy(kp, state->vertex_data4f[a], 16);\n            kp += 4;\n        }\n', '        }\n'),
     ('room-unchecked', 'if (at + need > s_vca_bytes)', 'if (0)'),
     ('verify-into-ring', 's_vc_io.dst = scratch; s_vc_io.room = vneed;', ''),
     ('verify-never-compares', 'n != e->out || memcmp(scratch,', 'n != e->out && memcmp(scratch,'),
@@ -37,14 +38,14 @@ MUTANTS = [
 # the source and 1 (reuses outdated data) on its mutant.
 PROBES = {
     1: ('restart-skipped-in-triangles',
-        'if (kind && state->restart_index_enable && v == state->restart_index) continue;',
-        'if (state->restart_index_enable && v == state->restart_index) continue;'),
+        'const int skip_restart = kind && state->restart_index_enable;',
+        'const int skip_restart = state->restart_index_enable;'),
     2: ('main-remap-unchecked',
-        '        for (u32 i = 0; clean && i < e->nspan; i++) { u32 lo; clean = vc_slot_span(&b.slots[i], e->mn, e->len[i] - 16u, &lo) && lo == e->ea[i]; }\n',
-        ''),
+        'if (clean && main_mask && e->mn <= e->mx)',
+        'if (0 && clean && main_mask && e->mn <= e->mx)'),
     3: ('interior-pages-unchecked',
-        'for (u64 p = off & ~0xFFFFFu; p < (u64)off + span + 16u; p += 0x100000u)',
-        'for (u64 p = ((u64)off + span + 15u) & ~0xFFFFFu; p < (u64)off + span + 16u; p += 0x100000u)'),
+        'for (u64 p = p0 + 0x100000u; p < end; p += 0x100000u)',
+        'for (u64 p = (end - 1u) & ~0xFFFFFu; p < end; p += 0x100000u)'),
 }
 
 
