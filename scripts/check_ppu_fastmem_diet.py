@@ -114,7 +114,7 @@ HEADER_MUTANTS = [
     ("count of %s under %s" % (a.lower(), b.lower()), ha, hb)
     for a, b, ha, hb in zip(ACCESSORS, ACCESSORS[1:], COUNT_HIT, COUNT_HIT[1:])]
 
-BOUNDS = ("        if (ppu_vm_size != 0 && (uint64_t)e + PPU_FM_PAGE_SIZE > ppu_vm_size)\n")
+BOUNDS = ("    if (ppu_vm_size != 0 && (uint64_t)e + PPU_FM_PAGE_SIZE > ppu_vm_size)\n")
 WATCH = "    if (atom && ((uint32_t)strtoul(atom, 0, 16) & ~127u)) slow |= PPU_FM_S_WATCH;\n"
 LOADER_MUTANTS = [
     ("parse accepts 00", PARSE, "if (spindet && spindet[0] == '0') ppu_fm_spin_det = 0;"),
@@ -122,19 +122,20 @@ LOADER_MUTANTS = [
     ("parse accepts a leading zero word", PARSE, PARSE.replace("!spindet[1]", "spindet[1] != 'x'")),
     ("default off", 'extern "C" volatile uint32_t ppu_fm_spin_det = 1;',
      'extern "C" volatile uint32_t ppu_fm_spin_det = 0;'),
-    # The page table.
-    ("pages outside ppu_vm_size not flagged", BOUNDS, "        if (0)\n"),
+    # The page table of ppu_fm_page_kind (ppu_loader.cpp). Each page answer bit
+    # of one condition removed must break the fixture's mode that owns it.
+    ("pages outside ppu_vm_size not flagged", BOUNDS, "    if (0)\n"),
     ("page that starts inside ppu_vm_size not flagged", BOUNDS,
-     "        if (ppu_vm_size != 0 && (uint64_t)e > ppu_vm_size)\n"),
+     "    if (ppu_vm_size != 0 && (uint64_t)e > ppu_vm_size)\n"),
     ("null-read pages below 0x1000 only",
-     "        if (e < 0x10000u) kind |= (unsigned char)PPU_FM_K_READ;",
-     "        if (e < 0x1000u) kind |= (unsigned char)PPU_FM_K_READ;"),
+     "    if (e < 0x10000u) kind |= (unsigned char)PPU_FM_K_READ;",
+     "    if (e < 0x1000u) kind |= (unsigned char)PPU_FM_K_READ;"),
     ("null-store page not flagged",
-     "        if (e < 0x1000u)  kind |= (unsigned char)PPU_FM_K_WRITE;", ""),
+     "    if (e < 0x1000u)  kind |= (unsigned char)PPU_FM_K_WRITE;", ""),
     ("alias pages not flagged", "        if (ppu_fm_in_alias(e))\n", "        if (0)\n"),
-    ("raw SPU register pages not flagged", "        if (spu_raw_is_reg(e))\n", "        if (0)\n"),
+    ("raw SPU register pages not flagged", "    if (spu_raw_is_reg(e))\n", "    if (0)\n"),
     ("ref-poll page not flagged",
-     "        if (e == refpoll) kind |= (unsigned char)PPU_FM_K_READ;", ""),
+     "    if (e == ppu_fm_refpoll_page) kind |= (unsigned char)PPU_FM_K_READ;", ""),
     # The flag word.
     ("SPU_ATOM_EA does not send stores out", WATCH, ""),
     ("SPU_ATOM_EA=0 sends stores out", WATCH, "    if (atom) slow |= PPU_FM_S_WATCH;\n"),

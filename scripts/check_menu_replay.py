@@ -483,6 +483,38 @@ class MenuReplayTests(unittest.TestCase):
             self.assertFalse(result['graphics_correctness_verified'])
             self.assertTrue((root / 'draw-arm.txt').exists())
 
+    def test_missed_step_retries_only_when_previous_screen_still_matches(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            step0, step0_again, step1, wrong, target = [root / f'{n}.bmp' for n in range(5)]
+            for frame, left in zip((step0, step0_again, step1, wrong, target), (5, 5, 25, 42, 60)):
+                synthetic_bmp(frame, left)
+            def state(frame, **kw):
+                return dict(reference=str(frame), roi=[0, 0, 80, 40], label=frame.stem, **kw)
+            profile = dict(
+                schema=1, elf_sha256='synthetic identity',
+                steps=[state(step0, mask=0x4000, polls=4), state(step1, mask=0x40, polls=4)],
+                target=state(target),
+            )
+            path = root / 'profile.json'
+            path.write_text(json.dumps(profile))
+            calls = []
+            def acknowledged(run, reference, roi, mask, polls, label, **kwargs):
+                calls.append((label, mask))
+                return dict(observed_frame=str(kwargs.get('expected_frame', reference)), acknowledged=True)
+            # step0 sent at t=0; step1 stays unreached while wrong frame (no blind retry) and
+            # then a new capture of step0 (step0_again) arrives past retry_delay=6s -> retries once, then advances.
+            frames = [step0, wrong, step0_again, step1, target]
+            with patch('menu_replay.owned', return_value={'elf_sha256': 'synthetic identity'}), \
+                 patch('menu_replay.latest_frame', side_effect=frames), \
+                 patch('menu_replay.send', side_effect=acknowledged), \
+                 patch('menu_replay.time.monotonic', side_effect=itertools.count(0, 5)), \
+                 patch('menu_replay.time.sleep'):
+                result = replay(root, path, timeout=100, retry_delay=6.0)
+            self.assertEqual(calls, [('0', 0x4000), ('0-retry', 0x4000), ('2', 0x40)])
+            self.assertEqual(result['step_retries'], 1)
+            self.assertTrue(result['target_observed'])
+
 
 if __name__ == '__main__':
     unittest.main()

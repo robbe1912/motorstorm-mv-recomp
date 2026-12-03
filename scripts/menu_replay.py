@@ -98,7 +98,7 @@ def matches(frame, state):
     return matching_reference(frame, state) is not None
 
 
-def replay(run, profile_path, timeout=480):
+def replay(run, profile_path, timeout=480, retry_delay=6.0, max_step_retries=3):
     run = Path(run).resolve()
     profile = load_profile(profile_path)
     launch = owned(run)
@@ -109,10 +109,12 @@ def replay(run, profile_path, timeout=480):
     last_input_frame = None
     last_step_frame = None
     matching_frames = 0
+    step_retries = 0
     optional_done = set()
     last_input_at = None
     result = dict(profile=str(Path(profile_path).resolve()), target_observed=False,
-                  graphics_correctness_verified=False, desktop_control=False, inputs=0, optional_inputs=[])
+                  graphics_correctness_verified=False, desktop_control=False, inputs=0,
+                  optional_inputs=[], step_retries=0)
     try:
         while True:
             now = time.monotonic()
@@ -158,12 +160,30 @@ def replay(run, profile_path, timeout=480):
                             last_input_frame = Path(event['observed_frame'])
                             last_step_frame = None
                             matching_frames = 0
+                            step_retries = 0
                             index += 1
+                            continue
+                    # If a single press was missed and the previous step's observed screen
+                    # is still displayed after retry_delay, re-send only against that verified screen.
+                    if index > 0 and step_retries < max_step_retries and last_input_at is not None \
+                            and now - last_input_at >= retry_delay:
+                        prev = profile['steps'][index - 1]
+                        prev_ref = matching_reference(frame, prev)
+                        if prev_ref:
+                            event = send(run, prev_ref, prev['roi'], prev['mask'], prev['polls'],
+                                         prev['label'] + '-retry', mode=prev.get('mode', 'text'), expected_frame=frame)
+                            last_input_at = time.monotonic()
+                            last_input_frame = Path(event['observed_frame'])
+                            last_step_frame = None
+                            matching_frames = 0
+                            step_retries += 1
+                            result['step_retries'] += 1
+                            continue
                 except ValueError as exc:
                     # A concurrently completed frame can invalidate the pre-send screen gate.
                     if 'Unexpected screen' not in str(exc) and 'new internal frame' not in str(exc):
                         raise
-            time.sleep(.2)
+            time.sleep(.05)
         raise TimeoutError(f'Replay stopped at observed step {index}; target not reached, no blind retry')
     except Exception as exc:
         result.update(error=str(exc), inputs=index)

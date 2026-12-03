@@ -264,6 +264,15 @@ static void sample_descriptors(int a,int b,int cube) {
     pso->lpVtbl->Release(pso);root->lpVtbl->Release(root);signature->lpVtbl->Release(signature);cs->lpVtbl->Release(cs);
 }
 int main(int argc,char**argv){
+ /* Production fixes the record batch before any size derived from it:
+  * rsx_d3d12_backend_init calls rsx_record_capacity_init first, and MAX_DRAWS
+  * IS that runtime capacity (rsx_d3d12_backend.c:108). The fixture never runs
+  * backend init, so without this seed MAX_DRAWS is 0, the texture-pool growth
+  * limit MAX_DRAWS*tex-units is 0, and rsx_slot_pool_grow refuses to grow: the
+  * growth phase below could not reach the growth path at all. Same call, same
+  * defaults, same position in the sequence as production. */
+ rsx_record_capacity_init(RSX_MAX_DRAWS,RSX_DRAWS_LIMIT);
+ REQUIRE(MAX_DRAWS>=RSX_MAX_DRAWS);   /* 0 here would mean the seed never ran */
  _set_error_mode(_OUT_TO_STDERR);_set_abort_behavior(0,_WRITE_ABORT_MSG|_CALL_REPORTFAULT);
  ID3D12Debug*debug=NULL;HR(D3D12GetDebugInterface(&IID_ID3D12Debug,(void**)&debug));debug->lpVtbl->EnableDebugLayer(debug);debug->lpVtbl->Release(debug);
  const char*choice=getenv("RSX_TEST_ADAPTER");int warp=choice&&!strcmp(choice,"warp");IDXGIAdapter*chosen=NULL;
