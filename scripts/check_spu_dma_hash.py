@@ -251,8 +251,9 @@ if replay:
 for name,(where,old,new) in MUTANTS.items():
     b=block.replace(old,new) if where=='block' else block;h=header.replace(old,new) if where=='header' else header
     results=[]
-    for label,args_ in (('synthetic',()),('registry',('registry',*replay)) if replay else ()):
-        if label=='synthetic' or replay: results.append(compile_and_run('mutant-'+name+'-'+label,b,h,arguments=args_))
+    runs = [('synthetic', ())] + ([('registry', ('registry', *replay))] if replay else [])
+    for label, args_ in runs:
+        results.append(compile_and_run('mutant-'+name+'-'+label,b,h,arguments=args_))
     killed=any(r['returncode'] not in (None,0) for r in results)
     report['mutants'][name]=dict(killed=killed,results=results);print(f'mutant {name}: {"killed" if killed else "SURVIVED"}');ok&=killed
 (out/'result.json').write_text(json.dumps(report,indent=2));print('PASS' if ok else 'FAIL',out);return_code=0 if ok else 1

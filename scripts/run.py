@@ -66,6 +66,7 @@ def main():
     ap.add_argument('--native-vehicle-update',choices=('0','shadow','1'),default='0',help='Explicit vehicle update mode; requires matching native-enabled build')
     ap.add_argument('--native-particle-kernel',choices=('0','shadow','1'),default='0',help='Explicit particle command kernel mode; requires matching native-enabled build')
     ap.add_argument('--native-pvs',choices=('0','shadow','1'),default='0',help='Explicit PVS job kernel mode; requires matching native-enabled build')
+    ap.add_argument('--native-compressor-block',choices=('0','shadow','1'),default='0',help='Explicit native compressor block leaf mode; requires matching --native-compressor-block build')
     ap.add_argument('--native-particle-thresholds',choices=('0','shadow','1'),default='0',help='Explicit verified particle threshold scan mode; requires matching native-enabled build')
     ap.add_argument('--native-visibility',choices=('0','shadow','1'),default='0',help='Explicit verified visibility mode; requires matching native-enabled build')
     ap.add_argument('--native-visibility-batch',choices=('0','shadow','1'),default='0',help='Explicit visibility batch mode; requires matching native-enabled build')
@@ -191,7 +192,8 @@ def main():
                                      (args.native_visibility_batch,'native_visibility_batch','Visibility batch'),
                                      (args.native_vehicle_update,'native_vehicle_update','Vehicle update'),
                                      (args.native_particle_kernel,'native_particle_kernel','Particle command kernel'),
-                                     (args.native_pvs,'native_pvs','PVS job kernel')):
+                                     (args.native_pvs,'native_pvs','PVS job kernel'),
+                                     (args.native_compressor_block,'native_compressor_block','Compressor block')):
         if selected != '0':
             # The selected executable's own admitted build record, not build/native's.
             identity=admitted['build_identity']
@@ -236,6 +238,7 @@ def main():
     env['MS_NATIVE_PARTICLE_RANDOM']=args.native_particle_random
     env['MS_NATIVE_VISIBILITY']=args.native_visibility
     env['MS_NATIVE_VISIBILITY_BATCH']=args.native_visibility_batch
+    env['MS_NATIVE_COMPRESSOR_BLOCK']=args.native_compressor_block
     env['MS_DEPTH_OBSERVER']='1' if args.depth_observer else '0'
     env['MS_NATIVE_DEPTH']=args.native_depth
     env['MS_HAVOK_THREADS']=str(args.havok_threads)
@@ -406,6 +409,7 @@ def main():
     record['profile_textures']=args.profile_textures
     record['d3d12_debug']=args.d3d12_debug
     record['vsync']=args.vsync
+    record['native_compressor_block']=args.native_compressor_block
     record['replay_observe_seconds']=args.replay_observe_seconds
     record['environment'].update({k:v for k,v in env.items() if k in ('FLIP_LAT','GCM_FLIP_PROMPT','GCM_FLIP_AT_TAKE','PERF','D3D12_DBG','RSX_VSYNC','RSX_TEXTURE_RETENTION','RSX_TEXTURE_CACHE_MIB','RSX_TEX_MIPS','RSX_CPU_SURFACE_PROFILE','MS_DEPTH_OBSERVER') or k.startswith(('MS_NATIVE_','PS3RECOMP_VM_WRITE_WATCH','RSX_VC_'))})
     record['environment'].update({k:env[k] for k in ('SPU_TASK_LIFECYCLE_TRACE','SPU_TASK_LIFECYCLE_IMAGE','SPU_INPLACE_MERGE','SPU_INPLACE_MERGE_IMAGES') if k in env})

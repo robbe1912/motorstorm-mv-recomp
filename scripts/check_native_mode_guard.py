@@ -22,7 +22,8 @@ def main():
                 if isinstance(n, ast.FunctionDef) and n.name == 'main').body
     flags = {'--native-pcm-cubic', '--native-visibility', '--native-visibility-batch',
              '--native-particle-thresholds', '--native-particle-collisions', '--native-particle-random',
-             '--native-vehicle-update', '--native-particle-kernel', '--native-pvs'}
+             '--native-vehicle-update', '--native-particle-kernel', '--native-pvs',
+             '--native-compressor-block'}
     init = next(n for n in body if isinstance(n, ast.Assign)
                 and isinstance(n.targets[0], ast.Name) and n.targets[0].id == 'ap')
     arguments = [n for n in body if isinstance(n, ast.Expr)
@@ -40,7 +41,8 @@ def main():
                    and ast.unparse(n.targets[0]) in
                    ('env', "env['MS_NATIVE_PCM_CUBIC']", "env['MS_NATIVE_PARTICLE_THRESHOLDS']", "env['MS_NATIVE_PARTICLE_COLLISIONS']", "env['MS_NATIVE_VEHICLE_UPDATE']", "env['MS_NATIVE_VISIBILITY']",
                     "env['MS_NATIVE_VISIBILITY_BATCH']", "env['MS_NATIVE_PARTICLE_RANDOM']",
-                    "env['MS_NATIVE_PARTICLE_KERNEL']", "env['MS_NATIVE_PVS']")]
+                    "env['MS_NATIVE_PARTICLE_KERNEL']", "env['MS_NATIVE_PVS']",
+                    "env['MS_NATIVE_COMPRESSOR_BLOCK']")]
     depth_guard = next(n for n in body if isinstance(n, ast.If)
                        and ast.unparse(n.test) == 'args.depth_observer')
     depth_environment = next(n for n in body if isinstance(n, ast.Assign)
@@ -133,7 +135,8 @@ def main():
                 ('inherited visibility batch', guard, without('MS_NATIVE_VISIBILITY_BATCH')),
                 ('inherited vehicle update', guard, without('MS_NATIVE_VEHICLE_UPDATE')),
                 ('inherited particle kernel', guard, without('MS_NATIVE_PARTICLE_KERNEL')),
-                ('inherited PVS job kernel', guard, without('MS_NATIVE_PVS'))]:
+                ('inherited PVS job kernel', guard, without('MS_NATIVE_PVS')),
+                ('inherited compressor block', guard, without('MS_NATIVE_COMPRESSOR_BLOCK'))]:
             try:
                 cases(candidate, env)
             except (AssertionError, KeyError):

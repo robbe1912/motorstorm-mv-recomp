@@ -226,6 +226,61 @@ class ExecutionProfileTests(unittest.TestCase):
         for key, value in expected.items():
             self.assertEqual(record['environment'][key], value)
 
+    def check_compressor_block_selection(self, mode):
+        # The build must carry the leaf for any mode above 0 (rule of the
+        # selected, flag and description loop in scripts/run.py).
+        self.record['native_compressor_block'] = mode != '0'
+        self.save_record()
+        with patch.dict(os.environ, {'MS_NATIVE_COMPRESSOR_BLOCK': 'inherited'}):
+            record, env = self.launch('--native-compressor-block', mode)
+        self.assertEqual(env['MS_NATIVE_COMPRESSOR_BLOCK'], mode)
+        self.assertEqual(record['environment']['MS_NATIVE_COMPRESSOR_BLOCK'], mode)
+        self.assertEqual(record['native_compressor_block'], mode)
+
+    def test_compressor_block_default_overrides_inherited_environment(self):
+        with patch.dict(os.environ, {'MS_NATIVE_COMPRESSOR_BLOCK': '1'}):
+            record, env = self.launch()
+        self.assertEqual(env['MS_NATIVE_COMPRESSOR_BLOCK'], '0')
+        self.assertEqual(record['environment']['MS_NATIVE_COMPRESSOR_BLOCK'], '0')
+        self.assertEqual(record['native_compressor_block'], '0')
+
+    def test_compressor_block_disabled_selection_is_recorded(self):
+        self.check_compressor_block_selection('0')
+
+    def test_compressor_block_shadow_selection_is_recorded(self):
+        self.check_compressor_block_selection('shadow')
+
+    def test_compressor_block_native_selection_is_recorded(self):
+        self.check_compressor_block_selection('1')
+
+    def test_compressor_block_rejects_invalid_mode(self):
+        # argparse rejects the value: exit code 2, before admission or pruning.
+        with redirect_stderr(io.StringIO()) as errors:
+            with self.assertRaises(SystemExit) as caught:
+                self.launch('--native-compressor-block', '2')
+        self.assertEqual(caught.exception.code, 2)
+        self.assertIn('invalid choice', errors.getvalue())
+        self.assertEqual(self.calls, [])
+        self.prune.assert_not_called()
+        self.assertFalse((self.root / 'temp/runs').exists())
+
+    def test_compressor_block_requires_selected_capability(self):
+        for capability in (False, None):
+            self.record.pop('native_compressor_block', None)
+            if capability is not None:
+                self.record['native_compressor_block'] = capability
+            self.save_record()
+            self.rejected('Compressor block mode requires a matching --native-compressor-block build',
+                          '--native-compressor-block', '1')
+
+    def test_compressor_block_rejects_stale_build_identity(self):
+        # The record says the leaf is bound, but its hash no longer describes
+        # the selected executable: admission refuses it before the guard runs.
+        self.record['native_compressor_block'] = True
+        self.save_record()
+        self.exe.write_bytes(b'authored build newer than its record; never executed')
+        self.rejected('executable does not match', '--native-compressor-block', '1')
+
     def check_flip_selection(self, prompt=False, profile=False):
         keys = ('GCM_FLIP_PROMPT', 'GCM_FLIP_AT_TAKE', 'FLIP_LAT')
         options = (['--prompt-flip'] if prompt else []) + (['--profile-flip'] if profile else [])
