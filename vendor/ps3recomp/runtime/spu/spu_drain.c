@@ -925,7 +925,6 @@ static void spu_drain_call_scoped_body(spu_context* ctx, uint32_t return_pc)
 }
 #else
 #define spu_drain_call_scoped_body(ctx, return_pc) spu_drain_call_scoped_body_impl(ctx, return_pc)
-void spu_lt_unwind(void) {}
 #endif
 void spu_drain_call(spu_context* ctx, uint32_t return_pc) {
     uint64_t saved=spu_sf_simd_enter();
