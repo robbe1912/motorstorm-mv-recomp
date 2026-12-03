@@ -69,6 +69,12 @@ int spu_native_owned_observed(void) { return 0; }
 int spu_pm_svc_can_run(const spu_context* ctx, uint32_t pc) { (void)ctx; (void)pc; return 0; }
 
 #ifdef JD_REAL_DMA
+long long g_spu_ipm_stat[4];
+int spu_ipm_on(void) { return 0; }
+int spu_ipm_image_allowed(int image_id) { (void)image_id; return 0; }
+spu_ipm_state* spu_ipm_for(spu_context* spu) { (void)spu; return NULL; }
+int spu_ipm_learned(uint64_t key, int image_id, int any_image) { (void)key; (void)image_id; (void)any_image; return 0; }
+void spu_ipm_learn(uint64_t key, int image_id) { (void)key; (void)image_id; }
 /* Stubs of the externs that mfc_do_transfer names. */
 uint8_t* vm_base;
 uint8_t g_vm_page_bitmap[65536 / 8];

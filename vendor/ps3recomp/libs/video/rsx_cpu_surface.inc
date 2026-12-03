@@ -944,10 +944,10 @@ static void cpu_surface_eager_submitted(void) {
  * inside render_frame (states and generations move there).
  * RSX_CPU_SURFACE_PROMPT=0 keeps batch-end/idle service only. */
 #define CPU_SURFACE_PENDING_MAX 64
-typedef struct CpuSurfaceRange { u64 begin, end; } CpuSurfaceRange;
+typedef struct CpuSurfaceRange { _Atomic u64 begin, end; } CpuSurfaceRange;
 static CpuSurfaceRange s_cpu_surface_pending[CPU_SURFACE_PENDING_MAX];
-static unsigned s_cpu_surface_pending_count;
-static int s_cpu_surface_pending_overflow;
+static _Atomic u64 s_cpu_surface_pending_count;
+static _Atomic u64 s_cpu_surface_pending_overflow;
 /* The recorded draws of the current batch, visible to client threads. The
  * renderer thread is the only writer. It changes the list only between two
  * steps of this sequence number, so a client that reads the same even number
@@ -957,13 +957,15 @@ static int s_cpu_surface_prompt;
 static void cpu_surface_pending_insert(u32 address,u32 pitch,u32 height) {
     if(!address || address==0xffffffffu || !pitch)return;
     cpu_surface_view_recorded(1);
-    if(!height){s_cpu_surface_pending_overflow=1;return;}   /* unknown extent: serve nothing early */
+    if(!height){cpu_surface_view_store(&s_cpu_surface_pending_overflow,1);return;}   /* unknown extent: serve nothing early */
     u64 begin=address,end=begin+(u64)pitch*height;
-    for(unsigned i=0;i<s_cpu_surface_pending_count;i++)
-        if(s_cpu_surface_pending[i].begin<=begin && end<=s_cpu_surface_pending[i].end)return;
-    if(s_cpu_surface_pending_count==CPU_SURFACE_PENDING_MAX){s_cpu_surface_pending_overflow=1;return;}
-    s_cpu_surface_pending[s_cpu_surface_pending_count].begin=begin;
-    s_cpu_surface_pending[s_cpu_surface_pending_count++].end=end;
+    u64 count=cpu_surface_view_load(&s_cpu_surface_pending_count);
+    for(u64 i=0;i<count;i++)
+        if(cpu_surface_view_load(&s_cpu_surface_pending[i].begin)<=begin && end<=cpu_surface_view_load(&s_cpu_surface_pending[i].end))return;
+    if(count==CPU_SURFACE_PENDING_MAX){cpu_surface_view_store(&s_cpu_surface_pending_overflow,1);return;}
+    cpu_surface_view_store(&s_cpu_surface_pending[count].begin,begin);
+    cpu_surface_view_store(&s_cpu_surface_pending[count].end,end);
+    cpu_surface_view_store(&s_cpu_surface_pending_count,count+1);
 }
 /* Renderer thread. Each recorded draw or clear registers its targets here. */
 static void cpu_surface_pending_add(u32 address,u32 pitch,u32 height) {
@@ -973,9 +975,11 @@ static void cpu_surface_pending_add(u32 address,u32 pitch,u32 height) {
     cpu_surface_view_store(&s_cpu_surface_pending_sequence,cpu_surface_view_load(&s_cpu_surface_pending_sequence)+1);
 }
 static int cpu_surface_pending_overlaps(u32 address,u32 bytes) {
-    if(s_cpu_surface_pending_overflow)return 1;
-    for(unsigned i=0;i<s_cpu_surface_pending_count;i++)
-        if((u64)address<s_cpu_surface_pending[i].end && (u64)address+bytes>s_cpu_surface_pending[i].begin)return 1;
+    if(cpu_surface_view_load(&s_cpu_surface_pending_overflow))return 1;
+    u64 count=cpu_surface_view_load(&s_cpu_surface_pending_count);
+    if(count>CPU_SURFACE_PENDING_MAX)return 1;
+    for(u64 i=0;i<count;i++)
+        if((u64)address<cpu_surface_view_load(&s_cpu_surface_pending[i].end) && (u64)address+bytes>cpu_surface_view_load(&s_cpu_surface_pending[i].begin))return 1;
     return 0;
 }
 /* Client thread. 1 when the renderer holds nothing for the bytes of the
@@ -1021,7 +1025,7 @@ static int cpu_surface_snapshot_recheck(const VmReadSnapshotRange *ranges,u32 co
 /* render_frame submitted every recorded draw. */
 static void cpu_surface_batch_submitted(void) {
     cpu_surface_view_store(&s_cpu_surface_pending_sequence,cpu_surface_view_load(&s_cpu_surface_pending_sequence)+1);
-    s_cpu_surface_pending_count=0;s_cpu_surface_pending_overflow=0;
+    cpu_surface_view_store(&s_cpu_surface_pending_count,0);cpu_surface_view_store(&s_cpu_surface_pending_overflow,0);
     cpu_surface_view_store(&s_cpu_surface_pending_sequence,cpu_surface_view_load(&s_cpu_surface_pending_sequence)+1);
     cpu_surface_view_recorded(0);
 }

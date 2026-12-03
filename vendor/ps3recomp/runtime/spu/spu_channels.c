@@ -2115,17 +2115,96 @@ typedef struct { uint32_t src_ea; int image_id; uint8_t sig[16]; int has_sig; ui
 /* 6 FMOD codec/DSP overlays + up to 89 WWS job-code modules (all stream into
  * the same job code buffer at LS 0x4000, dispatched by content signature). */
 #define SPU_OVL_SRC_MAX 128
+#define SPU_OVL_HASH_CAP 512u
+#define SPU_OVL_HASH_MASK (SPU_OVL_HASH_CAP - 1u)
 static spu_ovl_src s_ovl_src[SPU_OVL_SRC_MAX];
 static int s_ovl_src_count = 0;
+static uint16_t s_ovl_ea_idx[SPU_OVL_HASH_CAP];
+static uint16_t s_ovl_sig_idx[SPU_OVL_HASH_CAP];
+
+static inline uint32_t spu_ovl_hash_ea(uint32_t ea)
+{
+    uint32_t h = ea;
+    h ^= h >> 16;
+    h *= 0x7FEB352Du;
+    h ^= h >> 15;
+    h *= 0x846CA68Bu;
+    h ^= h >> 16;
+    return h;
+}
+
+static inline uint32_t spu_ovl_hash_sig(const uint8_t sig[16])
+{
+    uint64_t a, b;
+    memcpy(&a, sig, 8);
+    memcpy(&b, sig + 8, 8);
+    uint64_t h = (a ^ 0x9E3779B97F4A7C15ULL) * 0xBF58476D1CE4E5B9ULL;
+    h ^= b + 0x94D049BB133111EBULL + (h << 6) + (h >> 2);
+    h ^= h >> 30;
+    h *= 0xBF58476D1CE4E5B9ULL;
+    h ^= h >> 27;
+    return (uint32_t)h;
+}
+
+static void spu_ovl_append_entry(uint32_t content_ea, uint32_t span,
+                                 const uint8_t* sig, int has_sig, int image_id)
+{
+    if (s_ovl_src_count >= SPU_OVL_SRC_MAX) return;
+    int ord = s_ovl_src_count;
+    spu_ovl_src* e = &s_ovl_src[ord];
+    e->src_ea = content_ea;
+    e->image_id = image_id;
+    e->has_sig = has_sig;
+    e->span = span;
+    if (has_sig) memcpy(e->sig, sig, 16);
+    else memset(e->sig, 0, 16);
+    s_ovl_src_count = ord + 1;
+    if (has_sig) {
+        uint32_t slot = spu_ovl_hash_sig(e->sig) & SPU_OVL_HASH_MASK;
+        for (uint32_t probe = 0; probe < SPU_OVL_HASH_CAP; ++probe) {
+            uint16_t cur = s_ovl_sig_idx[slot];
+            if (!cur) { s_ovl_sig_idx[slot] = (uint16_t)(ord + 1); break; }
+            if (memcmp(s_ovl_src[cur - 1].sig, e->sig, 16) == 0) break; /* earliest ordinal wins */
+            slot = (slot + 1u) & SPU_OVL_HASH_MASK;
+        }
+    } else {
+        uint32_t slot = spu_ovl_hash_ea(content_ea) & SPU_OVL_HASH_MASK;
+        for (uint32_t probe = 0; probe < SPU_OVL_HASH_CAP; ++probe) {
+            uint16_t cur = s_ovl_ea_idx[slot];
+            if (!cur) { s_ovl_ea_idx[slot] = (uint16_t)(ord + 1); break; }
+            if (s_ovl_src[cur - 1].src_ea == content_ea) break; /* earliest ordinal wins */
+            slot = (slot + 1u) & SPU_OVL_HASH_MASK;
+        }
+    }
+}
+
+static inline int spu_ovl_find_ea(uint32_t ea)
+{
+    if (!s_ovl_src_count) return -1;
+    uint32_t slot = spu_ovl_hash_ea(ea) & SPU_OVL_HASH_MASK;
+    for (;;) {
+        uint16_t cur = s_ovl_ea_idx[slot];
+        if (!cur) return -1;
+        if (s_ovl_src[cur - 1].src_ea == ea) return (int)(cur - 1);
+        slot = (slot + 1u) & SPU_OVL_HASH_MASK;
+    }
+}
+
+static inline int spu_ovl_find_sig(const uint8_t sig[16])
+{
+    if (!s_ovl_src_count) return -1;
+    uint32_t slot = spu_ovl_hash_sig(sig) & SPU_OVL_HASH_MASK;
+    for (;;) {
+        uint16_t cur = s_ovl_sig_idx[slot];
+        if (!cur) return -1;
+        if (memcmp(s_ovl_src[cur - 1].sig, sig, 16) == 0) return (int)(cur - 1);
+        slot = (slot + 1u) & SPU_OVL_HASH_MASK;
+    }
+}
 
 void spu_overlay_register_source(uint32_t content_ea, int image_id)
 {
-    if (s_ovl_src_count < SPU_OVL_SRC_MAX) {
-        s_ovl_src[s_ovl_src_count].src_ea = content_ea;
-        s_ovl_src[s_ovl_src_count].image_id = image_id;
-        s_ovl_src[s_ovl_src_count].has_sig = 0;
-        s_ovl_src_count++;
-    }
+    spu_ovl_append_entry(content_ea, 0, NULL, 0, image_id);
 }
 
 /* Register a bounded code image that may coexist with other streamed images.
@@ -2133,8 +2212,7 @@ void spu_overlay_register_source(uint32_t content_ea, int image_id)
 void spu_overlay_register_region(uint32_t content_ea, uint32_t span, int image_id)
 {
     if (!span || span > SPU_LS_SIZE || s_ovl_src_count >= SPU_OVL_SRC_MAX) return;
-    spu_overlay_register_source(content_ea, image_id);
-    s_ovl_src[s_ovl_src_count - 1].span = span;
+    spu_ovl_append_entry(content_ea, span, NULL, 0, image_id);
 }
 
 /* Register one-way runtime entries that replace the guest call stack.
@@ -2221,18 +2299,13 @@ static int spu_taskset_resident_image(const spu_context* ctx)
  * time -- match the first 16 bytes of the streamed content instead. */
 void spu_overlay_register_sig(const uint8_t sig[16], int image_id)
 {
-    if (s_ovl_src_count < SPU_OVL_SRC_MAX) {
-        s_ovl_src[s_ovl_src_count].src_ea = 0;
-        s_ovl_src[s_ovl_src_count].image_id = image_id;
-        memcpy(s_ovl_src[s_ovl_src_count].sig, sig, 16);
-        s_ovl_src[s_ovl_src_count].has_sig = 1;
-        s_ovl_src_count++;
-    }
+    spu_ovl_append_entry(0, 0, sig, 1, image_id);
 }
 
 /* Called from the MFC GET path after the copy: ls points at the JUST-COPIED
- * bytes. EA match first (exact, cheap), then content signature for sizeable
- * chunks (overlay bodies are >= 0x500 bytes). */
+ * bytes. Matches exact EA and (>=512-byte) 16-byte content signature via
+ * registration-time open-address tables, keeping first-registration ordinal
+ * precedence when both match. */
 /* SPU_DUMP_OVL=<dir>[,<lsa>]: write out every distinct code body streamed into
  * LS <lsa> (default 0x5000, the job code buffer), so job bodies the title
  * keeps in its own data can be lifted. A body larger than one DMA arrives as
@@ -2367,11 +2440,12 @@ void spu_overlay_note_get(spu_context* ctx, uint32_t ea, const uint8_t* ls, uint
             (lsa < base || ea != ctx->resident_code[slot].source_ea + (lsa - base)))
             ctx->resident_code[slot].image_id = 0;
     }
-    for (int i = 0; i < s_ovl_src_count; i++) {
-        const spu_ovl_src* o = &s_ovl_src[i];
-        int hit = o->has_sig ? (size >= 512 && memcmp(ls, o->sig, 16) == 0)
-                             : (o->src_ea == ea);
-        if (hit) {
+    {
+        int a = spu_ovl_find_ea(ea);
+        int b = (size >= 512) ? spu_ovl_find_sig(ls) : -1;
+        int i = (a < 0) ? b : (b < 0 || a < b) ? a : b;
+        if (i >= 0) {
+            const spu_ovl_src* o = &s_ovl_src[i];
             if (o->span) {
                 if (lsa + o->span > SPU_LS_SIZE) return;
                 for (unsigned slot = 0; slot < 4; ++slot) {
@@ -2629,12 +2703,8 @@ void spu_overlay_note_get(spu_context* ctx, uint32_t ea, const uint8_t* ls, uint
  * chunk), so resident_ovl is set at branch-in time by matching the buffer head. */
 int spu_overlay_match_sig(const uint8_t hdr[16])
 {
-    for (int i = 0; i < s_ovl_src_count; i++) {
-        const spu_ovl_src* o = &s_ovl_src[i];
-        if (o->has_sig && memcmp(hdr, o->sig, 16) == 0)
-            return o->image_id;
-    }
-    return 0;
+    int i = spu_ovl_find_sig(hdr);
+    return i >= 0 ? s_ovl_src[i].image_id : 0;
 }
 
 /* HLE of the taskset Policy Module's task-syscall entry (LS 0xA70). A SPURS task

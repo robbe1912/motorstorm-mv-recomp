@@ -47,10 +47,10 @@ WIRING = [
     ('const int notify = spurs_kernel_notify() && si->poll_timer != NULL;', 1),
     ('uint64_t next_poll = notify ? spurs_kernel_now() + SPURS_KERNEL_POLL_100NS : 0;', 1),
     ('            uint64_t now = spurs_kernel_now();', 1),
-    ('                spurs_poll_arm(si->poll_timer, next_poll);\n'
+    ('                const int armed = spurs_poll_arm(si->poll_timer, next_poll);\n'
      '                ReleaseSRWLockExclusive(&si->lock);\n'
-     '                WaitForSingleObject(si->poll_timer, INFINITE);\n'
-     '                AcquireSRWLockExclusive(&si->lock);\n'
+     '                DWORD wait_res = armed ? WaitForSingleObject(si->poll_timer, SPURS_KERNEL_POLL_MS) : WAIT_FAILED;\n', 1),
+    ('                AcquireSRWLockExclusive(&si->lock);\n'
      '                now = spurs_kernel_now();\n', 1),
     ('            timed = now >= next_poll;\n'
      '            if (timed) next_poll = now + SPURS_KERNEL_POLL_100NS;\n', 1),
@@ -76,9 +76,8 @@ SOURCE_MUTANTS = [
     ("period-in-ticks", "next_poll = now + SPURS_KERNEL_POLL_100NS;", "next_poll = now + SPURS_KERNEL_POLL_MS;"),
     ("wait-holds-lock",
      '                ReleaseSRWLockExclusive(&si->lock);\n'
-     '                WaitForSingleObject(si->poll_timer, INFINITE);\n'
-     '                AcquireSRWLockExclusive(&si->lock);\n',
-     '                WaitForSingleObject(si->poll_timer, INFINITE);\n'),
+     '                DWORD wait_res = armed ? WaitForSingleObject(si->poll_timer, SPURS_KERNEL_POLL_MS) : WAIT_FAILED;\n',
+     '                DWORD wait_res = armed ? WaitForSingleObject(si->poll_timer, SPURS_KERNEL_POLL_MS) : WAIT_FAILED;\n'),
     ("kick-without-wake", "    si->kicks++;\n    spurs_poll_wake(si->poll_timer);", "    si->kicks++;"),
     ("stop-without-wake",
      "si->stopping = 1; WakeAllConditionVariable(&si->wake); spurs_poll_wake(si->poll_timer);\n"

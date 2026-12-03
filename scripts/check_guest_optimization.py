@@ -105,15 +105,15 @@ motorstorm_guest_compile_options("${lifted}")
     assert rejected.returncode and 'requires PORT_OPTIMIZE_NATIVE' in rejected.stdout + rejected.stderr
 
     mutants = {
-        'guest-at-o1': helper.replace('/clang:-O2;/Ob2', '/clang:-O1;/Ob1').replace('"-w;-ffp-contract=off;-O2"', '"-w;-ffp-contract=off;-O1"'),
-        'always-o2': helper.replace('COMPILE_OPTIONS "/w;/bigobj")', 'COMPILE_OPTIONS "/w;/bigobj;/clang:-O2;/Ob2")').replace(
-            'COMPILE_OPTIONS "-w;-ffp-contract=off")', 'COMPILE_OPTIONS "-w;-ffp-contract=off;-O2")'),
+        'guest-at-o1': helper.replace('/clang:-O2;/Ob2', '/clang:-O1;/Ob1').replace('"-w;-ffp-contract=off;-O2;-mavx2;-mfma"', '"-w;-ffp-contract=off;-O1;-mavx2;-mfma"'),
+        'always-o2': helper.replace('COMPILE_OPTIONS "/w;/bigobj;/arch:AVX2")', 'COMPILE_OPTIONS "/w;/bigobj;/clang:-O2;/Ob2;/arch:AVX2")').replace(
+            'COMPILE_OPTIONS "-w;-ffp-contract=off;-mavx2;-mfma")', 'COMPILE_OPTIONS "-w;-ffp-contract=off;-O2;-mavx2;-mfma")'),
         'runtime-gets-flags': helper.replace('set_source_files_properties(${sources}', 'set_source_files_properties(authored_runtime.c'),
     }
     if os.name == 'nt':
-        mutants['lost-bigobj'] = helper.replace('"/w;/bigobj;/clang:-O2;/Ob2"', '"/w;/clang:-O2;/Ob2"')
+        mutants['lost-bigobj'] = helper.replace('"/w;/bigobj;/clang:-O2;/Ob2;/arch:AVX2"', '"/w;/clang:-O2;/Ob2;/arch:AVX2"')
     else:
-        mutants['contraction-on'] = helper.replace('"-w;-ffp-contract=off;-O2"', '"-w;-O2"')
+        mutants['contraction-on'] = helper.replace('"-w;-ffp-contract=off;-O2;-mavx2;-mfma"', '"-w;-O2;-mavx2;-mfma"')
     for label, mutant in mutants.items():
         assert mutant != helper, label
         accepted = True

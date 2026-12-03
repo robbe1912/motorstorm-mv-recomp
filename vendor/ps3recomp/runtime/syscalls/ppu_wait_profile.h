@@ -41,7 +41,7 @@ static PPU_WAIT_THREAD_LOCAL PpuWaitProfileState t_ppu_wait_profile;
 
 static int ppu_wait_profile_on(void)
 {
-    static int on = -1;
+    static PPU_WAIT_THREAD_LOCAL int on = -1;
     if (on < 0) {
         const char* value = getenv("PPU_WAIT_PROFILE");
         on = (value && value[0] == '1' && value[1] == 0) ? 1 : 0;
@@ -75,8 +75,8 @@ static unsigned long long ppu_wait_profile_frequency(void)
 
 static unsigned long long ppu_wait_profile_min_ticks(void)
 {
-    static unsigned long long min_ticks = 0;
-    static int read = 0;
+    static PPU_WAIT_THREAD_LOCAL unsigned long long min_ticks = 0;
+    static PPU_WAIT_THREAD_LOCAL int read = 0;
     if (!read) {
         const char* value = getenv("PPU_WAIT_PROFILE_MIN_US");
         unsigned long long us = 1000;

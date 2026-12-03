@@ -1873,9 +1873,18 @@ static DWORD WINAPI spurs_kernel_thread(LPVOID p)
                 /* The lock is free during the wait: spurs_kick needs it. A
                  * kick between the arm and the wait is not lost; it armed the
                  * timer to expire at once. */
-                spurs_poll_arm(si->poll_timer, next_poll);
+                const int armed = spurs_poll_arm(si->poll_timer, next_poll);
                 ReleaseSRWLockExclusive(&si->lock);
-                WaitForSingleObject(si->poll_timer, INFINITE);
+                DWORD wait_res = armed ? WaitForSingleObject(si->poll_timer, SPURS_KERNEL_POLL_MS) : WAIT_FAILED;
+                if (!armed || (wait_res != WAIT_OBJECT_0 && wait_res != WAIT_TIMEOUT)) {
+                    static int s_timer_fail_logged = 0;
+                    if (!s_timer_fail_logged) {
+                        s_timer_fail_logged = 1;
+                        fprintf(stderr, "[cellSpurs] poll timer wait fallback armed=%d res=%lu err=%lu\n",
+                                armed, (unsigned long)wait_res, (unsigned long)GetLastError());
+                    }
+                    Sleep(1);
+                }
                 AcquireSRWLockExclusive(&si->lock);
                 now = spurs_kernel_now();
             }

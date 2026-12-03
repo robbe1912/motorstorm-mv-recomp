@@ -76,7 +76,11 @@ static inline unsigned char vm_read_sync_page(unsigned index) {
 }
 static inline void vm_cpu_read_sync(uint32_t address, uint32_t bytes) {
     if (!bytes || (uint64_t)address+bytes > UINT64_C(0x100000000)) return;
-    if (!vm_read_sync_any) return;
+#if defined(_MSC_VER) && !defined(__clang__)
+    if (!_InterlockedCompareExchange((volatile long *)&vm_read_sync_any, 0, 0)) return;
+#else
+    if (!__atomic_load_n(&vm_read_sync_any, __ATOMIC_ACQUIRE)) return;
+#endif
     unsigned first=address>>12, last=(unsigned)(((uint64_t)address+bytes-1)>>12);
     for (unsigned page=first;page<=last;page++)
         if(vm_read_sync_page(page)) { vm_read_sync_dispatch(address,bytes); return; }

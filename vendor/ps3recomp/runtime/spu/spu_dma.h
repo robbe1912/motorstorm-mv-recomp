@@ -893,23 +893,33 @@ static inline int mfc_do_transfer_mode(spu_context* spu, uint32_t lsa, uint64_t 
                           lp[8],lp[9],lp[10],lp[11],lp[12],lp[13],lp[14],lp[15]);
               }
           } }
-        /* POISON-DMA detector: does an SPU PUT write the singleton object region
-         * (0x40003000-0x40005000) or carry the 0xC708C708 poison? This host-side
-         * memcpy bypasses vm_write32/AWATCH, so it's the prime suspect for the
-         * garbage fn-ptr fields that cause the 0xC708C708 vcall crash. */
-        { uint32_t e = (uint32_t)ea;
-          int hitregion = (e < 0x40005000u && e + size > 0x40003000u);
-          int haspoison = 0;
-          for (uint32_t o = 0; o + 4 <= size; o += 4) {
-              uint32_t w; memcpy(&w, (const char*)ls_ptr + o, 4);
-              if (w == 0x08C708C7u) { haspoison = 1; break; } /* 0xC708C708 BE in LS bytes */
+        /* POISON-DMA detector: opt-in via SPU_DMA_POISON_SCAN=1 (default off).
+         * Scans PUT payloads for the 0xC708C708 poison pattern or writes into
+         * the 0x40003000-0x40005000 singleton region without reading payload
+         * bytes on ordinary runs. */
+        { static SPU_THREAD_LOCAL int s_poison_scan = -1;
+          if (s_poison_scan < 0) {
+              const char* v = getenv("SPU_DMA_POISON_SCAN");
+              s_poison_scan = (v && strcmp(v, "1") == 0) ? 1 : 0;
           }
-          if (hitregion || haspoison) {
-              static int _n = 0;
-              if (_n++ < 12)
-                  fprintf(stderr, "[POISON-DMA] img%u PUT ea=0x%08X size=0x%X lsa=0x%X hitregion=%d haspoison=%d\n",
-                          spu->image_id, e, size, lsa, hitregion, haspoison);
-        } }
+          if (s_poison_scan) {
+              uint32_t e = (uint32_t)ea;
+              int hitregion = (e < 0x40005000u && e + size > 0x40003000u);
+              int haspoison = 0;
+              for (uint32_t o = 0; o + 4 <= size; o += 4) {
+                  uint32_t w; memcpy(&w, (const char*)ls_ptr + o, 4);
+                  if (w == 0x08C708C7u) { haspoison = 1; break; } /* 0xC708C708 BE in LS bytes */
+              }
+              if (hitregion || haspoison) {
+                  static volatile long s_poison_n = 0;
+                  if (__atomic_load_n(&s_poison_n, __ATOMIC_RELAXED) < 12) {
+                      long prev = __atomic_fetch_add(&s_poison_n, 1, __ATOMIC_RELAXED);
+                      if (prev < 12)
+                          fprintf(stderr, "[POISON-DMA] img%u PUT ea=0x%08X size=0x%X lsa=0x%X hitregion=%d haspoison=%d\n",
+                                  spu->image_id, e, size, lsa, hitregion, haspoison);
+                  }
+              }
+          } }
     }
 
     /* SPU_MFC_OKLOG=<image>:<cap>: trace the first <cap> SUCCESSFUL PUTs of
