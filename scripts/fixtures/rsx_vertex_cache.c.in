@@ -57,9 +57,13 @@ static u32 index_at(const rsx_state* s, u32 k)
 static void emit(const rsx_state* s, u32 index, u8* out)
 {
     for (u32 k = 0; k < s_vp_layout.count; ++k) {
-        const rsx_vertex_attrib* a = &s->vertex_attribs[s_vp_layout.slot[k]];
-        memcpy(out + 16 * k, guest + cellGcmResolveLocated((a->offset & 0x80000000u) ? 0 : 1,
-               (a->offset & 0x7FFFFFFFu) + index * a->stride), 16);
+        const u32 slot = s_vp_layout.slot[k];
+        const rsx_vertex_attrib* a = &s->vertex_attribs[slot];
+        if (a->enabled && a->stride)
+            memcpy(out + 16 * k, guest + cellGcmResolveLocated((a->offset & 0x80000000u) ? 0 : 1,
+                   (a->offset & 0x7FFFFFFFu) + index * a->stride), 16);
+        else
+            memcpy(out + 16 * k, s->vertex_data4f[slot], 16);
     }
 }
 static u8* out_base(void) { return s_vc_io.dst ? (u8*)s_vc_io.dst : ring + s_d3d.vp_vb_offset; }
@@ -174,9 +178,12 @@ int main(void)
     e = reference(0, tri2, 6);
     CHECK(s_uploads == 4 && !memcmp(at(rec, buf), expect, n * 32));
 
-    /* A changed current attribute value is part of the key. */
+    /* Uncarried constants do not invalidate; carried constant lanes do. */
     const unsigned fills = (unsigned)s_vcs.fill;
     state.vertex_data4f[5][0] = 2.0f;
+    n = call(0, 0, 6, &rec, &buf);
+    CHECK(s_uploads == 4 && s_vcs.fill == fills);
+    state.vertex_data4f[1][3] = 2.0f;
     n = call(0, 0, 6, &rec, &buf);
     CHECK(s_uploads == 5 && s_vcs.fill == fills + 1);
 
@@ -231,14 +238,14 @@ int main(void)
     /* No room: converted into the ring instead, never past the arena. */
     const unsigned full = (unsigned)s_vcs.full;
     s_vca[0].top = s_vca_bytes - 64;
-    state.vertex_data4f[6][0] = 3.0f;
+    state.vertex_data4f[1][3] = 3.0f;
     n = call(0, 0, 6, &rec, &buf);
     CHECK(s_vcs.full == full + 1 && buf == 0 && !memcmp(at(rec, buf), expect, n * 32));
     s_vca[0].top = 0;
 
     /* A refused watch never serves a hit. */
     s_refuse = 1; up = s_uploads;
-    state.vertex_data4f[7][0] = 4.0f;
+    state.vertex_data4f[1][3] = 4.0f;
     n = call(0, 0, 6, &rec, &buf);
     n = call(0, 0, 6, &rec, &buf);
     CHECK(s_uploads == up + 2 && s_vcs.unwatched >= 2);
@@ -247,7 +254,7 @@ int main(void)
     /* Verify mode: 1 hit in VC_VERIFY_EVERY converts again into scratch memory (not
      * the ring) and compares; a stored copy that differs counts as BAD. */
     s_vc_verify = 1;
-    state.vertex_data4f[7][0] = 5.0f;
+    state.vertex_data4f[1][3] = 5.0f;
     n = call(0, 0, 6, &rec0, &buf0);
     CHECK(n == 6 && buf0 != 0);
     up = s_uploads; const u32 ring_at = s_d3d.vp_vb_offset; const unsigned long long bad0 = s_vcs.bad;
@@ -258,6 +265,35 @@ int main(void)
     for (int i = 0; i < VC_VERIFY_EVERY; ++i) CHECK(call(0, 0, 6, &rec, &buf) == 6);
     CHECK(s_uploads == up + 2 && s_d3d.vp_vb_offset == ring_at && s_vcs.bad == bad0 + 1);
     s_vc_verify = 0;
+
+    /* A carried disabled attribute keys its full constant register. */
+    state.vertex_attribs[1].enabled = 0;
+    state.vertex_data4f[1][0] = 1.0f;
+    up = s_uploads;
+    n = call(0, 0, 6, &rec, &buf);
+    CHECK(n == 6 && s_uploads == up + 1);
+    n = call(0, 0, 6, &rec, &buf);
+    CHECK(n == 6 && s_uploads == up + 1);
+    state.vertex_data4f[1][0] = 9.0f;
+    n = call(0, 0, 6, &rec, &buf);
+    CHECK(n == 6 && s_uploads == up + 2);
+
+    /* Interleaved attributes on shared 4 KiB pages coalesce to one watch span
+     * and still invalidate on writes to either attribute. */
+    state.vertex_attribs[0].offset = 0x00030000u;
+    state.vertex_attribs[0].stride = 32;
+    state.vertex_attribs[1].enabled = 1;
+    state.vertex_attribs[1].offset = 0x00030010u;
+    state.vertex_attribs[1].stride = 32;
+    const unsigned w0 = s_watches;
+    up = s_uploads;
+    n = call(0, 0, 6, &rec, &buf);
+    CHECK(n == 6 && s_uploads == up + 1 && s_watches == w0 + 2);   /* 1 index watch + 1 coalesced vertex watch */
+    n = call(0, 0, 6, &rec, &buf);
+    CHECK(n == 6 && s_uploads == up + 1);
+    { u8 b = 0x33; guest_write(0x830010 + 2 * 32 + 4, &b, 1); }
+    n = call(0, 0, 6, &rec, &buf);
+    CHECK(n == 6 && s_uploads == up + 2);
     puts("PASS production vertex cache: fill, hit, element/array/index writes, untouched pages, key constants, strip cursor and held spans, arena switch, room, refused watch, verify");
     return 0;
 }
