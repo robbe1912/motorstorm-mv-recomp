@@ -49,6 +49,7 @@
 #include "rsx_d3d12_depth.h"
 #include <d3d12sdklayers.h>   /* ID3D12Debug / ID3D12InfoQueue */
 #include <dxgi1_4.h>
+#include <dxgi1_5.h>
 #include <dxgi1_6.h>
 #include <d3dcompiler.h>
 #include "rsx_mrt_masks.h"
@@ -545,6 +546,8 @@ typedef struct {
 
     int initialized;
     u32 vp_capacity; /* vertices in each upload parity half */
+    int vsync;
+    UINT swap_chain_flags;
 } D3D12State;
 
 static D3D12State s_d3d;
@@ -1164,6 +1167,75 @@ static HWND create_window(u32 width, u32 height, const char* title)
  * D3D12 initialization
  * -----------------------------------------------------------------------*/
 
+/* RSX_VSYNC: host Present sync policy. Unset, empty, or "1" enables vsync
+ * (default); exact "0" disables vsync and enables tearing when supported;
+ * any other nonempty value is rejected during backend initialization. */
+static int rsx_vsync_parse(const char* value, int* out_vsync)
+{
+    if (!value || !value[0] || strcmp(value, "1") == 0) {
+        *out_vsync = 1;
+        return 0;
+    }
+    if (strcmp(value, "0") == 0) {
+        *out_vsync = 0;
+        return 0;
+    }
+    return -1;
+}
+
+static int rsx_vsync_read_once(int* out_vsync)
+{
+    static int s_vsync = -2;
+    if (s_vsync == -2) {
+        const char* raw = getenv("RSX_VSYNC");
+        int parsed = 1;
+        if (rsx_vsync_parse(raw, &parsed) != 0) {
+            fprintf(stderr, "[D3D12] ERROR: invalid RSX_VSYNC='%s' (expected 0 or 1)\n", raw);
+            s_vsync = -1;
+        } else {
+            s_vsync = parsed;
+        }
+    }
+    if (s_vsync < 0) return -1;
+    *out_vsync = s_vsync;
+    return 0;
+}
+
+static UINT rsx_query_swap_chain_flags(IDXGIFactory4* factory, int vsync, int* out_tearing_supported)
+{
+    BOOL allow = FALSE;
+    HRESULT feature_hr = E_NOINTERFACE;
+    IDXGIFactory5* f5 = NULL;
+    if (factory && SUCCEEDED(factory->lpVtbl->QueryInterface(factory, &IID_IDXGIFactory5, (void**)&f5)) && f5) {
+        feature_hr = f5->lpVtbl->CheckFeatureSupport(
+            f5, DXGI_FEATURE_PRESENT_ALLOW_TEARING, &allow, sizeof allow);
+        f5->lpVtbl->Release(f5);
+    }
+    const int supported = SUCCEEDED(feature_hr) && allow;
+    if (out_tearing_supported) *out_tearing_supported = supported;
+    return (!vsync && supported) ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0u;
+}
+
+static HRESULT rsx_present_params(IDXGISwapChain3* sc, int vsync, UINT swap_chain_flags,
+                                  UINT* out_sync_interval, UINT* out_flags)
+{
+    if (vsync == 0) {
+        UINT flags = 0;
+        if (swap_chain_flags & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING) {
+            BOOL exclusive = FALSE;
+            HRESULT h = sc->lpVtbl->GetFullscreenState(sc, &exclusive, NULL);
+            if (FAILED(h)) return h;
+            flags = exclusive ? 0u : DXGI_PRESENT_ALLOW_TEARING;
+        }
+        *out_sync_interval = 0;
+        *out_flags = flags;
+        return S_OK;
+    }
+    *out_sync_interval = 1;
+    *out_flags = 0;
+    return S_OK;
+}
+
 static int init_d3d12(u32 width, u32 height)
 {
     HRESULT hr;
@@ -1266,6 +1338,11 @@ static int init_d3d12(u32 width, u32 height)
     sc_desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
     sc_desc.BufferCount = FRAME_COUNT;
     sc_desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+    int tearing_supported = 0;
+    s_d3d.swap_chain_flags = rsx_query_swap_chain_flags(factory, s_d3d.vsync, &tearing_supported);
+    sc_desc.Flags = s_d3d.swap_chain_flags;
+    printf("[D3D12] Present sync: vsync=%d tearing_supported=%d swap_chain_flags=0x%X\n",
+           s_d3d.vsync, tearing_supported, (unsigned)s_d3d.swap_chain_flags);
 
     IDXGISwapChain1* swap_chain1 = NULL;
     hr = factory->lpVtbl->CreateSwapChainForHwnd(
@@ -8074,7 +8151,15 @@ skip_dump_consider: ;
     /* Present */
     if (s_present_this_frame) {
         gpu_scale_present_wait();
-        HRESULT present_hr = s_d3d.swap_chain->lpVtbl->Present(s_d3d.swap_chain, 1, 0);
+        UINT sync_interval = 1;
+        UINT present_flags = 0;
+        HRESULT present_hr = rsx_present_params(
+            s_d3d.swap_chain, s_d3d.vsync, s_d3d.swap_chain_flags,
+            &sync_interval, &present_flags);
+        if (SUCCEEDED(present_hr)) {
+            present_hr = s_d3d.swap_chain->lpVtbl->Present(
+                s_d3d.swap_chain, sync_interval, present_flags);
+        }
         if (FAILED(present_hr)) {
             fprintf(stderr, "[D3D12] Present failed: 0x%08X\n", (unsigned)present_hr);
             abort();
@@ -10486,6 +10571,11 @@ int rsx_d3d12_backend_init(u32 width, u32 height, const char* title)
     s_d3d.clear_color[2] = 0.1f;
     s_d3d.clear_color[3] = 1.0f;
     s_d3d.clear_depth = 1.0f;
+    s_d3d.vsync = 1;
+    s_d3d.swap_chain_flags = 0;
+    if (rsx_vsync_read_once(&s_d3d.vsync) != 0) {
+        return -1;
+    }
 
     /* Debug: dump the first N presented frames to BMP if CELLMARK_DUMP is set
      * (its numeric value when > 1, else 24). */
