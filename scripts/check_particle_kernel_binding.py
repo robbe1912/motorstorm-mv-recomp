@@ -55,6 +55,8 @@ MUTANTS = [
      'motorstorm_particle_kernel(&state, 0x12128u)', ()),
     ('trampoline_set', base.ADAPTER, r'ctx->pc = state\.gpr\[0\]\._u32\[0\];',
      r'\g<0> g_spu_trampoline_fn = spu_indirect_branch;', ()),
+    ('pm_service_refused', base.ADAPTER, r'if \(!ctx->policy_mode',
+     r'if (g_spu_pm_svc_on) return R_PM; \g<0>', ('--pm-services',)),
 ]
 
 
@@ -146,19 +148,24 @@ def main() -> int:
     kernel = base.KERNEL.read_text(encoding='utf-8')
     exe = build('base', adapter, kernel, shared, env)
     for mode, options, expected in (('native', (), count), ('shadow', (), count), ('reference', (), 0),
-                                    ('native', ('--corrupt', '--expect-stopped'), 0)):
+                                    ('native', ('--corrupt', '--expect-stopped'), 0),
+                                    ('native', ('--pm-services',), count),
+                                    ('shadow', ('--pm-services',), count),
+                                    ('reference', ('--pm-services',), 0),
+                                    ('native', ('--pm-services', '--corrupt', '--expect-stopped'), 0)):
         problems = run(exe, mode, options, pair_files, expected)
         if problems:
             failed.append('%s %s: %s' % (mode, ' '.join(options), '; '.join(problems)))
     stop = build('stop', adapter, changed(*STOP_KERNEL), shared, env)
-    problems = run(stop, 'native', ('--expect-stopped',), pair_files, 0)
-    if problems:
-        failed.append('stopped kernel: ' + '; '.join(problems))
+    for options in (('--expect-stopped',), ('--pm-services', '--expect-stopped')):
+        problems = run(stop, 'native', options, pair_files, 0)
+        if problems:
+            failed.append('stopped kernel %s: %s' % (' '.join(options), '; '.join(problems)))
     rejected = 0
     for name, file, pattern, replacement, options in MUTANTS:
         exe = build(name, changed(file, pattern, replacement), changed(*STOP_KERNEL) if name == 'no_restore' else kernel,
                     shared, env)
-        problems = run(exe, 'native', options, pair_files, 0 if options else count)
+        problems = run(exe, 'native', options, pair_files, 0 if '--expect-stopped' in options else count)
         if problems:
             rejected += 1
             print('  mutant %s rejected: %s' % (name, '; '.join(problems)[:300]), flush=True)

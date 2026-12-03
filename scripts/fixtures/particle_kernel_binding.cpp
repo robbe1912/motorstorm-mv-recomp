@@ -30,6 +30,7 @@ void jobmod_556b30b5e654_e12e20_spu_recomp_register(void);
 void game_original_particle_commands(spu_context*);
 uint64_t motorstorm_particle_kernel_native_runs();
 spu_context* particle_binding_context(void);
+extern int g_spu_pm_svc_on;
 }
 
 namespace {
@@ -92,12 +93,13 @@ void load(const std::string& path, std::vector<std::vector<unsigned char>>& file
 int main(int argc, char** argv) {
     motorstorm::no_dialogs();
     const char* mode = "native";
-    bool corrupt = false, expect_stopped = false;
+    bool corrupt = false, expect_stopped = false, pm_services = false;
     std::vector<std::string> paths;
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
         if (arg == "--mode" && i + 1 < argc) mode = argv[++i];
         else if (arg == "--corrupt") corrupt = true;
+        else if (arg == "--pm-services") pm_services = true;
         else if (arg == "--expect-stopped") expect_stopped = true;
         else paths.push_back(arg);
     }
@@ -114,6 +116,7 @@ int main(int argc, char** argv) {
     _putenv_s("SPU_PM_YIELD_RESUME", "0");
     _putenv_s("SPU_NATIVE_OWNED_JOBS", "1");
     _putenv_s("SPU_PROBE_INTERP", "0");
+    g_spu_pm_svc_on = pm_services ? 1 : 0;
 
     std::vector<std::vector<unsigned char>> files;
     std::vector<Record> records;

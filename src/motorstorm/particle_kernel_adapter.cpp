@@ -137,10 +137,10 @@ void refused(unsigned reason) {
 }
 
 /* The kernel runs only in the state of the kernel pairs: the call bracket of the job, image 213
-   alone in the local store, no pending event, no PM service, no local store probe. The kernel loads
-   and stores without the probe path of the lifted accessors. A context with interrupts disabled is
-   admitted: the kernel reads int_enable at each jump target, as the lifted drain does. Returns the
-   reason of a refusal, or R_NONE. */
+   alone in the local store, no pending event, no local store probe. The kernel loads and stores
+   without the probe path of the lifted accessors. A context with interrupts disabled is admitted:
+   the kernel reads int_enable at each jump target, as the lifted drain does. Returns the reason of
+   a refusal, or R_NONE. */
 unsigned admission(const spu_context* ctx) {
     if (!game_particle_kernel_code_matches(ctx)) return R_CODE;
     if (!ctx->host_depth) return R_CALL;
@@ -151,7 +151,6 @@ unsigned admission(const spu_context* ctx) {
     /* A reservation of the context is not a condition: the kernel has no atomic command, so it
        does not read or change it. The call holds a reservation in the game (the policy claim). */
     if (*(const volatile uint32_t*)&ctx->event_status & ctx->event_mask) return R_PENDING;
-    if (g_spu_pm_svc_on) return R_PM;
     if (g_spu_ls_gate < 0) spu_ls_gate_init();
     if (g_spu_ls_gate != 0) return R_PROBE;
     if (g_spu_ls_watch_n > 0) return R_WATCH;
