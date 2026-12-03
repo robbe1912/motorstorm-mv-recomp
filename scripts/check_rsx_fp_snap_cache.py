@@ -48,6 +48,7 @@ uint8_t* vm_base;
 u32 cellGcmResolveLocated(int local, u32 offset){(void)local;return offset;}
 @RING@
 static int s_perf_pso_hashbytes;
+static int s_pso_resolved;
 /* The production PSO-identity selection, extracted verbatim. */
 static const void* pso_select(u32 snap_idx, u32 off, u32* size_out, u64* hash_out){
 @PSO@
