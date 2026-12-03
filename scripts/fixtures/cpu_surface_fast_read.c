@@ -48,6 +48,7 @@ static void name_queue_state(void) {
   (void)s_cpu_surface_head;
   (void)s_cpu_surface_tail;
   (void)s_cpu_surface_live;
+  (void)s_cpu_surface_prompt;
 }
 
 /* ---- The client read that arrives while the renderer packs ---- */
