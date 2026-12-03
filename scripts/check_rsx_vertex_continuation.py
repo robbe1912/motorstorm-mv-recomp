@@ -59,6 +59,52 @@ def unit(backend, baseline=None):
     return '\n\n'.join(parts)
 
 
+def deform_unit(backend, deform):
+    record_start = backend.index('typedef struct {\n    u32 vb_byte_offset;')
+    record_end = backend.index('} D3D12DrawRecord;', record_start) + len('} D3D12DrawRecord;')
+    decl_start = backend.index('enum { VC_N')
+    decl_end = backend.index('static void vc_arena_view(', decl_start)
+    profile_start = backend.index('/* RSX_VERTEX_PROFILE=1:')
+    profile = backend[profile_start:backend.index('static void rsx_vertex_profile_finish(', profile_start)]
+    vc_helpers = ['static void vp_upload_reserve_bytes(', 'static void vp_upload_reserve(',
+                  'static void vp_vs_unref(', 'static void vp_layout_begin(',
+                  'static u32 rsx_record_color_masks(', 'static u32 rsx_cull_key(',
+                  'static u64 rsx_polygon_offset_key(', 'static int vtx_pos_cap(',
+                  'static void read_vp_vertex(', 'static void read_vp_vertex_packed(',
+                  'static void vp_put_vertex(', 'static u32 index_array_base(',
+                  'static u32 read_guest_index(', 'static u32 upload_tris_vp(',
+                  'static u32 upload_tris_vp_indexed(', 'static u32 upload_strip_vp_indexed(']
+    deform_head = deform[deform.index('#ifndef RSX_DEFORM_TARGETS_MAX'):
+                         deform.index('/* ---------------------------------------------------------------------------\n * A. Capture:')]
+    deform_cap_types = deform[deform.index('enum { DEFORM_CAPTURE_DRAWS'):
+                              deform.index('/* Opens one capture file')]
+    deform_paint_sec = deform[deform.index('/* RSX_DEFORM_DUMP: one painted texel'):
+                              deform.index('/* ---------------------------------------------------------------------------\n * C. The shadow comparison.')]
+    production = [
+        deform_head,
+        deform_cap_types,
+        function(deform, 'static u32 deform_guest_index('),
+        deform_paint_sec,
+        function(deform, 'static void rsx_deform_capture('),
+        profile,
+        'static struct { VPSlot* dst; u64 room; rsx_index_strip cursor; const rsx_state* owner; u32 epoch; int fan; } s_vc_io;',
+        *[function(backend, sig) for sig in vc_helpers],
+        backend[decl_start:decl_end],
+        function(backend, 'static int vc_enabled(void)\n{'),
+        function(backend, 'static u32 vc_ring('),
+        function(backend, 'static u32 vc_upload('),
+        function(backend, 'static void vc_join_run('),
+        function(backend, 'static int vp_triangle_can_merge('),
+        function(backend, 'static void d3d12_draw_arrays('),
+        function(backend, 'static void d3d12_draw_indexed('),
+    ]
+    template = (FIXTURES / 'rsx_deform_continuation_cases.c.in').read_text(encoding='utf-8')
+    return (template
+            .replace('@PRELUDE@', (FIXTURES / 'rsx_vertex_continuation_prelude.c.in').read_text(encoding='utf-8'))
+            .replace('@RECORD@', backend[record_start:record_end])
+            .replace('@PRODUCTION@', '\n\n'.join(production)))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     default_backend = ROOT / 'backend.c' if (ROOT / 'backend.c').is_file() else VIDEO / 'rsx_d3d12_backend.c'
@@ -76,6 +122,9 @@ def main():
               VIDEO / 'rsx_upload_buffer.h', VIDEO / 'rsx_record_batch.h', VIDEO / 'rsx_mrt_masks.h',
               VIDEO / 'rsx_vertex_decode_tables.h', VIDEO / 'third_party/xxhash/xxhash.h',
               INCLUDE / 'ps3emu/ps3types.h', INCLUDE / 'ps3emu/error_codes.h', INCLUDE / 'ps3emu/endian.h',
+              VIDEO / 'rsx_deform_surface.inc', VIDEO / 'rsx_deform_surface.h',
+              VIDEO / 'rsx_surface_readback.h', VIDEO / 'rsx_texture_layout.c', VIDEO / 'rsx_texture_layout.h',
+              FIXTURES / 'rsx_deform_continuation_cases.c.in',
               *(FIXTURES / f'rsx_vertex_continuation_{part}.c.in' for part in ['prelude', 'seams', 'cases'])]
     report['source_hashes'] = {str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in inputs}
     env = os.environ.copy()
@@ -93,17 +142,17 @@ def main():
     if not compiler:
         raise SystemExit('A C compiler is required')
 
-    def build(name, source):
+    def build(name, source, extra_sources=()):
         cfile = args.out / (name + '.c')
         exe = args.out / (name + ('.exe' if os.name == 'nt' else ''))
         cfile.write_text(source, encoding='utf-8')
+        srcs = [str(cfile), str(VIDEO / 'rsx_vertex_fetch.c'), *(str(s) for s in extra_sources)]
         if use_clang_cl:
             command = [compiler, '/nologo', '/O1', '/I' + str(VIDEO), '/I' + str(INCLUDE),
-                       str(cfile), str(VIDEO / 'rsx_vertex_fetch.c'),
-                       '/Fe' + str(exe), '/Fo' + str(args.out) + os.sep]
+                       *srcs, '/Fe' + str(exe), '/Fo' + str(args.out) + os.sep]
         else:
             command = [compiler, '-std=c11', '-O1', '-g', '-I' + str(VIDEO), '-I' + str(INCLUDE),
-                       str(cfile), str(VIDEO / 'rsx_vertex_fetch.c'), '-o', str(exe), '-lm']
+                       *srcs, '-o', str(exe), '-lm']
         result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=60)
         (args.out / (name + '-build.log')).write_text(result.stdout + result.stderr, encoding='utf-8')
         report[name + '_build'] = {'command': command, 'returncode': result.returncode}
@@ -138,6 +187,15 @@ def main():
         report['cases'].append(row)
         if row['returncode']:
             print('FAIL', case, row['stdout'], row['stderr'])
+    deform_src = (VIDEO / 'rsx_deform_surface.inc').read_text(encoding='utf-8').replace('\r\n', '\n')
+    deform_exe = build('deform-continuation', deform_unit(backend, deform_src),
+                       extra_sources=(VIDEO / 'rsx_texture_layout.c',))
+    deform_row = run(deform_exe, [])
+    report['deform_continuation'] = deform_row
+    if deform_row['returncode']:
+        print('FAIL deform-continuation', deform_row['stdout'], deform_row['stderr'])
+    else:
+        print(deform_row['stdout'].strip())
     if args.baseline:
         baseline = args.baseline.read_text(encoding='utf-8').replace('\r\n', '\n')
         report['baseline_sha256'] = hashlib.sha256(args.baseline.read_bytes()).hexdigest()
@@ -163,9 +221,9 @@ def main():
                         report['state_comparison'].append(row)
                         print('STATE-COMPARISON', label, name, 'cache', enabled, 'exit', row['returncode'])
     (args.out / 'results.json').write_text(json.dumps(report, indent=2))
-    failed = sum(row['returncode'] != 0 for row in report['cases'])
+    failed = sum(row['returncode'] != 0 for row in report['cases']) + (1 if deform_row['returncode'] else 0)
     print(f'continuation cases={len(cases)} failed={failed}')
-    print('Limits: CPU record bytes only; authored watch, shader, sampler and submission adapters; no GPU or game run.')
+    print('Limits: CPU record bytes and deform CPU painter only; authored watch, shader, sampler and submission adapters; no GPU or game run.')
     return bool(failed)
 
 

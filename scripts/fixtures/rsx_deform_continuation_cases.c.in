@@ -1,0 +1,477 @@
+/* Real-painter continuation parity test for rsx_deform_surface.inc +
+ * d3d12_draw_arrays / d3d12_draw_indexed / vc_join_run. */
+#include <math.h>
+#include <stdatomic.h>
+#include "rsx_surface_readback.h"
+#include "rsx_texture_layout.h"
+#include "rsx_deform_surface.h"
+
+@PRELUDE@
+@RECORD@
+
+#define RSX_TOPOLOGY_UNSUPPORTED 0xFFFFFFFFu
+
+enum { DEFORM_TEST_W = 32, DEFORM_TEST_H = 32, DEFORM_TEST_PITCH = 32 };
+enum { DEFORM_RT_OFF = 0x00100000u };
+enum { DEFORM_BRUSH_OFF = 0x00200000u, DEFORM_BRUSH_W = 16, DEFORM_BRUSH_H = 16 };
+enum { DEFORM_VTX_OFF = 0x00300000u, DEFORM_IDX_OFF = 0x00500000u };
+
+static struct {
+    ID3D12Resource* vp_vb;
+    int pipeline_ready, tex_bound, merge_prev_draw;
+    void* vb_mapped;
+    u32 vb_offset;
+    void* vp_vb_mapped;
+    void* vp_root_sig;
+    const rsx_state* current_rsx_state;
+    D3D12DrawRecord draws[MAX_DRAWS];
+    u32 draw_count, merge_first_end, vp_parity, vp_capacity, vp_vb_offset;
+    u64 frame_count;
+    struct { u32 input_mask, refs; } vp_vs[4];
+    int vp_vs_n;
+    struct { u32 off, raw, w, h, fmt, ctrl1, cube, mips, depth; int set; } cur_texs[16];
+} s_d3d;
+
+static u32 s_test_rt_off = DEFORM_RT_OFF;
+static u32 s_test_rt_addr = 0x00900000u; /* local VRAM: DEFORM_RT_OFF + 0x800000 */
+static u32 s_test_rt_w = DEFORM_TEST_W;
+static u32 s_test_rt_h = DEFORM_TEST_H;
+static u32 s_test_rt_pitch = DEFORM_TEST_PITCH;
+static u32 s_test_vs_idx = 0;
+static u8 s_vb_dummy[4096];
+static u8 s_arena_mem[2][256u * 1024u];
+static u64 s_vp_idx_draws, s_vp_idx_vertices, s_vp_idx_indices, s_vp_idx_wide;
+
+static int vp_upload_allocate(void* context, u64 bytes, rsx_upload_buffer* b)
+{
+    (void)context;
+    b->memory = calloc(1, (size_t)bytes);
+    b->resource = b->memory;
+    return b->memory != NULL;
+}
+static int vp_upload_retire(void* context) { (void)context; return 1; }
+static void vp_upload_dispose(void* context, rsx_upload_buffer* b)
+{
+    (void)context;
+    free(b->memory);
+}
+static int vm_watch_enable(void) { abort(); }
+static void ensure_draw_record_capacity(void)
+{
+    if (s_d3d.draw_count >= MAX_DRAWS) {
+        s_d3d.draw_count = 0;
+        s_d3d.vp_vb_offset = 0;
+        s_d3d.merge_prev_draw = 0;
+    }
+}
+static int vp_get_vs(const rsx_state* s)
+{
+    (void)s;
+    s_d3d.vp_vs[s_test_vs_idx].refs++;
+    return (int)s_test_vs_idx;
+}
+static u32 vp_fp_snap_for(u32 a) { (void)a; return 0; }
+static void vp_record_cb(u32 slot, int vs, D3D12DrawRecord* dr) { (void)slot; (void)vs; (void)dr; }
+static int guest_sampler_matches(const D3D12DrawRecord* dr) { (void)dr; return 1; }
+static u32 rsx_blend_key(const rsx_state* s, int b) { (void)s; return (u32)(b ? 1 : 0); }
+static u32 rsx_depth_stencil_key(const rsx_state* s) { (void)s; return 0; }
+static int rsx_env_once(const char* name) { (void)name; return 0; }
+static u32 rsx_primitive_topology(u32 p) { (void)p; return RSX_TOPOLOGY_TRIANGLES; }
+static int vp_raw_on(void) { return 0; }
+static int vp_idxbuf_on(void) { return 0; }
+static u32 upload_quads_vp(const rsx_state* s, u32 f, u32 c) { (void)s; (void)f; (void)c; return 0; }
+static u32 upload_quads_from_rsx(u32 f, u32 c) { (void)f; (void)c; return 0; }
+static u32 upload_strip_vp(const rsx_state* s, u32 f, u32 c, int fan) { (void)s; (void)f; (void)c; (void)fan; return 0; }
+static u32 upload_vertices_from_rsx(u32 f, u32 c) { (void)f; (void)c; return 0; }
+static u32 upload_quads_vp_indexed(const rsx_state* s, u32 f, u32 c) { (void)s; (void)f; (void)c; return 0; }
+static void upload_strip_vp_raw(const rsx_state* s, u32 f, u32 c, u32 p, u32 d) { (void)s; (void)f; (void)c; (void)p; (void)d; }
+static const rsx_vp_index_upload* upload_strip_vp_idxbuf(const rsx_state* s, u32 f, u32 c, int fan) { (void)s; (void)f; (void)c; (void)fan; return NULL; }
+static u32 current_rt_off(u32* w, u32* h, u32* mrt)
+{
+    *w = s_test_rt_w;
+    *h = s_test_rt_h;
+    memset(mrt, 0, 12);
+    return s_test_rt_off;
+}
+static void cpu_surface_capture(D3D12DrawRecord* dr)
+{
+    dr->cpu_address[0] = s_test_rt_addr;
+    dr->cpu_pitch[0] = s_test_rt_pitch;
+}
+static int deform_capture_open(int which) { (void)which; return 0; }
+static void deform_capture_record(int which, const D3D12DrawRecord* dr, const rsx_state* st,
+                                  u32 first, u32 count, int indexed)
+{ (void)which; (void)dr; (void)st; (void)first; (void)count; (void)indexed; }
+static FILE* deform_dump_open(void) { return NULL; }
+
+@PRODUCTION@
+
+/* ---- test driver -------------------------------------------------------- */
+
+typedef struct {
+    float x, y;
+    float u, v;
+    u8 r, g, b, a;
+} TestVtx;
+
+static void write_be_f32(u8* p, float f)
+{
+    u32 bits;
+    memcpy(&bits, &f, 4);
+    p[0] = (u8)(bits >> 24);
+    p[1] = (u8)(bits >> 16);
+    p[2] = (u8)(bits >> 8);
+    p[3] = (u8)(bits);
+}
+
+static void write_be_u32(u8* p, u32 v)
+{
+    p[0] = (u8)(v >> 24);
+    p[1] = (u8)(v >> 16);
+    p[2] = (u8)(v >> 8);
+    p[3] = (u8)(v);
+}
+
+static void store_vertex(u32 vtx_slot, const TestVtx* tv)
+{
+    u8 buf[20];
+    write_be_f32(buf + 0, tv->x);
+    write_be_f32(buf + 4, tv->y);
+    write_be_f32(buf + 8, tv->u);
+    write_be_f32(buf + 12, tv->v);
+    buf[16] = tv->r;
+    buf[17] = tv->g;
+    buf[18] = tv->b;
+    buf[19] = tv->a;
+    u32 ea = cellGcmResolveLocated(1, DEFORM_VTX_OFF) + vtx_slot * 20u;
+    guest_write(ea, buf, 20u);
+}
+
+static void store_index_u32(u32 pos, u32 vtx_slot)
+{
+    u8 buf[4];
+    write_be_u32(buf, vtx_slot);
+    u32 ea = cellGcmResolveLocated(1, DEFORM_IDX_OFF) + pos * 4u;
+    guest_write(ea, buf, 4u);
+}
+
+static void poison_vertex_slot(u32 vtx_slot)
+{
+    TestVtx bad = { 0.99f, -0.99f, 0.95f, 0.95f, 255, 255, 255, 255 };
+    store_vertex(vtx_slot, &bad);
+}
+
+static void init_brush(void)
+{
+    u8 brush[DEFORM_BRUSH_W * DEFORM_BRUSH_H];
+    for (u32 y = 0; y < DEFORM_BRUSH_H; y++) {
+        for (u32 x = 0; x < DEFORM_BRUSH_W; x++) {
+            /* Vary brush above and below 0.25 (64) so paint both darkens and brightens. */
+            brush[y * DEFORM_BRUSH_W + x] = (u8)((x * 13u + y * 17u + 96u) & 0xFFu);
+        }
+    }
+    guest_write(cellGcmResolveLocated(1, DEFORM_BRUSH_OFF), brush, sizeof brush);
+}
+
+static void reset_env(int use_vc, u32 rt_off)
+{
+    free(s_d3d.vp_vb_mapped);
+    memset(&s_d3d, 0, sizeof s_d3d);
+    s_d3d.pipeline_ready = 1;
+    s_d3d.vb_mapped = s_vb_dummy;
+    s_d3d.vp_capacity = 4096u;
+    s_d3d.vp_vb_mapped = calloc(2u, (size_t)s_d3d.vp_capacity * VP_VERT_STRIDE);
+    assert(s_d3d.vp_vb_mapped != NULL);
+    s_d3d.vp_vb = (ID3D12Resource*)s_d3d.vp_vb_mapped;
+    s_d3d.vp_root_sig = (void*)1;
+    s_d3d.vp_vs_n = 1;
+    s_d3d.vp_vs[0].input_mask = (1u << 0) | (1u << 3) | (1u << 8);
+    s_d3d.current_rsx_state = &state;
+    s_d3d.frame_count = 1;
+
+    free(s_vc);
+    s_vc = calloc(VC_N, sizeof *s_vc);
+    assert(s_vc != NULL);
+    memset(s_vca, 0, sizeof s_vca);
+    memset(&s_vcs, 0, sizeof s_vcs);
+    s_vca_bytes = (u32)sizeof s_arena_mem[0];
+    for (int i = 0; i < 2; i++) {
+        memset(s_arena_mem[i], 0, sizeof s_arena_mem[i]);
+        s_vca[i].mem = s_arena_mem[i];
+        s_vca[i].gen = 1;
+    }
+    s_vc_on = use_vc;
+    rsx_vp_layout_init(&s_vp_layout, s_d3d.vp_vs[0].input_mask);
+
+    memset(&state, 0, sizeof state);
+    state.vp_ucode_bytes = 64u;
+    state.shader_program = 0x12340000u;
+    state.surface_format = 9u; /* B8 */
+    state.viewport_x = 0;
+    state.viewport_y = 0;
+    state.viewport_w = DEFORM_TEST_W;
+    state.viewport_h = DEFORM_TEST_H;
+    state.color_mask = 0x01010101u;
+    state.begin_epoch = 1u;
+    /* Attr 0: 2 floats position at offset +0, stride 20, local VRAM (bit 31 = 0). */
+    state.vertex_attribs[0].enabled = 1;
+    state.vertex_attribs[0].offset = DEFORM_VTX_OFF;
+    state.vertex_attribs[0].stride = 20;
+    state.vertex_attribs[0].size = 2;
+    state.vertex_attribs[0].type = 2; /* F32 */
+    /* Attr 8: 2 floats texcoord at offset +8, stride 20, local VRAM. */
+    state.vertex_attribs[8].enabled = 1;
+    state.vertex_attribs[8].offset = DEFORM_VTX_OFF + 8u;
+    state.vertex_attribs[8].stride = 20;
+    state.vertex_attribs[8].size = 2;
+    state.vertex_attribs[8].type = 2; /* F32 */
+    /* Attr 3: 4 normalized u8 colour at offset +16, stride 20, local VRAM. */
+    state.vertex_attribs[3].enabled = 1;
+    state.vertex_attribs[3].offset = DEFORM_VTX_OFF + 16u;
+    state.vertex_attribs[3].stride = 20;
+    state.vertex_attribs[3].size = 4;
+    state.vertex_attribs[3].type = 4; /* UB */
+    /* Index array: u32 indices in local VRAM (bit 0 = 0 -> local, bits 7:4 = 0 -> u32). */
+    state.index_array_offset = DEFORM_IDX_OFF;
+    state.index_array_dma = 0u;
+    /* Brush texture at tex[1]: 16x16 pitched B8 in local VRAM, linear min filter. */
+    state.textures[1].offset = DEFORM_BRUSH_OFF;
+    state.textures[1].format = (0xA1u << 8) | 1u;
+    state.textures[1].image_rect = ((u32)DEFORM_BRUSH_W << 16) | DEFORM_BRUSH_H;
+    state.textures[1].control3 = DEFORM_BRUSH_W;
+    state.textures[1].address = 0x00000101u; /* wrap S=1, T=1 */
+    state.textures[1].filter = (2u << 16);   /* linear min */
+
+    s_test_rt_off = rt_off;
+    s_test_rt_addr = cellGcmResolveLocated(1, rt_off);
+    s_test_rt_w = DEFORM_TEST_W;
+    s_test_rt_h = DEFORM_TEST_H;
+    s_test_rt_pitch = DEFORM_TEST_PITCH;
+
+    /* Reset deform config and surfaces cleanly for each subcase. */
+    for (int i = 0; i < (int)RSX_DEFORM_TARGETS_MAX; i++) {
+        free(s_deform_surface[i].draw);
+    }
+    memset(s_deform_surface, 0, sizeof s_deform_surface);
+    memset(&s_deform, 0, sizeof s_deform);
+    atomic_store(&s_deform.config_state, 2);
+    s_deform.any = 1;
+    s_deform.offsets[0] = DEFORM_RT_OFF;
+    s_deform.n_offsets = 1;
+    s_deform.buffer = 1;
+    s_deform.op = 0; /* fp16 */
+    s_deform.log_frames = 100000;
+
+    /* Initialize target surface level 0 (32x32) and level 1 row 0 (16 bytes) to 0x80. */
+    memset(guest + cellGcmResolveLocated(1, DEFORM_RT_OFF), 0x80,
+           DEFORM_TEST_PITCH * DEFORM_TEST_H + DEFORM_TEST_W / 2);
+}
+
+/* 4 triangles (12 vertices):
+ *  - T0 covers upper-left + rows 0..1 (touches mip row 0!)
+ *  - T1 overlaps T0 strongly with a different colour/UV (tests draw_id / deform_draw_first!)
+ *  - T2 overlaps T0+T1 in the centre with negative-delta brush region
+ *  - T3 covers lower-right and touches rows 0..1 on the right edge */
+static const TestVtx k_mesh[12] = {
+    /* T0 */
+    { -1.00f,  1.00f, 0.05f, 0.05f, 220, 0, 0, 255 },
+    {  0.30f,  1.00f, 0.85f, 0.10f, 220, 0, 0, 255 },
+    { -1.00f, -0.30f, 0.10f, 0.85f, 220, 0, 0, 255 },
+    /* T1 (overlaps T0 across rows 0..18, cols 0..18) */
+    { -0.80f,  0.95f, 0.65f, 0.25f, 180, 0, 0, 255 },
+    {  0.55f,  0.80f, 0.90f, 0.70f, 180, 0, 0, 255 },
+    { -0.45f, -0.55f, 0.20f, 0.95f, 180, 0, 0, 255 },
+    /* T2 (overlaps T0 and T1 with high intensity) */
+    { -0.60f,  0.60f, 0.40f, 0.40f, 240, 0, 0, 255 },
+    {  0.40f,  0.40f, 0.75f, 0.30f, 240, 0, 0, 255 },
+    { -0.20f, -0.70f, 0.35f, 0.80f, 240, 0, 0, 255 },
+    /* T3 (right half + top rows 0..1) */
+    {  0.10f,  1.00f, 0.15f, 0.15f, 200, 0, 0, 255 },
+    {  1.00f,  1.00f, 0.95f, 0.20f, 200, 0, 0, 255 },
+    {  0.60f, -0.90f, 0.50f, 0.90f, 200, 0, 0, 255 },
+};
+
+static void load_mesh_array(const TestVtx* mesh, u32 n)
+{
+    for (u32 i = 0; i < n; i++) store_vertex(i, &mesh[i]);
+}
+
+/* Spread each indexed vertex onto its own 4 KB page (slot = i * 256 -> 5120 B stride)
+ * so mutating packet 1's vertex page leaves packet 2's page untouched, allowing a real
+ * pre-warmed cache hit to exercise vc_join_run. */
+static void load_mesh_indexed(const TestVtx* mesh, u32 n)
+{
+    for (u32 i = 0; i < n; i++) {
+        u32 slot = i * 256u;
+        store_vertex(slot, &mesh[i]);
+        store_index_u32(i, slot);
+    }
+    /* Poison slot at index 15*256 for redirected corrupted indices. */
+    poison_vertex_slot(15u * 256u);
+}
+
+static void mutate_consumed_array(u32 start, u32 count)
+{
+    for (u32 i = start; i < start + count; i++) poison_vertex_slot(i);
+}
+
+static void mutate_consumed_indexed(u32 start, u32 count)
+{
+    for (u32 i = start; i < start + count; i++) {
+        poison_vertex_slot(i * 256u);
+        store_index_u32(i, 15u * 256u);
+    }
+}
+
+static int verify_split(const char* mode, const char* label, const u32* splits, u32 nsplits,
+                        const TestVtx* mesh, u32 nverts,
+                        const u8* ref_l0, const u8* ref_mip)
+{
+    const int is_array = strcmp(mode, "array") == 0;
+    const int is_join = strcmp(mode, "indexed_arena_join") == 0;
+    reset_env(is_join ? 1 : 0, DEFORM_RT_OFF);
+    if (is_array) load_mesh_array(mesh, nverts);
+    else load_mesh_indexed(mesh, nverts);
+
+    if (is_join) {
+        /* Pre-warm packet 0 at arena offset 0, then place a 3-vertex gap after
+         * it so packet 0 hits offset 0 and packet 1 lands after the gap,
+         * guaranteeing non-contiguous arena placement and real vc_join_run. */
+        for (u32 g = 0; g < 3u; g++) store_index_u32(16u + g, g * 256u);
+        u32 rec = 0, buf = 0;
+        assert(vc_upload(&state, 0u, splits[0], 0, 0, &rec, &buf) == splits[0] && buf == 1u);
+        assert(vc_upload(&state, 16u, 3u, 0, 0, &rec, &buf) == 3u && buf == 1u);
+        state.begin_epoch = 2u;
+    }
+
+    u64 reemit_before = s_vcs.reemit;
+    u64 prev_seq = 0;
+    u32 pos = 0;
+    for (u32 p = 0; p < nsplits; p++) {
+        u32 cnt = splits[p];
+        if (is_array) d3d12_draw_arrays(NULL, RSX_PRIMITIVE_TRIANGLES, pos, cnt);
+        else d3d12_draw_indexed(NULL, RSX_PRIMITIVE_TRIANGLES, pos, cnt);
+        u64 seq = atomic_load(&s_deform_surface[0].sequence);
+        if ((seq & 1u) != 0 || seq <= prev_seq) {
+            fprintf(stderr, "FAIL %s/%s packet %u: bad sequence prev=%llu cur=%llu\n",
+                    mode, label, p, (unsigned long long)prev_seq, (unsigned long long)seq);
+            return 1;
+        }
+        prev_seq = seq;
+        /* Mutate every guest byte consumed by this packet before the next arrives. */
+        if (is_array) mutate_consumed_array(pos, cnt);
+        else mutate_consumed_indexed(pos, cnt);
+        pos += cnt;
+    }
+
+    if (s_d3d.draw_count != 1u || s_d3d.draws[0].vertex_count != nverts) {
+        fprintf(stderr, "FAIL %s/%s: draw_count=%u vertex_count=%u (want 1, %u)\n",
+                mode, label, s_d3d.draw_count, s_d3d.draws[0].vertex_count, nverts);
+        return 1;
+    }
+    if (is_join && s_vcs.reemit != reemit_before + 1u) {
+        fprintf(stderr, "FAIL %s/%s: vc_join_run did not execute (reemit %llu -> %llu)\n",
+                mode, label, (unsigned long long)reemit_before, (unsigned long long)s_vcs.reemit);
+        return 1;
+    }
+
+    const u8* got_l0 = guest + cellGcmResolveLocated(1, DEFORM_RT_OFF);
+    const u8* got_mip = got_l0 + DEFORM_TEST_PITCH * DEFORM_TEST_H;
+    if (memcmp(got_l0, ref_l0, DEFORM_TEST_PITCH * DEFORM_TEST_H) != 0) {
+        for (u32 i = 0; i < DEFORM_TEST_PITCH * DEFORM_TEST_H; i++) {
+            if (got_l0[i] != ref_l0[i]) {
+                fprintf(stderr, "FAIL %s/%s: L0 mismatch at (%u,%u) got=%u want=%u\n",
+                        mode, label, i % DEFORM_TEST_PITCH, i / DEFORM_TEST_PITCH, got_l0[i], ref_l0[i]);
+                break;
+            }
+        }
+        return 1;
+    }
+    if (memcmp(got_mip, ref_mip, DEFORM_TEST_W / 2) != 0) {
+        for (u32 i = 0; i < DEFORM_TEST_W / 2; i++) {
+            if (got_mip[i] != ref_mip[i]) {
+                fprintf(stderr, "FAIL %s/%s: MIP mismatch at x=%u got=%u want=%u\n",
+                        mode, label, i, got_mip[i], ref_mip[i]);
+                break;
+            }
+        }
+        return 1;
+    }
+    return 0;
+}
+
+int main(void)
+{
+    init_brush();
+
+    /* 1. Compute unsplit reference for k_mesh (12 vertices, 4 overlapping triangles). */
+    reset_env(0, DEFORM_RT_OFF);
+    load_mesh_array(k_mesh, 12u);
+    d3d12_draw_arrays(NULL, RSX_PRIMITIVE_TRIANGLES, 0u, 12u);
+    u8 ref_l0[DEFORM_TEST_PITCH * DEFORM_TEST_H];
+    u8 ref_mip[DEFORM_TEST_W / 2];
+    memcpy(ref_l0, guest + cellGcmResolveLocated(1, DEFORM_RT_OFF), sizeof ref_l0);
+    memcpy(ref_mip, guest + cellGcmResolveLocated(1, DEFORM_RT_OFF) + sizeof ref_l0, sizeof ref_mip);
+
+    /* Non-triviality: confirm paint changed both L0 and MIP, and that drawing T0 and T1
+     * as TWO separate draws would differ on overlapping pixels (proving draw_id preservation matters). */
+    u32 changed = 0, mip_changed = 0;
+    for (u32 i = 0; i < sizeof ref_l0; i++) if (ref_l0[i] != 0x80) changed++;
+    for (u32 i = 0; i < sizeof ref_mip; i++) if (ref_mip[i] != 0x80) mip_changed++;
+    if (changed < 100u || mip_changed < 4u) {
+        fprintf(stderr, "FAIL reference paint too sparse: changed=%u mip_changed=%u\n", changed, mip_changed);
+        return 1;
+    }
+    /* Run T0..T3 as two unmerged draws (different begin_epoch) and verify overlap differs from ref_l0. */
+    reset_env(0, DEFORM_RT_OFF);
+    load_mesh_array(k_mesh, 12u);
+    d3d12_draw_arrays(NULL, RSX_PRIMITIVE_TRIANGLES, 0u, 3u);
+    state.begin_epoch = 99u;
+    d3d12_draw_arrays(NULL, RSX_PRIMITIVE_TRIANGLES, 3u, 9u);
+    if (memcmp(guest + cellGcmResolveLocated(1, DEFORM_RT_OFF), ref_l0, sizeof ref_l0) == 0) {
+        fprintf(stderr, "FAIL overlap check: separate draws did not differ from single draw\n");
+        return 1;
+    }
+
+    const struct { const char* label; u32 splits[5]; u32 n; } schedules[] = {
+        { "rem0_3_3_6",       { 3, 3, 6, 0, 0 }, 3 },
+        { "rem1_4_3_5",       { 4, 3, 5, 0, 0 }, 3 },
+        { "rem1_1_3_8",       { 1, 3, 8, 0, 0 }, 3 },
+        { "rem2_5_4_3",       { 5, 4, 3, 0, 0 }, 3 },
+        { "rem2_2_2_1_7",     { 2, 2, 1, 7, 0 }, 4 },
+        { "rem1_2_2_5_2",     { 2, 3, 2, 5, 0 }, 4 },
+    };
+    const char* modes[] = { "array", "indexed_ring", "indexed_arena_join" };
+    int cases = 0;
+    for (u32 m = 0; m < 3u; m++) {
+        for (u32 s = 0; s < (u32)(sizeof schedules / sizeof schedules[0]); s++) {
+            if (verify_split(modes[m], schedules[s].label, schedules[s].splits, schedules[s].n,
+                             k_mesh, 12u, ref_l0, ref_mip) != 0)
+                return 1;
+            cases++;
+        }
+    }
+
+    /* 2. Non-finite vertex sitting inside a 1-2 vertex split tail skips its triangle identically. */
+    TestVtx nan_mesh[12];
+    memcpy(nan_mesh, k_mesh, sizeof nan_mesh);
+    nan_mesh[1].x = (float)NAN; /* inside 2-vertex tail of [2, 2, 1, 7] */
+    nan_mesh[3].y = (float)NAN; /* inside 1-vertex tail after 4 vertices */
+    reset_env(0, DEFORM_RT_OFF);
+    load_mesh_array(nan_mesh, 12u);
+    d3d12_draw_arrays(NULL, RSX_PRIMITIVE_TRIANGLES, 0u, 12u);
+    u8 nan_l0[sizeof ref_l0], nan_mip[sizeof ref_mip];
+    memcpy(nan_l0, guest + cellGcmResolveLocated(1, DEFORM_RT_OFF), sizeof nan_l0);
+    memcpy(nan_mip, guest + cellGcmResolveLocated(1, DEFORM_RT_OFF) + sizeof nan_l0, sizeof nan_mip);
+    const u32 nan_split[4] = { 2, 2, 1, 7 };
+    for (u32 m = 0; m < 3u; m++) {
+        if (verify_split(modes[m], "nan_tail_2_2_1_7", nan_split, 4u,
+                         nan_mesh, 12u, nan_l0, nan_mip) != 0)
+            return 1;
+        cases++;
+    }
+
+    printf("PASS: deform continuation painter parity (%d cases, changed=%u, mip_changed=%u)\n",
+           cases, changed, mip_changed);
+    return 0;
+}
