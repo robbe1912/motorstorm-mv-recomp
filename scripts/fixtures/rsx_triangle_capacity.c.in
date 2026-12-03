@@ -48,7 +48,7 @@ static void vp_record_cb(u32 i,int vs,D3D12DrawRecord*r){(void)i;(void)vs;(void)
 static u32 current_rt_off(u32*w,u32*h,u32*m){*w=*h=1;memset(m,0,12);return 0;}
 static void cpu_surface_capture(D3D12DrawRecord*r){(void)r;}
 /* rsx_deform_surface.inc is opt-in at record time; its capture hook paints nothing here. */
-static void rsx_deform_capture(const D3D12DrawRecord* r, u32 first, u32 count, int indexed, u32 primitive){(void)r;(void)first;(void)count;(void)indexed;(void)primitive;}
+static void rsx_deform_capture(const D3D12DrawRecord* r, u32 first, u32 count, int indexed, u32 primitive, u32 prior_vertices){(void)r;(void)first;(void)count;(void)indexed;(void)primitive;(void)prior_vertices;}
 static u32 upload_tris_vp(const rsx_state*s,u32 first,u32 n){(void)s;for(u32 v=0;v<n;v++)vertex_words((s_d3d.vp_vb_offset+v*s_vp_layout.stride)/16)=first+v;s_d3d.vp_vb_offset+=n*s_vp_layout.stride;return n;}
 static u32 upload_tris_vp_indexed(const rsx_state*s,u32 f,u32 n){return upload_tris_vp(s,f,n);}
 static u32 upload_quads_vp(const rsx_state*s,u32 f,u32 n){return upload_tris_vp(s,f,n);}

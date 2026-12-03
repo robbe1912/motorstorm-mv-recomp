@@ -8900,7 +8900,7 @@ static void record_surface_clear(u32 rt, u32 width, u32 height, const u32 mrt[3]
     dr->clear_flags = flags & 3u;
     dr->clear_z = depth;
     dr->clear_s = stencil;
-    rsx_deform_capture(dr, 0, 0, 0, 0);
+    rsx_deform_capture(dr, 0, 0, 0, 0, 0);
 }
 
 static void d3d12_clear(void* ud, u32 flags, u32 color, float depth, u8 stencil)
@@ -10370,7 +10370,7 @@ static void d3d12_draw_arrays(void* ud, u32 primitive, u32 first, u32 count)
                 dr->zeta_off = s_d3d.current_rsx_state
                     ? s_d3d.current_rsx_state->surface_zeta_offset : 0;
         cpu_surface_capture(dr);
-        rsx_deform_capture(dr, first, count, 0, primitive);
+        rsx_deform_capture(dr, first, count, 0, primitive, 0);
                 if (s_d3d.current_rsx_state) {
                     dr->vp_x = s_d3d.current_rsx_state->viewport_x;
                     dr->vp_y = s_d3d.current_rsx_state->viewport_y;
@@ -10432,8 +10432,11 @@ static void d3d12_draw_arrays(void* ud, u32 primitive, u32 first, u32 count)
          * The batches land contiguously in the vertex buffer, so extending the
          * previous record is all that is needed to restore the stream. */
         if (emitted && vp_triangle_can_merge(primitive, first, rec, 0, 1, 1, 0)) {
-            s_d3d.draws[s_d3d.draw_count - 1].vertex_count += emitted;
+            D3D12DrawRecord* prev = &s_d3d.draws[s_d3d.draw_count - 1];
+            const u32 prior_vertices = prev->vertex_count;
+            prev->vertex_count += emitted;
             s_d3d.merge_first_end = first + count;
+            rsx_deform_capture(prev, first, count, 0, primitive, prior_vertices);
             vp_vs_unref(vs_idx);
             return;
         }
@@ -10498,7 +10501,7 @@ static void d3d12_draw_arrays(void* ud, u32 primitive, u32 first, u32 count)
             dr->zeta_off = s_d3d.current_rsx_state
                 ? s_d3d.current_rsx_state->surface_zeta_offset : 0;
         cpu_surface_capture(dr);
-        rsx_deform_capture(dr, first, count, 0, primitive);
+        rsx_deform_capture(dr, first, count, 0, primitive, 0);
             if (s_d3d.current_rsx_state) {
                 dr->vp_x = s_d3d.current_rsx_state->viewport_x;
                 dr->vp_y = s_d3d.current_rsx_state->viewport_y;
@@ -10630,14 +10633,20 @@ static void d3d12_draw_indexed(void* ud, u32 primitive, u32 first, u32 count)
      * fluid arrives as ~3000 DRAW_INDEX_ARRAY batches of 256, and 256 is not a
      * multiple of 3, so every batch after the first assembled out of phase. */
     if (emitted && can_merge_pre && vp_triangle_can_merge(primitive, first, rec, rec_buf, 0, 1, range ? range->index_count : 0)) {
-        s_d3d.draws[s_d3d.draw_count - 1].vertex_count += emitted;
+        D3D12DrawRecord* prev = &s_d3d.draws[s_d3d.draw_count - 1];
+        const u32 prior_vertices = prev->vertex_count;
+        prev->vertex_count += emitted;
         s_d3d.merge_first_end = first + count;
+        rsx_deform_capture(prev, first, count, 1, primitive, prior_vertices);
         vp_vs_unref(vs_idx);
         return;
     }
     if (emitted && vc_cont) {
+        D3D12DrawRecord* prev = &s_d3d.draws[s_d3d.draw_count - 1];
+        const u32 prior_vertices = prev->vertex_count;
         vc_join_run(rec, rec_buf, emitted);
         s_d3d.merge_first_end = first + count;
+        rsx_deform_capture(prev, first, count, 1, primitive, prior_vertices);
         vp_vs_unref(vs_idx);
         return;
     }
@@ -10694,7 +10703,7 @@ static void d3d12_draw_indexed(void* ud, u32 primitive, u32 first, u32 count)
         dr->zeta_off = s_d3d.current_rsx_state
             ? s_d3d.current_rsx_state->surface_zeta_offset : 0;
         cpu_surface_capture(dr);
-        rsx_deform_capture(dr, first, count, 1, primitive);
+        rsx_deform_capture(dr, first, count, 1, primitive, 0);
         if (s_d3d.current_rsx_state) {
             dr->vp_x = s_d3d.current_rsx_state->viewport_x;
             dr->vp_y = s_d3d.current_rsx_state->viewport_y;

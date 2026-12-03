@@ -83,8 +83,8 @@ static void vp_record_cb(u32 slot, int vs, D3D12DrawRecord* r)
 }
 static u32 current_rt_off(u32* w, u32* h, u32* m) { *w = *h = 1; memset(m, 0, 12); return 0; }
 static void cpu_surface_capture(D3D12DrawRecord* r) { (void)r; }
-static void rsx_deform_capture(const D3D12DrawRecord* r, u32 first, u32 count, int indexed, u32 primitive)
-{ (void)r; (void)first; (void)count; (void)indexed; (void)primitive; }
+static void rsx_deform_capture(const D3D12DrawRecord* r, u32 first, u32 count, int indexed, u32 primitive, u32 prior_vertices)
+{ (void)r; (void)first; (void)count; (void)indexed; (void)primitive; (void)prior_vertices; }
 static unsigned char* half_at(u32 parity)
 {
     return (unsigned char*)s_d3d.vp_vb_mapped + (size_t)parity * s_d3d.vp_capacity * VP_VERT_STRIDE;

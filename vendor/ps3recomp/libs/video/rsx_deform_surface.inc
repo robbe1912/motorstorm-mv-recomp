@@ -594,6 +594,11 @@ typedef struct DeformDrawFirst {
     u8     dest[RSX_DEFORM_OP_COUNT];
 } DeformDrawFirst;
 
+typedef struct {
+    double x, y;   /* window position in texels; texel (i, j) has its centre at (i + 0.5, j + 0.5) */
+    float  u, v, a;
+} DeformVertex;
+
 typedef struct RsxDeformSurface {
     _Atomic u64 sequence;      /* 0 = empty; odd while the renderer changes the record or paints */
     u32        offset;         /* RSX offset of level 0                                    */
@@ -616,6 +621,12 @@ typedef struct RsxDeformSurface {
     u32        draw_n;          /* entries of the current draw                       */
     u32        draw_cap;        /* entries of the table: a power of two              */
     u32        draw_id;         /* number of the current draw                        */
+    /* Unfinished 1-2 decoded vertices from an earlier packet of the same
+     * merged triangle draw (prior_vertices % 3 != 0). Stored decoded so a
+     * continuation never rereads mutated old guest bytes. */
+    DeformVertex tail[2];
+    int          tail_finite[2];
+    u32          tail_count;
     u64        compare_frame;      /* frame of the last compare                           */
     u64        compare_frames;     /* compares since the binding                          */
     const void* level;             /* the GPU surface of level 0 at the last start          */
@@ -881,6 +892,7 @@ static RsxDeformSurface* deform_surface_get(const D3D12DrawRecord* dr)
         free(s->draw);
         s->draw = NULL;
         s->draw_cap = s->draw_n = 0;
+        s->tail_count = 0;
     }
     s->offset = dr->rt_off;
     s->guest_address = address;
@@ -892,6 +904,7 @@ static RsxDeformSurface* deform_surface_get(const D3D12DrawRecord* dr)
     s->dirty_y0 = dr->rt_h;
     s->dirty_y1 = 0;
     s->painted = s->skipped = 0;
+    s->tail_count = 0;
     s->texels = 0;
     s->program_count = 0;
     s->noted_state = s->noted_bad = 0;
@@ -1015,11 +1028,6 @@ static const DeformBrush* deform_brush_get(const rsx_texture_state* t)
 }
 
 /* ---- vertices and triangles ---------------------------------------------- */
-
-typedef struct {
-    double x, y;   /* window position in texels; texel (i, j) has its centre at (i + 0.5, j + 0.5) */
-    float  u, v, a;
-} DeformVertex;
 
 static double deform_edge(const DeformVertex* a, const DeformVertex* b, double x, double y)
 {
@@ -1181,8 +1189,11 @@ static void deform_state_log(RsxDeformSurface* s, const D3D12DrawRecord* dr, con
 }
 
 static void deform_paint_draw(RsxDeformSurface* s, u8* image, const D3D12DrawRecord* dr,
-                              const rsx_state* st, u32 first, u32 count, int indexed, u32 primitive)
+                              const rsx_state* st, u32 first, u32 count, int indexed,
+                              u32 primitive, u32 prior_vertices)
 {
+    (void)count;
+    if (prior_vertices == 0) s->tail_count = 0;
     if (primitive != 5) {
         deform_skip(s, 0, "the primitive type is not triangles");
         return;
@@ -1197,9 +1208,6 @@ static void deform_paint_draw(RsxDeformSurface* s, u8* image, const D3D12DrawRec
         deform_skip(s, 2, "tex[1] is not a texture the painter can decode");
         return;
     }
-    /* The backend merges consecutive triangle draws of one stream into one
-     * record. The record then starts at first + count - vertex_count. */
-    if (dr->vertex_count > count) first -= dr->vertex_count - count;
     /* The viewport of the backend: the guest rect when it fits the target,
      * else the full target. The scissor is the same rect. */
     float rect[4] = { 0.0f, 0.0f, (float)s->width, (float)s->height };
@@ -1214,23 +1222,64 @@ static void deform_paint_draw(RsxDeformSurface* s, u8* image, const D3D12DrawRec
     int clip[4] = { (int)rect[0], (int)rect[1], (int)(rect[0] + rect[2]), (int)(rect[1] + rect[3]) };
     deform_state_log(s, dr, st);
     const RsxDeformOp* op = &s_deform_ops[s_deform.op];
+    if (prior_vertices == 0 || !s->draw_id) {
+        /* A new draw: each texel starts again from its current bytes. */
+        s->draw_n = 0;
+        s->draw_id++;
+        if (!s->draw_id) {
+            s->draw_id = 1;
+            if (s->draw) memset(s->draw, 0, (size_t)s->draw_cap * sizeof *s->draw);
+        }
+        s->tail_count = 0;
+    }
+    /* Paint only [prior_vertices - prior_vertices % 3, dr->vertex_count - dr->vertex_count % 3).
+     * Reuse decoded tail vertices from prior packets without rereading old guest bytes. */
+    const u32 rem_before = prior_vertices % 3u;
+    const u32 start_v = prior_vertices - rem_before;
+    const u32 end_v = dr->vertex_count - (dr->vertex_count % 3u);
+    if (s->tail_count != rem_before) {
+        s->tail_count = 0;
+        for (u32 k = 0; k < rem_before; k++) {
+            u32 back = rem_before - k;
+            if (first >= back) {
+                u32 idx = first - back;
+                s->tail_finite[k] = deform_vertex(st, indexed ? deform_guest_index(st, idx) : idx,
+                                                  rect, &s->tail[k]);
+            } else {
+                s->tail_finite[k] = 0;
+            }
+            s->tail_count++;
+        }
+    }
     DeformVertex v[3];
-    /* A new draw: each texel starts again from its current bytes. */
-    s->draw_n = 0;
-    s->draw_id++;
-    if (!s->draw_id) {
-        s->draw_id = 1;
-        if (s->draw) memset(s->draw, 0, (size_t)s->draw_cap * sizeof *s->draw);
+    int v_finite[3];
+    u32 have = s->tail_count;
+    for (u32 k = 0; k < have; k++) {
+        v[k] = s->tail[k];
+        v_finite[k] = s->tail_finite[k];
     }
-    for (u32 i = 0; i + 2 < dr->vertex_count; i += 3) {
-        int finite = 1;
-        for (u32 k = 0; k < 3 && finite; k++)
-            finite = deform_vertex(st, indexed ? deform_guest_index(st, first + i + k) : first + i + k,
-                                   rect, &v[k]);
-        /* A triangle with a value that is not finite covers no pixel. */
-        if (finite) deform_triangle(s, image, &v[0], &v[1], &v[2], brush, op, clip);
+    const u32 emitted = dr->vertex_count > prior_vertices ? dr->vertex_count - prior_vertices : 0;
+    u32 cursor = start_v;
+    for (u32 j = 0; j < emitted; j++) {
+        u32 idx = first + j;
+        v_finite[have] = deform_vertex(st, indexed ? deform_guest_index(st, idx) : idx,
+                                       rect, &v[have]);
+        have++;
+        if (have == 3u) {
+            /* A triangle with a value that is not finite covers no pixel. */
+            if (cursor < end_v && v_finite[0] && v_finite[1] && v_finite[2])
+                deform_triangle(s, image, &v[0], &v[1], &v[2], brush, op, clip);
+            cursor += 3u;
+            have = 0;
+        }
     }
-    s->painted++;
+    /* Retain any unfinished 1-2 decoded vertices across packet splits. */
+    s->tail_count = have;
+    for (u32 k = 0; k < have; k++) {
+        s->tail[k] = v[k];
+        s->tail_finite[k] = v_finite[k];
+    }
+    if (prior_vertices == 0) s->painted++;
 }
 
 /* Renderer thread. Row 0 of level 1 from rows 0 and 1 of level 0: the mip
@@ -1271,7 +1320,8 @@ static void deform_frame_log(void)
 
 /* Renderer thread. Paints the clear or the draw of one record into the CPU
  * buffer of its target. The sequence number is odd while the bytes change. */
-static void deform_paint(const D3D12DrawRecord* dr, u32 first, u32 count, int indexed, u32 primitive)
+static void deform_paint(const D3D12DrawRecord* dr, u32 first, u32 count, int indexed,
+                         u32 primitive, u32 prior_vertices)
 {
     const rsx_state* st = s_d3d.current_rsx_state;
     if (!st || !deform_listed(dr->rt_off)) return;
@@ -1291,8 +1341,9 @@ static void deform_paint(const D3D12DrawRecord* dr, u32 first, u32 count, int in
         if (s->cols) deform_columns_all(s);
         s->dirty_y0 = 0;
         s->dirty_y1 = s->height;
+        s->tail_count = 0;
     } else {
-        deform_paint_draw(s, image, dr, st, first, count, indexed, primitive);
+        deform_paint_draw(s, image, dr, st, first, count, indexed, primitive, prior_vertices);
     }
     if (s->dirty_y0 < 2) deform_mip_row(s, image);
     atomic_store_explicit(&s->sequence, sequence + 2, memory_order_release);
@@ -1790,10 +1841,10 @@ static void rsx_deform_batch_end(void)
  * is 1 when the vertices come through the guest index array, and primitive
  * is the RSX primitive type of the draw (0 for a clear). */
 static void rsx_deform_capture(const D3D12DrawRecord* dr, u32 first, u32 count, int indexed,
-                               u32 primitive)
+                               u32 primitive, u32 prior_vertices)
 {
     if (!deform_on()) return;
-    if (s_deform.buffer) deform_paint(dr, first, count, indexed, primitive);
+    if (s_deform.buffer) deform_paint(dr, first, count, indexed, primitive, prior_vertices);
     if (!s_deform.capture) return;
     if (!s_deform_capture.file[DEFORM_CAPTURE_DRAWS]) {
         if (!deform_capture_open(DEFORM_CAPTURE_DRAWS)) {

@@ -68,5 +68,5 @@ static u64 s_vp_idx_draws, s_vp_idx_vertices, s_vp_idx_indices, s_vp_idx_wide;
 static int vp_idxbuf_on(void) { return 0; }
 static const rsx_vp_index_upload* upload_strip_vp_idxbuf(const rsx_state* s, u32 f, u32 c, int fan)
 { (void)s; (void)f; (void)c; (void)fan; return NULL; }
-static void rsx_deform_capture(const D3D12DrawRecord* dr, u32 first, u32 count, int indexed, u32 primitive)
-{ (void)dr; (void)first; (void)count; (void)indexed; (void)primitive; }
+static void rsx_deform_capture(const D3D12DrawRecord* dr, u32 first, u32 count, int indexed, u32 primitive, u32 prior_vertices)
+{ (void)dr; (void)first; (void)count; (void)indexed; (void)primitive; (void)prior_vertices; }
