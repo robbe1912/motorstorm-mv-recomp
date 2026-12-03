@@ -467,6 +467,7 @@ static volatile LONG s_user_command = 0;
 static volatile LONG64 s_user_pending = 0;
 #define GCM_USER_PENDING_STORE(value) InterlockedExchange64(&s_user_pending, (LONG64)(value))
 #define GCM_USER_PENDING_TAKE() ((u64)InterlockedExchange64(&s_user_pending, 0))
+#define GCM_USER_PENDING_PEEK() ((u64)ReadAcquire64(&s_user_pending))
 #else
 #include <stdatomic.h>
 static atomic_uint s_user_command = 0;
@@ -474,6 +475,7 @@ static atomic_uint s_user_command = 0;
 static _Atomic(u64) s_user_pending = 0;
 #define GCM_USER_PENDING_STORE(value) atomic_store(&s_user_pending, (value))
 #define GCM_USER_PENDING_TAKE() atomic_exchange(&s_user_pending, 0)
+#define GCM_USER_PENDING_PEEK() atomic_load_explicit(&s_user_pending, memory_order_acquire)
 #endif
 
 /* Tile configuration (up to 15 tiles, 8 commonly used) */
@@ -875,6 +877,7 @@ u32 cellGcmGetFlipStatus(void)
 static volatile LONG s_gcm_pending = 0;    /* bit0 = vblank, bit1 = flip */
 #define GCM_PENDING_SET(bits)  InterlockedOr(&s_gcm_pending, (bits))
 #define GCM_PENDING_TAKE()     InterlockedExchange(&s_gcm_pending, 0)
+#define GCM_PENDING_PEEK()     ReadAcquire(&s_gcm_pending)
 static volatile LONG s_gcm_pumping = 0;
 #define GCM_PUMP_TRY_ENTER() (InterlockedCompareExchange(&s_gcm_pumping, 1, 0) == 0)
 #define GCM_PUMP_LEAVE()     InterlockedExchange(&s_gcm_pumping, 0)
@@ -883,6 +886,7 @@ static volatile LONG s_gcm_pumping = 0;
 static atomic_int s_gcm_pending = 0;
 #define GCM_PENDING_SET(bits)  atomic_fetch_or(&s_gcm_pending, (bits))
 #define GCM_PENDING_TAKE()     atomic_exchange(&s_gcm_pending, 0)
+#define GCM_PENDING_PEEK()     atomic_load_explicit(&s_gcm_pending, memory_order_acquire)
 static atomic_flag s_gcm_pumping = ATOMIC_FLAG_INIT;
 #define GCM_PUMP_TRY_ENTER() (!atomic_flag_test_and_set_explicit(&s_gcm_pumping, memory_order_acquire))
 #define GCM_PUMP_LEAVE()     atomic_flag_clear_explicit(&s_gcm_pumping, memory_order_release)
@@ -948,6 +952,7 @@ void cellGcm_request_tick(void)
  * pending notifications untouched when another pump is active. */
 void ppu_gcm_pump(void)
 {
+    if (!GCM_PENDING_PEEK() && !GCM_USER_PENDING_PEEK()) return;
     if (!GCM_PUMP_TRY_ENTER()) return;
     long p = (long)GCM_PENDING_TAKE();
     u64 user = GCM_USER_PENDING_TAKE();

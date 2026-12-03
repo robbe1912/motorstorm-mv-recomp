@@ -268,7 +268,7 @@ static void off_rt_changed(void);   /* a slot's res or off changed: see off_rt_f
  * E_INVALIDARG for any shader that samples them ("sampler register N not
  * fully bound", IQ id690). */
 #define DRAW_SRV_BASE 32
-#define SRV_HEAP_SIZE (DRAW_SRV_BASE + MAX_DRAWS * 16)
+#define SRV_HEAP_SIZE (DRAW_SRV_BASE + MAX_DRAWS * 2 * 16)
 /* Packed-depth (A5) conversions: depth SRV, stencil SRV and RGBA8 UAV each,
  * after the per-draw windows (rsx_d3d12_native_depth.inc). */
 #define DEPTH_ALIAS_CAPACITY 16
@@ -4721,6 +4721,7 @@ static int vp_upload_tex_slot_impl(u32 off, u32 w, u32 h, u32 fmt, int cube, u32
      * crashes. */
     if (t->res && (t->w != w || t->h != h || t->fmt != fmt || t->cube != cube ||
                    (t->depth ? t->depth : 1u) != depth || (t->levels ? t->levels : 1u) != levels)) {
+        if (t->res) s_srv_res_gen++;
         texture_slot_release(t);
     }
     if (!t->res) {
@@ -5816,7 +5817,7 @@ static ID3D12DescriptorHeap* s_srv_cpu_heap = NULL;
 static D3D12_CPU_DESCRIPTOR_HANDLE s_srv_cpu_start;
 static u64 srv_res_gen_now(void)
 {
-    return s_srv_res_gen + s_d3d.vp_tex_evictions + s_d3d.vp_tex_allocations;
+    return s_srv_res_gen + s_d3d.vp_tex_evictions;
 }
 
 /* Write a texture SRV (or a null SRV when res == NULL) at an absolute SRV
@@ -5969,7 +5970,7 @@ static void srv_persist_shutdown(void)
 
 static int srv_persist_begin_batch(u32 draw_count)
 {
-    const u32 cap = (u32)MAX_DRAWS;
+    const u32 cap = (u32)MAX_DRAWS * 2u;
     if (draw_count > cap) draw_count = cap;
     if (s_srv_persist.cap != cap) {
         srv_persist_shutdown();

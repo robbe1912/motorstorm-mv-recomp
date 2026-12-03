@@ -22,6 +22,71 @@ extern void ppu_thread_wait_end(ppu_context* ctx);
 sys_timer_info g_sys_timers[SYS_TIMER_MAX];
 
 #ifdef _WIN32
+#ifndef CREATE_WAITABLE_TIMER_MANUAL_RESET
+#define CREATE_WAITABLE_TIMER_MANUAL_RESET 0x00000001u
+#endif
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002u
+#endif
+
+static INIT_ONCE s_timer_fls_once = INIT_ONCE_STATIC_INIT;
+static DWORD s_timer_fls = FLS_OUT_OF_INDEXES;
+static volatile LONG s_short_sleep_min_us = -1;
+
+static VOID WINAPI lv2_timer_fls_cleanup(PVOID data)
+{
+    if (data) CloseHandle((HANDLE)data);
+}
+
+static BOOL CALLBACK lv2_timer_fls_init(PINIT_ONCE once, PVOID param, PVOID* ctx)
+{
+    (void)once; (void)param; (void)ctx;
+    s_timer_fls = FlsAlloc(lv2_timer_fls_cleanup);
+    return TRUE;
+}
+
+static HANDLE lv2_thread_waitable_timer(void)
+{
+    InitOnceExecuteOnce(&s_timer_fls_once, lv2_timer_fls_init, NULL, NULL);
+    if (s_timer_fls == FLS_OUT_OF_INDEXES) return NULL;
+    HANDLE h = (HANDLE)FlsGetValue(s_timer_fls);
+    if (h) return h;
+    h = CreateWaitableTimerExW(NULL, NULL,
+        CREATE_WAITABLE_TIMER_MANUAL_RESET | CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+        TIMER_ALL_ACCESS);
+    if (!h) h = CreateWaitableTimerW(NULL, TRUE, NULL);
+    if (h && !FlsSetValue(s_timer_fls, h)) {
+        CloseHandle(h);
+        return NULL;
+    }
+    return h;
+}
+
+static uint64_t lv2_short_sleep_min_us(void)
+{
+    LONG v = InterlockedCompareExchange(&s_short_sleep_min_us, -1, -1);
+    if (v >= 0) return (uint64_t)v;
+    const char* e = getenv("PS3RECOMP_SHORT_SLEEP_MIN_US");
+    LONG parsed = 150;
+    if (e && e[0]) {
+        char* end = NULL;
+        unsigned long val = strtoul(e, &end, 10);
+        if (end && *end == '\0' && val <= 1000000UL)
+            parsed = (LONG)val;
+    }
+    InterlockedExchange(&s_short_sleep_min_us, parsed);
+    return (uint64_t)parsed;
+}
+
+static int lv2_wait_timer_usec(uint64_t usec)
+{
+    HANDLE timer = lv2_thread_waitable_timer();
+    if (!timer) return 0;
+    LARGE_INTEGER due;
+    due.QuadPart = -((LONGLONG)usec * 10); /* 100ns units, negative = relative */
+    if (!SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE)) return 0;
+    return WaitForSingleObject(timer, INFINITE) == WAIT_OBJECT_0;
+}
 static LARGE_INTEGER s_qpc_freq;
 static int           s_qpc_init = 0;
 
@@ -286,24 +351,20 @@ static int64_t sys_timer_usleep_untraced(ppu_context* ctx)
 #ifdef _WIN32
     /* Use high-resolution sleep via waitable timer for better precision */
     if (usec >= 1000) {
-        HANDLE timer = CreateWaitableTimerW(NULL, TRUE, NULL);
-        if (timer) {
-            LARGE_INTEGER due;
-            due.QuadPart = -((LONGLONG)usec * 10); /* 100ns units, negative = relative */
-            SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE);
-            WaitForSingleObject(timer, INFINITE);
-            CloseHandle(timer);
-        } else {
+        if (!lv2_wait_timer_usec(usec)) {
             Sleep((DWORD)(usec / 1000));
         }
     } else if (usec > 0) {
-        /* Sleep()/waitable timers round up to the ~0.5-1 ms scheduler
-         * quantum, far too coarse for a guest that relies on accurate
-         * microsecond pacing -- a short usleep() spin waiting on another
-         * thread to make progress otherwise collapses to a single yield and
-         * busy-spins at full speed (so the wait is effectively a no-op).
-         * Busy-wait instead. Mirrors RPCS3's "Usleep Only" TSC busy-tail. */
-        lv2_spin_usec(usec);
+        const uint64_t min_block = lv2_short_sleep_min_us();
+        if (min_block > 0 && usec >= min_block) {
+            if (!lv2_wait_timer_usec(usec)) {
+                lv2_spin_usec(usec);
+            }
+        } else {
+            /* Keep sub-150 us frame-path polls spinning to avoid scheduler
+             * timer overshoot (~500 us) on tight sync checks. */
+            lv2_spin_usec(usec);
+        }
     }
 #else
     if (usec > 0) {

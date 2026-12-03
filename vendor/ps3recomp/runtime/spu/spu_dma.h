@@ -1600,8 +1600,10 @@ static inline int mfc_submit(mfc_engine* mfc, spu_context* spu, uint32_t cmd)
        * two slots count an alternating pair (the observed WWS null-command
        * wedge is one tuple; the queue-poll GET/PUT pair is two). */
       static uint32_t s_limit = 0;
+      static int s_limit_explicit = 0;
       if (!s_limit) { const char* e = getenv("SPU_DMA_REPEAT_LIMIT");
-                      s_limit = e ? (uint32_t)strtoul(e, 0, 0) : 256u; }
+                      s_limit_explicit = (e && *e) ? 1 : 0;
+                      s_limit = s_limit_explicit ? (uint32_t)strtoul(e, 0, 0) : 256u; }
       if (!((uint32_t)ea < 0x10000u && mfc_is_put(cmd))
           /* M49: consumed FF-composite table fetches run the state-3 walk
            * to its store commit -- halting them mid-grind re-enters the
@@ -1622,15 +1624,22 @@ static inline int mfc_submit(mfc_engine* mfc, spu_context* spu, uint32_t cmd)
                   cur->rep = 0;
               }
           }
-          if (++cur->rep >= s_limit) {
+          const int valid_get_poll = !s_limit_explicit && mfc_is_get(cmd)
+              && (uint32_t)ea >= 0x10000u && mfc_ea_range_committed(ea, size);
+          const uint32_t halt_limit = valid_get_poll ? (s_limit * 256u) : s_limit;
+          if (++cur->rep >= halt_limit) {
               cur->rep = 0;   /* re-arm: the chain may run this job again */
               extern void spu_halt(spu_context*);
               fprintf(stderr, "[spu-dma] img=%d pc=0x%05X: %u repeats of "
                       "ea=0x%08X lsa=0x%05X size=0x%X cmd=0x%02X -- halting the SPU\n",
-                      spu->image_id, (uint32_t)spu->pc & SPU_LS_MASK, s_limit,
+                      spu->image_id, (uint32_t)spu->pc & SPU_LS_MASK, halt_limit,
                       (uint32_t)ea, lsa, size, cmd & 0xFFu);
               fflush(stderr);
               spu_halt(spu);
+          } else if (valid_get_poll && (cur->rep & 0xFFu) == 0u) {
+#ifdef _WIN32
+              SwitchToThread();
+#endif
           }
       } /* exempt null-PUT polls leave both slots untouched */ }
 

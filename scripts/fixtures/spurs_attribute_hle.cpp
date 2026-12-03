@@ -37,6 +37,7 @@ volatile int g_spu_coh_armed=0;
 uint32_t sysmem_spu_alias_fixup(uint32_t a) { return a; }
 void ppu_guest_throttle() {}
 void ppu_fm_arm() {}
+void ppu_icall_init() {}
 void vm_write64(uint64_t a,uint64_t x) { x=__builtin_bswap64(x);std::memcpy(vm_base+a,&x,8); }
 }
 #define CHECK(x) do { if(!(x)) { std::fprintf(stderr,"FAIL: %s\n",#x);return 1; } } while(0)

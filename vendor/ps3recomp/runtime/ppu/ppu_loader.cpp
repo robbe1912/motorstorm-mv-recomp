@@ -2536,10 +2536,15 @@ static uint32_t g_addr[PPU_HASH_SIZE];
 static ppu_fn   g_fn[PPU_HASH_SIZE];
 static uint32_t g_fn_count = 0;
 
+static inline uint32_t ppu_hash(uint32_t addr)
+{
+    return (addr * 0x9E3779B1u) >> (32u - PPU_HASH_BITS);
+}
+
 extern "C" void ppu_register_function(uint64_t addr, ppu_fn fn)
 {
     uint32_t a = (uint32_t)addr;
-    uint32_t i = (a * 2654435761u) & PPU_HASH_MASK;
+    uint32_t i = ppu_hash(a);
     /* Bounded probe: never loop past the whole table. A full table (function
      * count >= PPU_HASH_SIZE) would otherwise spin forever here at startup. */
     for (uint32_t probes = 0; probes < PPU_HASH_SIZE; probes++) {
@@ -2583,7 +2588,7 @@ extern "C" uint32_t ppu_prof_resolve_host(void* ra)
 
 static ppu_fn ppu_lookup(uint32_t a)
 {
-    uint32_t i = (a * 2654435761u) & PPU_HASH_MASK;
+    uint32_t i = ppu_hash(a);
     for (uint32_t probes = 0; probes < PPU_HASH_SIZE; probes++) {
         if (g_fn[i] == nullptr) return nullptr;
         if (g_addr[i] == a) return g_fn[i];
@@ -2876,6 +2881,32 @@ extern "C" void ppu_dump_bctrl_ring(uint32_t thread_id, const char* tag)
  * half restores from the wrong frame -- hands its caller garbage in a register
  * the caller trusts, and the damage surfaces far away as a "vtable used as an
  * object" or a double-allocated heap block. Reports the target once each. */
+struct IcallConfig {
+    bool diagnostics;
+    bool tocfix;
+};
+
+static IcallConfig g_icall{true, false};
+static thread_local int g_icall_depth = 0;
+
+extern "C" void ppu_icall_init(void)
+{
+    static const char* const keys[] = {
+        "PPU_CSCHECK", "PS3_ICALL_GATE",
+        "PPU_R2GUARD", "BCTRL_RING", "PS3_BREADCRUMB",
+        "PPU_TOCWATCH", "PS3_CALLTRACE",
+        "PS3_CALLTRACE_LR", "PS3_CALLTRACE_R5",
+        "PS3_CALLTRACE_FROM", "PS3_CALLTRACE_TO",
+        "FLOW_FORCE_RTCFG", "SPURS_TRACE",
+        "PS3_PRX_CALLTRACE", "PPU_RETWATCH"
+    };
+    bool enabled = false;
+    for (const char* key : keys)
+        enabled |= getenv(key) != nullptr;
+    g_icall = {enabled, getenv("PPU_TOCFIX") != nullptr};
+}
+
+template<bool Diagnose>
 static void ps3_indirect_call_impl(ppu_context* ctx);
 /* The impl declares these at block scope; outside an extern "C" function that
  * would give them C++ linkage, so pin it here. */
@@ -2927,18 +2958,18 @@ static void icall_hist(ppu_context* ctx, uint32_t tgt, int phase)
     ReleaseSRWLockExclusive(&lk);
 }
 
-extern "C" void ps3_indirect_call(ppu_context* ctx)
+static __attribute__((noinline, cold)) void ps3_indirect_call_diagnostic(ppu_context* ctx)
 {
     static int on = -1;
     if (on < 0) on = getenv("PPU_CSCHECK") ? 1 : 0;
     { static int hg = -1; if (hg < 0) hg = getenv("PS3_ICALL_GATE") ? 1 : 0;
       if (hg) { const uint32_t tgt = (uint32_t)ctx->ctr; icall_hist(ctx, tgt, 0);
-                ps3_indirect_call_impl(ctx); icall_hist(ctx, tgt, 1); return; } }
-    if (!on) { ps3_indirect_call_impl(ctx); return; }
+                ps3_indirect_call_impl<true>(ctx); icall_hist(ctx, tgt, 1); return; } }
+    if (!on) { ps3_indirect_call_impl<true>(ctx); return; }
     uint64_t save[19]; uint32_t tgt = (uint32_t)ctx->ctr;
     save[0] = ctx->gpr[1];
     for (int r = 14; r < 32; r++) save[r - 13] = ctx->gpr[r];
-    ps3_indirect_call_impl(ctx);
+    ps3_indirect_call_impl<true>(ctx);
     if (ctx->gpr[1] != save[0] || memcmp(&ctx->gpr[14], &save[1], 18 * sizeof(uint64_t))) {
         static uint32_t seen[256]; static unsigned n;
         for (unsigned i = 0; i < n; i++) if (seen[i] == tgt) return;
@@ -2952,6 +2983,14 @@ extern "C" void ps3_indirect_call(ppu_context* ctx)
                               (uint32_t)save[r - 13], (uint32_t)ctx->gpr[r]);
         fprintf(stderr, "%s\n", buf);
     }
+}
+
+extern "C" void ps3_indirect_call(ppu_context* ctx)
+{
+    if (g_icall.diagnostics)
+        ps3_indirect_call_diagnostic(ctx);
+    else
+        ps3_indirect_call_impl<false>(ctx);
 }
 
 /* Veneer probe: the lifted long-call veneers call this on entry. See the
@@ -2969,6 +3008,7 @@ void ppu_veneer_probe(ppu_context* ctx)
                     (uint32_t)ctx->gpr[2] + 0xFFD0);
     }
 }
+template<bool Diagnose>
 static void ps3_indirect_call_impl(ppu_context* ctx)
 {
     g_active_ctx = ctx;
@@ -2978,6 +3018,7 @@ static void ps3_indirect_call_impl(ppu_context* ctx)
      * from a stale/garbage frame slot leaves whole subtrees running with a
      * wrong TOC: every toc-relative global then reads from nowhere -- the
      * null-page storms that follow look like missing firmware, but are this. */
+    if constexpr (Diagnose) {
     { static int rg=-2; if(rg==-2) rg=getenv("PPU_R2GUARD")?1:0;
       if(rg){ static uint32_t good=0; static int n=0;
           uint32_t r2=(uint32_t)ctx->gpr[2];
@@ -3019,7 +3060,9 @@ static void ps3_indirect_call_impl(ppu_context* ctx)
         for(int i=0;i<fr;i++) p+=snprintf(ln+p,sizeof(ln)-p," %llX",(unsigned long long)((char*)bt[i]-mb));
         fprintf(stderr,"%s\n",ln); } } }
 #endif
+    }
     uint32_t addr = (uint32_t)ctx->ctr;
+    if constexpr (Diagnose) {
     /* PS3_CALLTRACE=N: log the first N indirect calls (target + r3/r4) --
      * generic visibility into vtable/callback dispatch (e.g. which job body a
      * JobManager worker runs). */
@@ -3121,6 +3164,7 @@ static void ps3_indirect_call_impl(ppu_context* ctx)
           }
       }
       skip_calltrace: ;
+    }
     /* Null / return-to-OS sentinel: a bctr to address 0 means the guest
      * unwound to the initial frame (or a not-yet-populated function pointer).
      * Don't treat it as an unresolved call -- just return to the caller. */
@@ -3220,6 +3264,7 @@ static void ps3_indirect_call_impl(ppu_context* ctx)
     /* SPURS trace: log calls into libsre's cellSpurs export range so we can
      * identify the instance-init function (called with &spurs = 0x40009D00) and
      * confirm libsre receives the correct struct pointer. Env SPURS_TRACE. */
+    if constexpr (Diagnose) {
     if (addr >= 0x30031200u && addr < 0x30031900u) {
         static int64_t st=-2; if (st==-2){ const char* e=getenv("SPURS_TRACE"); st=e?1:0; }
         if (st) fprintf(stderr, "[SPURSTRACE] call libsre 0x%08X  r3=0x%08X r4=0x%08X r5=0x%08X\n",
@@ -3244,6 +3289,7 @@ static void ps3_indirect_call_impl(ppu_context* ctx)
             }
         }
     }
+    }
 
     ppu_fn fn = ppu_lookup(addr);
     if (!fn) {
@@ -3267,14 +3313,13 @@ static void ps3_indirect_call_impl(ppu_context* ctx)
         /* Recursion-depth guard: a malformed/cyclic jump table (or a tail-call
          * chain that never converges) can dispatch recursively without bound
          * and blow the host stack. Cap the depth, log once, then unwind. */
-        static thread_local int s_depth = 0;
-        if (s_depth > 4000) {
+        if (g_icall_depth > 4000) {
             static int warned = 0;
             if (warned++ < 8)
-                fprintf(stderr, "[ppu] recursion cap @0x%08X depth=%d -- skipping\n", addr, s_depth);
+                fprintf(stderr, "[ppu] recursion cap @0x%08X depth=%d -- skipping\n", addr, g_icall_depth);
             return;
         }
-        s_depth++;
+        g_icall_depth++;
         /* PPU_TOCFIX: the dispatched function's TOC (r2) is the OPD toc we were
          * called with. Tail-call trampoline links (`b target`) are intra-module, so
          * they must all run with THIS same r2. A link that does a cross-module call
@@ -3283,19 +3328,20 @@ static void ps3_indirect_call_impl(ppu_context* ctx)
          * deserializer ran with a wrong TOC -> garbage globals -> abort. Re-pin r2
          * to the dispatched toc before each link so the chain stays consistent. */
         uint32_t _toc0 = (uint32_t)ctx->gpr[2];
-        static int _tf=-1; if(_tf<0)_tf=getenv("PPU_TOCFIX")?1:0;
+        const bool tocfix = Diagnose ? (getenv("PPU_TOCFIX") != nullptr) : g_icall.tocfix;
         if (g_vcall_sp < 128) g_vcall_stk[g_vcall_sp] = addr;
         g_vcall_sp++;
         fn(ctx);
         while (g_trampoline_fn) {
             void (*tf)(void*) = g_trampoline_fn;
             g_trampoline_fn = 0;
-            if (_tf) ctx->gpr[2] = _toc0;
+            if (tocfix) ctx->gpr[2] = _toc0;
             tf(ctx);
         }
         if (g_vcall_sp > 0) g_vcall_sp--;
         /* PPU_RETWATCH=<hex>: catch the first vcall(s) whose RETURN value (r3)
          * equals this, pinning the exact virtual method that produces the poison. */
+        if constexpr (Diagnose) {
         { static int64_t rw=-2; if(rw==-2){const char*e=getenv("PPU_RETWATCH"); rw=e?(int64_t)strtoul(e,0,16):-1;}
           if(rw>=0 && (uint32_t)ctx->gpr[3]==(uint32_t)rw){ static int _n=0; if(_n++<8){
             fprintf(stderr,"[RETWATCH] vcall -> func_%08X returned r3=0x%08X\n", addr, (uint32_t)rw);
@@ -3308,7 +3354,8 @@ static void ps3_indirect_call_impl(ppu_context* ctx)
             fprintf(stderr,"%s\n",ln);
 #endif
           } } }
-        s_depth--;
+        }
+        g_icall_depth--;
         return;
     }
     /* Garbage virtual-call guard: a call target that resolves to no registered

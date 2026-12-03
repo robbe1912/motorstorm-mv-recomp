@@ -1909,6 +1909,7 @@ static DWORD WINAPI spurs_kernel_thread(LPVOID p)
          * thread waits on is the first workload of the scan of each free lane. */
         const int wanted = spurs_wait_priority_workload(spurs_wait_priority_job_list(),
                                                         spurs_wait_priority_data, (void *)(uintptr_t)ea);
+        int admitted = 0;
         for (u32 sn = 0; sn < si->nspus; sn++) {
             struct SpursPmSlot* slot = &si->slots[sn];
             if (slot->busy) continue;
@@ -1966,10 +1967,11 @@ static DWORD WINAPI spurs_kernel_thread(LPVOID p)
 #endif
                 if ((int)wid == wanted) spurs_wait_priority_job();
                 slot->busy = 1;
-                WakeAllConditionVariable(&si->wake);
+                admitted = 1;
                 break;
             }
         }
+        if (admitted) WakeAllConditionVariable(&si->wake);
         ReleaseSRWLockExclusive(&s_workload_registry_lock);
         spurs_wait_priority_report(GetTickCount());
     }
@@ -2117,6 +2119,7 @@ s32 cellSpursWakeUp(CellSpurs* spurs)
     if (rc) return rc;
     /* Work is admitted only by the coordinator, including explicit wakes. */
     memset(si->idle, 0, sizeof(si->idle));
+    spurs_kick(si);
     spurs_api_unlock(si);
     return CELL_OK;
 }

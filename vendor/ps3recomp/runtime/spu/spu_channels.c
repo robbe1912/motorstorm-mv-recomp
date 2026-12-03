@@ -41,9 +41,27 @@ void spu_halt(spu_context*); /* Policy trampolines can precede its definition. *
 volatile unsigned g_spu_iret_bails;     /* total interp iret bails (spu_interp.c) */
 volatile unsigned g_spu_jobmod_staged;  /* [pm-jobmod] images staged (this file) */
 #define SPU_GREAD_N 64
-static struct { uint32_t ea; uint32_t val; } s_gread[SPU_GREAD_N];
-static volatile unsigned s_gread_i, s_gread_cnt, s_gread_armed;
-void spu_gread_arm(void)    { s_gread_i = 0; s_gread_cnt = 0; s_gread_armed = 1; }
+#ifdef _WIN32
+#define SPU_GREAD_TLS __declspec(thread)
+#else
+#define SPU_GREAD_TLS _Thread_local
+#endif
+static int spu_gread_enabled(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char* e = getenv("SPU_GREAD_RING");
+        on = (e && e[0] && e[0] != '0') ? 1 : 0;
+    }
+    return on;
+}
+static SPU_GREAD_TLS struct { uint32_t ea; uint32_t val; } s_gread[SPU_GREAD_N];
+static SPU_GREAD_TLS unsigned s_gread_i, s_gread_cnt, s_gread_armed;
+void spu_gread_arm(void)
+{
+    if (!spu_gread_enabled()) { s_gread_armed = 0; return; }
+    s_gread_i = 0; s_gread_cnt = 0; s_gread_armed = 1;
+}
 void spu_gread_disarm(void) { s_gread_armed = 0; }
 void spu_gread_note(uint32_t ea)
 {

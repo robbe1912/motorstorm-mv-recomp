@@ -47,14 +47,32 @@ typedef void (*hle_ctx_fn)(ppu_context*);
 #define HLE_CTX_CAP 256
 static struct { uint32_t nid; hle_ctx_fn fn; const char* name; } g_ctx[HLE_CTX_CAP];
 static uint32_t g_ctx_count = 0;
+static uint16_t g_ctx_index[512];
+
+static inline uint32_t hle_ctx_slot(uint32_t nid)
+{
+    uint32_t slot = (nid * 0x9E3779B1u) >> 23;
+    while (g_ctx_index[slot] != 0 &&
+           g_ctx[g_ctx_index[slot] - 1].nid != nid)
+        slot = (slot + 1) & 511u;
+    return slot;
+}
+
+static inline uint16_t hle_ctx_index(uint32_t nid)
+{
+    return g_ctx_index[hle_ctx_slot(nid)];
+}
 
 extern "C" void ps3_hle_register_ctx(uint32_t nid, const char* name, hle_ctx_fn fn)
 {
-    if (g_ctx_count < HLE_CTX_CAP) {
-        g_ctx[g_ctx_count].nid = nid; g_ctx[g_ctx_count].fn = fn;
-        g_ctx[g_ctx_count].name = name ? name : "?";   /* named in the milestone log */
-        g_ctx_count++;
-    }
+    const uint32_t slot = hle_ctx_slot(nid);
+    if (g_ctx_index[slot] != 0 || g_ctx_count == HLE_CTX_CAP)
+        return;
+    const uint32_t row = g_ctx_count++;
+    g_ctx[row].nid = nid;
+    g_ctx[row].fn = fn;
+    g_ctx[row].name = name ? name : "?";   /* named in the milestone log */
+    g_ctx_index[slot] = (uint16_t)(row + 1);
 }
 
 /* Is this NID implemented here? Lets a host boot harness that owns its own
@@ -63,8 +81,7 @@ extern "C" void ps3_hle_register_ctx(uint32_t nid, const char* name, hle_ctx_fn 
  * "unresolved NID" error it cannot distinguish from a real failure. */
 extern "C" int ps3_hle_has(uint32_t nid)
 {
-    for (uint32_t i = 0; i < g_ctx_count; i++)
-        if (g_ctx[i].nid == nid) return 1;
+    if (hle_ctx_index(nid) != 0) return 1;
     if (!g_hle_inited) return 0;
     ps3_nid_entry* e = ps3_nid_table_find(&g_hle_nids, nid);
     return (e && e->handler) ? 1 : 0;
@@ -621,8 +638,9 @@ extern "C" void ps3_hle_call(uint32_t nid, ppu_context* ctx)
         }
     }
 
-    for (uint32_t i = 0; i < g_ctx_count; i++)
-        if (g_ctx[i].nid == nid) {
+    const uint16_t ctx_entry = hle_ctx_index(nid);
+    if (ctx_entry != 0) {
+        const uint32_t i = (uint32_t)ctx_entry - 1u;
             ps3_msf("hle:%s", g_ctx[i].name);
             /* Record the name here too. This loop dispatches every
              * ps3_hle_register_ctx handler -- which is the whole sysPrxForUser
@@ -744,6 +762,8 @@ extern "C" void ps3_hle_call(uint32_t nid, ppu_context* ctx)
 extern "C" void ppu_hle_register_all(void) __attribute__((weak));
 extern "C" void ppu_hle_register_all(void) {}
 
+extern "C" void ppu_icall_init(void);
+
 extern "C" void ppu_hle_init(void)
 {
     ppu_hle_register_all();
@@ -753,6 +773,7 @@ extern "C" void ppu_hle_init(void)
      * behavior); if none is, the lifted code's accesses stay on the inline
      * fast paths. Defined in ppu_loader.cpp. */
     ppu_fm_arm();   /* declared by ppu_fastmem.h via ppu_recomp.h */
+    ppu_icall_init();
 
     /* The generated registration unit is per-game and easy to leave out: the
      * weak stub above means a build without it links and starts, then fails
