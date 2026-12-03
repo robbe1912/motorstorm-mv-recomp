@@ -73,6 +73,8 @@ MUTANTS = [
     ('int_enable_cleared', ADAPTER, r'std::memcpy\(ctx->gpr, state\.gpr, sizeof ctx->gpr\);',
      r'\g<0> ctx->int_enable = 0;', ()),
     ('overlay_accepted', ADAPTER, r'span\.image_id != kImageId', 'false', ('--overlay', '--expect-stopped')),
+    ('pm_service_refused', ADAPTER, r'if \(!image_is_plain\(ctx\)\) return "resident overlay";',
+     r'if (g_spu_pm_svc_on) return "PM service"; \g<0>', ('--pm-services',)),
 ]
 
 
@@ -206,19 +208,25 @@ def main() -> int:
     exe = build('base', adapter, kernel)
     for mode, options, expected in (('native', (), count), ('shadow', (), count), ('reference', (), 0),
                                     ('native', ('--corrupt', '--expect-stopped'), 0),
-                                    ('native', ('--overlay', '--expect-stopped'), 0)):
+                                    ('native', ('--overlay', '--expect-stopped'), 0),
+                                    ('native', ('--pm-services',), count),
+                                    ('shadow', ('--pm-services',), count),
+                                    ('reference', ('--pm-services',), 0),
+                                    ('native', ('--pm-services', '--corrupt', '--expect-stopped'), 0),
+                                    ('native', ('--pm-services', '--overlay', '--expect-stopped'), 0)):
         problems = run(exe, mode, options, pairs_dir, expected)
         if problems:
             failed.append('%s %s: %s' % (mode, ' '.join(options), '; '.join(problems)))
     stop = build('stop', adapter, changed(*STOP_KERNEL))
-    problems = run(stop, 'native', ('--expect-stopped',), pairs_dir, 0)
-    if problems:
-        failed.append('stopped kernel: ' + '; '.join(problems))
+    for options in (('--expect-stopped',), ('--pm-services', '--expect-stopped')):
+        problems = run(stop, 'native', options, pairs_dir, 0)
+        if problems:
+            failed.append('stopped kernel %s: %s' % (' '.join(options), '; '.join(problems)))
     rejected = 0
     for name, file, pattern, replacement, options in MUTANTS:
         mutated = changed(file, pattern, replacement)
         exe = build(name, mutated, changed(*STOP_KERNEL) if name == 'no_restore' else kernel)
-        problems = run(exe, 'native', options, pairs_dir, 0 if options else count)
+        problems = run(exe, 'native', options, pairs_dir, 0 if '--expect-stopped' in options else count)
         if problems:
             rejected += 1
             print('  mutant %s rejected: %s' % (name, '; '.join(problems)[:300]), flush=True)

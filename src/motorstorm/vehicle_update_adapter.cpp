@@ -146,8 +146,8 @@ bool image_is_plain(const spu_context* ctx) {
 }
 
 /* The kernel runs only in the state of the kernel pairs: the call bracket of the job, image 219
-   alone in the local store, no pending interrupt, no PM service, no local store probe. The kernel
-   loads and stores without the probe path of the lifted accessors. Returns the reason of a refusal. */
+   alone in the local store, no pending interrupt, no local store probe. The kernel loads and
+   stores without the probe path of the lifted accessors. Returns the reason of a refusal. */
 const char* admission(const spu_context* ctx) {
     if (!game_vehicle_update_code_matches(ctx)) return "code identity";
     if (!ctx->host_depth) return "not inside a call";
@@ -159,7 +159,6 @@ const char* admission(const spu_context* ctx) {
     /* A reservation of the context is not a condition: the extent has no atomic operation, so
        the kernel does not read or change it. The call holds a reservation in the game. */
     if (*(const volatile uint32_t*)&ctx->event_status & ctx->event_mask) return "pending event";
-    if (g_spu_pm_svc_on) return "PM service";
     if (g_spu_ls_gate < 0) spu_ls_gate_init();
     if (g_spu_ls_gate != 0) return "local store probe";
     if (!image_is_plain(ctx)) return "resident overlay";

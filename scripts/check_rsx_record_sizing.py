@@ -33,6 +33,7 @@ CEILING_LINES = {
     'static DrawSRV s_draw_srv[RSX_DRAWS_LIMIT][16];',
     'static u32 s_draw_srv_base[RSX_DRAWS_LIMIT];',
     'static u32 s_srv_table_hash[RSX_DRAWS_LIMIT * 2];',
+    'static DrawPSOCache s_draw_pso[RSX_DRAWS_LIMIT];',
     'static D3D12DrawRecord kept[RSX_DRAWS_LIMIT];',
     'static D3D12DrawRecord moved[RSX_DRAWS_LIMIT];',
     'const size_t full = head + (size_t)RSX_DRAWS_LIMIT * sizeof s_d3d.draws[0];',

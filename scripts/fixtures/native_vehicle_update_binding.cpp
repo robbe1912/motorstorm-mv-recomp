@@ -32,6 +32,7 @@ void jobmod_8de1770ee613_e1cd40_spu_recomp_register(void);
 void game_original_vehicle_update(spu_context*);
 uint64_t motorstorm_vehicle_update_native_runs();
 spu_context* vehicle_binding_context(void);
+extern int g_spu_pm_svc_on;
 }
 
 namespace {
@@ -97,13 +98,14 @@ std::vector<std::string> list_pairs(const std::string& dir) {
 int main(int argc, char** argv) {
     motorstorm::no_dialogs();
     const char* mode = "native";
-    bool corrupt = false, expect_stopped = false, overlay = false;
+    bool corrupt = false, expect_stopped = false, overlay = false, pm_services = false;
     std::string dir;
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
         if (arg == "--mode" && i + 1 < argc) mode = argv[++i];
         else if (arg == "--corrupt") corrupt = true;
         else if (arg == "--overlay") overlay = true;
+        else if (arg == "--pm-services") pm_services = true;
         else if (arg == "--expect-stopped") expect_stopped = true;
         else dir = arg;
     }
@@ -120,6 +122,7 @@ int main(int argc, char** argv) {
     _putenv_s("SPU_PM_YIELD_RESUME", "0");
     _putenv_s("SPU_NATIVE_OWNED_JOBS", "1");
     _putenv_s("SPU_PROBE_INTERP", "0");
+    g_spu_pm_svc_on = pm_services ? 1 : 0;
 
     spu_context* c = vehicle_binding_context();
     std::memset(c, 0, sizeof *c);
