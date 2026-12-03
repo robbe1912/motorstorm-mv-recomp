@@ -42,6 +42,7 @@ static DWORD WaitForSingleObject(HANDLE h,DWORD deadline){
 static void cpu_surface_fail(const char *operation,int result){fprintf(stderr,"FAIL: %s %d\n",operation,result);exit(2);}
 /* PRODUCTION_DECLARATIONS */
 /* PRODUCTION_HELPERS */
+static int cpu_surface_pending_overlaps(u32 address,u32 bytes){(void)address;(void)bytes;return 0;}
 static void cpu_surface_snapshot_trace(CpuSurfaceRequest *request) {
     (void)request;
     cpu_surface_fail("unexpected snapshot trace in scalar profile fixture", E_FAIL);
