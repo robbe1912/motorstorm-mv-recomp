@@ -108,13 +108,16 @@ def latest_frame(run):
     return max(complete, key=lambda f: int(f.parent.name[6:]), default=None)
 
 
-def send(run, reference, roi, mask, polls, label, timeout=15, mode='text', *, expected_frame=None):
+def send(run, reference, roi, mask, polls, label, timeout=15, mode='text', *, expected_frame=None,
+         stalled=False):
     if mask not in (0x4000, 0x0008, 0x0010, 0x0020, 0x0040, 0x0080) or not 1 <= polls <= 8:
         raise ValueError('Use one normal button with 1..8 polls; no long-hold replay')
     run = Path(run).resolve()
     launch = owned(run)
     frame = latest_frame(run)
-    if frame is None or time.time() - frame.stat().st_mtime > 30:
+    # A stalled screen is the last completed capture of a native that presents no new draw.
+    # Only the replay's stalled-screen continuation may send against a capture older than 30 s.
+    if frame is None or (not stalled and time.time() - frame.stat().st_mtime > 30):
         raise ValueError('Need a fresh completed internal frame before input')
     if expected_frame is not None and frame.resolve() != Path(expected_frame).resolve():
         raise ValueError('A new internal frame requires replay gate validation')
@@ -172,7 +175,7 @@ def send(run, reference, roi, mask, polls, label, timeout=15, mode='text', *, ex
                  mask=f'0x{mask:04X}', polls=polls, reference=str(Path(reference).resolve()),
                  roi=list(roi), mode=mode, observed_frame=str(frame), screen_score=score,
                  frame_sha256=hashlib.sha256(frame.read_bytes()).hexdigest(),
-                 acknowledged=acknowledged, desktop_control=False)
+                 acknowledged=acknowledged, desktop_control=False, stalled=bool(stalled))
     with (run / 'navigation.jsonl').open('a', encoding='utf-8') as f:
         f.write(json.dumps(event) + '\n')
     if not acknowledged:

@@ -186,6 +186,38 @@ class PadSendTests(unittest.TestCase):
                 if not closed:
                     kernel.CloseHandle(handle)
 
+    def test_stalled_screen_input_needs_the_gate_the_screen_and_a_new_capture(self):
+        with tempfile.TemporaryDirectory() as d, patch('native_pad.psutil.Process') as factory:
+            root = Path(d).resolve()
+            frame = self.fixture(root, factory.return_value)
+            launch = json.loads((root / 'launch.json').read_text())
+            launch['create_time'] = time.time() - 120
+            factory.return_value.create_time.return_value = launch['create_time']
+            (root / 'launch.json').write_text(json.dumps(launch))
+            stale = time.time() - 60
+            os.utime(frame, (stale, stale))
+            other = root / 'other.bmp'
+            synthetic_bmp(other, 36)
+            replace = os.replace
+            def acknowledge(source, target):
+                replace(source, target)
+                (root / 'native.log').write_text('[cellPad] PAD_FILE press 0x4000\n')
+            def send(reference, **kw):
+                return native_pad.send(root, reference, [0, 0, 80, 40], 0x4000, 4, 'stalled capture',
+                                       expected_frame=frame, **kw)
+            with patch('native_pad.os.replace', side_effect=acknowledge), patch('native_pad.time.sleep'):
+                with self.assertRaisesRegex(ValueError, 'fresh completed internal frame'):
+                    send(frame)
+                with self.assertRaisesRegex(ValueError, 'Unexpected screen'):
+                    send(other, stalled=True)
+                self.assertEqual((root / 'pad.txt').read_text(), '0\n')
+                event = send(frame, stalled=True)
+                self.assertTrue(event['acknowledged'])
+                self.assertTrue(event['stalled'])
+                with self.assertRaisesRegex(ValueError, 'new internal frame after the previous input'):
+                    send(frame, stalled=True)
+            self.assertEqual(list(root.glob('pad-*.pending')), [])
+
 
 class MenuReplayTests(unittest.TestCase):
     def test_normal_action_requires_distinct_consecutive_matching_captures(self):
@@ -246,6 +278,146 @@ class MenuReplayTests(unittest.TestCase):
                 path.write_text(json.dumps(profile))
                 with self.assertRaises((ValueError, FileNotFoundError)):
                     load_profile(path)
+
+    def test_stalled_step_continues_once_on_its_stalled_screen(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            first, loaded, stalled, target = [root / f'{n}.bmp' for n in range(4)]
+            for frame, left in zip((first, loaded, stalled, target), (10, 25, 36, 58)):
+                synthetic_bmp(frame, left)
+            def state(frame, **kw):
+                return dict(reference=str(frame), roi=[0, 0, 80, 40], mode='pixels', **kw)
+            profile = dict(schema=1, elf_sha256='synthetic identity',
+                           steps=[state(first, label='class', mask=0x4000, polls=4),
+                                  state(loaded, label='preview', mask=0x4000, polls=4,
+                                        stall=state(stalled, after_s=10))],
+                           target=state(target, label='race'))
+            path = root / 'route.json'
+            path.write_text(json.dumps(profile))
+            clock = itertools.count(0, 5)
+            now, sent_at = [], []
+            def tick():
+                now.append(next(clock))
+                return now[-1]
+            def acknowledged(run, reference, *args, **kw):
+                sent_at.append(now[-1])
+                return dict(observed_frame=reference, acknowledged=True)
+            # The stalled capture is older than the fresh-frame limit, as in the game.
+            os.utime(stalled, (time.time() - 60, time.time() - 60))
+            with patch('menu_replay.owned', return_value={'elf_sha256': 'synthetic identity'}), \
+                 patch('menu_replay.latest_frame', side_effect=[first, stalled, stalled, target]), \
+                 patch('menu_replay.send', side_effect=acknowledged) as sent, \
+                 patch('menu_replay.time.monotonic', side_effect=tick), \
+                 patch('menu_replay.time.sleep'):
+                result = replay(root, path)
+            self.assertEqual([call.args[5] for call in sent.call_args_list], ['class', 'preview-stalled'])
+            self.assertTrue(sent.call_args_list[1].kwargs['stalled'])
+            self.assertEqual(len(result['stalled_inputs']), 1)
+            self.assertEqual(result['inputs'], 2)
+            self.assertTrue(result['target_observed'])
+            # The stalled screen was visible 5 s after the first input; the press came at 10 s.
+            self.assertEqual(sent_at, [5, 20])
+
+    def test_screen_without_the_stalled_caption_never_continues(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            first, loaded, stalled, other, target = [root / f'{n}.bmp' for n in range(5)]
+            for frame, left in zip((first, loaded, stalled, other, target), (10, 25, 36, 45, 58)):
+                synthetic_bmp(frame, left)
+            def state(frame, **kw):
+                return dict(reference=str(frame), roi=[0, 0, 80, 40], mode='pixels', **kw)
+            profile = dict(schema=1, elf_sha256='synthetic identity',
+                           steps=[state(first, label='class', mask=0x4000, polls=4),
+                                  state(loaded, label='preview', mask=0x4000, polls=4,
+                                        stall=state(stalled, after_s=10))],
+                           target=state(target, label='race'))
+            path = root / 'route.json'
+            path.write_text(json.dumps(profile))
+            def frames():
+                yield first
+                while True:
+                    yield other
+            frames_iter = frames()
+            clock = itertools.count(0, 5)
+            def acknowledged(run, reference, *args, **kw):
+                return dict(observed_frame=reference, acknowledged=True)
+            with patch('menu_replay.owned', return_value={'elf_sha256': 'synthetic identity'}), \
+                 patch('menu_replay.latest_frame', side_effect=lambda _: next(frames_iter)), \
+                 patch('menu_replay.send', side_effect=acknowledged) as sent, \
+                 patch('menu_replay.time.monotonic', side_effect=lambda: next(clock)), \
+                 patch('menu_replay.time.sleep'):
+                with self.assertRaises(TimeoutError):
+                    replay(root, path, timeout=40)
+            self.assertEqual([call.args[5] for call in sent.call_args_list], ['class'])
+            self.assertEqual(json.loads((root / 'menu-replay.json').read_text())['stalled_inputs'], [])
+
+    def test_normal_matches_block_the_stalled_continuation(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            first, both, target = [root / f'{n}.bmp' for n in range(3)]
+            for frame, left in zip((first, both, target), (10, 36, 58)):
+                synthetic_bmp(frame, left)
+            def state(frame, **kw):
+                return dict(reference=str(frame), roi=[0, 0, 80, 40], mode='pixels', **kw)
+            # The normal gate and the stalled gate name the same screen. A normal press
+            # needs two matching captures, and no second capture arrives.
+            preview = dict(state(both, label='preview', mask=0x4000, polls=4), stable_frames=2,
+                           stall=state(both, after_s=5))
+            path = root / 'route.json'
+            path.write_text(json.dumps(dict(schema=1, elf_sha256='synthetic identity',
+                                            steps=[state(first, label='class', mask=0x4000, polls=4), preview],
+                                            target=state(target, label='race'))))
+            def frames():
+                yield first
+                while True:
+                    yield both
+            frames_iter = frames()
+            clock = itertools.count(0, 5)
+            def acknowledged(run, reference, *args, **kw):
+                return dict(observed_frame=reference, acknowledged=True)
+            with patch('menu_replay.owned', return_value={'elf_sha256': 'synthetic identity'}), \
+                 patch('menu_replay.latest_frame', side_effect=lambda _: next(frames_iter)), \
+                 patch('menu_replay.send', side_effect=acknowledged) as sent, \
+                 patch('menu_replay.time.monotonic', side_effect=lambda: next(clock)), \
+                 patch('menu_replay.time.sleep'):
+                with self.assertRaises(TimeoutError):
+                    replay(root, path, timeout=40)
+            self.assertEqual([call.args[5] for call in sent.call_args_list], ['class'])
+
+    def test_invalid_stalled_screen_gates_are_rejected_before_input(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            first, loaded, stalled, target = [root / f'{n}.bmp' for n in range(4)]
+            for frame, left in zip((first, loaded, stalled, target), (10, 25, 36, 58)):
+                synthetic_bmp(frame, left)
+            def state(frame, **kw):
+                return dict(reference=str(frame), roi=[0, 0, 80, 40], mode='pixels', **kw)
+            preview = state(loaded, label='preview', mask=0x4000, polls=4)
+            route = dict(schema=1, elf_sha256='synthetic identity',
+                         steps=[state(first, label='class', mask=0x4000, polls=4), preview],
+                         target=state(target, label='race'))
+            path = root / 'route.json'
+            path.write_text(json.dumps(route))
+            load_profile(path)
+            for invalid in ('stalled', None, dict(state(stalled)), dict(state(stalled, after_s=0)),
+                            dict(state(stalled, after_s=float('nan'))),
+                            dict(state(stalled, after_s=121)), dict(state(stalled, after_s=True)),
+                            dict(state(stalled, after_s=5), reference=''),
+                            dict(state(stalled, after_s=5), roi=[0, 0, 80]),
+                            dict(state(stalled, after_s=5), reference=str(root / 'missing.bmp')),
+                            dict(state(stalled, after_s=5, kind='luminance_occupancy'))):
+                with self.subTest(stall=invalid):
+                    preview['stall'] = invalid
+                    path.write_text(json.dumps(route))
+                    with self.assertRaises((ValueError, FileNotFoundError)):
+                        load_profile(path)
+            preview['stall'] = dict(state(stalled, after_s=5))
+            path.write_text(json.dumps(dict(route, target=dict(route['target'], stall=preview['stall']))))
+            with self.assertRaisesRegex(ValueError, 'required step'):
+                load_profile(path)
+            path.write_text(json.dumps(dict(route, optional_actions=[dict(preview, after_step=2)])))
+            with self.assertRaisesRegex(ValueError, 'required step'):
+                load_profile(path)
 
     def test_latest_completed_frame_orders_numeric_sequence_past_99(self):
         with tempfile.TemporaryDirectory() as d:

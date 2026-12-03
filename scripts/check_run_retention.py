@@ -198,6 +198,10 @@ class RetentionTests(unittest.TestCase):
                 with self.assertRaisesRegex(SystemExit, 'Menu replay reference escapes'):
                     native_launcher.require_worktree_private_replay(profile_path, profile)
                 profile['steps'][0]['reference'] = str(reference)
+                profile['steps'][0]['stall'] = dict(reference=str(Path(external) / 'other-stalled.bmp'))
+                with self.assertRaisesRegex(SystemExit, 'Menu replay stalled reference escapes'):
+                    native_launcher.require_worktree_private_replay(profile_path, profile)
+                del profile['steps'][0]['stall']
                 with self.assertRaisesRegex(SystemExit, 'Menu replay profile escapes'):
                     native_launcher.require_worktree_private_replay(Path(external) / 'profile.json', profile)
 

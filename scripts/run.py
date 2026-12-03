@@ -17,9 +17,15 @@ def require_worktree_private_replay(profile_path, profile):
         try: Path(path).resolve().relative_to(private_root)
         except ValueError: raise SystemExit(f'{label} escapes this worktree temp directory; no process launched')
     require_private(profile_path, 'Menu replay profile')
-    for step in profile['steps']: require_private(step['reference'], 'Menu replay reference')
-    target=profile['target']; require_private(target['reference'], 'Menu replay target reference')
-    for check in target.get('checks',[]): require_private(check['reference'], 'Menu replay target check reference')
+    def require_state(state,prefix):
+        require_private(state['reference'],prefix+' reference')
+        for variant in state.get('reference_variants',[]): require_private(variant,prefix+' variant')
+        for check in state.get('checks',[]): require_state(check,prefix+' check')
+    for step in profile['steps']:
+        require_state(step,'Menu replay')
+        if step.get('stall'): require_state(step['stall'],'Menu replay stalled')
+    for action in profile.get('optional_actions',[]): require_state(action,'Menu replay optional')
+    require_state(profile['target'],'Menu replay target')
 
 # MotorStorm race surfaces whose CPU reads --surface-prefetch 1 serves from copies queued ahead.
 SURFACE_PREFETCH='01A80500,00A80500,02A30480'
@@ -50,6 +56,7 @@ def main():
     ap.add_argument('--capture-textures',action='store_true',help='Bounded run-local compressed source snapshots; adds observer overhead')
     ap.add_argument('--trace-video',action='store_true',help='Video/FS/semaphore observations; adds observer overhead')
     ap.add_argument('--trace-task-lifecycle',type=int,default=0,help='Opt-in task exit/return trace, 1..4096 events per runtime component')
+    ap.add_argument('--spu-interp-stats',action='store_true',help='Lane interpreter and lifted-dispatch time statistics: [SPUINTERP] and [lanetime] lines once per second and thread')
     ap.add_argument('--title',default='',help='Base of the game window title: names the run and what it tests (default ps3recomp)')
     ap.add_argument('--trace-task-image',type=int,help='Restrict the lifecycle trace to a registered image ID')
     ap.add_argument('--capture-menu',action='store_true',help='Internal menu frames for screen-gated PAD_FILE reproduction; no desktop capture')
@@ -261,6 +268,7 @@ def main():
     if args.jobmod_header_fnv:env['SPU_JOBMOD_HEADER_FNV']='1'
     if args.job_dump is not None: env['SPU_JOB_DUMP']=args.job_dump
     if args.pm_native_services:env['SPU_PM_NATIVE_SVC']='1'
+    if args.spu_interp_stats:env['SPU_INTERP_STATS']='1'
     env.pop('PS3RECOMP_SPU_TASK_POOL',None)
     if args.spu_task_pool=='1':env['PS3RECOMP_SPU_TASK_POOL']='1'
     if args.spu_inplace_merge=='1':env.update(SPU_INPLACE_MERGE='1',SPU_INPLACE_MERGE_IMAGES='211')
@@ -370,6 +378,7 @@ def main():
         except BaseException: p.terminate(); p.wait(timeout=10); log.close(); err.close(); raise
     record={'pid':p.pid,'create_time':proc.create_time(),'exe':str(exe),'exe_sha256':hashlib.sha256(exe.read_bytes()).hexdigest(),'elf_sha256':hashlib.sha256(c['elf'].read_bytes()).hexdigest(),'output':str(out),'muted':True,'capture_menu':bool(args.capture_menu or args.menu_replay),'menu_replay':str(args.menu_replay.resolve()) if args.menu_replay else None,'capture_textures':args.capture_textures,'trace_video':args.trace_video,'capture_havok':args.capture_havok or args.capture_havok_only,'capture_bike':args.capture_bike,'loadtime_trace':args.loadtime_trace,'capture_profile':'broad' if args.capture_havok else 'havok-only' if args.capture_havok_only else 'none','environment':{k:v for k,v in env.items() if k in ('PS3_VFS_ROOT','PS3_HDD0_ROOT','PS3_SAVEDATA_ROOT','AUDIO_MUTE','PAD_FILE','CAP_HAVOK_DIR','CAP_BIKE_DIR','CAP_BIKE_ARM_FILE','LOADTIME_TRACE','LOADTIME_TRACE_FILE','SPU_PM_INTERP','SPU_NATIVE_OWNED_JOBS','SPU_NATIVE_OWNED_IMAGE','SPU_JOBMOD_HEADER_FNV','SPU_JOBMOD_DISPATCH_LOG') or k.startswith(('SPU_PM_','TEX_','RSX_')) or k in ('VDEC_TRACE','FS_READ_ALL','SEMTID','SEM_WAITDBG','PS3_FSLOG') or k=='SPU_WP'}}
     if 'SPURS_KERNEL_NOTIFY' in env:record['environment']['SPURS_KERNEL_NOTIFY']=env['SPURS_KERNEL_NOTIFY']
+    if 'SPU_INTERP_STATS' in env:record['environment']['SPU_INTERP_STATS']=env['SPU_INTERP_STATS']
     if 'PS3_TITLE' in env:record['environment']['PS3_TITLE']=env['PS3_TITLE']
     if 'SPURS_WAIT_PRIORITY' in env:record['environment']['SPURS_WAIT_PRIORITY']=env['SPURS_WAIT_PRIORITY']
     if 'SPURS_MARKER_WAKE' in env:record['environment']['SPURS_MARKER_WAKE']=env['SPURS_MARKER_WAKE']

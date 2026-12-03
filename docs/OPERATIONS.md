@@ -36,6 +36,22 @@ the same observed screen and acknowledgment.
 For a normal step whose caption appears before it accepts input, a private
 profile can set `stable_frames` to require up to four distinct matching
 captures before one press. Intro skip remains a one-time optional action.
+An intermittent game state keeps the caption of a step on screen. The content
+of the reference is absent. The vehicle preview then stays black. The native
+presents no new draw, so no new capture arrives. A private profile can give a
+required step a `stall` object. It has `reference`, `roi`, `mode` and `after_s`
+(1 to 120 seconds). Two conditions start the continuation. The last
+acknowledged input is at least `after_s` seconds old. The latest completed
+presented frame, fresh or stale, matches the stalled screen. The replay then
+sends the button of the step once against that frame. Captures that match the
+normal gate of the step block the continuation. The event goes to
+`stalled_inputs`. The journal label ends in `-stalled`. This is the only path
+that accepts a capture older than 30 seconds. It changes only the freshness
+rule. The normal gate of the step does not change. A later fresh capture that
+matches the normal screen of the step keeps the normal missed-press retry.
+Private run `20261203T122224.492285Z` shows the case. The Mohawk label stayed
+over a black preview, and the game accepted Enter there. A frame without the
+stalled caption never continues.
 
 Use `--d3d12-debug default|0|1` to select optional DX12 API validation.
 Inherited `D3D12_DBG` is cleared: `default` retains the compiled policy, `0`
@@ -257,7 +273,7 @@ frame25 of run `20261015T163536.232616Z` and selects presented frame24; neither
 selection nor a nonblack image proves a playable race. Authored selector cases
 run with `python scripts/check_menu_replay.py`.
 
-Replay validates the target identity before launching, checks PID/create-time/executable/PAD_FILE ownership before writes, waits for fresh internal frames and input receipts, refuses unknown screens, and stops on timeout/error. An observed target is not a graphics or gameplay verdict. Do not request repeated manual navigation for an established checkpoint or jump directly into a guest scene. `scripts/native_pad.py --help` describes the one-step gated interface; `python scripts/check_menu_replay.py` tests the rejected blind recipe, wrong screens, ownership and observed-state progression without game bytes.
+Replay validates the target identity before launching, checks PID/create-time/executable/PAD_FILE ownership before writes, waits for fresh internal frames and input receipts, refuses unknown screens, and stops on timeout/error. A stalled-screen continuation is the one exception: it accepts the last completed capture. An observed target is not a graphics or gameplay verdict. Do not request repeated manual navigation for an established checkpoint or jump directly into a guest scene. `scripts/native_pad.py --help` describes the one-step gated interface; `python scripts/check_menu_replay.py` tests the rejected blind recipe, wrong screens, ownership and observed-state progression without game bytes.
 
 Completed backbuffers are selected by numeric frame sequence, including the
 `frame_99` to `frame_100` boundary. Lexicographic ordering previously selected
