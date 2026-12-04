@@ -4052,3 +4052,26 @@ presented frame against 18.40 ms (-2.0 ms, -11%; every run with the helpers
 was below every run without). Other threads were within noise. Frame rate was
 24.47 against 24.00 fps (5 runs each, sd 0.59 and 0.29), inside run-to-run
 noise. No launch exited early (12 of 12).
+
+## SPURS task-create success log gate (#244)
+
+Game source commit: this branch. Not in the fork.
+
+`cellSpursCreateTask` in `vendor/ps3recomp/libs/spurs/cellSpurs.c` printed one
+`stdout` line for each successful task creation. That log line is now opt-in.
+It prints only when `SPURS_TASKSET_TRACE` has the exact value `1`. The function
+reads the environment variable once under the task lifecycle lock and caches
+the result in a static flag. It prints after it releases the lock. Every error
+diagnostic on `stderr`, the `SPURS_TASKSET_TRACE` argument dump on `stderr`,
+and all guest state updates remain unchanged.
+
+`python scripts/check_spurs_task_log.py` compiles the production
+`cellSpursCreateTask` body with `spurs_taskset.c` and `spu_task_lifecycle.c`
+against an authored fixture. It checks that default, `0`, empty, and `2`
+settings print no success line, that `SPURS_TASKSET_TRACE=1` prints it, that
+the cached flag does not re-read later environment changes, and that the null
+taskset, uninitialized taskset, and full-taskset error diagnostics still print
+on `stderr`. Five source mutants must fail: gate removed, gate inverted, cached
+value never set, cache not static, and exact value check ignored.
+
+Measured result: none. No run yet.

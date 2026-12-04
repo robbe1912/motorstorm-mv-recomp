@@ -210,6 +210,8 @@ jobs:
         run: python scripts/check_memory_container.py
       - name: Actual SPURS guest-field contract
         run: python scripts/check_spurs_guest_fields.py
+      - name: SPURS task-create log gate
+        run: python scripts/check_spurs_task_log.py
       - name: Scalar-u64 SPURS policy arguments
         run: python scripts/check_spurs_policy_arguments.py
       - name: Prepared native vertex fetch and actual work controls
@@ -593,6 +595,8 @@ jobs:
         run: python scripts/check_memory_container.py
       - name: Actual SPURS guest-field contract
         run: python scripts/check_spurs_guest_fields.py
+      - name: SPURS task-create log gate
+        run: python scripts/check_spurs_task_log.py
       - name: Scalar-u64 SPURS policy arguments
         run: python scripts/check_spurs_policy_arguments.py
       - name: Prepared native vertex fetch and actual work controls
