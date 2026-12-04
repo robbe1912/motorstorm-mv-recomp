@@ -667,8 +667,32 @@ static inline u128 spu_fnms(u128 a, u128 b, u128 c) { u128 r; if(spu_sf_simd_fus
  * MXCSR, which holds SPU mode inside a float scope. */
 static inline int spu__f32_unordered(uint32_t x) { return (x & 0x7fffffffu) > 0x7f800000u; }
 static inline int32_t spu__f32_order(uint32_t x) { return (x & 0x80000000u) ? -(int32_t)(x & 0x7fffffffu) : (int32_t)x; }
+#if SPU_SIMD_X86
+static inline __m128i spu__x86_f32_nan(__m128i aa, __m128i ab) {
+    const __m128i inf = _mm_set1_epi32(0x7f800000);
+    return _mm_or_si128(_mm_cmpgt_epi32(aa, inf), _mm_cmpgt_epi32(ab, inf));
+}
+static inline __m128i spu__x86_f32_order(__m128i v, __m128i av) {
+    const __m128i sgn = _mm_srai_epi32(v, 31);
+    return _mm_sub_epi32(_mm_xor_si128(av, sgn), sgn);
+}
+static inline u128 spu_fceq(u128 a, u128 b) {
+    const __m128i va = spu__x86_ld(a), vb = spu__x86_ld(b), mask = _mm_set1_epi32(0x7fffffff);
+    const __m128i aa = _mm_and_si128(va, mask), ab = _mm_and_si128(vb, mask);
+    const __m128i eq = _mm_or_si128(_mm_cmpeq_epi32(va, vb),
+                                    _mm_cmpeq_epi32(_mm_or_si128(aa, ab), _mm_setzero_si128()));
+    return spu__x86_st(_mm_andnot_si128(spu__x86_f32_nan(aa, ab), eq));
+}
+static inline u128 spu_fcgt(u128 a, u128 b) {
+    const __m128i va = spu__x86_ld(a), vb = spu__x86_ld(b), mask = _mm_set1_epi32(0x7fffffff);
+    const __m128i aa = _mm_and_si128(va, mask), ab = _mm_and_si128(vb, mask);
+    const __m128i gt = _mm_cmpgt_epi32(spu__x86_f32_order(va, aa), spu__x86_f32_order(vb, ab));
+    return spu__x86_st(_mm_andnot_si128(spu__x86_f32_nan(aa, ab), gt));
+}
+#else
 static inline u128 spu_fceq(u128 a, u128 b) { u128 r; for(int i=0;i<4;i++) r._u32[i]=(!spu__f32_unordered(a._u32[i]) && !spu__f32_unordered(b._u32[i]) && spu__f32_order(a._u32[i])==spu__f32_order(b._u32[i]))?0xFFFFFFFFu:0; return r; }
 static inline u128 spu_fcgt(u128 a, u128 b) { u128 r; for(int i=0;i<4;i++) r._u32[i]=(!spu__f32_unordered(a._u32[i]) && !spu__f32_unordered(b._u32[i]) && spu__f32_order(a._u32[i])>spu__f32_order(b._u32[i]))?0xFFFFFFFFu:0; return r; }
+#endif
 
 /* ---- SPU double-precision (2 doubles/reg; dword i = words 2i(high),2i+1(low)).
  * Reassemble via _u32 -- our u128 is host-LE, so a naive _f64[i] would SWAP the
@@ -789,8 +813,21 @@ static inline u128 spu_mpyh(u128 a, u128 b) { u128 r; for(int i=0;i<4;i++) r._s3
 static inline u128 spu_mpyhh(u128 a, u128 b){ u128 r; for(int i=0;i<4;i++) r._s32[i]=(int32_t)a._s16[2*i+1] * (int32_t)b._s16[2*i+1]; return r; }
 static inline u128 spu_mpys(u128 a, u128 b) { u128 r; for(int i=0;i<4;i++){ int32_t p=(int32_t)a._s16[2*i]*(int32_t)b._s16[2*i]; r._s32[i]=(int16_t)(p>>16); } return r; }
 static inline u128 spu_mpyui(u128 a, int32_t imm) { u128 r; for(int i=0;i<4;i++) r._u32[i]=(uint32_t)a._u16[2*i]*(uint32_t)(uint16_t)imm; return r; }
+#if SPU_SIMD_X86
+static inline u128 spu_fcmeq(u128 a, u128 b) {
+    const __m128i mask = _mm_set1_epi32(0x7fffffff);
+    const __m128i aa = _mm_and_si128(spu__x86_ld(a), mask), ab = _mm_and_si128(spu__x86_ld(b), mask);
+    return spu__x86_st(_mm_andnot_si128(spu__x86_f32_nan(aa, ab), _mm_cmpeq_epi32(aa, ab)));
+}
+static inline u128 spu_fcmgt(u128 a, u128 b) {
+    const __m128i mask = _mm_set1_epi32(0x7fffffff);
+    const __m128i aa = _mm_and_si128(spu__x86_ld(a), mask), ab = _mm_and_si128(spu__x86_ld(b), mask);
+    return spu__x86_st(_mm_andnot_si128(spu__x86_f32_nan(aa, ab), _mm_cmpgt_epi32(aa, ab)));
+}
+#else
 static inline u128 spu_fcmeq(u128 a, u128 b){ u128 r; for(int i=0;i<4;i++) r._u32[i]=(!spu__f32_unordered(a._u32[i]) && !spu__f32_unordered(b._u32[i]) && (a._u32[i]&0x7fffffffu)==(b._u32[i]&0x7fffffffu))?0xFFFFFFFFu:0; return r; }
 static inline u128 spu_fcmgt(u128 a, u128 b){ u128 r; for(int i=0;i<4;i++) r._u32[i]=(!spu__f32_unordered(a._u32[i]) && !spu__f32_unordered(b._u32[i]) && (a._u32[i]&0x7fffffffu)>(b._u32[i]&0x7fffffffu))?0xFFFFFFFFu:0; return r; }
+#endif
 static const uint32_t spu_frest_fraction_lut[32] = {
     0x7FFBE0, 0x7F87A6, 0x70EF72, 0x708B40, 0x638B12, 0x633AEA, 0x5792C4, 0x574AA0,
     0x4CCA7E, 0x4C9262, 0x430A44, 0x42D62A, 0x3A2E12, 0x39FDFA, 0x3215E4, 0x31F1D2,
