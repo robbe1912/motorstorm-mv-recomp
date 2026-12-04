@@ -4211,3 +4211,53 @@ on `stderr`. Five source mutants must fail: gate removed, gate inverted, cached
 value never set, cache not static, and exact value check ignored.
 
 Measured result: none. No run yet.
+
+## SPU float per-lane fixup, SSE2 compares, and quadword shifts (#378)
+
+Game source commit: this branch. Not in the fork; incorporates concepts from
+upstream `sp00nznet/ps3recomp` (`11690a51` 32-bit `spu_fi`, `refs/pr/632`
+SSE2 quadword bit shifts) while keeping the repository's held-MXCSR and IEEE
+float-compare contracts.
+
+Four changes reduce SPU float and helper overhead in
+`vendor/ps3recomp/runtime/spu/spu_float.h`,
+`vendor/ps3recomp/runtime/spu/spu_float_simd.h`, and
+`vendor/ps3recomp/runtime/spu/spu_helpers.h`:
+
+1. `spu_sf_fast_binary` and `spu_sf_fast_fused` return `-bad_mask` (`-1..-15`)
+   when only a subset of the four lanes need exact software evaluation, keeping
+   the exact SIMD lanes in place and invoking cold `__m128i`-returning
+   per-lane fixup helpers (`spu__fa_fix`, `spu__fs_fix`, `spu__fm_fix`,
+   `spu__fma_fix`, `spu__fms_fix`, `spu__fnms_fix`) instead of recomputing all
+   four lanes. Cold slow helpers also pass and return `__m128i` to eliminate
+   Win64 `sret` stack spills in hot callers. `SPU_SF_TLS` uses `_Thread_local`
+   / `__thread` on Clang and GCC to avoid `__dyn_tls_on_demand_init` guards in
+   C translation units, and `spu_sf_top` uses `__builtin_clzll` /
+   `_BitScanReverse64`.
+2. `spu_fi` uses a 4-lane SSE2 32-bit `pmaddwd` path under `SPU_SIMD_X86`
+   matching `spu_sf_interpolate` bit-for-bit. `spu_cflts`, `spu_cfltu`, and
+   `spu_cuflt` add zero-MXCSR SSE2 fast paths inside held SPU scopes that honor
+   the recorded caller `g_spu_sf_host_csr` rounding and DAZ/FTZ controls
+   without calling `exp2` or toggling MXCSR.
+3. `spu_fceq`, `spu_fcgt`, `spu_fcmeq`, and `spu_fcmgt` add 4-lane SSE2 paths
+   under `SPU_SIMD_X86`. They preserve the repository's current IEEE unordered
+   NaN and non-flushed denormal compare semantics (bit-exact to scalar
+   `SPU_SIMD=0` and `scripts/fixtures/robbe_float_simd.c`), deferring upstream
+   `ef060b37` Cell SPU ISA v1.2 extended-range compare semantics as a separate
+   semantic change.
+4. `spu_shlqbii`, `spu_rotqbii`, `spu_shlqbi`, `spu_rotqbi`, `spu_rotqmbi`,
+   and `spu_rotqmbii` add branchless SSE2 forms under `SPU_SIMD_X86`.
+   `spu_shlqbyi`, `spu_shlqby`, `spu_shlqbybi`, `spu_rotqbybi`, `spu_rotqmby`,
+   `spu_rotqmbybi`, and `spu_rotqmbyi` add `pshufb` table forms under
+   `SPU_SIMD_SSSE3`.
+
+`python scripts/check_spu_simd_helpers.py` compiles
+`scripts/fixtures/spu_simd_helpers_driver.c` in four configurations
+(`simd-ssse3`, `simd-sse41`, `simd-sse2`, `scalar`), verifies 1,071,346 cases
+across all 27 helpers (all 16 bad-lane masks, subnormals, signed zeros,
+max-norm, extended-range exponent 255, NaNs, all caller MXCSR modes, and all
+shift counts `-32..31`), and rejects 19 targeted source mutants. Existing
+`scripts/check_spu_float.py`, `scripts/check_spu_csflt.py --quick --width 26`,
+`scripts/check_spu_float_fast.py`, and `scripts/check_spu_simd.py` remain green.
+
+Measured result: none. No game run yet.
