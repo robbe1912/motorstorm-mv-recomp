@@ -163,6 +163,40 @@ Open: moves 3 and 4 (sampled spin detector, reserved-line test of a
 store), the microbenchmark of the lean gate, and the run of the oracle in
 one piece.
 
+## PPU indirect call dispatcher diet (#348)
+
+Branch `perf/issue348-ppu-hotpath` slims `ps3_indirect_call_impl<false>` in
+`vendor/ps3recomp/runtime/ppu/ppu_loader.cpp`. The `addr == 0` path and the
+unresolved-target path move into two `noinline, cold` helpers
+(`ppu_icall_null_target` and `ppu_icall_unresolved`), which removes their
+cold error and backtrace buffers from the hot stack frame. `ppu_lookup_icall`
+is marked `always_inline`. The dead thread-local `g_vcall_stk` and
+`g_vcall_sp` writes are removed after a repository search found no reader.
+`g_active_ctx` is written only when its value changes.
+
+The acquire load of `g_fn_gen`, the `g_icall_depth` recursion cap, the
+`g_trampoline_fn` tail-call loop, the OPD-swap fixup, and the
+`ps3_indirect_call_impl<true>` diagnostic output keep their behavior.
+
+Switches: all existing `PPU_*` and `PS3_*` indirect-call switches keep their
+behavior.
+
+Checks:
+
+- Single-TU compile of `ppu_loader.cpp` with the production flags: frame
+  allocation of `ps3_indirect_call_impl<false>` drops from `subq $0xc78, %rsp`
+  (3192 bytes) to `subq $0x28, %rsp` (40 bytes).
+- `scripts/check_ppu_fastmem3.py` (batch/full), `scripts/check_ppu_fastmem_diet.py`,
+  `scripts/check_runtime_profile.py`, `scripts/check_job_capture.py`,
+  `scripts/check_native_atomic_observer.py`, `scripts/check_rsx_texture_watch.py`,
+  `scripts/check_rsx_cpu_surface.py`, `scripts/check_rsx_read_sync_edge.py`.
+
+No measured result yet.
+
+Limits: the `addr == 0` and unresolved helpers share their function-local
+reporting caps between the diagnostic and non-diagnostic instantiations. Only
+one instantiation runs per process.
+
 ## PPU fast memory step 4: fold slow pages and drop inline spin detector (#348)
 
 Branch `perf/issue348-ppu-hotpath` folds `ppu_fm_slow` and the hot-spin
