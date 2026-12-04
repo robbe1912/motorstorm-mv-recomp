@@ -44,14 +44,13 @@ WIRING = [
     ('        const int wanted = spurs_wait_priority_workload(spurs_wait_priority_job_list(),\n'
      '                                                        spurs_wait_priority_data, (void *)(uintptr_t)ea);\n', 1),
     # One wait for each free lane that the pass gave while a PPU thread waited.
-    ('            if (wanted >= 0) spurs_wait_priority_wait();\n', 1),
-    ('            for (u32 checked = 0; checked < spurs_wait_priority_count(wanted); checked++) {\n'
-     '                int at = spurs_wait_priority_at(wanted, &si->cursor, checked);\n'
-     '                if (at < 0) continue;   /* the wanted workload had its position */\n'
-     '                u32 wid = (u32)at;\n', 1),
-    ('                if ((int)wid == wanted) spurs_wait_priority_job();\n'
-     '                slot->busy = 1;\n', 1),
-    # The line prints outside the registry lock, after each pass.
+    ('    if (wanted >= 0) spurs_wait_priority_wait();\n', 1),
+    ('    for (u32 checked = 0; checked < spurs_wait_priority_count(wanted); checked++) {\n'
+     '        int at = spurs_wait_priority_at(wanted, &si->cursor, checked);\n'
+     '        if (at < 0) continue;   /* the wanted workload had its position */\n'
+     '        u32 wid = (u32)at;\n', 1),
+    ('        if ((int)wid == wanted) spurs_wait_priority_job();\n'
+     '        slot->busy = 1;\n', 1),
     ('        ReleaseSRWLockExclusive(&s_workload_registry_lock);\n'
      '        spurs_wait_priority_report(GetTickCount());\n', 1),
     ('checked < 16; checked++', 0),
@@ -61,20 +60,20 @@ SOURCE_MUTANTS = [
     # name, text in libs/spurs/cellSpurs.c, replacement
     ('scan-without-wanted-position', 'checked < spurs_wait_priority_count(wanted)', 'checked < 16'),
     ('cursor-order-only',
-     '                int at = spurs_wait_priority_at(wanted, &si->cursor, checked);\n'
-     '                if (at < 0) continue;   /* the wanted workload had its position */\n'
-     '                u32 wid = (u32)at;\n',
-     '                u32 wid = si->cursor; si->cursor = (wid + 1) & 15;\n'),
+     '        int at = spurs_wait_priority_at(wanted, &si->cursor, checked);\n'
+     '        if (at < 0) continue;   /* the wanted workload had its position */\n'
+     '        u32 wid = (u32)at;\n',
+     '        u32 wid = si->cursor; si->cursor = (wid + 1) & 15;\n'),
     ('empty-position-not-skipped',
-     '                if (at < 0) continue;   /* the wanted workload had its position */\n', ''),
+     '        if (at < 0) continue;   /* the wanted workload had its position */\n', ''),
     ('wanted-from-any-instance',
      '    return s_workloads[wid].in_use && s_workloads[wid].spurs_ea == (u32)(uintptr_t)ctx\n'
      '        ? s_workloads[wid].data : 0;\n',
      '    return s_workloads[wid].data;\n'),
     ('wanted-of-no-thread', 'const int wanted = spurs_wait_priority_workload(spurs_wait_priority_job_list(),',
      'const int wanted = spurs_wait_priority_workload(0,'),
-    ('waits-not-counted', '            if (wanted >= 0) spurs_wait_priority_wait();\n', ''),
-    ('jobs-not-counted', '                if ((int)wid == wanted) spurs_wait_priority_job();\n', ''),
+    ('waits-not-counted', '    if (wanted >= 0) spurs_wait_priority_wait();\n', ''),
+    ('jobs-not-counted', '        if ((int)wid == wanted) spurs_wait_priority_job();\n', ''),
     ('report-missing', '        spurs_wait_priority_report(GetTickCount());\n', ''),
     ('report-under-registry-lock',
      '        ReleaseSRWLockExclusive(&s_workload_registry_lock);\n'

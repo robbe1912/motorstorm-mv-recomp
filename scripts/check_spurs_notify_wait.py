@@ -49,16 +49,20 @@ WIRING = [
     ('            uint64_t now = spurs_kernel_now();', 1),
     ('                const int armed = spurs_poll_arm(si->poll_timer, next_poll);\n'
      '                ReleaseSRWLockExclusive(&si->lock);\n'
-     '                DWORD wait_res = armed ? WaitForSingleObject(si->poll_timer, SPURS_KERNEL_POLL_MS) : WAIT_FAILED;\n', 1),
+     '                DWORD wait_res = WAIT_OBJECT_0;\n'
+     '                if (!__atomic_load_n(&si->kicks, __ATOMIC_ACQUIRE))\n'
+     '                    wait_res = armed ? WaitForSingleObject(si->poll_timer, SPURS_KERNEL_POLL_MS) : WAIT_FAILED;\n', 1),
     ('                AcquireSRWLockExclusive(&si->lock);\n'
      '                now = spurs_kernel_now();\n', 1),
     ('            timed = now >= next_poll;\n'
      '            if (timed) next_poll = now + SPURS_KERNEL_POLL_100NS;\n', 1),
     ('si->poll_timer = spurs_kernel_notify() ? spurs_poll_timer_create() : NULL;', 1),
-    ('spurs_poll_wake(si->poll_timer);', 3),
+    ('if (si->poll_timer) spurs_poll_wake(si->poll_timer);', 1),
+    ('spurs_kick_wake(si);', 6),
     ('spurs_poll_timer_close(si);', 2),
     ('    timer = si->poll_timer; si->poll_timer = NULL;\n'
      '    ReleaseSRWLockExclusive(&si->lock);\n'
+     '    ReleaseSRWLockExclusive(&si->timer_lock);\n'
      '    if (timer) CloseHandle(timer);\n', 1),
     ('CloseHandle(si->poll_timer)', 0),
     ('GetTickCount64', 0),
@@ -76,14 +80,14 @@ SOURCE_MUTANTS = [
     ("period-in-ticks", "next_poll = now + SPURS_KERNEL_POLL_100NS;", "next_poll = now + SPURS_KERNEL_POLL_MS;"),
     ("wait-holds-lock",
      '                ReleaseSRWLockExclusive(&si->lock);\n'
-     '                DWORD wait_res = armed ? WaitForSingleObject(si->poll_timer, SPURS_KERNEL_POLL_MS) : WAIT_FAILED;\n',
-     '                DWORD wait_res = armed ? WaitForSingleObject(si->poll_timer, SPURS_KERNEL_POLL_MS) : WAIT_FAILED;\n'),
-    ("kick-without-wake", "    si->kicks++;\n    spurs_poll_wake(si->poll_timer);", "    si->kicks++;"),
+     '                DWORD wait_res = WAIT_OBJECT_0;\n',
+     '                DWORD wait_res = WAIT_OBJECT_0;\n'),
+    ("kick-without-wake",
+     "    if (si->poll_timer) spurs_poll_wake(si->poll_timer);",
+     "    (void)si->poll_timer;"),
     ("stop-without-wake",
-     "si->stopping = 1; WakeAllConditionVariable(&si->wake); spurs_poll_wake(si->poll_timer);\n"
-     "    ReleaseSRWLockExclusive(&si->lock);\n    if (si->coordinator)",
-     "si->stopping = 1; WakeAllConditionVariable(&si->wake);\n"
-     "    ReleaseSRWLockExclusive(&si->lock);\n    if (si->coordinator)"),
+     "    spurs_wake_all_workers(si);\n    spurs_kick_wake(si);\n    if (si->coordinator)",
+     "    spurs_wake_all_workers(si);\n    if (si->coordinator)"),
     ("timer-not-created", "si->poll_timer = spurs_kernel_notify() ? spurs_poll_timer_create() : NULL;",
      "si->poll_timer = NULL;"),
     ("timer-handle-not-cleared", "    timer = si->poll_timer; si->poll_timer = NULL;\n",

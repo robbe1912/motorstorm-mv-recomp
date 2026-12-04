@@ -317,6 +317,23 @@ if(SPU_SOURCES)
     set_source_files_properties(${SPU_SOURCES} PROPERTIES
         INCLUDE_DIRECTORIES "${PS3RECOMP_DIR}/runtime/spu"
         COMPILE_DEFINITIONS SPU_USE_DISPATCH_MT)
+    # Compile out local-store diagnostic probe gates on lifted SPU units only.
+    # Keep SPU_LS_PROBES=1 on runtime/helper TUs and whenever any observer or
+    # diagnostic job-capture option is active.
+    if(NOT PORT_ENABLE_JOB_CAPTURE AND NOT PS3RECOMP_EXECUTION_OBSERVATION AND
+       NOT PS3RECOMP_ATOMIC_OBSERVATION AND NOT PS3RECOMP_SPURS_SCHEDULER_OBSERVATION)
+        set(SPU_LIFTED_ACTIVE "")
+        foreach(spu_src IN LISTS SPU_SOURCES)
+            get_filename_component(spu_src_name "${spu_src}" NAME)
+            if(spu_src_name STREQUAL "spu_recomp.c")
+                list(APPEND SPU_LIFTED_ACTIVE "${spu_src}")
+            endif()
+        endforeach()
+        if(SPU_LIFTED_ACTIVE)
+            set_property(SOURCE ${SPU_LIFTED_ACTIVE} APPEND PROPERTY
+                COMPILE_DEFINITIONS SPU_LS_PROBES=0)
+        endif()
+    endif()
     if(MSVC AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
         # /clang arguments are forwarded after ordinary driver arguments.
         # Forward both levels so this per-source override wins.

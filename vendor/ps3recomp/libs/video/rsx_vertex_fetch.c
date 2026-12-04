@@ -22,8 +22,12 @@ typedef float rsx_f32x4 __attribute__((vector_size(16)));
 static inline float rd_bef(const u8* p)
 {
     u32 w; memcpy(&w, p, 4);
+#if defined(__clang__) || defined(__GNUC__)
+    w = __builtin_bswap32(w);
+#else
     w = ((w >> 24) & 0xFFu) | ((w >> 8) & 0xFF00u) |
         ((w << 8) & 0xFF0000u) | ((w << 24) & 0xFF000000u);
+#endif
     float f; memcpy(&f, &w, 4); return f;
 }
 
@@ -167,8 +171,8 @@ static RSX_VTX_INLINE void fetch_slot(const rsx_vertex_fetch_batch* batch,
     case 4: for (u32 k = 0; k < n; k++) o[k] = rsx_vtx_ub_unorm.f[p[k]]; break;
     case 1:
         for (u32 k = 0; k < n; k++) {
-            s16 v = (s16)((p[k*2] << 8) | p[k*2+1]);
-            o[k] = (float)v / 32767.0f;
+            const float v = (float)(s16)((p[k*2] << 8) | p[k*2+1]);
+            o[k] = v * 0x1p-15f + v * 0x1.0002p-30f;
         }
         break;
     case 5: for (u32 k = 0; k < n; k++) o[k] = (float)(s16)((p[k*2] << 8) | p[k*2+1]); break;

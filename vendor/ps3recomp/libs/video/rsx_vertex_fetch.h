@@ -33,16 +33,19 @@
 
 #include "rsx_commands.h"
 #include "rsx_vertex_decode_tables.h"
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
 #if defined(__x86_64__) && (defined(__clang__) || defined(__GNUC__))
 #define RSX_VPLAN_F16C 1
+#define RSX_VPLAN_SSE41 1
+#include <smmintrin.h>
 typedef float rsx_vplan_f32x4 __attribute__((vector_size(16)));
 #else
 #define RSX_VPLAN_F16C 0
+#define RSX_VPLAN_SSE41 0
 #endif
-
 #if defined(__cplusplus)
 #define RSX_VPLAN_TLS thread_local
 #elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
@@ -62,6 +65,14 @@ typedef float rsx_vplan_f32x4 __attribute__((vector_size(16)));
 #else
 #define RSX_VPLAN_INLINE inline
 #define RSX_VPLAN_NOINLINE
+#endif
+
+#if defined(_MSC_VER) && !defined(__clang__)
+#define RSX_VPLAN_ALIGN16 __declspec(align(16))
+#elif defined(__clang__) || defined(__GNUC__)
+#define RSX_VPLAN_ALIGN16 __attribute__((aligned(16)))
+#else
+#define RSX_VPLAN_ALIGN16
 #endif
 
 #ifdef __cplusplus
@@ -175,6 +186,7 @@ typedef struct rsx_vertex_fetch_plan {
     u32 disabled_mask;    /* bit k set when carried slot k is disabled/zero-stride */
     u8  has_freq;         /* 1 if any active carried slot has frequency > 1 && !nofreq */
     u8  f16c;             /* cached CPU F16C capability when any active slot is type 3 */
+    u8  sse41;            /* cached CPU SSSE3+SSE4.1 capability */
     rsx_vertex_fetch_plan_slot slots[16];
     rsx_vertex_value constants[16]; /* indexed by output slot k */
 } rsx_vertex_fetch_plan;
@@ -253,6 +265,26 @@ static inline int rsx_vplan_f16c(void)
     return vplan_f16c;
 }
 
+static inline int rsx_vplan_sse41(void)
+{
+    static RSX_VPLAN_TLS int vplan_sse41 = -1;
+    if (vplan_sse41 < 0) {
+#if RSX_VPLAN_SSE41
+        u32 a = 0, b = 0, c = 0, d = 0;
+        __asm__("cpuid" : "+a"(a), "=b"(b), "=c"(c), "=d"(d));
+        vplan_sse41 = 0;
+        if (a >= 1u) {
+            a = 1u; c = 0;
+            __asm__("cpuid" : "+a"(a), "=b"(b), "=c"(c), "=d"(d));
+            vplan_sse41 = ((c & ((1u << 9) | (1u << 19))) == ((1u << 9) | (1u << 19))) ? 1 : 0;
+        }
+#else
+        vplan_sse41 = 0;
+#endif
+    }
+    return vplan_sse41;
+}
+
 static inline void rsx_vertex_fetch_plan_init(rsx_vertex_fetch_plan* plan,
                                               const rsx_state* st,
                                               const u8* layout_slot,
@@ -263,6 +295,7 @@ static inline void rsx_vertex_fetch_plan_init(rsx_vertex_fetch_plan* plan,
     plan->disabled_mask = 0;
     plan->has_freq = 0;
     plan->f16c = 0;
+    plan->sse41 = (u8)rsx_vplan_sse41();
     const u8* base_mem = vm_base;
     for (u32 k = 0; k < layout_count; ++k) {
         const u32 a = layout_slot[k];
@@ -350,7 +383,8 @@ static RSX_VPLAN_INLINE void rsx_vplan_rd_half_n(const u8* p, u32 n, int use_f16
 
 static RSX_VPLAN_INLINE float rsx_vplan_rd_s16n(const u8* p)
 {
-    return (float)(s16)(((u32)p[0] << 8) | p[1]) / 32767.0f;
+    const float v = (float)(s16)(((u32)p[0] << 8) | p[1]);
+    return v * 0x1p-15f + v * 0x1.0002p-30f;
 }
 
 static RSX_VPLAN_INLINE float rsx_vplan_rd_s16(const u8* p)
@@ -538,6 +572,557 @@ static RSX_VPLAN_INLINE void rsx_fetch_vertex_plan(const rsx_vertex_fetch_plan* 
             break;
         }
     }
+}
+
+#if RSX_VPLAN_SSE41
+/* Bit-exact match to rsx_vplan_rd_half_be when F16C is absent: subnormals
+ * flush to signed zero and Inf/NaN payloads are preserved verbatim. */
+static RSX_VPLAN_INLINE __attribute__((target("sse4.1"))) __m128i
+rsx_vplan_f16_bits_sse41(__m128i h)
+{
+    const __m128i sgn = _mm_slli_epi32(_mm_and_si128(h, _mm_set1_epi32(0x8000)), 16);
+    const __m128i exp = _mm_srli_epi32(_mm_and_si128(h, _mm_set1_epi32(0x7C00)), 10);
+    const __m128i man = _mm_slli_epi32(_mm_and_si128(h, _mm_set1_epi32(0x03FF)), 13);
+    const __m128i is_zero = _mm_cmpeq_epi32(exp, _mm_setzero_si128());
+    const __m128i is_inf = _mm_cmpeq_epi32(exp, _mm_set1_epi32(31));
+    const __m128i norm = _mm_or_si128(
+        _mm_slli_epi32(_mm_add_epi32(exp, _mm_set1_epi32(112)), 23), man);
+    const __m128i infn = _mm_or_si128(_mm_set1_epi32(0x7F800000), man);
+    __m128i body = _mm_blendv_epi8(norm, infn, is_inf);
+    body = _mm_andnot_si128(is_zero, body);
+    return _mm_or_si128(sgn, body);
+}
+
+#define RSX_VPLAN_SLOT_LOOP(BODY) do {                                      \
+    if (linear_p) {                                                         \
+        const u8* p = linear_p;                                             \
+        for (u32 v = 0; v < tile_n; ++v, p += stride, o += o_stride) {      \
+            BODY;                                                           \
+        }                                                                   \
+    } else {                                                                \
+        for (u32 v = 0; v < tile_n; ++v, o += o_stride) {                   \
+            const u8* p = ptrs[v];                                          \
+            BODY;                                                           \
+        }                                                                   \
+    }                                                                       \
+} while (0)
+
+static RSX_VPLAN_INLINE __attribute__((target("sse4.1"))) void
+rsx_vplan_decode_slot_sse41(const rsx_vertex_fetch_plan* plan,
+                            const rsx_vertex_fetch_plan_slot* s,
+                            const u8* linear_p, const u8* const* ptrs,
+                            u32 tile_n, u32 layout_count,
+                            rsx_vertex_value* tile)
+{
+    const u32 dst = s->dst_slot;
+    const u32 stride = s->stride;
+    const u32 o_stride = layout_count * 4u;
+    const u32 n = s->n;
+    float* o = tile[dst].v;
+    const __m128i ci = _mm_loadu_si128((const __m128i*)plan->constants[dst].v);
+    const __m128 cf = _mm_castsi128_ps(ci);
+
+    switch (s->type) {
+    case 2: { /* f32 BE */
+        const __m128i shuf32 = _mm_setr_epi8(3, 2, 1, 0, 7, 6, 5, 4,
+                                             11, 10, 9, 8, 15, 14, 13, 12);
+        switch (n) {
+        case 4:
+            RSX_VPLAN_SLOT_LOOP({
+                __m128i v = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i*)p), shuf32);
+                _mm_storeu_si128((__m128i*)o, v);
+            });
+            break;
+        case 3:
+            RSX_VPLAN_SLOT_LOOP({
+                u32 w2;
+                memcpy(&w2, p + 8, 4);
+                __m128i v = _mm_insert_epi32(_mm_loadl_epi64((const __m128i*)p), (int)w2, 2);
+                v = _mm_shuffle_epi8(v, shuf32);
+                _mm_storeu_si128((__m128i*)o, _mm_blend_epi16(v, ci, 0xC0));
+            });
+            break;
+        case 2:
+            RSX_VPLAN_SLOT_LOOP({
+                __m128i v = _mm_shuffle_epi8(_mm_loadl_epi64((const __m128i*)p), shuf32);
+                _mm_storeu_si128((__m128i*)o, _mm_blend_epi16(v, ci, 0xF0));
+            });
+            break;
+        default:
+            RSX_VPLAN_SLOT_LOOP({
+                u32 w0;
+                memcpy(&w0, p, 4);
+                w0 = rsx_vplan_bswap32(w0);
+                _mm_storeu_si128((__m128i*)o, _mm_insert_epi32(ci, (int)w0, 0));
+            });
+            break;
+        }
+        break;
+    }
+    case 4: { /* unorm8: bit-exact x / 255.0f */
+        const __m128 k_hi = _mm_set1_ps(0x1p-8f);
+        const __m128 k_lo = _mm_set1_ps(0x1.010102p-16f);
+        switch (n) {
+        case 4:
+            RSX_VPLAN_SLOT_LOOP({
+                u32 raw;
+                memcpy(&raw, p, 4);
+                __m128 f = _mm_cvtepi32_ps(_mm_cvtepu8_epi32(_mm_cvtsi32_si128((int)raw)));
+                f = _mm_add_ps(_mm_mul_ps(f, k_hi), _mm_mul_ps(f, k_lo));
+                _mm_storeu_ps(o, f);
+            });
+            break;
+        case 3:
+            RSX_VPLAN_SLOT_LOOP({
+                u32 raw = (u32)p[0] | ((u32)p[1] << 8) | ((u32)p[2] << 16);
+                __m128 f = _mm_cvtepi32_ps(_mm_cvtepu8_epi32(_mm_cvtsi32_si128((int)raw)));
+                f = _mm_add_ps(_mm_mul_ps(f, k_hi), _mm_mul_ps(f, k_lo));
+                _mm_storeu_ps(o, _mm_blend_ps(f, cf, 0x8));
+            });
+            break;
+        case 2:
+            RSX_VPLAN_SLOT_LOOP({
+                u16 raw;
+                memcpy(&raw, p, 2);
+                __m128 f = _mm_cvtepi32_ps(_mm_cvtepu8_epi32(_mm_cvtsi32_si128((int)raw)));
+                f = _mm_add_ps(_mm_mul_ps(f, k_hi), _mm_mul_ps(f, k_lo));
+                _mm_storeu_ps(o, _mm_blend_ps(f, cf, 0xC));
+            });
+            break;
+        default:
+            RSX_VPLAN_SLOT_LOOP({
+                _mm_storeu_ps(o, _mm_blend_ps(_mm_set_ss(rsx_vtx_ub_unorm.f[p[0]]), cf, 0xE));
+            });
+            break;
+        }
+        break;
+    }
+    case 3: { /* f16 BE */
+        if (plan->f16c) {
+            switch (n) {
+            case 4:
+                RSX_VPLAN_SLOT_LOOP({
+                    u64 x;
+                    __m128 v;
+                    memcpy(&x, p, 8);
+                    x = ((x >> 8) & 0x00FF00FF00FF00FFull) | ((x & 0x00FF00FF00FF00FFull) << 8);
+                    __asm__("vmovq %1, %0\n\tvcvtph2ps %0, %0" : "=x"(v) : "r"(x));
+                    _mm_storeu_ps(o, v);
+                });
+                break;
+            case 3:
+                RSX_VPLAN_SLOT_LOOP({
+                    u32 lo; u16 hi;
+                    __m128 v;
+                    memcpy(&lo, p, 4);
+                    memcpy(&hi, p + 4, 2);
+                    lo = ((lo >> 8) & 0x00FF00FFu) | ((lo & 0x00FF00FFu) << 8);
+                    hi = (u16)((hi >> 8) | (hi << 8));
+                    u64 x = (u64)lo | ((u64)hi << 32);
+                    __asm__("vmovq %1, %0\n\tvcvtph2ps %0, %0" : "=x"(v) : "r"(x));
+                    _mm_storeu_ps(o, _mm_blend_ps(v, cf, 0x8));
+                });
+                break;
+            case 2:
+                RSX_VPLAN_SLOT_LOOP({
+                    u32 lo;
+                    __m128 v;
+                    memcpy(&lo, p, 4);
+                    lo = ((lo >> 8) & 0x00FF00FFu) | ((lo & 0x00FF00FFu) << 8);
+                    __asm__("vmovd %1, %0\n\tvcvtph2ps %0, %0" : "=x"(v) : "r"(lo));
+                    _mm_storeu_ps(o, _mm_blend_ps(v, cf, 0xC));
+                });
+                break;
+            default:
+                RSX_VPLAN_SLOT_LOOP({
+                    u32 h = ((u32)p[0] << 8) | p[1];
+                    __m128 v;
+                    __asm__("vmovd %1, %0\n\tvcvtph2ps %0, %0" : "=x"(v) : "r"(h));
+                    _mm_storeu_ps(o, _mm_blend_ps(v, cf, 0xE));
+                });
+                break;
+            }
+        } else {
+            const __m128i shuf16 = _mm_setr_epi8(1, 0, 3, 2, 5, 4, 7, 6,
+                                                 -1, -1, -1, -1, -1, -1, -1, -1);
+            switch (n) {
+            case 4:
+                RSX_VPLAN_SLOT_LOOP({
+                    __m128i h = _mm_cvtepu16_epi32(
+                        _mm_shuffle_epi8(_mm_loadl_epi64((const __m128i*)p), shuf16));
+                    _mm_storeu_si128((__m128i*)o, rsx_vplan_f16_bits_sse41(h));
+                });
+                break;
+            case 3:
+                RSX_VPLAN_SLOT_LOOP({
+                    u32 lo; u16 hi;
+                    memcpy(&lo, p, 4);
+                    memcpy(&hi, p + 4, 2);
+                    __m128i raw = _mm_insert_epi16(_mm_cvtsi32_si128((int)lo), (int)hi, 2);
+                    __m128i h = _mm_cvtepu16_epi32(_mm_shuffle_epi8(raw, shuf16));
+                    _mm_storeu_si128((__m128i*)o,
+                        _mm_blend_epi16(rsx_vplan_f16_bits_sse41(h), ci, 0xC0));
+                });
+                break;
+            case 2:
+                RSX_VPLAN_SLOT_LOOP({
+                    u32 lo;
+                    memcpy(&lo, p, 4);
+                    __m128i h = _mm_cvtepu16_epi32(
+                        _mm_shuffle_epi8(_mm_cvtsi32_si128((int)lo), shuf16));
+                    _mm_storeu_si128((__m128i*)o,
+                        _mm_blend_epi16(rsx_vplan_f16_bits_sse41(h), ci, 0xF0));
+                });
+                break;
+            default:
+                RSX_VPLAN_SLOT_LOOP({
+                    u32 h = ((u32)p[0] << 8) | p[1];
+                    __m128i v = rsx_vplan_f16_bits_sse41(_mm_cvtsi32_si128((int)h));
+                    _mm_storeu_si128((__m128i*)o, _mm_blend_epi16(v, ci, 0xFC));
+                });
+                break;
+            }
+        }
+        break;
+    }
+    case 6: { /* CMP: signed 11/11/10-bit packed BE word */
+        RSX_VPLAN_SLOT_LOOP({
+            u32 w;
+            memcpy(&w, p, 4);
+            w = rsx_vplan_bswap32(w);
+            o[0] = rsx_vtx_cmp11.f[w & 0x7FFu];
+            o[1] = rsx_vtx_cmp11.f[(w >> 11) & 0x7FFu];
+            o[2] = rsx_vtx_cmp10.f[(w >> 22) & 0x3FFu];
+            o[3] = 1.0f;
+        });
+        break;
+    }
+    case 1: { /* snorm16 BE: bit-exact s / 32767.0f */
+        const __m128i shuf16 = _mm_setr_epi8(1, 0, 3, 2, 5, 4, 7, 6,
+                                             -1, -1, -1, -1, -1, -1, -1, -1);
+        const __m128 k_hi = _mm_set1_ps(0x1p-15f);
+        const __m128 k_lo = _mm_set1_ps(0x1.0002p-30f);
+        switch (n) {
+        case 4:
+            RSX_VPLAN_SLOT_LOOP({
+                __m128i v = _mm_shuffle_epi8(_mm_loadl_epi64((const __m128i*)p), shuf16);
+                __m128 f = _mm_cvtepi32_ps(_mm_cvtepi16_epi32(v));
+                f = _mm_add_ps(_mm_mul_ps(f, k_hi), _mm_mul_ps(f, k_lo));
+                _mm_storeu_ps(o, f);
+            });
+            break;
+        case 3:
+            RSX_VPLAN_SLOT_LOOP({
+                u32 lo; u16 hi;
+                memcpy(&lo, p, 4);
+                memcpy(&hi, p + 4, 2);
+                __m128i raw = _mm_insert_epi16(_mm_cvtsi32_si128((int)lo), (int)hi, 2);
+                __m128 f = _mm_cvtepi32_ps(_mm_cvtepi16_epi32(_mm_shuffle_epi8(raw, shuf16)));
+                f = _mm_add_ps(_mm_mul_ps(f, k_hi), _mm_mul_ps(f, k_lo));
+                _mm_storeu_ps(o, _mm_blend_ps(f, cf, 0x8));
+            });
+            break;
+        case 2:
+            RSX_VPLAN_SLOT_LOOP({
+                u32 lo;
+                memcpy(&lo, p, 4);
+                __m128i raw = _mm_cvtsi32_si128((int)lo);
+                __m128 f = _mm_cvtepi32_ps(_mm_cvtepi16_epi32(_mm_shuffle_epi8(raw, shuf16)));
+                f = _mm_add_ps(_mm_mul_ps(f, k_hi), _mm_mul_ps(f, k_lo));
+                _mm_storeu_ps(o, _mm_blend_ps(f, cf, 0xC));
+            });
+            break;
+        default:
+            RSX_VPLAN_SLOT_LOOP({
+                _mm_storeu_ps(o, _mm_blend_ps(_mm_set_ss(rsx_vplan_rd_s16n(p)), cf, 0xE));
+            });
+            break;
+        }
+        break;
+    }
+    case 5: { /* sint16 BE */
+        const __m128i shuf16 = _mm_setr_epi8(1, 0, 3, 2, 5, 4, 7, 6,
+                                             -1, -1, -1, -1, -1, -1, -1, -1);
+        switch (n) {
+        case 4:
+            RSX_VPLAN_SLOT_LOOP({
+                __m128i v = _mm_shuffle_epi8(_mm_loadl_epi64((const __m128i*)p), shuf16);
+                _mm_storeu_ps(o, _mm_cvtepi32_ps(_mm_cvtepi16_epi32(v)));
+            });
+            break;
+        case 3:
+            RSX_VPLAN_SLOT_LOOP({
+                u32 lo; u16 hi;
+                memcpy(&lo, p, 4);
+                memcpy(&hi, p + 4, 2);
+                __m128i raw = _mm_insert_epi16(_mm_cvtsi32_si128((int)lo), (int)hi, 2);
+                __m128 f = _mm_cvtepi32_ps(_mm_cvtepi16_epi32(_mm_shuffle_epi8(raw, shuf16)));
+                _mm_storeu_ps(o, _mm_blend_ps(f, cf, 0x8));
+            });
+            break;
+        case 2:
+            RSX_VPLAN_SLOT_LOOP({
+                u32 lo;
+                memcpy(&lo, p, 4);
+                __m128 f = _mm_cvtepi32_ps(
+                    _mm_cvtepi16_epi32(_mm_shuffle_epi8(_mm_cvtsi32_si128((int)lo), shuf16)));
+                _mm_storeu_ps(o, _mm_blend_ps(f, cf, 0xC));
+            });
+            break;
+        default:
+            RSX_VPLAN_SLOT_LOOP({
+                _mm_storeu_ps(o, _mm_blend_ps(_mm_set_ss(rsx_vplan_rd_s16(p)), cf, 0xE));
+            });
+            break;
+        }
+        break;
+    }
+    default: { /* 7: uint8 unnormalized */
+        switch (n) {
+        case 4:
+            RSX_VPLAN_SLOT_LOOP({
+                u32 raw;
+                memcpy(&raw, p, 4);
+                _mm_storeu_ps(o, _mm_cvtepi32_ps(_mm_cvtepu8_epi32(_mm_cvtsi32_si128((int)raw))));
+            });
+            break;
+        case 3:
+            RSX_VPLAN_SLOT_LOOP({
+                u32 raw = (u32)p[0] | ((u32)p[1] << 8) | ((u32)p[2] << 16);
+                __m128 f = _mm_cvtepi32_ps(_mm_cvtepu8_epi32(_mm_cvtsi32_si128((int)raw)));
+                _mm_storeu_ps(o, _mm_blend_ps(f, cf, 0x8));
+            });
+            break;
+        case 2:
+            RSX_VPLAN_SLOT_LOOP({
+                u16 raw;
+                memcpy(&raw, p, 2);
+                __m128 f = _mm_cvtepi32_ps(_mm_cvtepu8_epi32(_mm_cvtsi32_si128((int)raw)));
+                _mm_storeu_ps(o, _mm_blend_ps(f, cf, 0xC));
+            });
+            break;
+        default:
+            RSX_VPLAN_SLOT_LOOP({
+                _mm_storeu_ps(o, _mm_blend_ps(_mm_set_ss((float)p[0]), cf, 0xE));
+            });
+            break;
+        }
+        break;
+    }
+    }
+}
+
+#undef RSX_VPLAN_SLOT_LOOP
+
+static RSX_VPLAN_NOINLINE __attribute__((target("sse4.1"))) void
+rsx_fetch_vertex_plan_tile_range_sse41(const rsx_vertex_fetch_plan* plan,
+                                       u32 first, u32 tile_n, u32 layout_count,
+                                       rsx_vertex_value* tile)
+{
+    const u8* base_mem = vm_base;
+    if (plan->disabled_mask) {
+        for (u32 dm = plan->disabled_mask; dm; dm &= dm - 1u) {
+            const u32 k = rsx_vplan_ctz(dm);
+            const __m128i c = _mm_loadu_si128((const __m128i*)plan->constants[k].v);
+            rsx_vertex_value* d = tile + k;
+            for (u32 v = 0; v < tile_n; ++v, d += layout_count)
+                _mm_storeu_si128((__m128i*)d->v, c);
+        }
+    }
+    const u32 count = plan->count;
+    const int has_freq = plan->has_freq;
+    const u8* ptrs[32];
+    for (u32 i = 0; i < count; ++i) {
+        const rsx_vertex_fetch_plan_slot* s = &plan->slots[i];
+        const u32 type = s->type;
+        if (type < 1u || type > 7u) {
+            rsx_vertex_value* d = tile + s->dst_slot;
+            for (u32 v = 0; v < tile_n; ++v, d += layout_count)
+                rsx_fetch_attrib(plan->state, (int)s->raw_slot, first + v, d->v);
+            continue;
+        }
+        const int slot_freq = has_freq && s->frequency > 1u;
+        const u32 stride = s->stride;
+        const u64 d0 = (u64)first * stride;
+        const int no_wrap = (tile_n <= 1u) || (first <= 0xFFFFFFFFu - (tile_n - 1u));
+        const u64 d_last = no_wrap ? ((u64)(first + tile_n - 1u) * stride) : 0xFFFFFFFFull;
+        if (!slot_freq && no_wrap && d_last < (u64)s->page_room && d_last >= d0) {
+            rsx_vplan_decode_slot_sse41(plan, s, s->base_ptr + (u32)d0, NULL,
+                                        tile_n, layout_count, tile);
+        } else {
+            for (u32 v = 0; v < tile_n; ++v) {
+                const u32 vi = first + v;
+                u32 ei = vi;
+                if (slot_freq)
+                    ei = s->modulo ? (vi % s->frequency) : (vi / s->frequency);
+                const u32 d = ei * stride;
+                ptrs[v] = (d < s->page_room)
+                    ? (s->base_ptr + d)
+                    : (base_mem + cellGcmResolveLocated(s->location, s->offset + d));
+            }
+            rsx_vplan_decode_slot_sse41(plan, s, NULL, ptrs,
+                                        tile_n, layout_count, tile);
+        }
+    }
+}
+
+static RSX_VPLAN_NOINLINE __attribute__((target("sse4.1"))) void
+rsx_fetch_vertex_plan_tile_idx_sse41(const rsx_vertex_fetch_plan* plan,
+                                     const u32* vis, u32 tile_n, u32 layout_count,
+                                     rsx_vertex_value* tile)
+{
+    const u8* base_mem = vm_base;
+    if (plan->disabled_mask) {
+        for (u32 dm = plan->disabled_mask; dm; dm &= dm - 1u) {
+            const u32 k = rsx_vplan_ctz(dm);
+            const __m128i c = _mm_loadu_si128((const __m128i*)plan->constants[k].v);
+            rsx_vertex_value* d = tile + k;
+            for (u32 v = 0; v < tile_n; ++v, d += layout_count)
+                _mm_storeu_si128((__m128i*)d->v, c);
+        }
+    }
+    const u32 count = plan->count;
+    const int has_freq = plan->has_freq;
+    const u8* ptrs[32];
+    for (u32 i = 0; i < count; ++i) {
+        const rsx_vertex_fetch_plan_slot* s = &plan->slots[i];
+        const u32 type = s->type;
+        if (type < 1u || type > 7u) {
+            rsx_vertex_value* d = tile + s->dst_slot;
+            for (u32 v = 0; v < tile_n; ++v, d += layout_count)
+                rsx_fetch_attrib(plan->state, (int)s->raw_slot, vis[v], d->v);
+            continue;
+        }
+        const int slot_freq = has_freq && s->frequency > 1u;
+        const u32 stride = s->stride;
+        for (u32 v = 0; v < tile_n; ++v) {
+            const u32 vi = vis[v];
+            u32 ei = vi;
+            if (slot_freq)
+                ei = s->modulo ? (vi % s->frequency) : (vi / s->frequency);
+            const u32 d = ei * stride;
+            ptrs[v] = (d < s->page_room)
+                ? (s->base_ptr + d)
+                : (base_mem + cellGcmResolveLocated(s->location, s->offset + d));
+        }
+        rsx_vplan_decode_slot_sse41(plan, s, NULL, ptrs,
+                                    tile_n, layout_count, tile);
+    }
+}
+#endif /* RSX_VPLAN_SSE41 */
+
+enum { RSX_VPLAN_TILE = 32 };
+
+static RSX_VPLAN_INLINE void rsx_vplan_flush_slots(rsx_vertex_value* dst,
+                                                   const rsx_vertex_value* src,
+                                                   u32 n_slots, int stream)
+{
+#if RSX_VPLAN_SSE41
+    if (stream && (((uintptr_t)dst & 15u) == 0u)) {
+        const __m128i* sp = (const __m128i*)src;
+        __m128i* dp = (__m128i*)dst;
+        u32 i = 0;
+        for (; i + 4u <= n_slots; i += 4u) {
+            __m128i v0 = _mm_loadu_si128(sp + i);
+            __m128i v1 = _mm_loadu_si128(sp + i + 1u);
+            __m128i v2 = _mm_loadu_si128(sp + i + 2u);
+            __m128i v3 = _mm_loadu_si128(sp + i + 3u);
+            _mm_stream_si128(dp + i, v0);
+            _mm_stream_si128(dp + i + 1u, v1);
+            _mm_stream_si128(dp + i + 2u, v2);
+            _mm_stream_si128(dp + i + 3u, v3);
+        }
+        for (; i < n_slots; ++i)
+            _mm_stream_si128(dp + i, _mm_loadu_si128(sp + i));
+        return;
+    }
+#else
+    (void)stream;
+#endif
+    memcpy(dst, src, (size_t)n_slots * sizeof(rsx_vertex_value));
+}
+
+static RSX_VPLAN_INLINE void rsx_vplan_stream_fence(int stream)
+{
+#if RSX_VPLAN_SSE41
+    if (stream) _mm_sfence();
+#else
+    (void)stream;
+#endif
+}
+
+/* Fetch contiguous vertices [first, first + count) in L1-resident tiles.
+ * stream != 0 stages through a stack tile and emits non-temporal streaming
+ * stores into write-combined GPU upload memory followed by an sfence. */
+static inline void rsx_fetch_vertex_plan_range(const rsx_vertex_fetch_plan* plan,
+                                               u32 first, u32 count,
+                                               u32 layout_count,
+                                               rsx_vertex_value* out,
+                                               int stream)
+{
+    if (!count || !layout_count) return;
+    if (!vm_base) {
+        for (u32 v = 0; v < count; ++v) {
+            rsx_vertex_value* dst = out + (size_t)v * layout_count;
+            for (u32 k = 0; k < layout_count; ++k) dst[k] = plan->constants[k];
+        }
+        return;
+    }
+    RSX_VPLAN_ALIGN16 rsx_vertex_value tile[RSX_VPLAN_TILE * 16];
+    const int use_stream = stream && (((uintptr_t)out & 15u) == 0u);
+    for (u32 pos = 0; pos < count; pos += RSX_VPLAN_TILE) {
+        const u32 n = (count - pos < RSX_VPLAN_TILE) ? (count - pos) : RSX_VPLAN_TILE;
+        rsx_vertex_value* dst = out + (size_t)pos * layout_count;
+        rsx_vertex_value* work = use_stream ? tile : dst;
+#if RSX_VPLAN_SSE41
+        if (plan->sse41) {
+            rsx_fetch_vertex_plan_tile_range_sse41(plan, first + pos, n, layout_count, work);
+        } else
+#endif
+        {
+            for (u32 v = 0; v < n; ++v)
+                rsx_fetch_vertex_plan(plan, first + pos + v, layout_count,
+                                      work + (size_t)v * layout_count);
+        }
+        if (use_stream) rsx_vplan_flush_slots(dst, tile, n * layout_count, 1);
+    }
+    rsx_vplan_stream_fence(use_stream);
+}
+
+/* Fetch arbitrary vertex indices[0..count-1] in L1-resident tiles. */
+static inline void rsx_fetch_vertex_plan_indices(const rsx_vertex_fetch_plan* plan,
+                                                 const u32* indices, u32 count,
+                                                 u32 layout_count,
+                                                 rsx_vertex_value* out,
+                                                 int stream)
+{
+    if (!count || !layout_count) return;
+    if (!vm_base) {
+        for (u32 v = 0; v < count; ++v) {
+            rsx_vertex_value* dst = out + (size_t)v * layout_count;
+            for (u32 k = 0; k < layout_count; ++k) dst[k] = plan->constants[k];
+        }
+        return;
+    }
+    RSX_VPLAN_ALIGN16 rsx_vertex_value tile[RSX_VPLAN_TILE * 16];
+    const int use_stream = stream && (((uintptr_t)out & 15u) == 0u);
+    for (u32 pos = 0; pos < count; pos += RSX_VPLAN_TILE) {
+        const u32 n = (count - pos < RSX_VPLAN_TILE) ? (count - pos) : RSX_VPLAN_TILE;
+        rsx_vertex_value* dst = out + (size_t)pos * layout_count;
+        rsx_vertex_value* work = use_stream ? tile : dst;
+#if RSX_VPLAN_SSE41
+        if (plan->sse41) {
+            rsx_fetch_vertex_plan_tile_idx_sse41(plan, indices + pos, n, layout_count, work);
+        } else
+#endif
+        {
+            for (u32 v = 0; v < n; ++v)
+                rsx_fetch_vertex_plan(plan, indices[pos + v], layout_count,
+                                      work + (size_t)v * layout_count);
+        }
+        if (use_stream) rsx_vplan_flush_slots(dst, tile, n * layout_count, 1);
+    }
+    rsx_vplan_stream_fence(use_stream);
 }
 
 #ifdef __cplusplus
