@@ -19,8 +19,9 @@ the marks, the flag, every page byte of the window and both memos. Four hook
 modes: both hooks (ppu_fm_arm installs both), the mark hook only, the edge
 hook only, none. With the edge hook, a repeated bind must not mark the range
 again and must call the page-or function once, for the page before the range.
-Without it, the calls must be those of the reference. A static audit checks
-the installer, the edge function and the runtime rule. Mutants must fail.
+Without it, the calls must be those of the reference. A window end keeps the
+route bits of ppu_fm_arm. A static audit checks the installer, the edge
+function and the runtime rule. Mutants must fail.
 No game input; no performance claim.
 Run: python scripts/check_rsx_read_sync_edge.py
 """
@@ -110,6 +111,8 @@ static int vm_read_sync_mark_range(uint32_t address, uint64_t bytes)
 #define PPU_FM_K_SYNC     @K_SYNC@
 #define PPU_FM_K_ALIAS    @K_ALIAS@
 #define PPU_FM_K_COH      @K_COH@
+#define PPU_FM_K_SLOW_R   @K_SLOW_R@
+#define PPU_FM_K_SLOW_W   @K_SLOW_W@
 #define PPU_FM_ALIAS_IDENTITY 0u
 #define PPU_FM_ALIAS_ALIAS    1u
 #define PPU_FM_ALIAS_MIXED    2u
@@ -280,6 +283,11 @@ int main(int argc, char **argv)
     window_end(W0 + 17u, PPU_FM_ALIAS_ALIAS);
     if (mark_mode)
         CHECK((ppu_fm_kind[W0 + 17u] & (PPU_FM_K_READ | PPU_FM_K_SYNC)) == (PPU_FM_K_READ | PPU_FM_K_SYNC));
+    /* 2b. The route bits of ppu_fm_arm stay through a window end too. */
+    ppu_fm_kind[W0 + 17u] |= (unsigned char)(PPU_FM_K_SLOW_R | PPU_FM_K_SLOW_W);
+    window_end(W0 + 17u, PPU_FM_ALIAS_MIXED);
+    CHECK((ppu_fm_kind[W0 + 17u] & (PPU_FM_K_SLOW_R | PPU_FM_K_SLOW_W)) == (PPU_FM_K_SLOW_R | PPU_FM_K_SLOW_W));
+    CHECK((ppu_fm_kind[W0 + 17u] & (PPU_FM_K_READ | PPU_FM_K_WRITE)) == (PPU_FM_K_READ | PPU_FM_K_WRITE));
     /* 3. A range at address 0 has no page before it: both rules skip it. */
     step(0, 2u << 12);
     step(0, 2u << 12);
@@ -353,7 +361,8 @@ def parts():
         assert match, name
         return match.group(1)
 
-    names = ('PPU_FM_K_READ', 'PPU_FM_K_WRITE', 'PPU_FM_K_SYNC', 'PPU_FM_K_ALIAS', 'PPU_FM_K_COH')
+    names = ('PPU_FM_K_READ', 'PPU_FM_K_WRITE', 'PPU_FM_K_SYNC', 'PPU_FM_K_ALIAS', 'PPU_FM_K_COH',
+             'PPU_FM_K_SLOW_R', 'PPU_FM_K_SLOW_W')
     return {'page_or': function(header, 'static __inline void ppu_fm_page_or('),
             'mark': function(loader, 'static void ppu_fm_mark_sync('),
             'edge': function(loader, 'static void ppu_fm_mark_sync_edge('),
@@ -423,6 +432,9 @@ RUNTIME_MUTANTS = [
     ('memo-drops-the-inside-test', 'memo', MEMO_EDGE,
      '        && (!first || vm_read_sync_mark_edge(first)))\n', 'edge',
      'calls_p == (inside ? 0u : (first ? 1u : 0u))'),
+    ('window-end-loses-the-route-bits-of-the-arm', 'window_end',
+     '        next |= (unsigned char)(old & (PPU_FM_K_SLOW_R | PPU_FM_K_SLOW_W));\n', '', 'edge',
+     '(ppu_fm_kind[W0 + 17u] & (PPU_FM_K_SLOW_R | PPU_FM_K_SLOW_W)) == (PPU_FM_K_SLOW_R | PPU_FM_K_SLOW_W)'),
 ]
 
 

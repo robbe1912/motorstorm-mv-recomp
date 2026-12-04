@@ -1849,9 +1849,19 @@ static void ppu_fm_count_emit(const char* line)
 extern "C" volatile uint32_t ppu_fm_slow = PPU_FM_S_ALL;
 
 /* Page table of the fast paths: one byte per 4 KB guest page. ppu_fm_arm
- * sets the pages that hold an address with a slow-path reason. The header
- * declares it with C linkage. */
+ * sets the pages that hold an address with a slow-path reason, and the
+ * route bits of the flag word. The header declares it with C linkage. */
 unsigned char ppu_fm_kind[PPU_FM_PAGES];
+#if PPU_FM4
+/* Before ppu_fm_arm each page sends reads and writes to the out-of-line
+ * function: the lean gate reads the page byte only. The object fills the
+ * table before main. ppu_fm_arm sets the two bits again on each page. */
+namespace {
+struct PpuFmUnarmed {
+    PpuFmUnarmed() { memset(ppu_fm_kind, PPU_FM_K_SLOW_R | PPU_FM_K_SLOW_W, sizeof ppu_fm_kind); }
+} ppu_fm_unarmed;
+}
+#endif
 
 /* Hot-spin detector switch of the inline fast paths: 1 = the detector runs.
  * Only the exact value PPU_FM_SPINDET=0 turns it off. */
@@ -2055,7 +2065,7 @@ static void ppu_fm_mark_coh(uint32_t page)
  * function. That function reads the page answer itself. So no access
  * runs on the page byte of an old answer after the new answer is stored.
  * The bits of the read sync stay: PPU_FM_K_SYNC names that writer, and
- * the page stays out of line. */
+ * the page stays out of line. The route bits of ppu_fm_arm stay too. */
 extern "C" void ppu_fm_window_begin(unsigned page)
 {
     ppu_fm_page_or(page, (unsigned char)(PPU_FM_K_READ | PPU_FM_K_WRITE));
@@ -2072,6 +2082,8 @@ extern "C" void ppu_fm_window_end(unsigned page, int state)
         next = (old & PPU_FM_K_SYNC) ? (unsigned char)(old & sync) : 0;
         if (old & PPU_FM_K_COH)
             next |= (unsigned char)(PPU_FM_K_WRITE | PPU_FM_K_COH);
+        /* The route bits of the flag word and of the detector (ppu_fm_arm). */
+        next |= (unsigned char)(old & (PPU_FM_K_SLOW_R | PPU_FM_K_SLOW_W));
         if (state == PPU_FM_ALIAS_MIXED)
             next |= (unsigned char)(PPU_FM_K_READ | PPU_FM_K_WRITE);
         else if (state == PPU_FM_ALIAS_ALIAS)
@@ -2091,6 +2103,14 @@ extern "C" void ppu_fm_window_end(unsigned page, int state) { (void)page; (void)
  * word ppu_fm_slow and fills the page table ppu_fm_kind. A second call
  * computes the same state.
  *
+ * PPU_FM4: the lean gate of the header reads the page byte only. So the arm
+ * sets the route bits of the flag word on each page: PPU_FM_K_SLOW_R for a
+ * read flag bit, PPU_FM_K_SLOW_W for a write flag bit. It sets
+ * PPU_FM_K_SLOW_R while the hot-spin detector is on: each read then takes
+ * the out-of-line function, and the detector runs in its fast body. The
+ * out-of-line function reads the flag word itself, so each switch keeps
+ * its behavior.
+ *
  * Any of these in the environment routes every memory access through the
  * out-of-line family, exactly as before the fast paths existed. PPU_FM=0 is
  * the runtime kill switch: same routing, no rebuild -- the one-binary A/B
@@ -2108,6 +2128,9 @@ extern "C" void ppu_fm_arm(void)
     const char* count;
     const char* atom;
 #if PPU_FM4
+    unsigned char word;          /* the route bits of the flag word, each page */
+#endif
+#if PPU_FM4
     vm_read_sync_set_mark_hook(ppu_fm_mark_sync);
     vm_read_sync_set_edge_hook(ppu_fm_mark_sync_edge);
 #endif
@@ -2115,20 +2138,6 @@ extern "C" void ppu_fm_arm(void)
     spu_coh_set_mark_hook(ppu_fm_mark_coh);
 #endif
     ppu_fm_refpoll_page = refpoll;
-    for (uint32_t p = 0; p < PPU_FM_PAGES; p++) {
-        uint32_t e = p << PPU_FM_PAGE_SHIFT;
-        unsigned char kind = ppu_fm_page_kind(e);
-#if !PPU_FM4
-        if (ppu_fm_in_alias(e))
-            kind |= (unsigned char)(PPU_FM_K_READ | PPU_FM_K_WRITE);
-#else
-        /* A page with the alias bit keeps that form: its access runs on the
-         * primary address, and the page byte of that address has the bounds
-         * rule. */
-        if (ppu_fm_kind[p] & PPU_FM_K_ALIAS) kind = 0;
-#endif
-        ppu_fm_kind[p] |= kind;
-    }
     spindet = getenv("PPU_FM_SPINDET");
     if (spindet && spindet[0] == '0' && !spindet[1]) ppu_fm_spin_det = 0;
     /* PPU_FM_COUNT counts the calls of the accessors (ppu_fm_count_hit). The
@@ -2161,6 +2170,30 @@ extern "C" void ppu_fm_arm(void)
     atom = getenv("SPU_ATOM_EA");
     if (atom && ((uint32_t)strtoul(atom, 0, 16) & ~127u)) slow |= PPU_FM_S_WATCH;
     ppu_fm_slow = slow;
+#if PPU_FM4
+    word = (unsigned char)(((slow & PPU_FM_S_READ) ? PPU_FM_K_SLOW_R : 0u)
+                           | ((slow & PPU_FM_S_WRITE) ? PPU_FM_K_SLOW_W : 0u)
+                           | (ppu_fm_spin_det ? PPU_FM_K_SLOW_R : 0u));
+#endif
+    for (uint32_t p = 0; p < PPU_FM_PAGES; p++) {
+        uint32_t e = p << PPU_FM_PAGE_SHIFT;
+        unsigned char kind = ppu_fm_page_kind(e);
+#if !PPU_FM4
+        if (ppu_fm_in_alias(e))
+            kind |= (unsigned char)(PPU_FM_K_READ | PPU_FM_K_WRITE);
+        ppu_fm_kind[p] |= kind;
+#else
+        /* A page with the alias bit keeps that form: its access runs on the
+         * primary address, and the page byte of that address has the bounds
+         * rule. */
+        if (ppu_fm_kind[p] & PPU_FM_K_ALIAS) kind = 0;
+        /* The arm sets its two route bits again. The bits of the writers at
+         * run time stay: the read sync, the coherency and the alias answer. */
+        ppu_fm_kind[p] = (unsigned char)((ppu_fm_kind[p]
+                                          & ~(PPU_FM_K_SLOW_R | PPU_FM_K_SLOW_W))
+                                         | kind | word);
+#endif
+    }
 }
 
 /* GCM_REFPOLL fire (read32 of VM_HLE_INJECT_BASE+0x2008). Env-gated,

@@ -11,8 +11,10 @@
  * This header gives the lifted translation units a fast path with the
  * identical external behaviour. Each accessor has three parts:
  *
- *   - The gate (ppu_fm_readN, ppu_fm_writeN): one load of the flag word
- *     ppu_fm_slow and one load of one byte of the page table ppu_fm_kind.
+ *   - The gate (ppu_fm_readN, ppu_fm_writeN): one load of one byte of the
+ *     page table ppu_fm_kind. PPU_FM4, the default, puts the boot value of
+ *     the flag word ppu_fm_slow into that byte, so the gate does not read
+ *     the word. The paths before PPU_FM4 read the word in the gate too.
  *     PPU_FM_INLINE_FAST 1, the default, puts the gate and the fast body at
  *     each call site. PPU_FM_INLINE_FAST 0 keeps one out-of-line copy of
  *     each accessor per unit.
@@ -26,6 +28,9 @@
  *   - The fast body (ppu_fm_readN_body, ppu_fm_writeN_body), always inline:
  *     the read sync, the load or the store with its byte swap, and for the
  *     reads the hot-spin detector. The stores test the reserved-line bitmap.
+ *     PPU_FM4: the body at the call site (ppu_fm_readN_lean,
+ *     ppu_fm_writeN_lean) has the load or the store with its byte swap
+ *     only. The fast body above runs in the out-of-line function.
  *
  * A diagnostic that is armed sends every access to the out-of-line family
  * (vm_readN, vm_writeN), so every knob behaves exactly as before, down to
@@ -33,17 +38,22 @@
  *
  * ppu_fm_arm() (runtime/ppu/ppu_loader.cpp, called from ppu_hle_init) sets
  * the flag word and fills the page table. Before it runs, each bit of the
- * flag word is set, so each access takes the out-of-line function.
+ * flag word is set, so each access takes the out-of-line function. PPU_FM4:
+ * the arm sets the route bits of the flag word on each page, and before it
+ * runs each page has both of them.
  *
  * PPU_FM3 (1 by default): the read accessors hold no label address, so
  * Clang inlines them into the lifted code. PPU_FM3 0 is the layout before
  * this step. See the comment at the read accessors.
  *
  * The hot-spin detector (200000 consecutive same-EA reads -> SwitchToThread)
- * stays in the fast body: it is fair-share behavior, not a diagnostic, and
- * ppu_spin_yield() is what keeps a hard-spinning guest thread from starving
- * the render pump. Its fire half is out-of-line (ppu_fm_hotread*).
- * ppu_fm_spin_det turns the detector off; it is set once at boot.
+ * is fair-share behavior, not a diagnostic, and ppu_spin_yield() is what
+ * keeps a hard-spinning guest thread from starving the render pump. Its fire
+ * half is out-of-line (ppu_fm_hotread*). ppu_fm_spin_det turns the detector
+ * off; ppu_fm_arm sets it once at boot. PPU_FM4: with the detector on, each
+ * read takes the out-of-line function, and the detector runs in its fast
+ * body. With the detector off, the body at the call site has no code of the
+ * detector: no load of the switch and no thread-local access.
  *
  * PPU_FM_COUNT (opt-in, off by default) counts the calls of each accessor per
  * second and per host thread. With it every access takes the out-of-line
@@ -218,6 +228,11 @@ extern uint32_t  ppu_hle_inject_base; /* VM_HLE_INJECT_BASE: GCM control block b
  *   COUNT  PPU_FM_COUNT is on. Reads and writes go to the family, and the
  *          out-of-line function counts the call.
  *
+ * PPU_FM4: ppu_fm_arm copies the word into the page table (PPU_FM_K_SLOW_R,
+ * PPU_FM_K_SLOW_W). The lean gate reads the page byte only. The out-of-line
+ * function reads the word. The paths before PPU_FM4 read the word in the
+ * gate at each access.
+ *
  * VOLATILE, not negotiable: the gate inlines into lifted guest code. Before
  * it every access was an opaque extern call, which forced the compiler to
  * re-read any state an access consults. Inlined, a lifted loop with no
@@ -239,12 +254,14 @@ extern uint32_t  ppu_hle_inject_base; /* VM_HLE_INJECT_BASE: GCM control block b
 #define PPU_FM_S_ALL  (PPU_FM_S_DIAG | PPU_FM_S_WATCH | PPU_FM_S_COUNT)
 extern volatile uint32_t ppu_fm_slow;
 
-/* Page table: one byte per 4 KB guest page, zero-initialized. ppu_fm_arm()
- * flags the pages that hold an address with a slow-path reason: the null
- * pages, the raw-SPU MMIO window, the GCM ref-poll page, and each page
- * that is not entirely inside ppu_vm_size. The table only selects the
- * route. The out-of-line function makes the exact tests, so a flagged
- * page that holds a fast address gets the fast body there.
+/* Page table: one byte per 4 KB guest page. ppu_fm_arm() flags the pages
+ * that hold an address with a slow-path reason: the null pages, the raw-SPU
+ * MMIO window, the GCM ref-poll page, and each page that is not entirely
+ * inside ppu_vm_size. PPU_FM4: each byte starts with PPU_FM_K_SLOW_R and
+ * PPU_FM_K_SLOW_W, and ppu_fm_arm sets them again from the flag word. The
+ * table only selects the route. The out-of-line function makes the exact
+ * tests, so a flagged page that holds a fast address gets the fast body
+ * there.
  *
  * PPU_FM4 1 has two writers at run time. The read sync (K_SYNC) sets its
  * bits with one atomic operation after it wrote its own state. The alias
@@ -260,12 +277,18 @@ extern volatile uint32_t ppu_fm_slow;
 #define PPU_FM_PAGE_SIZE  (1u << PPU_FM_PAGE_SHIFT)
 #define PPU_FM_PAGES      (1u << (32 - PPU_FM_PAGE_SHIFT))
 /* Route bits of a page byte: a set bit sends each access of that kind to
- * the out-of-line function. The values let the lean gate fold its two
- * masks into one AND (PPU_FM_LEAN): no route bit shares a position with
- * a flag bit of the other kind, or with an owner bit. */
+ * the out-of-line function. The values let the lean gate fold its tests
+ * into one AND (PPU_FM_LEAN): no route bit of a kind shares a position
+ * with a route bit of the other kind, or with an owner bit. */
 #define PPU_FM_K_READ  0x08u
 #define PPU_FM_K_WRITE 0x10u
 #if PPU_FM4
+/* Route bits of the flag word and of the hot-spin detector. ppu_fm_arm sets
+ * them on each page: SLOW_R when a read flag bit is set or the detector is
+ * on, SLOW_W when a write flag bit is set. Before ppu_fm_arm each page has
+ * both. They are the same on each page. */
+#define PPU_FM_K_SLOW_R 0x01u
+#define PPU_FM_K_SLOW_W 0x02u
 /* Owner bits of the lean gate. They name the writer that set the route
  * bits. The gate tests only the route bits. */
 #define PPU_FM_K_SYNC  0x20u   /* a page of a marked range of the read sync */
@@ -283,7 +306,9 @@ extern volatile uint32_t ppu_fm_slow;
 extern unsigned char ppu_fm_kind[PPU_FM_PAGES];
 
 /* Hot-spin detector switch. 1 by default: the detector runs. ppu_fm_arm sets
- * it to 0 only for PPU_FM_SPINDET=0. volatile: see ppu_fm_slow. */
+ * it to 0 only for PPU_FM_SPINDET=0. volatile: see ppu_fm_slow. PPU_FM4: the
+ * lean gate does not read it. ppu_fm_arm sets PPU_FM_K_SLOW_R on each page
+ * while it is non-zero. The fast body reads it in the out-of-line function. */
 extern volatile uint32_t ppu_fm_spin_det;
 
 /* Decides at boot (ppu_hle_init) which paths are slow: sets ppu_fm_slow and
@@ -496,29 +521,30 @@ static __inline unsigned char ppu_fm_page(uint32_t index)
 }
 
 /* PPU_FM4: the lean gate of an accessor. `k` is the page byte of the EA,
- * from ppu_fm_page. One test: the page byte and the flag word, each
- * reduced to the bits of the kind by one mask. The byte holds the answer
- * of each exact test that the gate of PPU_FM3 made inline. The proofs
- * below state that the mask keeps only the route bit of the kind from the
- * byte, and only the flag bits of the mask from the word. */
-#define PPU_FM_LEAN(k, kind, mask)                                              \
-    ((unsigned char)((k) | (unsigned char)ppu_fm_slow) & (unsigned char)((kind) | (mask)))
-typedef char ppu_fm_lean_read_mask[((PPU_FM_K_READ | PPU_FM_S_READ) & (PPU_FM_K_WRITE | PPU_FM_K_SYNC | PPU_FM_K_ALIAS | PPU_FM_K_COH)) == 0 ? 1 : -1];
-typedef char ppu_fm_lean_write_mask[((PPU_FM_K_WRITE | PPU_FM_S_WRITE) & (PPU_FM_K_READ | PPU_FM_K_SYNC | PPU_FM_K_ALIAS | PPU_FM_K_COH)) == 0 ? 1 : -1];
-typedef char ppu_fm_lean_alias_bit[(PPU_FM_K_ALIAS & (PPU_FM_K_READ | PPU_FM_K_WRITE | PPU_FM_K_SYNC | PPU_FM_K_COH | PPU_FM_S_ALL)) == 0 ? 1 : -1];
+ * from ppu_fm_page. One test: the route bits of the kind in the page byte.
+ * The byte holds the answer of each exact test that the gate of PPU_FM3
+ * made inline, and the route bits of the flag word (PPU_FM_K_SLOW_R,
+ * PPU_FM_K_SLOW_W), which ppu_fm_arm sets on each page. So the gate reads
+ * neither the flag word nor the switch of the detector. The proofs below
+ * state that each route bit of a kind differs from each route bit of the
+ * other kind and from each owner bit. */
+#define PPU_FM_LEAN(k, kind)  ((unsigned char)(k) & (unsigned char)(kind))
+typedef char ppu_fm_lean_read_mask[((PPU_FM_K_READ | PPU_FM_K_SLOW_R) & (PPU_FM_K_WRITE | PPU_FM_K_SLOW_W | PPU_FM_K_SYNC | PPU_FM_K_ALIAS | PPU_FM_K_COH)) == 0 ? 1 : -1];
+typedef char ppu_fm_lean_write_mask[((PPU_FM_K_WRITE | PPU_FM_K_SLOW_W) & (PPU_FM_K_READ | PPU_FM_K_SLOW_R | PPU_FM_K_SYNC | PPU_FM_K_ALIAS | PPU_FM_K_COH)) == 0 ? 1 : -1];
+typedef char ppu_fm_lean_alias_bit[(PPU_FM_K_ALIAS & (PPU_FM_K_READ | PPU_FM_K_WRITE | PPU_FM_K_SLOW_R | PPU_FM_K_SLOW_W | PPU_FM_K_SYNC | PPU_FM_K_COH)) == 0 ? 1 : -1];
 /* PPU_FM4: the alias answer of the call site. The site comes here with the
- * page byte of the EA, a set K_ALIAS, and no route bit and no flag bit
- * for the kind: the lean gate has made that test. The access runs on the
- * primary address, EA - 0x05000000, as the window of PPU_FM3 answers it.
- * The page byte of the primary address decides the route of the access:
- * a set route bit or flag bit for the kind returns 0, and the site sends
- * the original address to the out-of-line function. That function makes
- * the exact tests. The test ignores K_ALIAS of the primary page: the
- * answer of the window is one step, as in sysmem_spu_alias_fixup. */
-static __inline int ppu_fm_alias_ea(uint32_t kind, uint32_t mask, uint32_t* ea)
+ * page byte of the EA, a set K_ALIAS, and no route bit for the kind: the
+ * lean gate has made that test. The access runs on the primary address,
+ * EA - 0x05000000, as the window of PPU_FM3 answers it. The page byte of
+ * the primary address decides the route of the access: a set route bit for
+ * the kind returns 0, and the site sends the original address to the
+ * out-of-line function. That function makes the exact tests. The test
+ * ignores K_ALIAS of the primary page: the answer of the window is one
+ * step, as in sysmem_spu_alias_fixup. */
+static __inline int ppu_fm_alias_ea(uint32_t kind, uint32_t* ea)
 {
     uint32_t e = *ea - PPU_FM_ALIAS_DELTA;
-    if (PPU_FM_LEAN(ppu_fm_page(e >> PPU_FM_PAGE_SHIFT), kind, mask)) return 0;
+    if (PPU_FM_LEAN(ppu_fm_page(e >> PPU_FM_PAGE_SHIFT), kind)) return 0;
     *ea = e;
     return 1;
 }
@@ -617,48 +643,39 @@ static __inline PPU_FM_ALWAYS_INLINE uint64_t ppu_fm_read64_body(uint32_t ea, vo
 #if PPU_FM4
 /* PPU_FM4: the fast body of a read at the call site. The gate sends each
  * access that needs an exact test to the out-of-line function. So the body
- * has the load and the detector only. */
+ * has the load and the byte swap only. The hot-spin detector is not here:
+ * while it is on, ppu_fm_arm sets PPU_FM_K_SLOW_R on each page, so each
+ * read takes the out-of-line function, and the detector runs in the body
+ * there (ppu_fm_readN_body). */
 static __inline PPU_FM_ALWAYS_INLINE uint8_t ppu_fm_read8_lean(uint32_t ea)
 {
-    static PPU_FM_TLS struct PPU_FM_SPIN fm = { 0xFFFFFFFFu, 0 };
-    PPU_FM_SPIN_DET(&fm, ea, PPU_FM_FIRE(PPU_FM_RA3(), ppu_fm_fire8(ea), ppu_fm_hotread8(ea, PPU_FM_RA3())));
     return PPU_FM_LD8(vm_base + ea);
 }
 
 static __inline PPU_FM_ALWAYS_INLINE uint16_t ppu_fm_read16_lean(uint32_t ea)
 {
     uint16_t v = PPU_FM_LD16(vm_base + ea);
-    static PPU_FM_TLS struct PPU_FM_SPIN fm = { 0xFFFFFFFFu, 0 };
-    PPU_FM_SPIN_DET(&fm, ea, PPU_FM_FIRE(PPU_FM_RA3(), ppu_fm_fire16(ea), ppu_fm_hotread16(ea, PPU_FM_RA3())));
     return (uint16_t)PPU_FM_BSWAP16(v);
 }
 
 static __inline PPU_FM_ALWAYS_INLINE uint32_t ppu_fm_read32_lean(uint32_t ea)
 {
     uint32_t v = PPU_FM_LD32(vm_base + ea);
-    static PPU_FM_TLS struct PPU_FM_SPIN fm = { 0xFFFFFFFFu, 0 };
-    PPU_FM_SPIN_DET(&fm, ea, PPU_FM_FIRE(PPU_FM_RA3(), ppu_fm_fire32(ea, v), ppu_fm_hotread32(ea, v, PPU_FM_RA3())));
     return PPU_FM_BSWAP32(v);
 }
 
 static __inline PPU_FM_ALWAYS_INLINE uint64_t ppu_fm_read64_lean(uint32_t ea)
 {
     uint64_t v = PPU_FM_LD64(vm_base + ea);
-    static PPU_FM_TLS struct PPU_FM_SPIN fm = { 0xFFFFFFFFu, 0 };
-    PPU_FM_SPIN_DET(&fm, ea, PPU_FM_FIRE(PPU_FM_RA3(), ppu_fm_fire64(ea, v), ppu_fm_hotread64(ea, v, PPU_FM_RA3())));
     return PPU_FM_BSWAP64(v);
 }
 #endif
 
-/* The fast body of a read in the out-of-line function. PPU_FM4: the read
- * sync is a test of that function, then the body of the call site follows.
- * So the detector rule is the same at each place. Before PPU_FM4: the body
- * with the read sync and the detector of those paths. */
-#if PPU_FM4
-#define PPU_FM_OUT_READ(name, n, ea) (vm_cpu_read_sync((ea), (n)), name##_lean(ea))
-#else
+/* The fast body of a read in the out-of-line function: the read sync, the
+ * load and the hot-spin detector. PPU_FM4: the detector runs here only. The
+ * body passes its own return address to the fire half: the call site in
+ * the lifted function. */
 #define PPU_FM_OUT_READ(name, n, ea) name##_body(ea, PPU_FM_RA_OUT())
-#endif
 
 /* The store bodies take the fixed address and the original address: a
  * reserved line goes to the family with the original address. */
@@ -838,14 +855,13 @@ static __inline PPU_FM_NOINLINE void ppu_fm_write64_out(uint64_t a, uint64_t v)
 
 #if PPU_FM4
 /* PPU_FM4: the lean gate. The site loads the page byte of the EA once, and
- * makes one test: the route bits of the byte for the kind, and the flag
- * bits that apply to the kind. A set bit sends the access to the
- * out-of-line function. That function has each exact test: the flag word,
- * the alias fixup, the bounds, the null pages, the raw SPU registers, the
- * GCM ref-poll address (read32) and the read sync. A test that is true
- * sends the access to the family. Else the access gets the fast body
- * there. The page byte holds the answer of the tests that the gate of
- * PPU_FM3 made inline:
+ * makes one test: the route bits of the byte for the kind. A set bit sends
+ * the access to the out-of-line function. That function has each exact
+ * test: the flag word, the alias fixup, the bounds, the null pages, the raw
+ * SPU registers, the GCM ref-poll address (read32) and the read sync. A
+ * test that is true sends the access to the family. Else the access gets
+ * the fast body there. The page byte holds the answer of the tests that the
+ * gate of PPU_FM3 made inline, and of the flag word:
  *   - bounds: ppu_fm_arm flags each page that is not entirely inside
  *     ppu_vm_size, and the page before the end. An access of up to 8
  *     bytes that starts in its last 7 bytes ends past ppu_vm_size;
@@ -856,21 +872,25 @@ static __inline PPU_FM_NOINLINE void ppu_fm_write64_out(uint64_t a, uint64_t v)
  *   - alias window: a page of the window with the page answer ALIAS has
  *     K_ALIAS. The one test of the site includes that bit, so a plain
  *     page pays no instruction for it. The block of the test sends a set
- *     route bit or flag bit out of line, with the original address. Else
- *     the access runs on the primary address, EA - 0x05000000, after one
- *     test of the page byte of that address (ppu_fm_alias_ea).
- * Before ppu_fm_arm each bit of the flag word is set: each access takes
- * the out-of-line function. */
+ *     route bit out of line, with the original address. Else the access
+ *     runs on the primary address, EA - 0x05000000, after one test of the
+ *     page byte of that address (ppu_fm_alias_ea);
+ *   - flag word and hot-spin detector: ppu_fm_arm sets PPU_FM_K_SLOW_R
+ *     and PPU_FM_K_SLOW_W on each page. SLOW_R: a read flag bit is set, or
+ *     the detector is on. SLOW_W: a write flag bit is set. With the
+     detector on, each read takes the out-of-line function.
+ * Before ppu_fm_arm each page has both bits: each access takes the
+ * out-of-line function. */
 
 #define PPU_FM_LEAN_READ(name, type)                                          \
     static PPU_FM_FAST type name(uint64_t a)                                  \
     {                                                                         \
         uint32_t ea = (uint32_t)a;                                            \
         unsigned char k = ppu_fm_page(ea >> PPU_FM_PAGE_SHIFT);               \
-        if (PPU_FM_UNLIKELY(PPU_FM_LEAN(k, PPU_FM_K_ALIAS | PPU_FM_K_READ,    \
-                                        PPU_FM_S_READ))                       \
-            && (PPU_FM_LEAN(k, PPU_FM_K_READ, PPU_FM_S_READ)                  \
-                || !ppu_fm_alias_ea(PPU_FM_K_READ, PPU_FM_S_READ, &ea)))      \
+        if (PPU_FM_UNLIKELY(PPU_FM_LEAN(k, PPU_FM_K_ALIAS | PPU_FM_K_READ    \
+                                                   | PPU_FM_K_SLOW_R))               \
+            && (PPU_FM_LEAN(k, PPU_FM_K_READ | PPU_FM_K_SLOW_R)                 \
+                || !ppu_fm_alias_ea(PPU_FM_K_READ | PPU_FM_K_SLOW_R, &ea)))      \
             return name##_out(a);                                             \
         return name##_lean(ea);                                               \
     }
@@ -880,10 +900,10 @@ static __inline PPU_FM_NOINLINE void ppu_fm_write64_out(uint64_t a, uint64_t v)
     {                                                                         \
         uint32_t ea = (uint32_t)a;                                            \
         unsigned char k = ppu_fm_page(ea >> PPU_FM_PAGE_SHIFT);               \
-        if (PPU_FM_UNLIKELY(PPU_FM_LEAN(k, PPU_FM_K_ALIAS | PPU_FM_K_WRITE,   \
-                                        PPU_FM_S_WRITE))                      \
-            && (PPU_FM_LEAN(k, PPU_FM_K_WRITE, PPU_FM_S_WRITE)                \
-                || !ppu_fm_alias_ea(PPU_FM_K_WRITE, PPU_FM_S_WRITE, &ea))) {  \
+        if (PPU_FM_UNLIKELY(PPU_FM_LEAN(k, PPU_FM_K_ALIAS | PPU_FM_K_WRITE   \
+                                                   | PPU_FM_K_SLOW_W))               \
+            && (PPU_FM_LEAN(k, PPU_FM_K_WRITE | PPU_FM_K_SLOW_W)                \
+                || !ppu_fm_alias_ea(PPU_FM_K_WRITE | PPU_FM_K_SLOW_W, &ea))) {  \
             name##_out(a, v);                                                 \
             return;                                                           \
         }                                                                     \

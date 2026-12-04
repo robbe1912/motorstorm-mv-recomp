@@ -3,7 +3,10 @@ address, the alias answer of the gate, and the lean gate of PPU_FM4 1.
 
 The lean gate reads one page byte at each access. The page byte holds the
 route bits and the slow classes that step 3 tested at the call site (bounds
-test, GCM ref-poll page, read sync).
+test, GCM ref-poll page, read sync). It holds the flag word too, and the
+hot-spin detector: with the detector on, each read goes out of line. The
+mode `spinoff` and the modes `spinoff.<lean mode>` run with the detector
+off.
 
 The fixture includes the production header and the production arm text of
 ppu_loader.cpp, and links the production runtime/syscalls/spu_ea_alias.c,
@@ -389,6 +392,9 @@ static int goes_out(int acc, const class_t* c)
     if (ppu_fm_slow & (read ? PPU_FM_S_READ : PPU_FM_S_WRITE)) return 1;
 #if PPU_FM4
     (void)oob;
+    /* The hot-spin detector runs in the out-of-line function: with the
+     * switch on, each read takes it. */
+    if (read && ppu_fm_spin_det) return 1;
 #endif
     switch (c->kind) {
     case K_PLAIN:
@@ -650,12 +656,13 @@ static int spin_at(int acc, uint32_t ea, uint32_t fire_ea_want)
     if (fires != 1) return fail(what, fires, 1);
     if (fire_ea != fire_ea_want) return fail(what, fire_ea, fire_ea_want);
     if (fire_v != raw[acc]) return fail(what, fire_v, raw[acc]);
-    /* On the lean gate, an access of a page with a route bit takes the
-     * out-of-line function. The report then comes from that function or
-     * from its tail call: the reported function is one of the functions
-     * from the stub down to the reader (inclusive), and at least one
-     * function lies between the stub and the reader. */
-    int out = PPU_FM4 && (ppu_fm_kind[ea >> PPU_FM_PAGE_SHIFT] & (PPU_FM_K_READ | PPU_FM_K_WRITE));
+    /* An access of a page with a route bit takes the out-of-line function.
+     * PPU_FM4: the route bits of ppu_fm_arm count too. */
+    unsigned char route = (unsigned char)(PPU_FM_K_READ | PPU_FM_K_WRITE);
+#if PPU_FM4
+    route |= (unsigned char)(PPU_FM_K_SLOW_R | PPU_FM_K_SLOW_W);
+#endif
+    int out = PPU_FM4 && (ppu_fm_kind[ea >> PPU_FM_PAGE_SHIFT] & route) != 0;
     /* The fire address of an inline access lies in the reader. Inline
      * layout: the reader holds the call site (always_inline bodies are
      * inlined into an optnone function), and the header function that
@@ -671,10 +678,16 @@ static int spin_at(int acc, uint32_t ea, uint32_t fire_ea_want)
     void* found = enclosing(fire_ra);
     int site_ok;
     if (out) {
-        int bounded = frame >= 1 && frame < 8;
-        site_ok = 0;
-        for (int i = 0; bounded && i <= frame; i++)
-            site_ok = site_ok || enclosing(stack_at_fire[i]) == found;
+        /* PPU_FM4: the out-of-line function holds the detector, and its
+         * body passes its own return address. So the reported function is
+         * the function that called the out-of-line function: the reader
+         * (inline layout), or the accessor copy (one copy per unit) when
+         * that copy does not tail-call the out-of-line function. An address
+         * inside the out-of-line function itself is a fire that passes no
+         * caller address. */
+        void* copy = enclosing((void*)fn[acc]);
+        site_ok = frame < 8 && (found == start[acc]
+                                || (!PPU_FM_INLINE_FAST && found == copy));
     } else if (PPU_FM3) {
         site_ok = found == start[acc] && (PPU_FM_INLINE_FAST || frame >= 1);
     } else {
@@ -801,6 +814,12 @@ static int coherent(void)
 
 /* ---- PPU_FM4: the lean gate ---- */
 #if PPU_FM4
+
+/* The page byte of a page with no bit of another writer: the route bits of
+ * ppu_fm_arm. The flag word is off there, so the read bit is on while the
+ * hot-spin detector is on. The switch is the input of the arm; the page
+ * byte is its output. */
+#define WANT(bits) ((unsigned char)((bits) | (ppu_fm_spin_det ? PPU_FM_K_SLOW_R : 0u)))
 /* Each bit of the page byte: the content that the writers must set. The
  * rules of the boot arm, of the read sync, and of the bounds. */
 static int page_byte(const char* what, uint32_t ea, unsigned char want)
@@ -813,26 +832,26 @@ static int page_byte(const char* what, uint32_t ea, unsigned char want)
 static int lean_bits(void)
 {
     /* The boot arm: no knob, bounds off. */
-    if (page_byte("bits_plain", 0x10000100u, 0)) return 1;
-    if (page_byte("bits_null0", 0x00000000u, PPU_FM_K_READ | PPU_FM_K_WRITE)) return 1;
-    if (page_byte("bits_null1", 0x00001000u, PPU_FM_K_READ)) return 1;
-    if (page_byte("bits_raw", 0xE0040400u, PPU_FM_K_READ | PPU_FM_K_WRITE)) return 1;
-    if (page_byte("bits_refpoll", 0x7FE02008u, PPU_FM_K_READ)) return 1;
+    if (page_byte("bits_plain", 0x10000100u, WANT(0))) return 1;
+    if (page_byte("bits_null0", 0x00000000u, WANT(PPU_FM_K_READ | PPU_FM_K_WRITE))) return 1;
+    if (page_byte("bits_null1", 0x00001000u, WANT(PPU_FM_K_READ))) return 1;
+    if (page_byte("bits_raw", 0xE0040400u, WANT(PPU_FM_K_READ | PPU_FM_K_WRITE))) return 1;
+    if (page_byte("bits_refpoll", 0x7FE02008u, WANT(PPU_FM_K_READ))) return 1;
     /* The read sync: the pages of the range get the read bit and the owner
      * bit. The page before the range gets the read bit. No page gets the
      * write bit. */
     if (vm_read_sync_mark_range(0x20001000u, 0x2000u)) return fail("sync_mark", 1, 0);
-    if (page_byte("bits_sync_before", 0x20000000u, PPU_FM_K_READ)) return 1;
-    if (page_byte("bits_sync_first", 0x20001000u, PPU_FM_K_READ | PPU_FM_K_SYNC)) return 1;
-    if (page_byte("bits_sync_last", 0x20002000u, PPU_FM_K_READ | PPU_FM_K_SYNC)) return 1;
-    if (page_byte("bits_sync_after", 0x20003000u, 0)) return 1;
+    if (page_byte("bits_sync_before", 0x20000000u, WANT(PPU_FM_K_READ))) return 1;
+    if (page_byte("bits_sync_first", 0x20001000u, WANT(PPU_FM_K_READ | PPU_FM_K_SYNC))) return 1;
+    if (page_byte("bits_sync_last", 0x20002000u, WANT(PPU_FM_K_READ | PPU_FM_K_SYNC))) return 1;
+    if (page_byte("bits_sync_after", 0x20003000u, WANT(0))) return 1;
     /* The bounds: the page of the end and the page before it are flagged
      * for reads and writes. The page before that is not flagged. */
     ppu_vm_size = 0x10010000u;
     ppu_fm_arm();
-    if (page_byte("bits_end", 0x10010000u, PPU_FM_K_READ | PPU_FM_K_WRITE)) return 1;
-    if (page_byte("bits_end_minus1", 0x1000F000u, PPU_FM_K_READ | PPU_FM_K_WRITE)) return 1;
-    if (page_byte("bits_end_minus2", 0x1000E000u, 0)) return 1;
+    if (page_byte("bits_end", 0x10010000u, WANT(PPU_FM_K_READ | PPU_FM_K_WRITE))) return 1;
+    if (page_byte("bits_end_minus1", 0x1000F000u, WANT(PPU_FM_K_READ | PPU_FM_K_WRITE))) return 1;
+    if (page_byte("bits_end_minus2", 0x1000E000u, WANT(0))) return 1;
     return 0;
 }
 
@@ -897,12 +916,12 @@ static int lean_alias(void)
     /* After the records of the fixture: ALIAS has the alias bit and no
      * route bit. MIXED has the route bits. IDENTITY has no bit. The
      * primary pages have no bit. */
-    if (page_byte("win_alias", alias, PPU_FM_K_ALIAS)) return 1;
-    if (page_byte("win_ident", 0x46000100u, 0)) return 1;
-    if (page_byte("win_ident0", 0x47000100u, 0)) return 1;
-    if (page_byte("win_mixed", 0x45400100u, route)) return 1;
-    if (page_byte("win_mixed_self", 0x46400100u, route)) return 1;
-    if (page_byte("primary_alias", 0x40300100u, 0)) return 1;
+    if (page_byte("win_alias", alias, WANT(PPU_FM_K_ALIAS))) return 1;
+    if (page_byte("win_ident", 0x46000100u, WANT(0))) return 1;
+    if (page_byte("win_ident0", 0x47000100u, WANT(0))) return 1;
+    if (page_byte("win_mixed", 0x45400100u, WANT(route))) return 1;
+    if (page_byte("win_mixed_self", 0x46400100u, WANT(route))) return 1;
+    if (page_byte("primary_alias", 0x40300100u, WANT(0))) return 1;
     /* The writer: begin, the page answer, end. The wrappers of the fixture
      * record an error when the order is not that one, or when the page is
      * not an EA page of the window. The page 0x47000000 goes ALIAS, MIXED,
@@ -912,17 +931,17 @@ static int lean_alias(void)
     sysmem_alias_record(0x42000000u, 0x1000u);
     if (begin_calls != 1 || end_calls != 1) return fail("win_publish_calls", begin_calls * 10u + end_calls, 11u);
     if (window_errors) return fail("win_publish_order", window_errors, 0);
-    if (page_byte("win_to_alias", 0x47000100u, PPU_FM_K_ALIAS)) return 1;
+    if (page_byte("win_to_alias", 0x47000100u, WANT(PPU_FM_K_ALIAS))) return 1;
     begin_calls = end_calls = window_errors = 0;
     sysmem_alias_record(0x47000800u, 0x800u);
     if (begin_calls != 2 || end_calls != 2) return fail("win_publish_mixed_calls", begin_calls * 10u + end_calls, 22u);
     if (window_errors) return fail("win_publish_mixed_order", window_errors, 0);
-    if (page_byte("win_to_mixed", 0x47000100u, route)) return 1;
+    if (page_byte("win_to_mixed", 0x47000100u, WANT(route))) return 1;
     begin_calls = end_calls = window_errors = 0;
     sysmem_alias_record(0x47000000u, 0x1000u);
     if (begin_calls != 2 || end_calls != 2) return fail("win_publish_ident_calls", begin_calls * 10u + end_calls, 22u);
     if (window_errors) return fail("win_publish_ident_order", window_errors, 0);
-    if (page_byte("win_to_ident", 0x47000100u, 0)) return 1;
+    if (page_byte("win_to_ident", 0x47000100u, WANT(0))) return 1;
     /* The page byte of the primary address decides too. A second ALIAS
      * page: 0x45500000, primary 0x40500000. The read sync flags the
      * primary page for reads. A read through the alias goes out of line,
@@ -930,11 +949,11 @@ static int lean_alias(void)
      * inline answer and lands on the primary. */
     commit(0x40500000u);
     sysmem_alias_record(0x40500000u, 0x1000u);
-    if (page_byte("win2_alias", 0x45500100u, PPU_FM_K_ALIAS)) return 1;
+    if (page_byte("win2_alias", 0x45500100u, WANT(PPU_FM_K_ALIAS))) return 1;
     vm_read_sync_set_handler(sync_handler, 0);
     if (vm_read_sync_mark_range(0x40500000u, 0x1000u)) return fail("win_sync_mark", 1, 0);
-    if (page_byte("win2_primary", 0x40500100u, PPU_FM_K_READ | PPU_FM_K_SYNC)) return 1;
-    if (page_byte("win2_alias_marked", 0x45500100u, PPU_FM_K_ALIAS)) return 1;
+    if (page_byte("win2_primary", 0x40500100u, WANT(PPU_FM_K_READ | PPU_FM_K_SYNC))) return 1;
+    if (page_byte("win2_alias_marked", 0x45500100u, WANT(PPU_FM_K_ALIAS))) return 1;
     syncs = 0; sync_addr = sync_bytes = 0;
     fixups = 0;
     (void)ppu_fm_read32(0x45500100u);
@@ -952,8 +971,8 @@ static int lean_alias(void)
      * bits and clears none, so this part runs after the part above. */
     ppu_vm_size = 0x40300800u;
     ppu_fm_arm();
-    if (page_byte("win_alias_bounds", alias, PPU_FM_K_ALIAS)) return 1;
-    if (page_byte("primary_bounds", 0x40300100u, route)) return 1;
+    if (page_byte("win_alias_bounds", alias, WANT(PPU_FM_K_ALIAS))) return 1;
+    if (page_byte("primary_bounds", 0x40300100u, WANT(route))) return 1;
     for (int acc = 0; acc < 8; acc++) {
         memset(family, 0, sizeof family);
         last_family_addr = 0;
@@ -977,12 +996,12 @@ static int lean_alias(void)
      * ALIAS page and on a MIXED page. */
     if (vm_read_sync_mark_range(page, 0x1000u)) return fail("win_sync_mark_page", 1, 0);
     got = ppu_fm_kind[page >> PPU_FM_PAGE_SHIFT];
-    if (got != (PPU_FM_K_ALIAS | PPU_FM_K_READ | PPU_FM_K_SYNC))
-        return fail("win_alias_marked_bits", got, PPU_FM_K_ALIAS | PPU_FM_K_READ | PPU_FM_K_SYNC);
+    if (got != WANT(PPU_FM_K_ALIAS | PPU_FM_K_READ | PPU_FM_K_SYNC))
+        return fail("win_alias_marked_bits", got, WANT(PPU_FM_K_ALIAS | PPU_FM_K_READ | PPU_FM_K_SYNC));
     sysmem_alias_record(page + 0x800u, 0x800u);       /* the page is MIXED now */
     got = ppu_fm_kind[page >> PPU_FM_PAGE_SHIFT];
-    if (got != (route | PPU_FM_K_READ | PPU_FM_K_SYNC))
-        return fail("win_mixed_keeps_sync", got, route | PPU_FM_K_READ | PPU_FM_K_SYNC);
+    if (got != WANT(route | PPU_FM_K_READ | PPU_FM_K_SYNC))
+        return fail("win_mixed_keeps_sync", got, WANT(route | PPU_FM_K_READ | PPU_FM_K_SYNC));
     return 0;
 }
 
@@ -993,21 +1012,21 @@ static int lean_coh(void)
     const uint32_t page = 0x45600000u;
     const uint32_t prim = page - PPU_FM_ALIAS_DELTA;
     unsigned char got;
-    if (page_byte("coh_before", plain, 0)) return 1;
+    if (page_byte("coh_before", plain, WANT(0))) return 1;
     spu_coh_reserve(0, plain);
-    if (page_byte("coh_marked", plain, PPU_FM_K_WRITE | PPU_FM_K_COH)) return 1;
-    if (page_byte("coh_prev", plain - 0x1000u, 0)) return 1;
-    if (page_byte("coh_next", plain + 0x1000u, 0)) return 1;
+    if (page_byte("coh_marked", plain, WANT(PPU_FM_K_WRITE | PPU_FM_K_COH))) return 1;
+    if (page_byte("coh_prev", plain - 0x1000u, WANT(0))) return 1;
+    if (page_byte("coh_next", plain + 0x1000u, WANT(0))) return 1;
     /* Window update (ppu_fm_window_end) preserves K_WRITE | K_COH on a coherent page. */
     sysmem_alias_record(prim, 0x1000u);
     spu_coh_reserve(0, page + 0x80u);
     got = ppu_fm_kind[page >> PPU_FM_PAGE_SHIFT];
-    if (got != (PPU_FM_K_ALIAS | PPU_FM_K_WRITE | PPU_FM_K_COH))
-        return fail("coh_win_alias_bits", got, PPU_FM_K_ALIAS | PPU_FM_K_WRITE | PPU_FM_K_COH);
+    if (got != WANT(PPU_FM_K_ALIAS | PPU_FM_K_WRITE | PPU_FM_K_COH))
+        return fail("coh_win_alias_bits", got, WANT(PPU_FM_K_ALIAS | PPU_FM_K_WRITE | PPU_FM_K_COH));
     sysmem_alias_record(page + 0x800u, 0x800u);
     got = ppu_fm_kind[page >> PPU_FM_PAGE_SHIFT];
-    if (got != (PPU_FM_K_READ | PPU_FM_K_WRITE | PPU_FM_K_COH))
-        return fail("coh_win_mixed_bits", got, PPU_FM_K_READ | PPU_FM_K_WRITE | PPU_FM_K_COH);
+    if (got != WANT(PPU_FM_K_READ | PPU_FM_K_WRITE | PPU_FM_K_COH))
+        return fail("coh_win_mixed_bits", got, WANT(PPU_FM_K_READ | PPU_FM_K_WRITE | PPU_FM_K_COH));
     return 0;
 }
 
@@ -1047,11 +1066,39 @@ int main(int argc, char** argv)
         return probes();
     }
     if (!strcmp(mode, "spin")) return spin_mode();
-    if (!strcmp(mode, "spinoff")) {
+    if (!strncmp(mode, "spinoff", 7)) {
+        /* The detector is off. A mode with a dot runs one lean mode on the
+         * page bytes of the detector off. */
         environment["PPU_FM_SPINDET"] = "0";
         ppu_fm_arm();
         if (ppu_fm_spin_det) return fail("spin_switch", ppu_fm_spin_det, 0);
-        return spin_off();
+        if (!strcmp(mode, "spinoff")) return spin_off() || probes();
+        /* The flag word routes without the detector: the kill switch sends
+         * each access out of line, the store watch sends stores only. */
+        if (!strcmp(mode, "spinoff.all")) {
+            environment["PPU_FM"] = "0";
+            ppu_fm_arm();
+            if (!(ppu_fm_slow & PPU_FM_S_DIAG)) return fail("kill_flag", ppu_fm_slow, PPU_FM_S_DIAG);
+            return probes() || alias_probes();
+        }
+        if (!strcmp(mode, "spinoff.count")) {
+            environment["PPU_FM_COUNT"] = "1";
+            ppu_fm_arm();
+            if (!(ppu_fm_slow & PPU_FM_S_COUNT)) return fail("count_flag", ppu_fm_slow, PPU_FM_S_COUNT);
+            return probes() || counter();
+        }
+        if (!strcmp(mode, "spinoff.watch")) {
+            environment["SPU_ATOM_EA"] = "40000";
+            ppu_fm_arm();
+            if (!(ppu_fm_slow & PPU_FM_S_WATCH)) return fail("watch_flag", ppu_fm_slow, PPU_FM_S_WATCH);
+            return probes();
+        }
+#if PPU_FM4
+        if (!strcmp(mode, "spinoff.leanbits")) return lean_bits();
+        if (!strcmp(mode, "spinoff.leansync")) return lean_sync();
+        if (!strcmp(mode, "spinoff.leanalias")) return lean_alias();
+        if (!strcmp(mode, "spinoff.leancoh")) return lean_coh();
+#endif
     }
     if (!strcmp(mode, "coh")) {
         g_spu_coh_armed = 1;
@@ -1069,7 +1116,9 @@ int main(int argc, char** argv)
 '''
 
 MODES = ("unarmed", "all", "count", "diag", "kill", "watch", "bounds", "spin", "spinoff", "coh")
-LEAN_MODES = ("leanbits", "leansync", "leanalias", "leancoh")     # the lean gate (PPU_FM4)
+LEAN_MODES = ("leanbits", "leansync", "leanalias", "leancoh", "spinoff.leanbits", "spinoff.leansync",
+              "spinoff.leanalias", "spinoff.leancoh", "spinoff.all", "spinoff.count", "spinoff.watch")
+                                       # the lean gate (PPU_FM4), detector on, then off
 LAYOUTS = (1, 0)     # PPU_FM_INLINE_FAST: inline at each call site, then one copy per unit
 # The paths, as lists of defines: the lean gate (the default of the header),
 # step 3 (PPU_FM4 0), and the path before step 3 (PPU_FM3 0).
@@ -1081,14 +1130,19 @@ COHERENCY = Path("runtime/spu/spu_coherency.c")
 # The lean gate (PPU_FM4): (name, anchor, replacement, layouts, path).
 HEADER_LEAN_MUTANTS = [
     ("lean gate ignores the page byte",
-     "((unsigned char)((k) | (unsigned char)ppu_fm_slow) & (unsigned char)((kind) | (mask)))",
-     "((unsigned char)(ppu_fm_slow) & (unsigned char)((kind) | (mask)))", (1,), "lean"),
-    ("lean gate ignores the flag word",
-     "((unsigned char)((k) | (unsigned char)ppu_fm_slow) & (unsigned char)((kind) | (mask)))",
-     "((unsigned char)(k) & (unsigned char)((kind) | (mask)))", (1,), "lean"),
+     "((unsigned char)(k) & (unsigned char)(kind))", "((unsigned char)0)", (1,), "lean"),
+    ("lean gate keeps only the alias bit",
+     "((unsigned char)(k) & (unsigned char)(kind))",
+     "((unsigned char)(k) & (unsigned char)PPU_FM_K_ALIAS)", (1,), "lean"),
     ("lean read gate takes the mask of a write",
-     "PPU_FM_LEAN(k, PPU_FM_K_ALIAS | PPU_FM_K_READ,",
-     "PPU_FM_LEAN(k, PPU_FM_K_WRITE,", (1,), "lean"),
+     "PPU_FM_LEAN(k, PPU_FM_K_ALIAS | PPU_FM_K_READ",
+     "PPU_FM_LEAN(k, PPU_FM_K_WRITE", (1,), "lean"),
+    ("lean write gate takes the mask of a read",
+     "PPU_FM_LEAN(k, PPU_FM_K_ALIAS | PPU_FM_K_WRITE",
+     "PPU_FM_LEAN(k, PPU_FM_K_READ", (1,), "lean"),
+    ("out-of-line read passes no caller address",
+     "#define PPU_FM_OUT_READ(name, n, ea) name##_body(ea, PPU_FM_RA_OUT())",
+     "#define PPU_FM_OUT_READ(name, n, ea) name##_body(ea, (void*)0)", (1, 0), "lean"),
     ("page byte: the writer sets no bit",
      "    __atomic_fetch_or(&ppu_fm_kind[page], bits, __ATOMIC_RELEASE);\n", "    (void)bits;\n",
      (1,), "lean"),
@@ -1128,17 +1182,17 @@ SYNC_MUTANTS = [
 # (name, anchor, replacement, layouts, path)
 WINDOW_HEADER_MUTANTS = [
     ("window: the read gate ignores the alias bit",
-     "PPU_FM_LEAN(k, PPU_FM_K_ALIAS | PPU_FM_K_READ,",
-     "PPU_FM_LEAN(k, PPU_FM_K_READ,", (1,), "lean"),
+     "PPU_FM_LEAN(k, PPU_FM_K_ALIAS | PPU_FM_K_READ",
+     "PPU_FM_LEAN(k, PPU_FM_K_READ", (1,), "lean"),
     ("window: the write gate ignores the alias bit",
-     "PPU_FM_LEAN(k, PPU_FM_K_ALIAS | PPU_FM_K_WRITE,",
-     "PPU_FM_LEAN(k, PPU_FM_K_WRITE,", (1,), "lean"),
+     "PPU_FM_LEAN(k, PPU_FM_K_ALIAS | PPU_FM_K_WRITE",
+     "PPU_FM_LEAN(k, PPU_FM_K_WRITE", (1,), "lean"),
     ("window: the alias answer ignores the page byte of the primary",
-     "    if (PPU_FM_LEAN(ppu_fm_page(e >> PPU_FM_PAGE_SHIFT), kind, mask)) return 0;\n",
+     "    if (PPU_FM_LEAN(ppu_fm_page(e >> PPU_FM_PAGE_SHIFT), kind)) return 0;\n",
      "    if (0) return 0;\n", (1,), "lean"),
     ("window: the alias answer takes the masks of a store",
-     "!ppu_fm_alias_ea(PPU_FM_K_READ, PPU_FM_S_READ, &ea)",
-     "!ppu_fm_alias_ea(PPU_FM_K_WRITE, PPU_FM_S_WRITE, &ea)", (1,), "lean"),
+     "!ppu_fm_alias_ea(PPU_FM_K_READ | PPU_FM_K_SLOW_R, &ea)",
+     "!ppu_fm_alias_ea(PPU_FM_K_WRITE | PPU_FM_K_SLOW_W, &ea)", (1,), "lean"),
 ]
 
 WINDOW_ARM_MUTANTS = [
@@ -1157,6 +1211,8 @@ WINDOW_ARM_MUTANTS = [
     ("window end: MIXED keeps the alias answer",
      "            next |= (unsigned char)(PPU_FM_K_READ | PPU_FM_K_WRITE);\n",
      "            next |= (unsigned char)PPU_FM_K_ALIAS;\n", (1,), "lean"),
+    ("window end: the route bits of the flag word are lost",
+     "        next |= (unsigned char)(old & (PPU_FM_K_SLOW_R | PPU_FM_K_SLOW_W));\n", "", (1,), "lean"),
 ]
 
 WINDOW_ALIAS_MUTANTS = [
@@ -1191,11 +1247,38 @@ COH_FILE_MUTANTS = [
      "    if (s_coh_mark_hook) s_coh_mark_hook(ea >> 12);\n", "", (1,), "lean"),
 ]
 
+# The route bits that ppu_fm_arm sets on each page for the flag word and for
+# the hot-spin detector (PPU_FM4).
+# (name, anchor, replacement, layouts, path)
+ARM_WORD_MUTANTS = [
+    ("arm: the flag word is not in the page bytes",
+     "                                         | kind | word);\n", "                                         | kind);\n", (1,), "lean"),
+    ("arm: the detector does not send reads out of line",
+     "                           | (ppu_fm_spin_det ? PPU_FM_K_SLOW_R : 0u));\n",
+     "                           | 0u);\n", (1,), "lean"),
+    ("arm: a read flag does not send reads out of line",
+     "    word = (unsigned char)(((slow & PPU_FM_S_READ) ? PPU_FM_K_SLOW_R : 0u)\n",
+     "    word = (unsigned char)(((slow & PPU_FM_S_READ) ? 0u : 0u)\n", (1,), "lean"),
+    ("arm: a read flag routes writes, not reads",
+     "    word = (unsigned char)(((slow & PPU_FM_S_READ) ? PPU_FM_K_SLOW_R : 0u)\n",
+     "    word = (unsigned char)(((slow & PPU_FM_S_READ) ? PPU_FM_K_SLOW_W : 0u)\n", (1,), "lean"),
+    ("arm: a write flag does not send writes out of line",
+     "                           | ((slow & PPU_FM_S_WRITE) ? PPU_FM_K_SLOW_W : 0u)\n",
+     "                           | 0u\n", (1,), "lean"),
+    ("arm: a write flag routes reads, not writes",
+     "                           | ((slow & PPU_FM_S_WRITE) ? PPU_FM_K_SLOW_W : 0u)\n",
+     "                           | ((slow & PPU_FM_S_WRITE) ? PPU_FM_K_SLOW_R : 0u)\n", (1,), "lean"),
+    ("arm: a second call keeps the route bits of the first",
+     "& ~(PPU_FM_K_SLOW_R | PPU_FM_K_SLOW_W))", "& ~(0u))", (1,), "lean"),
+    ("arm: the table is fast before the first call",
+     "    PpuFmUnarmed() { memset(ppu_fm_kind, PPU_FM_K_SLOW_R | PPU_FM_K_SLOW_W, sizeof ppu_fm_kind); }\n",
+     "    PpuFmUnarmed() { memset(ppu_fm_kind, 0, sizeof ppu_fm_kind); }\n", (1,), "lean"),
+]
+
 # The mutants of the paths before PPU_FM4 that must fail on the lean path too:
 # their code is the same there.
-ALSO_LEAN = ("read32: ref-poll fence skipped", "fire helper passes a null caller address",
-             "fire dispatch ignores the caller address", "one copy per unit: null caller address",
-             "byte order of write16 turned", "null test of read32 removed", "raw SPU test of read32 removed",
+ALSO_LEAN = ("read32: ref-poll fence skipped", "byte order of write16 turned",
+             "null test of read32 removed", "raw SPU test of read32 removed",
              "ALIAS state published as MIXED", "page table not updated", "EA bit 31 rule lost",
              "partly covered page published as IDENTITY")
 # (group, mutants, key of the file text). The anchor of a mutant must occur
@@ -1205,7 +1288,7 @@ GROUPS = (("header", HEADER_MUTANTS, "header"), ("alias", ALIAS_MUTANTS, "alias"
           ("arm", ARM_LEAN_MUTANTS, "arm"), ("sync", SYNC_MUTANTS, "sync"),
           ("header", WINDOW_HEADER_MUTANTS, "header"), ("arm", WINDOW_ARM_MUTANTS, "arm"),
           ("alias", WINDOW_ALIAS_MUTANTS, "alias"), ("arm", ARM_WINDOW_MUTANTS, "arm"),
-          ("arm", COH_ARM_MUTANTS, "arm"), ("coh", COH_FILE_MUTANTS, "coh"))
+          ("arm", COH_ARM_MUTANTS, "arm"), ("arm", ARM_WORD_MUTANTS, "arm"), ("coh", COH_FILE_MUTANTS, "coh"))
 
 # The externals of the coherency file that the fixture does not use. The
 # file links whole: its reserve function is a writer of the page byte. The

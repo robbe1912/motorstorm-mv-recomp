@@ -163,6 +163,47 @@ Open: moves 3 and 4 (sampled spin detector, reserved-line test of a
 store), the microbenchmark of the lean gate, and the run of the oracle in
 one piece.
 
+## PPU fast memory step 4: fold slow pages and drop inline spin detector (#348)
+
+Branch `perf/issue348-ppu-hotpath` folds `ppu_fm_slow` and the hot-spin
+detector into the `ppu_fm_kind` page table on the `PPU_FM4` lean path.
+`ppu_fastmem.h` adds the `PPU_FM_K_SLOW_R` and `PPU_FM_K_SLOW_W` route bits
+and removes the `ppu_fm_slow` read from `PPU_FM_LEAN`. Before `ppu_fm_arm()`
+runs, a static initializer fills `ppu_fm_kind` with both route bits so every
+early access takes the out-of-line path. `ppu_fm_arm()` computes `ppu_fm_slow`
+and `ppu_fm_spin_det` before its page loop and writes the route bits on each
+page. `ppu_fm_window_end()` preserves `PPU_FM_K_SLOW_R` and `PPU_FM_K_SLOW_W`
+together with `PPU_FM_K_SYNC` and `PPU_FM_K_COH`.
+
+The inline `_lean` read bodies drop the `PPU_FM_SPIN_DET` thread-local state
+and perform only the byte-swapped guest load. When `PPU_FM_SPINDET` is on
+(`1` or unset), `ppu_fm_arm()` sets `PPU_FM_K_SLOW_R` on every page so reads
+route through `ppu_fm_readN_out` and `ppu_fm_readN_body`, which keep the
+detector bookkeeping. When `PPU_FM_SPINDET=0` (`--fastmem-spin-detector 0`),
+plain reads stay inline with no thread-local read and no flag-word load. The
+atomic acquire load in `ppu_fm_page`, the `PPU_FM3=0` `_body` anchors, and
+every existing `PPU_FM_*` switch keep their behavior.
+
+Switches: `PPU_FM`, `PPU_FM_SPINDET`, `PPU_FM_COUNT`, `PPU_FM3`, `PPU_FM4`,
+`PPU_FM_INLINE_FAST`, and the diagnostic switches read by `ppu_fm_arm()`.
+
+Checks:
+
+- `scripts/check_ppu_fastmem3.py`: PASS (3 paths x 2 layouts, 78 mutants
+  rejected, including detector-off modes and `ARM_WORD_MUTANTS`).
+- `scripts/check_ppu_fastmem_diet.py`: PASS unchanged (55 header mutants and
+  27 loader mutants rejected).
+- `scripts/check_rsx_read_sync_edge.py`: PASS (preserves `PPU_FM_K_SLOW_R` and
+  `PPU_FM_K_SLOW_W` across `ppu_fm_window_end`).
+- `scripts/check_rsx_cpu_surface.py`: PASS.
+- `scripts/check_runtime_profile.py`: PASS.
+
+No measured result yet.
+
+Limits: with `--fastmem-spin-detector 1` (default of `scripts/run.py`), every
+PPU read takes the out-of-line `ppu_fm_readN_out` path. The inline gain
+applies only with `PPU_FM_SPINDET=0` (`--fastmem-spin-detector 0`).
+
 ## Fast memory gate and call counter (#348)
 
 Fork branch `codex/frame60-fastmem-v2`, based on the tip of
