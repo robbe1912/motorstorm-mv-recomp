@@ -3560,7 +3560,12 @@ static void guest_sampler_note_mask(u64 ucode_hash, u32 mask);
 typedef struct { u32 off; u32 size; u64 hash; u8 bytes[VP_FP_UCODE_MAX]; } VPFP_snap;
 static VPFP_snap s_fp_snap[VP_FPSNAP_MAX];   /* 8 MB */
 static u32 s_fp_snap_head;                   /* ring cursor */
-static u32 s_fp_snap_cur[4096];              /* (off>>12)&4095 -> idx+1 */
+static u32 s_fp_snap_cur[4096];              /* vp_fp_snap_bucket(off) -> idx+1 */
+
+static inline u32 vp_fp_snap_bucket(u32 off)
+{
+    return ((off >> 4) * 2654435761u) >> 20;
+}
 
 /* Inline constants of each snapshot slot, collected by the first draw of the slot. */
 #define RSX_FP_CONST_CACHE_MAX_CONSTS VP_FPCB_MAX_CONSTS
@@ -3572,6 +3577,18 @@ static u32 vp_fp_snap_take(u32 off)
     extern uint8_t* vm_base;
     if (!vm_base || off == 0xFFFFFFFFu) return 0;
     const u8* src = vm_base + off;
+    /* Reuse an already verified snapshot when guest bytes at `off` are
+     * unchanged: switching back to a resident FP avoids re-walking, rehashing,
+     * ring churn, and invalidating s_fp_const_cache. */
+    const u32 bucket = vp_fp_snap_bucket(off);
+    const u32 cur = s_fp_snap_cur[bucket];
+    if (cur && cur <= VP_FPSNAP_MAX) {
+        const VPFP_snap* prev_s = &s_fp_snap[cur - 1];
+        if (prev_s->off == off && prev_s->hash &&
+            prev_s->size > 0 && prev_s->size <= VP_FP_UCODE_MAX &&
+            memcmp(src, prev_s->bytes, prev_s->size) == 0)
+            return cur;
+    }
     u32 size = rsx_fp_program_size(src, VP_FP_UCODE_MAX);
     if (!size) return 0;                     /* malformed: fall back live */
     /* Identity and extent come from one stable copy of the bytes, in one
@@ -3592,7 +3609,7 @@ static u32 vp_fp_snap_take(u32 off)
     memcpy(s->bytes, copy, size);
     if (previous > size) memset(s->bytes + size, 0, previous - size);
     rsx_fp_const_cache_reset(&s_fp_const_cache[idx]);   /* the slot holds a new program */
-    s_fp_snap_cur[(off >> 12) & 4095] = idx + 1;
+    s_fp_snap_cur[bucket] = idx + 1;
     return idx + 1;
 }
 
@@ -3612,7 +3629,7 @@ static u32 vp_fp_snap_for(u32 prog)
     if (!prog || !vm_base) return 0;
     u32 off = cellGcmResolveLocated((prog & 0x3u) == 1, prog & ~0x3u);
     if (off == 0xFFFFFFFFu) return 0;
-    u32 cur = s_fp_snap_cur[(off >> 12) & 4095];
+    u32 cur = s_fp_snap_cur[vp_fp_snap_bucket(off)];
     if (cur && cur <= VP_FPSNAP_MAX) {
         VPFP_snap* s = &s_fp_snap[cur - 1];
         if (s->off == off && s->hash) {
@@ -5236,7 +5253,9 @@ static void vp_record_fp_b1(u32 slot, D3D12DrawRecord* dr)
     /* fp_alpha.x: the alpha-test reference. It decodes per surface colour
      * format (fp16/32 targets carry real float bits), and can animate per
      * draw without touching the PSO. */
-    float ref = rsx_env_once("NO_ALPHATEST")
+    static int no_at = -1;
+    if (no_at < 0) no_at = rsx_env_once("NO_ALPHATEST") ? 1 : 0;
+    float ref = no_at
         ? 0.0f : rsx_fp_alpha_ref(dr->alpha_ref_raw, dr->rt_fmt);
     u32 shader_n = n ? n : 1u;          /* N==0 emits fp_constants[1] */
     memcpy(ks + shader_n * 4u, &ref, 4);
@@ -5323,29 +5342,25 @@ static void vp_record_cb(u32 slot, int vs_idx, D3D12DrawRecord* dr)
       if (*w) n = mark < 16u ? 16u : mark;
       else *w = 1;
       memcpy(dst, st->vertex_constants, (size_t)n * 16u); }
-    /* VP_MVP=<N>: the constant bank as the shader will see it, for the first N
-     * draws. A snapshot taken from a stale rsx_state looks exactly like a broken
-     * vertex program from the outside -- both give zero fragments. */
     { static int cap = -1, seen = 0;
       if (cap < 0) { const char* e = getenv("VP_MVP"); cap = e ? atoi(e) : 0; }
-      if (cap && seen < cap) { seen++;
-        const float* c = (const float*)dst;
-        int last_nz = -1;
-        for (int i = 0; i < RSX_MAX_VERTEX_CONSTANTS * 4; i++)
-            if (c[i] > 1e-9f || c[i] < -1e-9f) last_nz = i / 4;
-        fprintf(stderr, "[VPMVP] slot=%u lastNZ=c%d  c260=(%g %g %g %g) c467=(%g %g %g %g)\n",
-                slot, last_nz,
-                c[260*4+0], c[260*4+1], c[260*4+2], c[260*4+3],
-                c[467*4+0], c[467*4+1], c[467*4+2], c[467*4+3]); } }
-    /* RSX_DBG_CB=<hex tex0 offset>: the constants as they land in the per-draw
-     * constant buffer for that texture's draws -- i.e. exactly what the shader
-     * samples, not what the CPU-side rsx_state holds. Those two agreeing is an
-     * assumption worth checking directly when a draw transforms to nothing. */
-    const float* vpx_dbg = (const float*)(dst + RSX_MAX_VERTEX_CONSTANTS * 16);
-    { static const char* dc = (const char*)1; static u32 wantc = 0; static int n = 0;
+      if (cap && seen < cap) {
+          seen++;
+          const float* c = (const float*)dst;
+          int last_nz = -1;
+          for (int i = 0; i < RSX_MAX_VERTEX_CONSTANTS * 4; i++)
+              if (c[i] > 1e-9f || c[i] < -1e-9f) last_nz = i / 4;
+          fprintf(stderr, "[VPMVP] slot=%u lastNZ=c%d  c260=(%g %g %g %g) c467=(%g %g %g %g)\n",
+                  slot, last_nz,
+                  c[260*4+0], c[260*4+1], c[260*4+2], c[260*4+3],
+                  c[467*4+0], c[467*4+1], c[467*4+2], c[467*4+3]);
+      } }
+    { static const char* dc = (const char*)1; static u32 wantc = 0; static int dbg_n = 0;
       if (dc == (const char*)1) { dc = getenv("RSX_DBG_CB");
                                   wantc = dc ? (u32)strtoul(dc, NULL, 16) : 0; }
-      if (wantc && dr && dr->tex[0].raw == wantc && n < 4) { n++;
+      if (wantc && dr && dr->tex[0].raw == wantc && dbg_n < 4) {
+          dbg_n++;
+          const float* vpx_dbg = (const float*)(dst + RSX_MAX_VERTEX_CONSTANTS * 16);
           const float* c = (const float*)dst;
           fprintf(stderr, "[DUCKCB] slot=%u vs_idx=%d posscale=(%g %g %g) posoffset=(%g %g %g)%c",
                   slot, vs_idx, vpx_dbg[0], vpx_dbg[1], vpx_dbg[2],
@@ -5360,20 +5375,10 @@ static void vp_record_cb(u32 slot, int vs_idx, D3D12DrawRecord* dr)
     float* vpx = (float*)(dst + RSX_MAX_VERTEX_CONSTANTS * 16);
     const float* vs_ = st->viewport_scale;
     const float* vo_ = st->viewport_offset;
-    vpx[0] = vpx[1] = vpx[3] = 1.0f;
-    vpx[4] = vpx[5] = vpx[7] = 0.0f;
-    if (vs_[2] != 0.0f) { vpx[2] = vs_[2]; vpx[6] = vo_[2]; }
-    else                { vpx[2] = 1.0f;   vpx[6] = 0.0f;   }
-    /* DBG_ZOOM=<k> with DBG_CENTER="cx,cy": a debug camera applied in CLIP space,
-     * not a framebuffer crop -- the geometry is re-rasterized at full resolution.
-     * The shader epilogue already computes
-     *     pos.xyz = _p.xyz * vp_posscale + _p.w * vp_posoffset
-     * so recentring NDC point c and magnifying by k is exactly
-     *     pos.xy = _p.xy * k + _p.w * (-c * k).
-     * Rubber Ducky frames its ducks near the bottom edge of the viewport and its
-     * camera only moves from the analog sticks, so without this there is no way
-     * to look at the subject of the demo. It changes the view, nothing else:
-     * same draws, same transform, same textures. */
+    float vpx0 = 1.0f, vpx1 = 1.0f, vpx2 = 1.0f, vpx3 = 1.0f;
+    float vpx4 = 0.0f, vpx5 = 0.0f, vpx6 = 0.0f, vpx7 = 0.0f;
+    if (vs_[2] != 0.0f) { vpx2 = vs_[2]; vpx6 = vo_[2]; }
+    /* DBG_ZOOM=<k> with DBG_CENTER="cx,cy": a debug camera applied in CLIP space. */
     { static int z = -1; static float k = 1.0f, cx = 0.0f, cy = 0.0f;
       if (z < 0) { const char* e = getenv("DBG_ZOOM");
                    k = e ? (float)atof(e) : 1.0f;
@@ -5385,24 +5390,30 @@ static void vp_record_cb(u32 slot, int vs_idx, D3D12DrawRecord* dr)
                static int lock = -1;
                if (lock < 0) { const char* le = getenv("DBG_LOCK"); lock = le ? atoi(le) : 0; }
                if (lock && s_lock_valid) { ux = s_lock_x; uy = s_lock_y; }
-               vpx[0] = k; vpx[1] = k; vpx[4] = -ux * k; vpx[5] = -uy * k; } }
+               vpx0 = k; vpx1 = k; vpx4 = -ux * k; vpx5 = -uy * k; } }
 
-    /* Garbage-projection fallback (vkcube; see the original comment). */
+    /* Garbage-projection fallback (vkcube; see the original comment).
+     * Read c00 from cached st->vertex_constants, never from WC dst. */
     int uses_c03 = (vs_idx >= 0 && vs_idx < s_d3d.vp_vs_n)
                        ? s_d3d.vp_vs[vs_idx].uses_c03 : s_d3d.vp_uses_c03;
-    float* c = (float*)dst;
-    float c00 = c[0];
+    float c00 = st->vertex_constants[0][0];
     int garbage = !(c00 > 0.0f && c00 < 8.0f);
-    if (rsx_env_once("VP_NOFIXPROJ")) garbage = 0;
-    if ((garbage && uses_c03) || rsx_env_once("VP_FIXPROJ")) {
+    static int vp_nofix = -1, vp_fix = -1;
+    if (vp_nofix < 0) vp_nofix = rsx_env_once("VP_NOFIXPROJ") ? 1 : 0;
+    if (vp_fix < 0)   vp_fix   = rsx_env_once("VP_FIXPROJ")   ? 1 : 0;
+    if (vp_nofix) garbage = 0;
+    if ((garbage && uses_c03) || vp_fix) {
         { static int _fb = 0; if (_fb++ < 6)
             printf("[VPFB] fallback proj on draw slot %u (c00=%g vs_idx=%d)\n",
                    slot, c00, vs_idx); }
-        for (int _i = 0; _i < 16; _i++) c[_i] = 0.0f;
+        float* c = (float*)dst;
+        for (int i = 0; i < 16; i++) c[i] = 0.0f;
         c[0]=1.358f; c[5]=2.414f; c[11]=1.0f;
         c[10]=1.0f/99.0f; c[14]=-1.0f/99.0f;
-        vpx[2] = 1.0f; vpx[6] = 0.0f;
+        vpx2 = 1.0f; vpx6 = 0.0f;
     }
+    vpx[0] = vpx0; vpx[1] = vpx1; vpx[2] = vpx2; vpx[3] = vpx3;
+    vpx[4] = vpx4; vpx[5] = vpx5; vpx[6] = vpx6; vpx[7] = vpx7;
 }
 
 /* Which offscreen surface (if any) does the current RSX state render to?
@@ -9452,6 +9463,13 @@ static u32 upload_quads_vp(const rsx_state* state, u32 first, u32 count)
     return o;
 }
 
+/* Shared with the RSX_VC_CACHE vertex cache (vc_upload): dst, when set, is
+ * where the indexed tris/strip uploaders write their triangle list (room
+ * bytes) instead of the VP upload ring; cursor is the indexed strip/fan state
+ * that continues across the calls of one BEGIN, so the cache can store and
+ * restore it. */
+static struct { VPSlot* dst; u64 room; rsx_index_strip cursor; const rsx_state* owner; u32 epoch; int fan; } s_vc_io;
+
 /* Straight triangle-list upload through the VP path (gcm/cube's cube draws
  * TRIANGLES, prim 5 -- no expansion needed). */
 static u32 upload_tris_vp(const rsx_state* state, u32 first, u32 count)
@@ -9647,13 +9665,6 @@ static u32 read_guest_index(const rsx_state* st, u32 k)
     p += (u64)k * 4;
     return ((u32)p[0] << 24) | ((u32)p[1] << 16) | ((u32)p[2] << 8) | p[3];
 }
-
-/* Shared with the RSX_VC_CACHE vertex cache (vc_upload): dst, when set, is
- * where the indexed tris/strip uploaders write their triangle list (room
- * bytes) instead of the VP upload ring; cursor is the indexed strip/fan state
- * that continues across the calls of one BEGIN, so the cache can store and
- * restore it. */
-static struct { VPSlot* dst; u64 room; rsx_index_strip cursor; const rsx_state* owner; u32 epoch; int fan; } s_vc_io;
 
 /* Indexed variants of the VP-path uploads. */
 static u32 upload_quads_vp_indexed(const rsx_state* state, u32 first, u32 count)
