@@ -2463,20 +2463,13 @@ s32 _cellSpursEventFlagInitialize(void* spurs, void* taskset,
 s32 _cellSpursSendSignal(void* taskset, u32 taskId)
 {
     uint32_t taskset_ea = (uint32_t)(uintptr_t)taskset;
-    /* Cap: a livelocked PPU loop can re-send tens of thousands of times
-     * (MotorStorm pack-load wedge: ~14k lines in 150 s). First 24, then a
-     * rate line every 5000th so the spam is still measurable, not blinding. */
-    { static unsigned long _n = 0; _n++;
-      if (_n <= 24 || (_n % 5000) == 0) {
-        /* Caller identity: same TLS-ctx pattern as cellAdec.c:211 -- the
-         * lifter writes ctx->lr at every direct call, so lr names the PPU
-         * function nudging this taskset (MotorStorm mstream wedge: who
-         * signals a task that then wakes empty). */
+    /* Cap to first 16 calls so a tight PPU signal loop cannot flood stdout. */
+    { static unsigned long _n = 0;
+      if (__atomic_fetch_add(&_n, 1, __ATOMIC_RELAXED) < 16) {
         extern PPU_THREAD_LOCAL ppu_context* g_active_ctx;
-        printf("[cellSpurs] _SendSignal(taskset=0x%08X id=%u) lr=%08X%s\n",
+        printf("[cellSpurs] _SendSignal(taskset=0x%08X id=%u) lr=%08X\n",
                taskset_ea, taskId,
-               g_active_ctx ? (u32)g_active_ctx->lr : 0u,
-               _n > 24 ? " (capped, every 5000th)" : ""); } }
+               g_active_ctx ? (u32)g_active_ctx->lr : 0u); } }
     /* Real delivery now that SPU tasks execute (comment was stale). */
     if (taskset_ea) spu_taskset_signal_task(taskset_ea, taskId);
     return CELL_OK;
@@ -2988,9 +2981,11 @@ static void jc_execute(u32 entry_ea, u32 jc_ea, u32 size_desc)
          * FLUSH(5) / JOBLIST(6, nested arrays TODO) / SET_LABEL */
         pc += 8;
     }
-    printf("[cellSpurs] chain 0x%08X: 4096 commands with no job run after %d "
-           "job(s) -- malformed?\n",
-           jc_ea, jobs);
+    { static unsigned long _n_4096 = 0;
+      if (__atomic_fetch_add(&_n_4096, 1, __ATOMIC_RELAXED) < 8)
+        printf("[cellSpurs] chain 0x%08X: 4096 commands with no job run after %d "
+               "job(s) -- malformed?\n",
+               jc_ea, jobs); }
 }
 
 static DWORD WINAPI jc_thread(LPVOID p)
