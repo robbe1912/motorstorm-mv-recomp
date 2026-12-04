@@ -4211,3 +4211,40 @@ on `stderr`. Five source mutants must fail: gate removed, gate inverted, cached
 value never set, cache not static, and exact value check ignored.
 
 Measured result: none. No run yet.
+
+## SPURS per-worker wakes, self-pick, and signal poll (#379)
+
+Game source commit: this branch. Ports upstream `ps3recomp` commits `fcfc3054`
+and `84a8cddf`, plus upstream PRs `#630` (`df835d63`), `#872`, `#894`, and `#899`.
+
+Four vendor changes reduce wake contention and hot-path overhead:
+
+- `vendor/ps3recomp/runtime/spu/spu_workload.c`: `spu_taskset_wait_signal`
+  uses `PS3RECOMP_SPU_SIGNAL_POLL_MS` (default `2` ms, clamped `1..1000` ms)
+  instead of a fixed `1000` ms timeout. `spu_wait_signal_tick` keeps the
+  once-per-second log (first 16 messages) and `LBP_WS_DRAIN` on wall time.
+- `vendor/ps3recomp/libs/spurs/cellSpurs.c`: caps `_cellSpursSendSignal` logs
+  at 16 lines and `4096 commands` job-chain logs at 8 lines.
+- `vendor/ps3recomp/runtime/syscalls/sys_event.c`: caches `YDKJ_EVT_LENIENT`,
+  `YDKJ_RDY_D2`, `YDKJ_Q23STACK`, `PS3_EVT_RECV_TRACE`, and `YDKJ_NO_PORTROUTE`
+  on first read with atomic helpers instead of calling `getenv` per syscall.
+- `vendor/ps3recomp/libs/spurs/cellSpurs.c`: moves `CONDITION_VARIABLE wake`
+  from `struct SpursInst` into each `struct SpursPmSlot` so coordinator
+  dispatches wake only the assigned lane (`WakeConditionVariable(&slot->wake)`)
+  and never broadcast in `spurs_api_unlock`. Extracts `spurs_pick` so a worker
+  picks its next eligible workload inline under `si->lock` (`SPURS_PICK_SELF`,
+  opt-out via `SPURS_SELF_PICK=0`) instead of parking through the coordinator.
+  Moves `spurs_poll_wake` and CV wakes outside `si->lock`, drops
+  `s_workload_registry_lock` from `cellSpursWakeUp`, and chains
+  `spurs_line_committed` into `g_spu_line_commit_hook` for lock-free request-line
+  wakes when `SPURS_KERNEL_NOTIFY=1`. Upstream RSX release-line wake (`7a902f90`,
+  `libs/video/rsx_commands.c`) and `spu_coh_watch` store wake (`fb7da2bf`,
+  `runtime/spu/spu_coherency.{h,c}`) remain deferred for cross-file integration.
+
+`python scripts/check_spurs_wakes.py --mutants` verifies zero idle-worker wakes
+on targeted dispatches, inline worker self-pick, `SPURS_SELF_PICK=0`, lock-free
+SPU request-line commits, and 5 mutants. `python scripts/check_spu_signal_poll.py
+--mutants` verifies `PS3RECOMP_SPU_SIGNAL_POLL_MS` clamping, 2 ms missed-wake
+recovery, 1000 ms override, wall-time `LBP_WS_DRAIN=1`, and 4 mutants.
+
+Measured result: none. No run yet.
