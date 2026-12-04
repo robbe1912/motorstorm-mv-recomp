@@ -72,11 +72,11 @@ def build_run(name,enabled,changes=None):
         (local/Path(path).name).write_text(contents[path])
     (d/'observer.c').write_text(contents['runtime/diag/spu_execution_observer.c'].replace(
         '#include "../spu/spu_context.h"','#include "spu_context.h"'))
-    drain=function(contents['runtime/spu/spu_drain.c'],'static void spu_drain_call_scoped_body(')
+    drain=function(contents['runtime/spu/spu_drain.c'],'static void spu_drain_call_scoped_body_impl(')
     # The curated drain has additional diagnostics and policy routing. Exercise
     # its exact selection/IRQ/call slice in an authored loop, not a fork model.
     begin=drain.index('            spu_task_launch_check(ctx, (void*)fn);')
-    end=drain.index('            fn(ctx);',begin)+len('            fn(ctx);')
+    end=drain.index('            lt_dispatch(ctx, fn);',begin)+len('            lt_dispatch(ctx, fn);')
     pop=next(line for line in drain.splitlines() if line.startswith('#define SPU_DRAIN_POP_IRQ()'))
     base=next(line for line in drain.splitlines() if 'PS3_SPU_DISPATCH_BASE(fn);' in line)
     # The curated drain keeps the one-per-iteration policy result in a local
@@ -84,11 +84,21 @@ def build_run(name,enabled,changes=None):
     # declaration, so the gate inside the slice compiles as in production.
     owned=next(line for line in drain.splitlines() if 'const int owned = spu_native_owned_policy(ctx);' in line)
     body=('static int pm_interp_forced(const spu_context* c) { (void)c; return 0; }\n'
+        '#define lt_dispatch(ctx, fn) (fn)(ctx)\n'
+        '#ifdef _WIN32\n'
+        'static double lt_now(void) { return 0.0; }\n'
+        '#endif\n'
         'static void spu_drain_call_scoped_body(spu_context* ctx, uint32_t return_pc) {\n'
-        'spu_irq_frame f={0}; int s_diag=0; (void)return_pc;\n'+pop+'\n'
+        'spu_irq_frame f={0}; int s_diag=0; (void)return_pc;\n'
+        '#ifdef _WIN32\n'
+        'const int lt_on=0; uint32_t lt_snap_depth=0, lt_snap_bodies=0, lt_depth=0, lt_bodies=0;\n'
+        'double lt_snap_child=0, lt_snap_disp=0, lt_snap_t=0, lt_child_ms=0, lt_disp_ms=0;\n'
+        '(void)lt_snap_depth; (void)lt_snap_bodies; (void)lt_depth; (void)lt_bodies;\n'
+        '(void)lt_snap_child; (void)lt_snap_disp; (void)lt_snap_t; (void)lt_child_ms; (void)lt_disp_ms;\n'
+        '#endif\n'+pop+'\n'
         'while (g_spu_trampoline_fn) {\n'+owned+'\n'
         +'void (*fn)(spu_context*)=g_spu_trampoline_fn; g_spu_trampoline_fn=0;\n'
-        +base+'\n'+drain[begin:end]+'\n}\nSPU_DRAIN_POP_IRQ();\n#undef SPU_DRAIN_POP_IRQ\n}\n')
+        +base+'\n'+drain[begin:end]+'\n}\nSPU_DRAIN_POP_IRQ();\n#undef SPU_DRAIN_POP_IRQ\n#undef lt_dispatch\n}\n')
     fixture=(root/'scripts/fixtures/spu_execution_observer.c').read_text()
     assert fixture.count('/* ACTUAL_SCOPED_BODY */')==1
     indirect=function(contents['runtime/spu/spu_channels.c'],'void spu_indirect_branch(')
