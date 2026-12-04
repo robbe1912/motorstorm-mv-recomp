@@ -14,9 +14,9 @@
 #include "runtime/spu/spu_float_simd.h"
 static uint64_t s_hit[6];
 #define spu_sf_fast_binary(out, a, b, op) (__extension__({ int hit_ = spu_sf_fast_binary(out, a, b, op); \
-    s_hit[op] += (uint64_t)hit_; hit_; }))
+    s_hit[op] += (uint64_t)(hit_ == 1); hit_; }))
 #define spu_sf_fast_fused(out, a, b, c, np, nc) (__extension__({ int hit_ = spu_sf_fast_fused(out, a, b, c, np, nc); \
-    s_hit[3 + ((np) ? 2 : (nc) ? 1 : 0)] += (uint64_t)hit_; hit_; }))
+    s_hit[3 + ((np) ? 2 : (nc) ? 1 : 0)] += (uint64_t)(hit_ == 1); hit_; }))
 #include "runtime/spu/spu_helpers.h"
 
 #define GROUPS_MAX 16
