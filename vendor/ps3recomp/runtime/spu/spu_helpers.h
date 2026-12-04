@@ -631,60 +631,61 @@ SPU_SF_HOST_COLD_FN __m128i spu__cuflt_slow(__m128i av, int i8) { SPU_SF_HOST_AR
 /* cuflt in a held scope: unsigned int32 * 2^k in SSE2 without MXCSR switch or
  * exp2. Split u into (u & 0xFFFF) + (u >> 16) * 65536.0 in exact double to get
  * top bit and 31 fraction/dropped bits with zero rounding. */
-static inline __m128i spu__cuflt_lanes(__m128i x, int k, uint32_t csr) {
-    const __m128i zero = _mm_setzero_si128(), one = _mm_set1_epi32(1), half = _mm_set1_epi32(0x80);
-    const __m128i xlo = _mm_and_si128(x, _mm_set1_epi32(0xFFFF));
-    const __m128i xhi = _mm_srli_epi32(x, 16);
+static inline __m128i spu__cuflt_lanes(__m128i ux, int ku, uint32_t ucsr) {
+    const __m128i uzero = _mm_setzero_si128(), uone = _mm_set1_epi32(1), uhalf = _mm_set1_epi32(128);
+    const __m128i xlo = _mm_and_si128(ux, _mm_set1_epi32(0xFFFF));
+    const __m128i xhi = _mm_srli_epi32(ux, 16);
     const __m128d s16 = _mm_set1_pd(65536.0);
-    const __m128i bits = _mm_castpd_si128(_mm_add_pd(_mm_cvtepi32_pd(xlo), _mm_mul_pd(_mm_cvtepi32_pd(xhi), s16)));
-    const __m128i bits_high = _mm_castpd_si128(_mm_add_pd(_mm_cvtepi32_pd(_mm_unpackhi_epi64(xlo, xlo)),
-                                                          _mm_mul_pd(_mm_cvtepi32_pd(_mm_unpackhi_epi64(xhi, xhi)), s16)));
-    const __m128i exponent = _mm_castps_si128(_mm_shuffle_ps(_mm_castsi128_ps(_mm_srli_epi64(bits, 52)),
-                                                             _mm_castsi128_ps(_mm_srli_epi64(bits_high, 52)), 0x88));
-    const __m128i top = _mm_add_epi32(exponent, _mm_set1_epi32(-1023));
-    const __m128i q = _mm_castps_si128(_mm_shuffle_ps(_mm_castsi128_ps(_mm_srli_epi64(bits, 21)),
-                                                      _mm_castsi128_ps(_mm_srli_epi64(bits_high, 21)), 0x88));
-    const __m128i sig = _mm_or_si128(_mm_srli_epi32(q, 8), _mm_set1_epi32(0x800000));
-    const __m128i rem = _mm_and_si128(q, _mm_set1_epi32(0xFF));
-    const unsigned rc = (csr >> 13) & 3u;
-    __m128i increment;
-    if (rc == 0u)
-        increment = _mm_or_si128(_mm_cmpgt_epi32(rem, half), _mm_and_si128(_mm_cmpeq_epi32(rem, half), _mm_cmpeq_epi32(_mm_and_si128(sig, one), one)));
-    else if (rc == 2u)
-        increment = _mm_cmpgt_epi32(rem, zero);
+    const __m128i ubits = _mm_castpd_si128(_mm_add_pd(_mm_cvtepi32_pd(xlo), _mm_mul_pd(_mm_cvtepi32_pd(xhi), s16)));
+    const __m128i ubits_hi = _mm_castpd_si128(_mm_add_pd(_mm_cvtepi32_pd(_mm_unpackhi_epi64(xlo, xlo)),
+                                                         _mm_mul_pd(_mm_cvtepi32_pd(_mm_unpackhi_epi64(xhi, xhi)), s16)));
+    const __m128i uexp = _mm_castps_si128(_mm_shuffle_ps(_mm_castsi128_ps(_mm_srli_epi64(ubits, 52)),
+                                                         _mm_castsi128_ps(_mm_srli_epi64(ubits_hi, 52)), 0x88));
+    const __m128i utop = _mm_sub_epi32(uexp, _mm_set1_epi32(1023));
+    const __m128i uq = _mm_castps_si128(_mm_shuffle_ps(_mm_castsi128_ps(_mm_srli_epi64(ubits, 21)),
+                                                       _mm_castsi128_ps(_mm_srli_epi64(ubits_hi, 21)), 0x88));
+    const __m128i usig = _mm_or_si128(_mm_srli_epi32(uq, 8), _mm_set1_epi32(0x800000));
+    const __m128i urem = _mm_and_si128(uq, _mm_set1_epi32(255));
+    const unsigned urc = (ucsr >> 13) & 3u;
+    __m128i uinc;
+    if (urc == 0u)
+        uinc = _mm_or_si128(_mm_cmpgt_epi32(urem, uhalf), _mm_and_si128(_mm_cmpeq_epi32(urem, uhalf), _mm_cmpeq_epi32(_mm_and_si128(usig, uone), uone)));
+    else if (urc == 2u)
+        uinc = _mm_cmpgt_epi32(urem, uzero);
     else
-        increment = zero;
-    const __m128i e1 = _mm_add_epi32(top, _mm_set1_epi32(k + 126));
-    __m128i r = _mm_sub_epi32(_mm_add_epi32(_mm_slli_epi32(e1, 23), sig), increment);
-    if (k < -126 || k > 95) {
-        const __m128i e = _mm_sub_epi32(_mm_add_epi32(top, _mm_set1_epi32(k + 127)),
-                                        _mm_cmpeq_epi32(_mm_sub_epi32(sig, increment), _mm_set1_epi32(0x1000000)));
-        if (k < -126) {
-            const int d = -149 - k;
-            __m128i uq;
-            if (d > 0) {
-                uq = _mm_srl_epi32(x, _mm_cvtsi32_si128(d));
-                const __m128i rest = _mm_and_si128(x, _mm_set1_epi32((1 << d) - 1)), dhalf = _mm_set1_epi32(1 << (d - 1));
-                const __m128i add = rc == 0u ? _mm_or_si128(_mm_cmpgt_epi32(rest, dhalf), _mm_and_si128(_mm_cmpeq_epi32(rest, dhalf), _mm_cmpeq_epi32(_mm_and_si128(uq, one), one)))
-                                             : (rc == 2u ? _mm_cmpgt_epi32(rest, zero) : zero);
-                uq = _mm_sub_epi32(uq, add);
+        uinc = uzero;
+    const __m128i ue1 = _mm_add_epi32(utop, _mm_set1_epi32(ku + 126));
+    __m128i ur = _mm_sub_epi32(_mm_add_epi32(_mm_slli_epi32(ue1, 23), usig), uinc);
+    if (ku <= -127 || ku >= 96) {
+        const __m128i ue = _mm_sub_epi32(_mm_add_epi32(utop, _mm_set1_epi32(ku + 127)),
+                                         _mm_cmpeq_epi32(_mm_sub_epi32(usig, uinc), _mm_set1_epi32(0x1000000)));
+        if (ku <= -127) {
+            const int ud = -149 - ku;
+            __m128i udq;
+            if (ud > 0) {
+                udq = _mm_srl_epi32(ux, _mm_cvtsi32_si128(ud));
+                const __m128i urest = _mm_and_si128(ux, _mm_set1_epi32((1 << ud) - 1)), udhalf = _mm_set1_epi32(1 << (ud - 1));
+                const __m128i uadd = urc == 0u ? _mm_or_si128(_mm_cmpgt_epi32(urest, udhalf), _mm_and_si128(_mm_cmpeq_epi32(urest, udhalf), _mm_cmpeq_epi32(_mm_and_si128(udq, uone), uone)))
+                                               : (urc == 2u ? _mm_cmpgt_epi32(urest, uzero) : uzero);
+                udq = _mm_sub_epi32(udq, uadd);
             } else
-                uq = _mm_sll_epi32(x, _mm_cvtsi32_si128(-d));
-            const __m128i under = _mm_cmpgt_epi32(one, e);
-            const __m128i under_value = (csr & 0x8000u) ? zero : uq;
-            r = _mm_or_si128(_mm_and_si128(under, under_value), _mm_andnot_si128(under, r));
+                udq = _mm_sll_epi32(ux, _mm_cvtsi32_si128(-ud));
+            const __m128i uunder = _mm_cmpgt_epi32(uone, ue);
+            const __m128i uunder_val = (ucsr & 0x8000u) ? uzero : udq;
+            ur = _mm_or_si128(_mm_and_si128(uunder, uunder_val), _mm_andnot_si128(uunder, ur));
         }
-        if (k > 95) {
-            const __m128i over = _mm_cmpgt_epi32(e, _mm_set1_epi32(254));
-            const __m128i over_value = _mm_set1_epi32((rc == 0u || rc == 2u) ? 0x7F800000 : 0x7F7FFFFF);
-            r = _mm_or_si128(_mm_and_si128(over, over_value), _mm_andnot_si128(over, r));
+        if (ku >= 96) {
+            const __m128i uover = _mm_cmpgt_epi32(ue, _mm_set1_epi32(254));
+            const __m128i uover_val = _mm_set1_epi32((urc == 0u || urc == 2u) ? 0x7F800000 : 0x7F7FFFFF);
+            ur = _mm_or_si128(_mm_and_si128(uover, uover_val), _mm_andnot_si128(uover, ur));
         }
     }
-    return _mm_andnot_si128(_mm_cmpeq_epi32(x, zero), r);
+    return _mm_andnot_si128(_mm_cmpeq_epi32(ux, uzero), ur);
 }
 SPU_SF_HOST_FN u128 spu_cuflt(u128 a, int i8) { SPU_SF_HOST_ARITHMETIC
     if (spu_sf_in_held_spu_mode() && (unsigned)i8 < 256u) {
-        const __m128i v = spu__cuflt_lanes(_mm_loadu_si128((const __m128i *)a._u32), i8 - 155, g_spu_sf_host_csr);
+        const int scale = i8 - 155;
+        const __m128i v = spu__cuflt_lanes(_mm_loadu_si128((const __m128i *)a._u32), scale, g_spu_sf_host_csr);
         u128 r; _mm_storeu_si128((__m128i *)r._u32, v); return r;
     }
     return spu__sf_st(spu__cuflt_slow(spu__sf_ld(a), i8));
@@ -967,7 +968,7 @@ static inline u128 spu_frest(u128 a) {
 static inline u128 spu_fi(u128 a, u128 b) {
     const __m128i est = spu__x86_ld(b);
     const __m128i y = _mm_and_si128(spu__x86_ld(a), _mm_set1_epi32(0x7FFFF));
-    const __m128i exp = _mm_and_si128(_mm_srli_epi32(est, 23), _mm_set1_epi32(0xFF));
+    const __m128i exp = _mm_and_si128(_mm_srli_epi32(est, 23), _mm_set1_epi32(255));
     const __m128i b19 = _mm_slli_epi32(_mm_and_si128(_mm_srli_epi32(est, 10), _mm_set1_epi32(0x1FFF)), 19);
     const __m128i step = _mm_and_si128(est, _mm_set1_epi32(0x3FF));
     const __m128i y_lo = _mm_and_si128(y, _mm_set1_epi32(0x7FFF));
