@@ -101,6 +101,7 @@ def main():
     ap.add_argument('--submit-draws',type=int,default=0,help='Submit the batch at the first draw boundary holding this many draws (0 = off, the default; otherwise 16 up to the build draw-record capacity)')
     ap.add_argument('--spu-task-pool',choices=('0','1'),default='0',help='Run async SPU tasks on reused host threads instead of a new thread per task (default 0)')
     ap.add_argument('--spu-inplace-merge',choices=('0','1'),default='0',help='Opt-in scheduling experiment for image 211: skip unchanged 16-byte chunks on learned write-backs (default 0). Allocation reuse and competing writes within a changed chunk remain unsafe.')
+    ap.add_argument('--spu-fingerprint-cache',choices=('0','1'),default='0',help='1: SPU_FINGERPRINT_CACHE=1 enables the per-thread exact-byte cache for SPU workload fingerprints; 0: default off')
     ap.add_argument('--cpu-surface-prompt',choices=('default','0','1'),default='default',help='Prompt disjoint CPU surface reads; default preserves backend policy, 0 uses batch-end service')
     ap.add_argument('--cpu-surface-flush',choices=('default','0','1'),default='default',help='Submit recorded writes needed by queued CPU reads at the next draw boundary or idle pump')
     ap.add_argument('--prompt-flip',action='store_true',help='Deliver the drained frame completion at take and wake its guest waiter at the original refresh limit')
@@ -272,6 +273,8 @@ def main():
     env.pop('PS3RECOMP_SPU_TASK_POOL',None)
     if args.spu_task_pool=='1':env['PS3RECOMP_SPU_TASK_POOL']='1'
     if args.spu_inplace_merge=='1':env.update(SPU_INPLACE_MERGE='1',SPU_INPLACE_MERGE_IMAGES='211')
+    env.pop('SPU_FINGERPRINT_CACHE',None)
+    if args.spu_fingerprint_cache=='1':env['SPU_FINGERPRINT_CACHE']='1'
     env['PS3_KEYS_FILE']=str(c.get('keys',ROOT/'game/private_keys')/'keys.json')
     if args.trace_task_lifecycle:
         env['SPU_TASK_LIFECYCLE_TRACE']=str(args.trace_task_lifecycle)
@@ -394,6 +397,7 @@ def main():
     record['spu_float_fast']=admitted['build_identity'].get('spu_float_fast')
     if 'SPU_JOB_DUMP' in env:record['environment']['SPU_JOB_DUMP']=env['SPU_JOB_DUMP']
     if 'PS3RECOMP_SPU_TASK_POOL' in env:record['environment']['PS3RECOMP_SPU_TASK_POOL']=env['PS3RECOMP_SPU_TASK_POOL']
+    if 'SPU_FINGERPRINT_CACHE' in env:record['environment']['SPU_FINGERPRINT_CACHE']=env['SPU_FINGERPRINT_CACHE']
     record['resource_limits']=resource_policy
     record['target']=budget.record if budget else None
     record['resource_breach']=None

@@ -924,6 +924,17 @@ an inherited value, and the launch record names the key.
 Measured result (one machine, i7-12700K + RTX 4070 SUPER, exe `6f74b6df855236d2`, built from a local tree that also carries #360 with compact vertex upload on; idle-vehicle race, window 120 to 150 s, the same exe with the switch on and off, three rounds of 8 alternating races per arm): 956.6 presents per 30 s with the pool against 939.6 without (+0.57 fps, standard error 0.24, one-sided permutation p = 0.012); each round favoured the pool (+0.49, +0.47 and +0.74 fps). In the check race 10,000 tasks ran on 13 created threads. Game-free coverage:
 [check_spu_task_pool.py](../scripts/check_spu_task_pool.py).
 
+`--spu-fingerprint-cache 0|1` (default `0`) controls the per-thread exact-byte
+cache for SPU workload fingerprints (`spu_fingerprint_cache.h`). The default
+`0` removes an inherited `SPU_FINGERPRINT_CACHE` and leaves the cache off. The
+value `1` sets `SPU_FINGERPRINT_CACHE=1`, and the launch record names the key.
+Each cache hit compares all bytes of the buffer against an owned per-thread
+snapshot before it reuses the hash (buffers of 4 to 256 KiB, up to 32 entries
+and 4 MiB per thread). See
+[VENDOR.md](VENDOR.md#exact-spu-fingerprint-cache-issue-172) for design details.
+Game-free coverage:
+[check_spu_fingerprint_cache.py](../scripts/check_spu_fingerprint_cache.py).
+
 `--spu-inplace-merge 0|1` defaults to `0`. The launcher clears inherited
 `SPU_INPLACE_MERGE*` values. Explicit `1` sets `SPU_INPLACE_MERGE=1` and
 `SPU_INPLACE_MERGE_IMAGES=211`. The launch record records the selected keys.

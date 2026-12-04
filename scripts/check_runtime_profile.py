@@ -427,6 +427,19 @@ class ExecutionProfileTests(unittest.TestCase):
     def test_fastmem_count_on_sets_and_records_key(self):
         self.check_fastmem_count('1')
 
+    def check_spu_fingerprint_cache(self, mode):
+        with patch.dict(os.environ, {'SPU_FINGERPRINT_CACHE': '1'}):
+            record, env = self.launch('--spu-fingerprint-cache', mode)
+        expected = '1' if mode == '1' else None
+        self.assertEqual(env.get('SPU_FINGERPRINT_CACHE'), expected)
+        self.assertEqual(record['environment'].get('SPU_FINGERPRINT_CACHE'), expected)
+
+    def test_spu_fingerprint_cache_default_clears_inherited_key(self):
+        self.check_spu_fingerprint_cache('0')
+
+    def test_spu_fingerprint_cache_on_sets_and_records_key(self):
+        self.check_spu_fingerprint_cache('1')
+
     def check_cpu_surface_snapshot_fast(self, mode):
         with patch.dict(os.environ, {'RSX_CPU_SURFACE_SNAPSHOT_FAST': '1'}):
             record, env = self.launch('--cpu-surface-snapshot-fast', mode)
