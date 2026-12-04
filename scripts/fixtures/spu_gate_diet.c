@@ -14,6 +14,10 @@
  * (OWNED_MAIN_NAME); that file renames the main of the transition fixture. */
 #include "spu_native_owned.c"
 #undef main
+#ifndef _WIN32
+#include <pthread.h>
+#endif
+extern unsigned spu_recent_pcs(uint32_t*, unsigned);
 static void set_option(const char* text) { /* NAME=VALUE */
 #ifdef _WIN32
     _putenv(text);
@@ -31,6 +35,41 @@ static void admission_context(spu_context* c) {
     c->resident_code[0].image_id=25;
 }
 
+#ifdef _WIN32
+static DWORD WINAPI direct_peer_thread(LPVOID unused) {
+    (void)unused;
+    OWNED_CHECK(g_spu_native_owned_mode==2 && g_spu_native_owned_observed==1 && g_spu_native_owned_image==1);
+    OWNED_CHECK(spu_owned_jobs()==1 && spu_owned_observed()==0 && spu_owned_image()==0);
+    return 0;
+}
+#else
+static void* direct_peer_thread(void* unused) {
+    (void)unused;
+    OWNED_CHECK(g_spu_native_owned_mode==2 && g_spu_native_owned_observed==1 && g_spu_native_owned_image==1);
+    OWNED_CHECK(spu_owned_jobs()==1 && spu_owned_observed()==0 && spu_owned_image()==0);
+    return NULL;
+}
+#endif
+static void ls0_probe_entry(spu_context* c) {
+    c->pc = 0x1234; spu_task_launch_check(c, NULL);
+    c->pc = 0x5678; spu_task_launch_check(c, NULL);
+    c->pc = 0;      spu_task_launch_check(c, NULL);
+}
+static void exittrace_states(int expect_halt, int expect_trace) {
+    spu_context c;
+    spu_context_init(&c, 0);
+    c.image_id = 25; c.policy_mode = 0; c.steps = 0; c.status = SPU_STATUS_RUNNING;
+    int halted = spu_run_with_halt(ls0_probe_entry, &c);
+    OWNED_CHECK(halted == expect_halt);
+    uint32_t rp[32];
+    unsigned n = spu_recent_pcs(rp, 32);
+    if (expect_trace) {
+        OWNED_CHECK(n == 3 && rp[0] == 0x1234 && rp[1] == 0x5678 && rp[2] == 0);
+    } else {
+        OWNED_CHECK(n == 0);
+    }
+    puts(expect_trace ? "exittrace PASS" : "no-ls0-end PASS");
+}
 static void direct_states(void) {
     spu_context c;
     admission_context(&c);
@@ -53,10 +92,25 @@ static void direct_states(void) {
     /* an owner that does not hold the address admits nothing */
     c.pc=0x4000;c.resident_code[0].size=4;
     OWNED_CHECK(!spu_native_owned_can_run(&c,0x4010));
-    /* the words of the thread hold the option values: a second read makes no call */
+    /* the process-wide words hold the option values: a second read or another thread makes no call */
     OWNED_CHECK(g_spu_native_owned_mode==2 && g_spu_native_owned_observed==1 && g_spu_native_owned_image==1);
     OWNED_CHECK(g_spu_native_owned_mode==2 && g_spu_native_owned_observed==1 && g_spu_native_owned_image==1);
     OWNED_CHECK(spu_owned_jobs()==1 && spu_owned_observed()==0 && spu_owned_image()==0);
+    /* a second host thread sees the cached words before calling any reader */
+#ifdef _WIN32
+    HANDLE peer = CreateThread(NULL, 0, direct_peer_thread, NULL, 0, NULL);
+    OWNED_CHECK(peer != NULL);
+    OWNED_CHECK(WaitForSingleObject(peer, 5000) == WAIT_OBJECT_0);
+    CloseHandle(peer);
+#else
+    pthread_t peer;
+    OWNED_CHECK(pthread_create(&peer, NULL, direct_peer_thread, NULL) == 0);
+    OWNED_CHECK(pthread_join(peer, NULL) == 0);
+#endif
+    /* without SPU_EXITTRACE, spu_task_launch_check leaves t_recent untouched */
+    c.image_id=25; c.policy_mode=0; c.steps=0; c.pc=0x1234;
+    spu_task_launch_check(&c, NULL);
+    { uint32_t rp[32]; OWNED_CHECK(spu_recent_pcs(rp, 32) == 0); }
     puts("direct PASS");
 }
 
@@ -105,6 +159,8 @@ int main(int argc,char** argv) {
 #endif
     OWNED_CHECK(argc==2);const char* mode=argv[1];
     if (!strcmp(mode,"direct")) { direct_states(); return 0; }
+    if (!strcmp(mode,"exittrace")) { exittrace_states(1, 1); return 0; }
+    if (!strcmp(mode,"no-ls0-end")) { exittrace_states(0, 0); return 0; }
     if (!strcmp(mode,"stop-in-lifted")) { lifted_stop(); return 0; }
     if (!strcmp(mode,"stop-watch")) set_option("SPU_LS_WATCH=0x4000");
     else if (!strcmp(mode,"stop-smc")) set_option("SPU_SMC_WATCH=1");

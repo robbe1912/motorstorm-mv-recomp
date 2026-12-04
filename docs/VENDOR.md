@@ -3660,13 +3660,20 @@ The change is in the fork, branch `codex/spu-gate-diet`, from `codex/spu-ls-gate
 | `1bdafaa4a1` | plain thread-local reads in the owned gate | `a4331f0368` |
 | none (game only) | check of the gate stop list | `214b45b5fb` |
 
-The three environment readers of the owned gate keep their names and their
-text in `runtime/spu/spu_channels.c`. They now store the option value plus one
-into a thread-local word with one merged definition in `spu_native_owned.h`
-(`SPU_GATE SPU_THREAD_LOCAL int`). The inline readers `spu_owned_jobs()`,
-`spu_owned_observed()` and `spu_owned_image()` read that word. The fork tool
-`tools/spu_owned_options.py` copies the three function texts, so their text
-must not change.
+The three environment readers of the owned gate keep their names in
+`runtime/spu/spu_channels.c`. Issue #373 replaced their thread-local option
+words with plain process-wide globals in `spu_native_owned.h`
+(`SPU_GATE int`). Each reader checks its cached global first, reads the
+environment once, and stores the option value plus one through an atomic
+exchange (`spu_owned_word_store`). The inline readers `spu_owned_jobs()`,
+`spu_owned_observed()` and `spu_owned_image()` load those globals without
+thread-local indirection.
+
+In `runtime/spu/spu_drain.c`, `spu_task_launch_check` reads `SPU_EXITTRACE`
+and `SPU_NO_LS0_END` once into a cached process-wide flag word
+(`s_launch_flags`). The `t_recent` ring write and `s_et` exit-trace ring run
+only when `SPU_EXITTRACE` selects an image. Behavior with either option set is
+unchanged.
 
 `spu_native_owned_run_ok(ctx, pc)` holds the stop list of the gate. The job
 dump probe is its first statement. `spu_native_owned_can_run(ctx, pc)` is
@@ -3683,8 +3690,9 @@ another image, and each observation option. The job dump probe runs before the
 stop list.
 
 `python scripts/check_spu_gate_diet.py` builds `scripts/fixtures/spu_gate_diet.c`
-with the production runtime. It runs 24 production cases and 20 mutants. Each
-mutant removes one stop test or inverts the policy test; each mutant is
+with the production runtime. It runs 26 production cases and 24 mutants. Each
+mutant removes one stop test, inverts the policy test, breaks process-wide word
+sharing, or breaks the `SPU_EXITTRACE` / `SPU_NO_LS0_END` gate; each mutant is
 rejected. No mutant removes the range test of the pc alone, because the owner
 walk holds the same bound when the policy service is off.
 

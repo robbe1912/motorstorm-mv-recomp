@@ -43,12 +43,16 @@ MUTANTS={
  'no-local-store-dropped':(GATE,'ctx->image_id < 0 || !ctx->ls ||','ctx->image_id < 0 ||'),
  'image-id-dropped':(GATE,'ctx->image_id < 0 || !ctx->ls ||','!ctx->ls ||'),
  'job-dump-probe-lost':(GATE,'if (g_spu_job_dump >= 0) spu_job_dump_probe(ctx, pc);\n',''),
- 'mode-word-not-stored':(READERS,'g_spu_native_owned_mode=mode+1;','g_spu_native_owned_mode=0;'),
- 'observed-word-not-stored':(READERS,'g_spu_native_owned_observed=observed+1;','g_spu_native_owned_observed=0;'),
- 'image-word-not-stored':(READERS,'g_spu_native_owned_image=image+1;','g_spu_native_owned_image=0;'),
+ 'mode-word-not-stored':(READERS,'spu_owned_word_store(&g_spu_native_owned_mode, mode + 1);','spu_owned_word_store(&g_spu_native_owned_mode, 0);'),
+ 'observed-word-not-stored':(READERS,'spu_owned_word_store(&g_spu_native_owned_observed, observed + 1);','spu_owned_word_store(&g_spu_native_owned_observed, 0);'),
+ 'image-word-not-stored':(READERS,'spu_owned_word_store(&g_spu_native_owned_image, image + 1);','spu_owned_word_store(&g_spu_native_owned_image, 0);'),
+ 'mode-word-thread-local':(GATE,'SPU_GATE int g_spu_native_owned_mode = 0;','SPU_GATE SPU_THREAD_LOCAL int g_spu_native_owned_mode;'),
  'mode-word-read-wrong':(GATE,'return word ? word - 1 : spu_native_owned_enabled();','return word ? word : spu_native_owned_enabled();'),
  'observed-word-read-wrong':(GATE,'return word ? word - 1 : spu_native_owned_observed();','return word ? word : spu_native_owned_observed();'),
  'image-word-read-wrong':(GATE,'return word ? word - 1 : spu_native_owned_image();','return word ? word : spu_native_owned_image();'),
+ 'exittrace-always-on':(DRAIN,'if (__builtin_expect(flags & SPU_LAUNCH_EXITTRACE, 0)) {','if (1) {'),
+ 'exittrace-never-on':(DRAIN,'if (__builtin_expect(flags & SPU_LAUNCH_EXITTRACE, 0)) {','if (0) {'),
+ 'no-ls0-end-dropped':(DRAIN,'if (!(flags & SPU_LAUNCH_NO_LS0_END) && ctx->steps++','if (ctx->steps++'),
 }
 for name,(path,old,new) in MUTANTS.items():
     text=(sdk/path).read_bytes().decode().replace('\r\n','\n')
@@ -87,7 +91,7 @@ STOP='FAIL native calls=0 expected=1 native_in_irq=0'
 RUNS=[(m,{},'pass') for m in ('owned','irq','queued-irq','call-policy','nested-owned','nested-tail','dma-invalidate','owner-miss','unknown','overlap','invalid-range','admission','direct','stop-in-lifted','musttail')]
 RUNS+=[(m,{'SPU_PM_INTERP':'1','SPU_NATIVE_OWNED_IMAGE':'25'},'pass') for m in ('scoped-nested','scoped-overlap','owned')]
 RUNS+=[(m,{},'stop') for m in ('stop-watch','stop-smc','stop-lowread')]
-RUNS+=[('owned',{'SPU_PCHIST':'1'},'stop'),('owned',{'SPU_NATIVE_OWNED_JOBS':'0'},'red'),('owned',{'SPU_JOB_DUMP':'25:16384:4:1:dumpdir'},'dump')]
+RUNS+=[('owned',{'SPU_PCHIST':'1'},'stop'),('owned',{'SPU_NATIVE_OWNED_JOBS':'0'},'red'),('owned',{'SPU_JOB_DUMP':'25:16384:4:1:dumpdir'},'dump'),('exittrace',{'SPU_EXITTRACE':'25'},'exittrace'),('no-ls0-end',{'SPU_NO_LS0_END':'1'},'pass')]
 
 def run(binary,variant,mode,extra,expect,report):
     env={k:v for k,v in os.environ.items() if not k.startswith(('SPU_','SPURS_','YDKJ_','LBP_','GH3_'))}
@@ -99,6 +103,7 @@ def run(binary,variant,mode,extra,expect,report):
     okay=(result.returncode==0 and 'PASS' in result.stdout) if expect=='pass' else \
          (result.returncode!=0) if expect=='red' else \
          (result.returncode!=0 and STOP in result.stderr) if expect=='stop' else \
+         (result.returncode==0 and 'exittrace PASS' in result.stdout and '[spu-exit] img=25 last PCs:' in result.stderr and '01234 05678 00000' in result.stderr) if expect=='exittrace' else \
          (result.returncode==0 and 'PASS native=1' in result.stdout and len(files)==1)
     report['runs'].append({'variant':variant,'mode':mode,'environment':extra,'expect':expect,'returncode':result.returncode,'stdout':result.stdout,'stderr':result.stderr,'dump_files':files,'okay':okay})
     return okay
