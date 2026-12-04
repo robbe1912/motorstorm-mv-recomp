@@ -9384,14 +9384,52 @@ static u32 upload_quads_vp(const rsx_state* state, u32 first, u32 count)
     extern uint8_t* vm_base;
     if (!state || !vm_base || !s_d3d.vp_vb_mapped) return 0;
     if (!state->vertex_attribs[0].enabled) return 0;
-    rsx_vertex_fetch_batch fetch_batch;
-    rsx_vertex_fetch_prepare(&fetch_batch, state);
     vp_attrs_dbg(state);
     u32 quads = count / 4;
     vp_upload_reserve((u64)quads * 6);
     VPSlot* out = (VPSlot*)((u8*)s_d3d.vp_vb_mapped
         + (u64)s_d3d.vp_parity * s_d3d.vp_capacity * VP_VERT_STRIDE + s_d3d.vp_vb_offset);
     u32 o = 0;
+#ifdef PS3RECOMP_RSX_VERTEX_FETCH_H
+    if (!rsx_env_once("VTX_DUMP")) {
+        const u32 nslots = s_vp_layout.count;
+        const size_t vbytes = (size_t)nslots * sizeof(rsx_vertex_value);
+        rsx_vertex_fetch_plan fetch_plan;
+        rsx_vertex_fetch_plan_init(&fetch_plan, state, s_vp_layout.slot, nslots);
+        RSX_VPLAN_ALIGN16 rsx_vertex_value vtile[RSX_VPLAN_TILE * 16];
+        RSX_VPLAN_ALIGN16 rsx_vertex_value otile[24 * 16];
+        const int use_stream = (((uintptr_t)out & 15u) == 0u);
+        static const u32 qidx[6] = { 0, 1, 2, 0, 2, 3 };
+        for (u32 q = 0; q < quads; q += 8u) {
+            const u32 qb = (quads - q < 8u) ? (quads - q) : 8u;
+            rsx_fetch_vertex_plan_range(&fetch_plan, first + q * 4u, qb * 4u, nslots, vtile, 0);
+            u32 ot_v = 0;
+            for (u32 qi = 0; qi < qb; ++qi) {
+                const rsx_vertex_value* qv = vtile + (size_t)(qi * 4u) * nslots;
+                for (u32 t = 0; t < 6u; ++t) {
+                    memcpy(otile + (size_t)ot_v * nslots, qv + (size_t)qidx[t] * nslots, vbytes);
+                    ++ot_v;
+                }
+                if (ot_v == 24u) {
+                    rsx_vplan_flush_slots((rsx_vertex_value*)out + (size_t)o * nslots,
+                                          otile, ot_v * nslots, use_stream);
+                    o += ot_v;
+                    ot_v = 0;
+                }
+            }
+            if (ot_v) {
+                rsx_vplan_flush_slots((rsx_vertex_value*)out + (size_t)o * nslots,
+                                      otile, ot_v * nslots, use_stream);
+                o += ot_v;
+            }
+        }
+        rsx_vplan_stream_fence(use_stream);
+        s_d3d.vp_vb_offset += o * s_vp_layout.stride;
+        return o;
+    }
+#endif
+    rsx_vertex_fetch_batch fetch_batch;
+    rsx_vertex_fetch_prepare(&fetch_batch, state);
     for (u32 q = 0; q < quads; q++) {
         VPSlot c[4][16];
         for (u32 k = 0; k < 4; k++)
@@ -9422,17 +9460,30 @@ static u32 upload_tris_vp(const rsx_state* state, u32 first, u32 count)
     s_req_verts += count; s_req_draws++;
     if (!state || !vm_base || !s_d3d.vp_vb_mapped) return 0;
     if (!state->vertex_attribs[0].enabled) return 0;
+#ifdef PS3RECOMP_RSX_VERTEX_FETCH_H
+    const u32 nslots = s_vp_layout.count;
+    rsx_vertex_fetch_plan fetch_plan;
+    rsx_vertex_fetch_plan_init(&fetch_plan, state, s_vp_layout.slot, nslots);
+#else
     rsx_vertex_fetch_batch fetch_batch;
     rsx_vertex_fetch_prepare(&fetch_batch, state);
+#endif
     vp_attrs_dbg(state);
-    vp_upload_reserve(count);
-    VPSlot* out = (VPSlot*)((u8*)s_d3d.vp_vb_mapped
-        + (u64)s_d3d.vp_parity * s_d3d.vp_capacity * VP_VERT_STRIDE + s_d3d.vp_vb_offset);
+    VPSlot* out;
+    if (s_vc_io.dst) out = s_vc_io.dst;
+    else {
+        vp_upload_reserve(count);
+        out = (VPSlot*)((u8*)s_d3d.vp_vb_mapped
+            + (u64)s_d3d.vp_parity * s_d3d.vp_capacity * VP_VERT_STRIDE + s_d3d.vp_vb_offset);
+    }
     { double _tv = perf_on() ? perf_now() : 0.0;
+#ifdef PS3RECOMP_RSX_VERTEX_FETCH_H
+      rsx_fetch_vertex_plan_range(&fetch_plan, first, count, nslots, (rsx_vertex_value*)out, 1);
+#else
       for (u32 k = 0; k < count; k++)
           vp_put_vertex(state, &fetch_batch, first + k, out, k);
+#endif
       if (perf_on()) { s_perf_vtx += perf_now() - _tv; s_perf_nverts += count; } }
-    /* IDXDBG=<hex shader_program>: vertex range for that program's draws. */
     { static const char* ie = (const char*)1; static u32 iw = 0;
       if (ie == (const char*)1) { ie = getenv("IDXDBG");
           iw = ie ? (u32)strtoul(ie, NULL, 16) : 0; }
@@ -9471,7 +9522,7 @@ static u32 upload_tris_vp(const rsx_state* state, u32 first, u32 count)
                 out[k*16+2].v[0],out[k*16+2].v[1],out[k*16+2].v[2],
                 out[k*16+9].v[0],out[k*16+9].v[1],out[k*16+9].v[2],out[k*16+9].v[3]);
           fclose(f); } } }
-    s_d3d.vp_vb_offset += count * s_vp_layout.stride;
+    if (!s_vc_io.dst) s_d3d.vp_vb_offset += count * s_vp_layout.stride;
     return count;
 }
 
@@ -9485,24 +9536,84 @@ static u32 upload_strip_vp(const rsx_state* state, u32 first, u32 count, int fan
     extern uint8_t* vm_base;
     if (!state || !vm_base || !s_d3d.vp_vb_mapped) return 0;
     if (!state->vertex_attribs[0].enabled) return 0;
-    rsx_vertex_fetch_batch fetch_batch;
-    rsx_vertex_fetch_prepare(&fetch_batch, state);
     if (count < 3) return 0;
     u32 tris = count - 2;
-    vp_upload_reserve((u64)tris * 3);
-    VPSlot* out = (VPSlot*)((u8*)s_d3d.vp_vb_mapped
-        + (u64)s_d3d.vp_parity * s_d3d.vp_capacity * VP_VERT_STRIDE + s_d3d.vp_vb_offset);
-    u32 o = 0;
-    for (u32 t = 0; t < tris; t++) {
-        u32 i0 = fan ? 0 : t;
-        /* strip winding alternates per triangle to keep facing consistent */
-        u32 i1 = t + 1, i2 = t + 2;
-        if (!fan && (t & 1)) { u32 tmp = i1; i1 = i2; i2 = tmp; }
-        vp_put_vertex(state, &fetch_batch, first + i0, out, o); o++;
-        vp_put_vertex(state, &fetch_batch, first + i1, out, o); o++;
-        vp_put_vertex(state, &fetch_batch, first + i2, out, o); o++;
+    VPSlot* out;
+    if (s_vc_io.dst) out = s_vc_io.dst;
+    else {
+        vp_upload_reserve((u64)tris * 3);
+        out = (VPSlot*)((u8*)s_d3d.vp_vb_mapped
+            + (u64)s_d3d.vp_parity * s_d3d.vp_capacity * VP_VERT_STRIDE + s_d3d.vp_vb_offset);
     }
-    s_d3d.vp_vb_offset += o * s_vp_layout.stride;
+    u32 o = 0;
+#ifdef PS3RECOMP_RSX_VERTEX_FETCH_H
+    {
+        const u32 nslots = s_vp_layout.count;
+        const size_t vbytes = (size_t)nslots * sizeof(rsx_vertex_value);
+        rsx_vertex_fetch_plan fetch_plan;
+        rsx_vertex_fetch_plan_init(&fetch_plan, state, s_vp_layout.slot, nslots);
+        RSX_VPLAN_ALIGN16 rsx_vertex_value carry[2 * 16];
+        RSX_VPLAN_ALIGN16 rsx_vertex_value vtile[RSX_VPLAN_TILE * 16];
+        RSX_VPLAN_ALIGN16 rsx_vertex_value otile[24 * 16];
+        const int use_stream = (((uintptr_t)out & 15u) == 0u);
+        rsx_fetch_vertex_plan_range(&fetch_plan, first, 2u, nslots, carry, 0);
+        const rsx_vertex_value* p0 = carry;
+        const rsx_vertex_value* p1 = carry + nslots;
+        u32 ot_v = 0;
+        for (u32 pos = 2u; pos < count; pos += RSX_VPLAN_TILE) {
+            const u32 batch = (count - pos < RSX_VPLAN_TILE) ? (count - pos) : RSX_VPLAN_TILE;
+            rsx_fetch_vertex_plan_range(&fetch_plan, first + pos, batch, nslots, vtile, 0);
+            for (u32 j = 0; j < batch; ++j) {
+                const u32 t = (pos - 2u) + j;
+                const rsx_vertex_value* cur = vtile + (size_t)j * nslots;
+                const rsx_vertex_value* a = p0;
+                const rsx_vertex_value* b = (!fan && (t & 1u)) ? cur : p1;
+                const rsx_vertex_value* c = (!fan && (t & 1u)) ? p1  : cur;
+                memcpy(otile + (size_t)ot_v * nslots, a, vbytes);
+                memcpy(otile + (size_t)(ot_v + 1u) * nslots, b, vbytes);
+                memcpy(otile + (size_t)(ot_v + 2u) * nslots, c, vbytes);
+                ot_v += 3u;
+                if (ot_v == 24u) {
+                    rsx_vplan_flush_slots((rsx_vertex_value*)out + (size_t)o * nslots,
+                                          otile, ot_v * nslots, use_stream);
+                    o += ot_v;
+                    ot_v = 0;
+                }
+                if (!fan) p0 = p1;
+                p1 = cur;
+            }
+            if (pos + batch < count) {
+                if (!fan) {
+                    memcpy(carry, p0, vbytes);
+                    p0 = carry;
+                }
+                memcpy(carry + nslots, p1, vbytes);
+                p1 = carry + nslots;
+            }
+        }
+        if (ot_v) {
+            rsx_vplan_flush_slots((rsx_vertex_value*)out + (size_t)o * nslots,
+                                  otile, ot_v * nslots, use_stream);
+            o += ot_v;
+        }
+        rsx_vplan_stream_fence(use_stream);
+    }
+#else
+    {
+        rsx_vertex_fetch_batch fetch_batch;
+        rsx_vertex_fetch_prepare(&fetch_batch, state);
+        for (u32 t = 0; t < tris; t++) {
+            u32 i0 = fan ? 0 : t;
+            /* strip winding alternates per triangle to keep facing consistent */
+            u32 i1 = t + 1, i2 = t + 2;
+            if (!fan && (t & 1)) { u32 tmp = i1; i1 = i2; i2 = tmp; }
+            vp_put_vertex(state, &fetch_batch, first + i0, out, o); o++;
+            vp_put_vertex(state, &fetch_batch, first + i1, out, o); o++;
+            vp_put_vertex(state, &fetch_batch, first + i2, out, o); o++;
+        }
+    }
+#endif
+    if (!s_vc_io.dst) s_d3d.vp_vb_offset += o * s_vp_layout.stride;
     return o;
 }
 
@@ -9600,7 +9711,7 @@ static u32 upload_tris_vp_indexed(const rsx_state* state, u32 first, u32 count)
 #ifdef PS3RECOMP_RSX_VERTEX_FETCH_H
     rsx_vertex_fetch_plan fetch_plan;
     rsx_vertex_fetch_batch fetch_batch;
-    const int use_plan = (nslots < 16u);
+    const int use_plan = (nslots <= 16u);
     if (use_plan) rsx_vertex_fetch_plan_init(&fetch_plan, state, s_vp_layout.slot, nslots);
     else rsx_vertex_fetch_prepare(&fetch_batch, state);
 #else
