@@ -331,6 +331,7 @@ void ydkj_release_pending_threads(void) {}
  * -----------------------------------------------------------------------*/
 uint64_t ppu_thread_register_main(void)
 {
+    ppu_thread_probe_init();
     table_lock();
     ppu_thread_info* t = &g_ppu_threads[0];
     if (t->state == PPU_THREAD_STATE_FREE) {
@@ -442,9 +443,23 @@ void* ppu_thread_host_handle(unsigned tid)
  * context. NULL until the main thread's first syscall/HLE dispatch. */
 void* ppu_prof_main_ctx(void) { return s_prof_main_ctx; }
 
+/* Cached gate for ppu_prof_stamp and ppu_thread_wait_begin. Both are read
+ * only by RD_PROBE_THREADSTATES (threadstate_probe.c) and PS3_LWMUTEX_TRACE
+ * (ppu_sysprx.cpp). Initialized once per process on boot. */
+int g_ppu_thread_probe = 0;
+
+void ppu_thread_probe_init(void)
+{
+    static int inited = 0;
+    if (inited) return;
+    inited = 1;
+    g_ppu_thread_probe = (getenv("RD_PROBE_THREADSTATES") || getenv("PS3_LWMUTEX_TRACE")) ? 1 : 0;
+}
+
 /* Called from the lv2/HLE dispatchers with the guest ctx (== &info->ctx). */
 void ppu_prof_stamp(void* vctx, unsigned lr)
 {
+    if (!g_ppu_thread_probe) return;
     /* container-of: every dispatched ctx is embedded in its ppu_thread_info */
     char* p = (char*)vctx - offsetof(ppu_thread_info, ctx);
     ppu_thread_info* t = (ppu_thread_info*)p;
@@ -483,6 +498,7 @@ void ppu_prof_stamp(void* vctx, unsigned lr)
 
 void ppu_thread_wait_begin(ppu_context* ctx, const char* kind, uint64_t a, uint64_t b)
 {
+    if (!g_ppu_thread_probe) return;
     char* p = (char*)ctx - offsetof(ppu_thread_info, ctx);
     ppu_thread_info* t = (ppu_thread_info*)p;
     char* tag = (t >= g_ppu_threads && t < g_ppu_threads + PPU_THREAD_MAX)
@@ -497,6 +513,7 @@ void ppu_thread_wait_begin(ppu_context* ctx, const char* kind, uint64_t a, uint6
 
 void ppu_thread_wait_end(ppu_context* ctx)
 {
+    if (!g_ppu_thread_probe) return;
     char* p = (char*)ctx - offsetof(ppu_thread_info, ctx);
     ppu_thread_info* t = (ppu_thread_info*)p;
     char* tag = (t >= g_ppu_threads && t < g_ppu_threads + PPU_THREAD_MAX)

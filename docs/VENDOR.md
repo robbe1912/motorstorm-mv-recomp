@@ -163,6 +163,59 @@ Open: moves 3 and 4 (sampled spin detector, reserved-line test of a
 store), the microbenchmark of the lean gate, and the run of the oracle in
 one piece.
 
+## PPU syscall/HLE cold outlining and cached wait switches (#348)
+
+Branch `perf/issue348-ppu-hotpath` outlines cold diagnostic stack buffers out
+of `lv2_syscall` and `ps3_hle_call`, caches `getenv` wait switches, and gates
+the thread-state probe stamps on one cached flag:
+
+- `vendor/ps3recomp/runtime/ppu/ppu_loader.cpp`: `lv2_syscall` moves
+  `case 988` / `case 403` (`sys_tty_write`, including `char tty[0x4001]`) into
+  `noinline, cold` `lv2_syscall_tty_write`.
+- `vendor/ps3recomp/runtime/ppu/ppu_hle.cpp`: `ps3_hle_call` moves the
+  `HLE_BT_EVERY` dump, the `sys_process_exit` exit-chain dump, the PRX export
+  bridge, and the unresolved-NID path into `noinline, cold` helpers
+  (`ps3_hle_bt_every_dump`, `ps3_hle_exit_chain`, `ps3_hle_prx_call`,
+  `ps3_hle_handle_unresolved`). The early TOC spill (`FLOW_NOSPILL`) is
+  removed so only `_TocGuard` writes `vm_write64(sp + 0x28, toc)` on exit.
+  The unused `g_last_hle_name` and `g_hle_inflight` globals and writes are
+  removed after a repository search found no reader.
+- `vendor/ps3recomp/runtime/syscalls/sys_cond.c` and `sys_semaphore.c`:
+  `sys_cond_wait_impl` caches `PS3_COND_PEEK` and `PS3_COND_SPURIOUS_MS` once
+  per process. `sys_semaphore_wait_impl` caches `SEMTID` and `SEMCHAIN` once
+  per process. Waiter-list and mutex order, error diagnostics, and
+  `ppu_gcm_pump()` keep their behavior.
+- `vendor/ps3recomp/runtime/syscalls/sys_ppu_thread.c` and `sys_ppu_thread.h`:
+  adds cached `g_ppu_thread_probe`, initialized once by
+  `ppu_thread_probe_init()` when `RD_PROBE_THREADSTATES` or
+  `PS3_LWMUTEX_TRACE` is set. `ppu_prof_stamp`, `ppu_thread_wait_begin`,
+  `ppu_thread_wait_end`, and the call sites in `lv2_syscall` and
+  `ps3_hle_call` skip work when `g_ppu_thread_probe` is 0.
+
+Switches: `PS3_COND_PEEK`, `PS3_COND_SPURIOUS_MS`, `SEMTID`, `SEMCHAIN`,
+`RD_PROBE_THREADSTATES`, `PS3_LWMUTEX_TRACE`. The early `FLOW_NOSPILL` switch
+is removed because the early TOC spill is gone.
+
+Checks:
+
+- Single-TU compiles of `ppu_loader.cpp` and `ppu_hle.cpp` with production
+  flags: `lv2_syscall` frame drops from `0x4258` (16984 bytes with `__chkstk`)
+  to `0x98` (152 bytes, no `__chkstk`); `ps3_hle_call` frame drops from
+  `0x8d8` (2264 bytes) to `0xd8` (216 bytes).
+- `scripts/check_ppu_fastmem3.py`, `scripts/check_ppu_fastmem_diet.py`,
+  `scripts/check_runtime_profile.py`, `scripts/check_spu_lane_trace.py`,
+  `scripts/check_ppu_wait_profile.py`, `scripts/check_spurs_attribute_hle.py`,
+  `scripts/check_job_capture.py`, `scripts/check_native_atomic_observer.py`,
+  `scripts/check_rsx_texture_watch.py`, `scripts/check_rsx_cpu_surface.py`,
+  `scripts/check_rsx_read_sync_edge.py`.
+
+No measured result yet.
+
+Limits: the one-shot `[prof-stamp]` diagnostic lines on boot print only when
+`RD_PROBE_THREADSTATES` or `PS3_LWMUTEX_TRACE` is set. A nested guest callback
+during an HLE call sees the caller TOC slot `[r1+0x28]` updated on HLE exit
+rather than before dispatch.
+
 ## PPU indirect call dispatcher diet (#348)
 
 Branch `perf/issue348-ppu-hotpath` slims `ps3_indirect_call_impl<false>` in

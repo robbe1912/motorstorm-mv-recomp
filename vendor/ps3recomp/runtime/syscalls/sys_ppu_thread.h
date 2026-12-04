@@ -100,6 +100,8 @@ int64_t sys_ppu_thread_create(ppu_context* ctx);
  * main (thread_id 0 broke every owner-tracking sync primitive). */
 uint64_t ppu_thread_register_main(void);
 /* RD_PROBE_THREADSTATES: blocked-on tagging read by threadstate_probe.c */
+extern int g_ppu_thread_probe;
+void ppu_thread_probe_init(void);
 void ppu_thread_wait_begin(ppu_context* ctx, const char* kind, uint64_t a, uint64_t b);
 void ppu_thread_wait_end(ppu_context* ctx);
 void* ppu_thread_host_handle(unsigned tid);

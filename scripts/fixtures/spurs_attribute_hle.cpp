@@ -17,6 +17,8 @@ uint32_t prx_resolve_export(uint32_t) { return 0; }
 void ps3_indirect_call(ppu_context*) { std::abort(); }
 uint64_t ppu_guest_call(uint32_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t) { std::abort(); }
 void ppu_prof_stamp(void*,unsigned) {}
+int g_ppu_thread_probe=0;
+void ppu_thread_probe_init() {}
 void ppu_gcm_pump() {}
 uint32_t ppu_prof_resolve_host(void*) { return 0; }
 void ps3_msf(const char*,...) {}

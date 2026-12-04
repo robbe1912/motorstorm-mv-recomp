@@ -119,8 +119,8 @@ MUTANTS = {
     'dma-line-unconditional': ('runtime/spu/spu_dma.h', '    if (spu->policy_mode && spu_lane_trace()) {',
                                '    if (spu->policy_mode) {'),
     'wait-line-unconditional': ('runtime/syscalls/sys_semaphore.c',
-                                '      else if (!getenv("SEMTID") && spu_lane_trace())',
-                                '      else if (!getenv("SEMTID"))'),
+                                '      else if (!s_semtid && spu_lane_trace())',
+                                '      else if (!s_semtid)'),
     'fetch-poll-line-unconditional': ('runtime/spu/spu_dma.h',
                                       '              if (spu->policy_mode && spu_lane_trace() && '
                                       '((cmd & 0xF0u) == 0x40u) && vm_base',
