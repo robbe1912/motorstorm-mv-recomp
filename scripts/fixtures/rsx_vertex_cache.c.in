@@ -90,6 +90,28 @@ static u32 upload_strip_vp_indexed(const rsx_state* s, u32 first, u32 count, int
     if (!s_vc_io.dst) s_d3d.vp_vb_offset += o * s_vp_layout.stride;
     return o;
 }
+static u32 upload_tris_vp(const rsx_state* s, u32 first, u32 count)
+{
+    ++s_uploads; u8* out = out_base();
+    for (u32 k = 0; k < count; ++k) emit(s, first + k, out + (u64)k * s_vp_layout.stride);
+    if (!s_vc_io.dst) s_d3d.vp_vb_offset += count * s_vp_layout.stride;
+    return count;
+}
+static u32 upload_strip_vp(const rsx_state* s, u32 first, u32 count, int fan)
+{
+    ++s_uploads; u8* out = out_base(); u32 o = 0;
+    if (count < 3) return 0;
+    for (u32 t = 0; t < count - 2; ++t) {
+        u32 a = fan ? first : first + t;
+        u32 b = (!fan && (t & 1u)) ? first + t + 2 : first + t + 1;
+        u32 c = (!fan && (t & 1u)) ? first + t + 1 : first + t + 2;
+        emit(s, a, out + (u64)(o++) * s_vp_layout.stride);
+        emit(s, b, out + (u64)(o++) * s_vp_layout.stride);
+        emit(s, c, out + (u64)(o++) * s_vp_layout.stride);
+    }
+    if (!s_vc_io.dst) s_d3d.vp_vb_offset += o * s_vp_layout.stride;
+    return o;
+}
 static unsigned s_waits; static u32 s_other_top_at_wait;
 static u32 vc_test_other(void);
 static void wait_for_gpu_required(void) { ++s_waits; s_other_top_at_wait = vc_test_other(); }
@@ -98,6 +120,8 @@ static void wait_for_gpu_required(void) { ++s_waits; s_other_top_at_wait = vc_te
 @VC_FRAME@
 @VC_RING@
 @VC_UPLOAD@
+@VC_RING_ARRAYS@
+@VC_UPLOAD_ARRAYS@
 static u32 vc_test_other(void) { return s_vca[s_vca_active ^ 1].top; }
 
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #x); return 1; } } while (0)
@@ -116,6 +140,8 @@ static u32 reference(int kind, const u32* idx, u32 n)
 static const u8* at(u32 rec, u32 buf) { return buf ? s_vca[buf - 1].mem + rec : ring + rec; }
 static u32 call(int kind, u32 first, u32 count, u32* rec, u32* buf)
 { *rec = s_d3d.vp_vb_offset; *buf = 0; return vc_upload(&state, first, count, kind, 0, rec, buf); }
+static u32 call_arr(int kind, u32 first, u32 count, u32* rec, u32* buf)
+{ *rec = s_d3d.vp_vb_offset; *buf = 0; return vc_upload_arrays(&state, first, count, kind, 0, rec, buf); }
 static void put_index(u32 k, u32 v) { u8 b[2] = { (u8)(v >> 8), (u8)v }; guest_write(0x840000 + 2 * k, b, 2); }
 static void set_indices(u32 k, const u32* v, u32 n) { for (u32 i = 0; i < n; ++i) put_index(k + i, v[i]); }
 
@@ -294,6 +320,42 @@ int main(void)
     { u8 b = 0x33; guest_write(0x830010 + 2 * 32 + 4, &b, 1); }
     n = call(0, 0, 6, &rec, &buf);
     CHECK(n == 6 && s_uploads == up + 2);
-    puts("PASS production vertex cache: fill, hit, element/array/index writes, untouched pages, key constants, strip cursor and held spans, arena switch, room, refused watch, verify");
+
+    /* Non-indexed array vertex cache: fill, hit, write invalidation, strip
+     * expansion, and dynamic-buffer ring bypass after consecutive dirty writes. */
+    const u32 seq6[6] = { 10, 11, 12, 13, 14, 15 };
+    up = s_uploads;
+    n = call_arr(0, 10, 6, &rec0, &buf0);
+    e = reference(0, seq6, 6);
+    CHECK(n == 6 && e == 6 && buf0 != 0 && s_uploads == up + 1 && !memcmp(at(rec0, buf0), expect, n * 32));
+    n = call_arr(0, 10, 6, &rec, &buf);
+    CHECK(n == 6 && s_uploads == up + 1 && rec == rec0 && buf == buf0);
+    /* Write to guest vertex 12 invalidates the cached non-indexed entry. */
+    { u8 b = 0xAA; guest_write(0x830000 + 12 * 32 + 2, &b, 1); }
+    n = call_arr(0, 10, 6, &rec, &buf);
+    e = reference(0, seq6, 6);
+    CHECK(n == 6 && s_uploads == up + 2 && buf != 0 && !memcmp(at(rec, buf), expect, n * 32));
+    /* A second consecutive dirty write marks the draw dynamic and bypasses
+     * the persistent arena to the ring without advancing arena->top. */
+    const u32 top_before_dyn = s_vca[s_vca_active].top;
+    { u8 b = 0xBB; guest_write(0x830000 + 13 * 32 + 2, &b, 1); }
+    n = call_arr(0, 10, 6, &rec, &buf);
+    e = reference(0, seq6, 6);
+    CHECK(n == 6 && buf == 0 && s_vca[s_vca_active].top == top_before_dyn && !memcmp(at(rec, buf), expect, n * 32));
+    /* Next frame still routes dynamic buffer to ring without arena allocation. */
+    s_vc_frame++;
+    { u8 b = 0xCC; guest_write(0x830000 + 14 * 32 + 2, &b, 1); }
+    n = call_arr(0, 10, 6, &rec, &buf);
+    e = reference(0, seq6, 6);
+    CHECK(n == 6 && buf == 0 && s_vca[s_vca_active].top == top_before_dyn && !memcmp(at(rec, buf), expect, n * 32));
+    /* Non-indexed strip expands count=5 -> 9 vertices and serves hits. */
+    const u32 seq5[5] = { 20, 21, 22, 23, 24 };
+    up = s_uploads;
+    n = call_arr(1, 20, 5, &rec0, &buf0);
+    e = reference(1, seq5, 5);
+    CHECK(n == 9 && e == 9 && buf0 != 0 && s_uploads == up + 1 && !memcmp(at(rec0, buf0), expect, n * 32));
+    n = call_arr(1, 20, 5, &rec, &buf);
+    CHECK(n == 9 && s_uploads == up + 1 && rec == rec0 && buf == buf0);
+    puts("PASS production vertex cache: fill, hit, element/array/index writes, untouched pages, key constants, strip cursor and held spans, arena switch, room, refused watch, verify, non-indexed arrays");
     return 0;
 }

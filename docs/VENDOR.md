@@ -4212,6 +4212,95 @@ value never set, cache not static, and exact value check ignored.
 
 Measured result: none. No run yet.
 
+## SPURS per-worker wakes, self-pick, and signal poll (#379)
+
+Game source commit: this branch. Ports upstream `ps3recomp` commits `fcfc3054`
+and `84a8cddf`, plus upstream PRs `#630` (`df835d63`), `#872`, `#894`, and `#899`.
+
+Four vendor changes reduce wake contention and hot-path overhead:
+
+- `vendor/ps3recomp/runtime/spu/spu_workload.c`: `spu_taskset_wait_signal`
+  uses `PS3RECOMP_SPU_SIGNAL_POLL_MS` (default `2` ms, clamped `1..1000` ms)
+  instead of a fixed `1000` ms timeout. `spu_wait_signal_tick` keeps the
+  once-per-second log (first 16 messages) and `LBP_WS_DRAIN` on wall time.
+- `vendor/ps3recomp/libs/spurs/cellSpurs.c`: caps `_cellSpursSendSignal` logs
+  at 16 lines and `4096 commands` job-chain logs at 8 lines.
+- `vendor/ps3recomp/runtime/syscalls/sys_event.c`: caches `YDKJ_EVT_LENIENT`,
+  `YDKJ_RDY_D2`, `YDKJ_Q23STACK`, `PS3_EVT_RECV_TRACE`, and `YDKJ_NO_PORTROUTE`
+  on first read with atomic helpers instead of calling `getenv` per syscall.
+- `vendor/ps3recomp/libs/spurs/cellSpurs.c`: moves `CONDITION_VARIABLE wake`
+  from `struct SpursInst` into each `struct SpursPmSlot` so coordinator
+  dispatches wake only the assigned lane (`WakeConditionVariable(&slot->wake)`)
+  and never broadcast in `spurs_api_unlock`. Extracts `spurs_pick` so a worker
+  picks its next eligible workload inline under `si->lock` (`SPURS_PICK_SELF`,
+  opt-out via `SPURS_SELF_PICK=0`) instead of parking through the coordinator.
+  Moves `spurs_poll_wake` and CV wakes outside `si->lock`, drops
+  `s_workload_registry_lock` from `cellSpursWakeUp`, and chains
+  `spurs_line_committed` into `g_spu_line_commit_hook` for lock-free request-line
+  wakes when `SPURS_KERNEL_NOTIFY=1`. Upstream RSX release-line wake (`7a902f90`,
+  `libs/video/rsx_commands.c`) and `spu_coh_watch` store wake (`fb7da2bf`,
+  `runtime/spu/spu_coherency.{h,c}`) remain deferred for cross-file integration.
+
+`python scripts/check_spurs_wakes.py --mutants` verifies zero idle-worker wakes
+on targeted dispatches, inline worker self-pick, `SPURS_SELF_PICK=0`, lock-free
+SPU request-line commits, and 5 mutants. `python scripts/check_spu_signal_poll.py
+--mutants` verifies `PS3RECOMP_SPU_SIGNAL_POLL_MS` clamping, 2 ms missed-wake
+recovery, 1000 ms override, wall-time `LBP_WS_DRAIN=1`, and 4 mutants.
+
+Measured result: none. No run yet.
+
+## Wave 2 RSX frame_clock optimizations (#377)
+
+Game source commit: this branch. Not in the fork.
+
+Four changes reduce CPU work on `frame_clock`:
+
+- **SSE4.1 tiled vertex fetch (`vendor/ps3recomp/libs/video/rsx_vertex_fetch.h`, `rsx_vertex_fetch.c`, `rsx_d3d12_backend.c`)**:
+  Adds runtime CPUID-gated SSE4.1/SSSE3 slot decoders in `rsx_vertex_fetch.h`
+  for formats `snorm16`, `f32`, `f16` (integer SIMD fallback alongside F16C),
+  `unorm8`, `sint16`, and `uint8`, using bit-exact reciprocal sums for `/255`
+  and `/32767` (ported from upstream `sp00nznet/ps3recomp` PR #896,
+  `ad51f24f`). Adds 32-vertex L1 tiled range/index fetchers with non-temporal
+  streaming flush to write-combined upload buffers, and wires
+  `rsx_vertex_fetch_plan` into `upload_tris_vp`, `upload_strip_vp` (single
+  decode per strip/fan vertex), `upload_quads_vp`, and `upload_tris_vp_indexed`.
+  `scripts/check_rsx_vertex_simd.py --mutants` verifies bit-exact parity
+  against the scalar reference across all 256 byte values, all 65,536 16-bit
+  values, `f32` edge values, `cmp`, unaligned strides, 1..4 components,
+  page-crossing MAIN IO, frequency dividers, and six source mutants.
+- **`vp_record_cb` and FP snapshot reuse (`vendor/ps3recomp/libs/video/rsx_d3d12_backend.c`, `rsx_fp_decompiler.c`)**:
+  Reads `c00` in `vp_record_cb` from `st->vertex_constants[0][0]` instead of
+  write-combined upload memory and caches `VP_NOFIXPROJ`, `VP_FIXPROJ`, and
+  `NO_ALPHATEST` in static flags. Replaces the 4 KiB page bucket in
+  `s_fp_snap_cur` with a 16-byte-granularity multiplicative hash
+  `vp_fp_snap_bucket(off)` so fragment programs sharing a 4 KiB page do not
+  evict each other. In `vp_fp_snap_take`, reuses a matching verified snapshot
+  on exact byte equality instead of re-walking, rehashing, and resetting
+  `s_fp_const_cache`. In `rsx_fp_decompiler.c`, replaces the 32 KiB `memset`
+  in `rsx_fp_collect_constants` with `out->count = 0` and uses a fast halfword
+  word reader.
+- **FIFO and method hot-path hoisting (`vendor/ps3recomp/libs/video/cellGcmSys.c`, `rsx_commands.c`)**:
+  Hoists debug and feature flags in `gcm_rsx_process_fifo_unlocked` out of the
+  per-dword loop into one-time `rsx_env_once` state and resolves `gcm_io2ea`
+  once per packet when a subchannel-0 packet stays inside one 1 MiB IO page.
+  Dispatches high-volume methods (`NV4097_SET_TRANSFORM_CONSTANT`,
+  `NV4097_SET_TRANSFORM_CONSTANT_LOAD`, vertex attributes, textures,
+  `NV4097_SET_BEGIN_END`, `NV4097_DRAW_ARRAYS`, `NV4097_DRAW_INDEX_ARRAY`)
+  ahead of cold state methods in `rsx_process_method`.
+- **Non-indexed `draw_arrays` vertex cache (`vendor/ps3recomp/libs/video/rsx_d3d12_backend.c`)**:
+  Adds `vc_ring_arrays` and `vc_upload_arrays` behind `RSX_VC_CACHE=1`
+  (`--vertex-cache 1`) for non-indexed `TRIANGLES`, `TRIANGLE_STRIP`, and
+  `TRIANGLE_FAN` draws, sharing the persistent two-arena write-watch cache and
+  `vc_join_run` continuation path while keeping `rsx_deform_capture` intact.
+  Uses O(1) `[first, first + count - 1]` watch spans, checks MAIN IO remap
+  state, and bypasses the arena to the ring after two consecutive dirty hits
+  so per-frame dynamic buffers do not burn arena space.
+  `scripts/check_rsx_vertex_cache.py` verifies fill, hit, write invalidation,
+  strip expansion, dynamic-buffer ring bypass, and 18 mutants across Windows
+  and Linux.
+
+Measured result: none. No run yet.
+
 ## SPU interpreter decode table, LS probe gate, drain fast return, and flat dispatch (#373)
 
 Game source commit: this branch. Upstream `ps3recomp` references: commit

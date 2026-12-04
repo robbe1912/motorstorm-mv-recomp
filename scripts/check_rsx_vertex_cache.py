@@ -32,6 +32,8 @@ MUTANTS = [
     ('room-unchecked', 'if (at + need > s_vca_bytes)', 'if (0)'),
     ('verify-into-ring', 's_vc_io.dst = scratch; s_vc_io.room = vneed;', ''),
     ('verify-never-compares', 'n != e->out || memcmp(scratch,', 'n != e->out && memcmp(scratch,'),
+    ('array-span-unchecked', 'if (ent->nspan) {', 'if (0 && ent->nspan) {'),
+    ('array-dynamic-not-bypassed', 'if (was_dirty && ent->pad_[0] >= 2u) {', 'if (0 && was_dirty && ent->pad_[0] >= 2u) {'),
 ]
 
 # Probe case -> (name, mutant anchor, replacement). The probe must exit 0 on
@@ -64,7 +66,8 @@ def source_checks(text):
     indexed = function(text, 'static void d3d12_draw_indexed(')
     assert 'const int bypass = vc_cont && s_d3d.draws[s_d3d.draw_count - 1].vb_buf == 0;' in indexed, 'ring continuations stay in the ring'
     assert 'dr->vb_byte_offset = rec; dr->vb_buf = rec_buf;' in indexed, 'indexed records carry their buffer'
-    assert text.count('dr->vb_byte_offset = rec; dr->vb_buf = 0;') == 2, 'array records name the ring'
+    assert text.count('dr->vb_byte_offset = rec; dr->vb_buf = 0;') == 1, 'quad array records name the ring'
+    assert text.count('dr->vb_byte_offset = rec; dr->vb_buf = rec_buf;') == 2, 'indexed and array triangle/strip records carry their buffer'
     present = text.index('rsx_fps_stats_on_present();')
     assert text.index('vc_frame();', present) - present < 64, 'arena switch at the counted present'
 
@@ -77,7 +80,8 @@ def build_run(out, name, text, env, fixture='rsx_vertex_cache.c.in', case=0):
     if case:
         template = f'#define VC_PROBE_CASE {case}\n' + template
     c = template.replace('@VC_DECLS@', decls).replace('@VC_FRAME@', function(t, 'static void vc_frame(void)\n{', first)) \
-        .replace('@VC_RING@', function(t, 'static u32 vc_ring(', first)).replace('@VC_UPLOAD@', function(t, 'static u32 vc_upload(', first))
+        .replace('@VC_RING@', function(t, 'static u32 vc_ring(', first)).replace('@VC_UPLOAD@', function(t, 'static u32 vc_upload(', first)) \
+        .replace('@VC_RING_ARRAYS@', function(t, 'static u32 vc_ring_arrays(', first)).replace('@VC_UPLOAD_ARRAYS@', function(t, 'static u32 vc_upload_arrays(', first))
     d = out / name
     d.mkdir()
     src, exe = d / 'check.c', d / ('check.exe' if os.name == 'nt' else 'check')
