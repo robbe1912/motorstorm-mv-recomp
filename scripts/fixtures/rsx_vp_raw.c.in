@@ -187,6 +187,8 @@ static struct { VPSlot* dst; u64 room; rsx_index_strip cursor; const rsx_state* 
 static int vc_enabled(void) { return 0; }
 static u32 vc_upload(const rsx_state* s, u32 f, u32 n, int kind, int bypass, u32* rec, u32* buf)
 { (void)s; (void)f; (void)n; (void)kind; (void)bypass; (void)rec; (void)buf; abort(); }
+static u32 vc_upload_arrays(const rsx_state* s, u32 f, u32 n, int kind, int bypass, u32* rec, u32* buf)
+{ (void)s; (void)f; (void)n; (void)kind; (void)bypass; (void)rec; (void)buf; abort(); }
 static void vc_join_run(u32 rec, u32 buf, u32 n) { (void)rec; (void)buf; (void)n; abort(); }
 @PROFILE@
 @IDXBUF@

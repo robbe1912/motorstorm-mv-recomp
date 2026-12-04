@@ -134,6 +134,7 @@ static void vc_arena_view(u32 arena, D3D12_GPU_VIRTUAL_ADDRESS* loc, UINT* size)
 static void vc_frame(void);
 static int vc_enabled(void);
 static u32 vc_upload(const rsx_state* state, u32 first, u32 count, int kind, int bypass, u32* rec, u32* buf);
+static u32 vc_upload_arrays(const rsx_state* state, u32 first, u32 count, int kind, int bypass, u32* rec, u32* buf);
 static void vc_join_run(u32 rec, u32 rec_buf, u32 emitted);
 #define VERTEX_STRIDE       36  /* bytes per host vertex: pos3 + col4 + uv2 */
 
@@ -10417,7 +10418,10 @@ static void d3d12_draw_arrays(void* ud, u32 primitive, u32 first, u32 count)
 
     if (!s_d3d.pipeline_ready || !s_d3d.vb_mapped) return;
     if (count == 0 || count > MAX_VERTICES) return;
-    if (!(s_d3d.current_rsx_state && s_d3d.current_rsx_state->vp_ucode_bytes >= 16 && vp_triangle_can_merge(primitive, first, s_d3d.vp_vb_offset, 0, 1, 1, 0)))
+    const int vc_arr = (primitive == RSX_PRIMITIVE_TRIANGLES || primitive == RSX_PRIMITIVE_TRIANGLE_STRIP
+                        || primitive == RSX_PRIMITIVE_TRIANGLE_FAN) && vc_enabled();
+    const int vc_arr_check_pos = !vc_arr || !s_d3d.draw_count || s_d3d.draws[s_d3d.draw_count - 1].vb_buf == 0;
+    if (!(s_d3d.current_rsx_state && s_d3d.current_rsx_state->vp_ucode_bytes >= 16 && vp_triangle_can_merge(primitive, first, s_d3d.vp_vb_offset, 0, 1, vc_arr_check_pos, 0)))
         ensure_draw_record_capacity();
 
     /* QUADS (prim 8) have no D3D12 topology; expand to a triangle list.
@@ -10541,10 +10545,22 @@ static void d3d12_draw_arrays(void* ud, u32 primitive, u32 first, u32 count)
         s_d3d.current_rsx_state && s_d3d.current_rsx_state->vp_ucode_bytes >= 16) {
         int vs_idx = vp_get_vs(s_d3d.current_rsx_state);
         vp_layout_begin(vs_idx);
-        u32 rec = s_d3d.vp_vb_offset;
-        u32 emitted = (primitive == RSX_PRIMITIVE_TRIANGLES)
-            ? upload_tris_vp(s_d3d.current_rsx_state, first, count)
-            : upload_strip_vp(s_d3d.current_rsx_state, first, count, primitive == RSX_PRIMITIVE_TRIANGLE_FAN);
+        const int vc_cont = vc_arr && primitive == RSX_PRIMITIVE_TRIANGLES &&
+            s_d3d.draw_count && s_d3d.draws[s_d3d.draw_count - 1].vs_idx == vs_idx &&
+            vp_triangle_can_merge(primitive, first, s_d3d.vp_vb_offset, 0, 1,
+                                  s_d3d.draws[s_d3d.draw_count - 1].vb_buf == 0, 0);
+        u32 rec = s_d3d.vp_vb_offset, rec_buf = 0;
+        u32 emitted;
+        if (vc_arr) {
+            const int bypass = vc_cont && s_d3d.draws[s_d3d.draw_count - 1].vb_buf == 0;
+            const int kind = primitive == RSX_PRIMITIVE_TRIANGLES ? 0
+                           : primitive == RSX_PRIMITIVE_TRIANGLE_STRIP ? 1 : 2;
+            emitted = vc_upload_arrays(s_d3d.current_rsx_state, first, count, kind, bypass, &rec, &rec_buf);
+        } else {
+            emitted = (primitive == RSX_PRIMITIVE_TRIANGLES)
+                ? upload_tris_vp(s_d3d.current_rsx_state, first, count)
+                : upload_strip_vp(s_d3d.current_rsx_state, first, count, primitive == RSX_PRIMITIVE_TRIANGLE_FAN);
+        }
         /* RSX splits one primitive stream across several DRAW_ARRAYS entries
          * inside a single BEGIN/END (each carries at most 256 vertices), and the
          * hardware concatenates them before assembling primitives. Recording a
@@ -10554,7 +10570,7 @@ static void d3d12_draw_arrays(void* ud, u32 primitive, u32 first, u32 count)
          * rendered as spike triangles with a zero texcoord along the tub rim.
          * The batches land contiguously in the vertex buffer, so extending the
          * previous record is all that is needed to restore the stream. */
-        if (emitted && vp_triangle_can_merge(primitive, first, rec, 0, 1, 1, 0)) {
+        if (emitted && vp_triangle_can_merge(primitive, first, rec, rec_buf, 1, 1, 0)) {
             D3D12DrawRecord* prev = &s_d3d.draws[s_d3d.draw_count - 1];
             const u32 prior_vertices = prev->vertex_count;
             prev->vertex_count += emitted;
@@ -10563,9 +10579,18 @@ static void d3d12_draw_arrays(void* ud, u32 primitive, u32 first, u32 count)
             vp_vs_unref(vs_idx);
             return;
         }
+        if (emitted && vc_cont) {
+            D3D12DrawRecord* prev = &s_d3d.draws[s_d3d.draw_count - 1];
+            const u32 prior_vertices = prev->vertex_count;
+            vc_join_run(rec, rec_buf, emitted);
+            s_d3d.merge_first_end = first + count;
+            rsx_deform_capture(prev, first, count, 0, primitive, prior_vertices);
+            vp_vs_unref(vs_idx);
+            return;
+        }
         if (emitted && s_d3d.draw_count < MAX_DRAWS) {
             D3D12DrawRecord* dr = &s_d3d.draws[s_d3d.draw_count];
-            dr->vb_byte_offset = rec; dr->vb_buf = 0;
+            dr->vb_byte_offset = rec; dr->vb_buf = rec_buf;
             dr->vertex_count   = emitted;
             dr->index_count = 0;
             dr->topology       = RSX_TOPOLOGY_TRIANGLES;
@@ -11816,6 +11841,187 @@ static void vc_join_run(u32 rec, u32 rec_buf, u32 emitted)
     pv->vertex_count += emitted;
     s_vcs.reemit++;
     s_vcs.reemit_v += pv->vertex_count;
+}
+static u32 vc_ring_arrays(const rsx_state* state, u32 first, u32 count, int kind)
+{
+    return kind ? upload_strip_vp(state, first, count, kind == 2) : upload_tris_vp(state, first, count);
+}
+/* Non-indexed vertex cache (RSX_VC_CACHE=1): kind 0 TRIANGLES, 1 STRIP, 2 FAN.
+ * Shares s_vc and s_vca[2] with vc_upload using bit 4 in keybuf[0] and
+ * idx_len == 0. Dynamic buffers that dirty on consecutive checks (pad_[0] >= 2)
+ * route directly to the ring without burning persistent arena space. */
+static u32 vc_upload_arrays(const rsx_state* state, u32 first, u32 count, int kind, int bypass, u32* rec, u32* buf)
+{
+    extern uint8_t* vm_base;
+    if (bypass || !state || !vm_base || !s_d3d.vp_vb_mapped || !state->vertex_attribs[0].enabled) {
+        s_vcs.bypass++;
+        return vc_ring_arrays(state, first, count, kind);
+    }
+    if (!count || (kind && count < 3u)) return 0;
+    if (first > 0xFFFFFFFFu - (count - 1u)) {
+        s_vcs.bypass++;
+        return vc_ring_arrays(state, first, count, kind);
+    }
+    LARGE_INTEGER t0 = {0};
+    if (s_vc_stats) QueryPerformanceCounter(&t0);
+    s_vcs.calls++;
+    const u32 ncarry = s_vp_layout.count;
+    u32 keybuf[96];
+    u32* kp = keybuf + 4;
+    u32 masks = 0, bad_stride = 0, any_freq = 0;
+    for (u32 k = 0; k < ncarry; k++) {
+        const u32 a = s_vp_layout.slot[k];
+        const rsx_vertex_attrib* att = &state->vertex_attribs[a];
+        const float* def4 = state->vertex_data4f[a];
+        if (att->enabled && att->stride) {
+            const u32 bit = 1u << a;
+            masks |= bit;
+            if (att->offset & 0x80000000u) masks |= bit << 16;
+            bad_stride |= att->stride;
+            any_freq |= att->frequency;
+            u32 nc = att->size ? att->size : 4u;
+            if (nc > 4u) nc = 4u;
+            const u32 type = att->type <= 7u ? att->type : 0u;
+            *kp++ = att->offset;
+            *kp++ = (att->stride << 8) | (nc << 4) | type;
+            if (nc < 4u && type != 6u) {
+                for (u32 lane = nc; lane < 4u; lane++) {
+                    memcpy(kp, &def4[lane], 4);
+                    kp++;
+                }
+            }
+        } else {
+            memcpy(kp, def4, 16);
+            kp += 4;
+        }
+    }
+    const u32 active_mask = masks & 0xFFFFu;
+    const u32 main_mask = masks >> 16;
+    if (vc_popcnt16(active_mask) > 8u || bad_stride > 0xFFFFFFu || (any_freq > 1u && !vc_nofreq())) {
+        s_vcs.bypass++;
+        return vc_ring_arrays(state, first, count, kind);
+    }
+    keybuf[0] = 0x10u | (u32)kind | (active_mask << 16);
+    keybuf[1] = first;
+    keybuf[2] = count;
+    keybuf[3] = s_vp_layout.mask;
+    u64 key = XXH3_64bits(keybuf, (size_t)(kp - keybuf) * sizeof(u32)); if (!key) key = 1;
+    vc_ent* ent = NULL; vc_ent* victim = NULL;
+    for (u32 n = 0; n < VC_PROBE; n++) {
+        vc_ent* c = &s_vc[((u32)key + n) & (VC_N - 1)];
+        if (c->key == key) { ent = c; break; }
+        if (!c->key) { victim = c; break; }
+        if (!victim || c->last_frame < victim->last_frame) victim = c;
+    }
+    const u32 stride = s_vp_layout.stride;
+    int was_dirty = 0;
+    if (ent && ent->idx_len == 0) {
+        if (ent->valid && ent->gen == s_vca[ent->arena].gen && ent->stride == stride) {
+            int ok = 1;
+            if (ent->nspan) {
+                const u32 nspan = ent->nspan;
+                ok = vm_clean_since(ent->ea0, ent->len0, ent->ep0);
+                if (ok && nspan > 1u) {
+                    for (u32 i = 1; ok && i < nspan; i++)
+                        ok = vm_clean_since(ent->sp[i - 1].ea, ent->sp[i - 1].len, ent->sp[i - 1].ep);
+                }
+            }
+            if (ok && main_mask && ent->mn <= ent->mx)
+                ok = vc_check_main_spans(ent, state, main_mask);
+            if (ok) {
+                if (ent->last_frame != s_vc_frame) ent->last_frame = s_vc_frame;
+                ent->pad_[0] = 0;
+                *rec = ent->off; *buf = ent->arena + 1u;
+                s_vcs.hit++; s_vcs.hit_v += ent->out;
+                if (s_vc_stats) { LARGE_INTEGER t1; QueryPerformanceCounter(&t1); s_vcs.t_hit += (u64)(t1.QuadPart - t0.QuadPart); }
+                return ent->out;
+            }
+            was_dirty = 1;
+            if (ent->pad_[0] < 255u) ent->pad_[0]++;
+        } else if (!ent->valid && ent->pad_[0] >= 2u && (s_vc_frame - ent->last_frame) <= 4u) {
+            ent->last_frame = s_vc_frame;
+            s_vcs.bypass++;
+            return vc_ring_arrays(state, first, count, kind);
+        }
+        if (was_dirty && ent->pad_[0] >= 2u) {
+            ent->valid = 0;
+            ent->last_frame = s_vc_frame;
+            s_vcs.dirty++;
+            s_vcs.bypass++;
+            return vc_ring_arrays(state, first, count, kind);
+        }
+    }
+    vc_arena* arena = &s_vca[s_vca_active];
+    const u64 out_v = kind ? (u64)(count - 2u) * 3u : (u64)count;
+    const u64 arr_need = out_v * stride;
+    const u64 arr_at = ((u64)arena->top + stride - 1u) / stride * stride;
+    if (arr_at + arr_need > s_vca_bytes) { s_vcs.full++; return vc_ring_arrays(state, first, count, kind); }
+    u8 streak = 0;
+    if (ent) { streak = was_dirty ? ent->pad_[0] : 0u; s_vcs.dirty++; }
+    else { ent = victim; memset(ent, 0, sizeof *ent); ent->key = key; }
+    ent->valid = 1; ent->nspan = 0;
+    ent->idx_ea = 0; ent->idx_len = 0; ent->ep_idx = 0;
+    ent->pad_[0] = streak;
+    const u32 mn = first;
+    const u32 mx = first + count - 1u;
+    ent->mn = mn; ent->mx = mx;
+    u32 seg_ea[8], seg_end[8];
+    u32 nseg = 0, nmain = 0;
+    for (u32 bits = active_mask; bits; bits &= bits - 1u) {
+        const u32 ai = vc_ctz16(bits);
+        const rsx_vertex_attrib* att = &state->vertex_attribs[ai];
+        const vc_slot sl = { att->offset & 0x7FFFFFFFu, att->stride, (att->offset & 0x80000000u) ? 0u : 1u };
+        const u64 span = (u64)(mx - mn) * sl.stride;
+        u32 lo;
+        if (span > (64u << 20) || !vc_slot_span(&sl, mn, span, &lo)) { s_vcs.noncontig++; ent->valid = 0; break; }
+        const u32 len = (u32)span + 16u;
+        if ((u64)lo + len > 0x100000000ull) { s_vcs.noncontig++; ent->valid = 0; break; }
+        if (!sl.location) ent->main_ea[nmain++] = lo;
+        const u32 end = lo + len - 1u;
+        u32 j = nseg++;
+        while (j > 0 && seg_ea[j - 1] > lo) {
+            seg_ea[j] = seg_ea[j - 1];
+            seg_end[j] = seg_end[j - 1];
+            j--;
+        }
+        seg_ea[j] = lo; seg_end[j] = end;
+    }
+    if (ent->valid && nseg) {
+        u32 w = 0;
+        for (u32 i = 1; i < nseg; i++) {
+            if ((seg_ea[i] >> 12) <= (seg_end[w] >> 12)) {
+                if (seg_end[i] > seg_end[w]) seg_end[w] = seg_end[i];
+            } else {
+                w++;
+                seg_ea[w] = seg_ea[i];
+                seg_end[w] = seg_end[i];
+            }
+        }
+        const u32 nw = w + 1u;
+        ent->ea0 = seg_ea[0];
+        ent->len0 = seg_end[0] - seg_ea[0] + 1u;
+        ent->ep0 = vm_watch(ent->ea0, ent->len0);
+        if (!ent->ep0) ent->valid = 0;
+        for (u32 i = 1; i < nw; i++) {
+            ent->sp[i - 1].ea = seg_ea[i];
+            ent->sp[i - 1].len = seg_end[i] - seg_ea[i] + 1u;
+            ent->sp[i - 1].ep = vm_watch(ent->sp[i - 1].ea, ent->sp[i - 1].len);
+            if (!ent->sp[i - 1].ep) ent->valid = 0;
+        }
+        ent->nspan = (u8)nw;
+    }
+    if (!ent->valid) s_vcs.unwatched++;
+    s_vc_io.dst = (VPSlot*)(arena->mem + arr_at);
+    s_vc_io.room = arr_need;
+    const u32 n = vc_ring_arrays(state, first, count, kind);
+    s_vc_io.dst = NULL;
+    ent->off = (u32)arr_at; ent->out = n; ent->stride = (u16)stride;
+    ent->arena = (u8)s_vca_active; ent->gen = arena->gen; ent->last_frame = s_vc_frame;
+    arena->top = (u32)(arr_at + (u64)n * stride);
+    *rec = (u32)arr_at; *buf = s_vca_active + 1u;
+    s_vcs.fill++; s_vcs.fill_v += n;
+    if (s_vc_stats) { LARGE_INTEGER t1; QueryPerformanceCounter(&t1); s_vcs.t_fill += (u64)(t1.QuadPart - t0.QuadPart); }
+    return n;
 }
 
 #else /* !_WIN32 */

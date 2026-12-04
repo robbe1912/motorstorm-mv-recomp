@@ -94,6 +94,8 @@ def deform_unit(backend, deform):
         function(backend, 'static u32 vc_ring('),
         function(backend, 'static u32 vc_upload('),
         function(backend, 'static void vc_join_run('),
+        function(backend, 'static u32 vc_ring_arrays('),
+        function(backend, 'static u32 vc_upload_arrays('),
         function(backend, 'static int vp_triangle_can_merge('),
         function(backend, 'static void d3d12_draw_arrays('),
         function(backend, 'static void d3d12_draw_indexed('),
