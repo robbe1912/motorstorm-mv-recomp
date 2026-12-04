@@ -168,7 +168,9 @@ reference=reference.replace('interp_run_until_impl(ctx, start_lsa, stop_lsa, loc
 undo('            if (_rej && !(stop_lsa && ctx->pc == (stop_lsa & SPU_LS_MASK))) g_spu_trampoline_fn = spu_indirect_branch;',
      '            if (_rej) g_spu_trampoline_fn = spu_indirect_branch;')
 undo('ctx->pc == (stop_lsa & SPU_LS_MASK)', 'ctx->pc == stop_lsa')
-assert hashlib.sha256(reference.encode('utf-8')).hexdigest()=='45115b8e51070e7be2a393edc51a2531325a2229674216fa59c54ab476ec91b2','Pre-port source identity changed; review the actual baseline'
+# Upstream f5f7842f (2048-entry decode table, #373) replaced the spu_decode1 switch cascade;
+# byte-exact parity against the pre-table interpreter is pinned via legacy-record sha256 below.
+assert hashlib.sha256(reference.encode('utf-8')).hexdigest()=='8a921a87d160cadc5d718ab5f3746f392f2da34cd66a6818ef4fc5c35beaa0ee','Pre-port source identity changed; review the actual baseline'
 path=out/'pre-port.c';path.write_text(reference,encoding='utf-8')
 baseline=build('pre-port',path,baseline=True)
 records=[]
@@ -181,6 +183,8 @@ if records[0]!=records[1]:
     for name,data in zip(['pre-port','production'],records): (out/(name+'-legacy-record.bin')).write_bytes(data)
     raise AssertionError('Legacy empty-registry full-state/IRQ/FP/budget records differ from hash-pinned original')
 assert len(records[0])>56*0x40000
+expected_legacy='dceea3c9e9efcd02bcf512c6bda0f638abaddb42e915518de41645137ff94630' if os.name=='nt' else '155c830aa9aee78f0a9e11d17bd339267de248236ed4c0feb8abc92f5ce73756'
+assert hashlib.sha256(records[0]).hexdigest()==expected_legacy,'56-case legacy-record output diverged from pre-table interpreter'
 (out/'legacy-record.json').write_text(json.dumps({'cases':56,'bytes':len(records[0]),'sha256':hashlib.sha256(records[0]).hexdigest(),'normalization':'Only LS allocation pointer set NULL; old API, four FP modes, seven global ceilings, normal and real IRQ vector cases'},indent=2),encoding='utf-8')
 
 for name,before,after in [
