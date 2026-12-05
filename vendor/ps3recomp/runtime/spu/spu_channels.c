@@ -2294,6 +2294,10 @@ static spu_ovl_src s_ovl_src[SPU_OVL_SRC_MAX];
 static int s_ovl_src_count = 0;
 static uint16_t s_ovl_ea_idx[SPU_OVL_HASH_CAP];
 static uint16_t s_ovl_sig_idx[SPU_OVL_HASH_CAP];
+/* Summary for the O(1) reject in spu_overlay_note_get: the EA range of the
+ * entries keyed by EA, and the count of the entries keyed by signature. */
+static uint32_t s_ovl_ea_lo = 0xFFFFFFFFu, s_ovl_ea_hi;
+static int s_ovl_sig_n = 0;
 
 static inline uint32_t spu_ovl_hash_ea(uint32_t ea)
 {
@@ -2331,6 +2335,13 @@ static void spu_ovl_append_entry(uint32_t content_ea, uint32_t span,
     e->span = span;
     if (has_sig) memcpy(e->sig, sig, 16);
     else memset(e->sig, 0, 16);
+    /* The summary precedes the count: a GET on another thread that sees the
+     * count sees the summary of this entry too. */
+    if (has_sig) s_ovl_sig_n++;
+    else {
+        if (content_ea < s_ovl_ea_lo) s_ovl_ea_lo = content_ea;
+        if (content_ea > s_ovl_ea_hi) s_ovl_ea_hi = content_ea;
+    }
     s_ovl_src_count = ord + 1;
     if (has_sig) {
         uint32_t slot = spu_ovl_hash_sig(e->sig) & SPU_OVL_HASH_MASK;
@@ -2550,10 +2561,90 @@ static unsigned s_stage_good_n;
  * that form, so the runtime hashes no byte of it and offers no key. A burst
  * is sorted when it holds 0x30 bytes. The keys of each other burst do not
  * change. */
-/* Hash one transfer of a burst that is not data: every byte into the legacy
- * key, the bytes of the declared span into the header key. Returns 1 when
- * the header key is complete at the end of this call. */
-static int stage_hash_bytes(spu_context* ctx, const uint8_t* ls, uint32_t size)
+/* Hash memo. The two keys are functions of the bytes of the burst and of
+ * the declared span. A hash call that repeats an earlier call of equal
+ * bytes, at the same burst offset and with the same length, therefore ends
+ * in the same two states. A set holds SPU_STAGE_MEMO_WAYS ways. A way holds
+ * one image: its bytes, and for each hash call of the burst that filled it
+ * the offset, the length and both states after the call. A call that
+ * matches the next record of its way adopts the states and hashes no byte.
+ * The first call that differs makes the burst the new content of the way
+ * from that record on. The records before it are proved equal already. The
+ * bytes are compared, never trusted: a changed byte at the same address is
+ * hashed. The ways serve each context: a lane alternates between a few job
+ * images and between its policy contexts.
+ * The cursor of the burst in progress (way, record, mode) is one per set.
+ * It names the context and the state the context must have at its next
+ * call: the burst offset and the three hash fields. A call continues a memo
+ * only when all are its own. Equal hash states prove that the burst hashed
+ * the same bytes before the call, which is the proof the registry keys rest
+ * on. A burst that began in another context, in a copy of the context, or in
+ * another set hashes to its end.
+ * A hash call leases its set for the length of the call, so a thread that
+ * exits holds no set. Each thread starts its scan for a free set at the set
+ * it used last, so lanes that hash at the same time keep different sets.
+ * SPU_STAGE_MEMO=0 compiles the hash without the memo. The checks build it
+ * as the reference. SPU_STAGE_HASH_ACCOUNTING counts the bytes that a test
+ * build hashes. */
+#ifndef SPU_STAGE_MEMO
+#define SPU_STAGE_MEMO 1
+#endif
+#if SPU_STAGE_MEMO
+/* Capacity: each lifted jobmod image with its load padding; the largest is
+ * 0x1DDC0. A burst that outgrows a way keeps the records before that point. */
+#define SPU_STAGE_MEMO_CAP   0x20000u
+#define SPU_STAGE_MEMO_RECS  64u       /* hash calls per way */
+#define SPU_STAGE_MEMO_WAYS  4u        /* images per set */
+#define SPU_STAGE_MEMO_POOL  16u       /* sets: hash calls that can run at the same time */
+/* One hash call of a memoized burst: bytes [off, off + n) of the burst and
+ * the states after it. Bit 31 of hdr_len: the header key completed in this
+ * call. */
+typedef struct { uint32_t off, n, hdr_len; uint64_t fnv, hdr_fnv; } spu_stage_memo_rec;
+typedef struct {
+    uint32_t nrec;      /* records; they tile the bytes of the way from its start */
+    uint32_t span;      /* the declared span the records were taken under */
+    spu_stage_memo_rec rec[SPU_STAGE_MEMO_RECS];
+    uint8_t bytes[SPU_STAGE_MEMO_CAP];
+} spu_stage_memo;
+typedef struct {
+    unsigned char leased;    /* one hash call at a time holds the set */
+    /* The cursor of the burst in progress. */
+    spu_context* ctx;
+    uint32_t off_next;       /* burst offset of the next call */
+    uint64_t fnv, hdr_fnv;   /* the hash states the context must have then */
+    uint32_t hdr_len;
+    spu_stage_memo* way;    /* NULL until the first hash call of the burst selects one */
+    uint32_t next;          /* records proved equal, or rewritten, so far */
+    int recording;          /* 0: replay. 1: the burst rewrites the way from record
+                             * `next`. 2: the burst outgrew the way. */
+    unsigned victim;        /* the next way for a burst that matches no way */
+    spu_stage_memo ways[SPU_STAGE_MEMO_WAYS];
+} spu_stage_memo_set;
+static spu_stage_memo_set s_stage_memo[SPU_STAGE_MEMO_POOL];
+static unsigned s_stage_memo_next;       /* start index of the scan, one per thread */
+static _Thread_local int t_stage_memo = -1;   /* the set this thread used last */
+/* Lease a set for one hash call, or NULL when each set is leased. */
+static spu_stage_memo_set* stage_memo_lease(void)
+{
+    if (t_stage_memo < 0)
+        t_stage_memo = (int)(__atomic_fetch_add(&s_stage_memo_next, 1u, __ATOMIC_RELAXED) % SPU_STAGE_MEMO_POOL);
+    for (unsigned i = 0; i < SPU_STAGE_MEMO_POOL; ++i) {
+        unsigned k = (unsigned)(t_stage_memo + (int)i) % SPU_STAGE_MEMO_POOL;
+        if (!__atomic_test_and_set(&s_stage_memo[k].leased, __ATOMIC_ACQUIRE)) {
+            t_stage_memo = (int)k;
+            return &s_stage_memo[k];
+        }
+    }
+    return NULL;
+}
+#endif
+#ifdef SPU_STAGE_HASH_ACCOUNTING
+static uint64_t s_stage_hash_account;    /* bytes hashed; test builds only */
+#endif
+/* The hash itself: every byte into the legacy key, the bytes of the declared
+ * span into the header key. Returns 1 when the header key is complete at
+ * the end of this call. */
+static int stage_hash_plain(spu_context* ctx, const uint8_t* ls, uint32_t size)
 {
     uint64_t h = ctx->stage_fnv;
     int header_ready = 0;
@@ -2572,7 +2663,96 @@ static int stage_hash_bytes(spu_context* ctx, const uint8_t* ls, uint32_t size)
             h = (h ^ ls[i]) * 1099511628211ULL;
     }
     ctx->stage_fnv = h;
+#ifdef SPU_STAGE_HASH_ACCOUNTING
+    s_stage_hash_account += size;
+#endif
     return header_ready;
+}
+#if SPU_STAGE_MEMO
+/* The cursor holds the state the context must have at its next call. */
+static void stage_memo_save(spu_stage_memo_set* s, const spu_context* ctx, uint32_t off, uint32_t size)
+{
+    s->off_next = off + size;
+    s->fnv = ctx->stage_fnv;
+    s->hdr_fnv = ctx->stage_hdr_fnv;
+    s->hdr_len = ctx->stage_hdr_len;
+}
+/* The memo of one hash call in a leased set. Same return value as
+ * stage_hash_plain. */
+static int stage_memo_hash(spu_stage_memo_set* s, spu_context* ctx, const uint8_t* ls, uint32_t size)
+{
+    /* Offset of these bytes in the burst. Both callers pass a buffer of the
+     * burst in LS, so the offset is 0 at the first hash call of a burst. */
+    const uint32_t off = (uint32_t)(ls - ctx->ls) - ctx->stage_lo;
+    if (!off) {
+        s->ctx = ctx;
+        s->way = NULL;
+        s->next = 0;
+        s->recording = 0;
+    } else if (s->ctx != ctx || off != s->off_next || ctx->stage_fnv != s->fnv ||
+               ctx->stage_hdr_fnv != s->hdr_fnv || ctx->stage_hdr_len != s->hdr_len) {
+        return stage_hash_plain(ctx, ls, size);   /* the burst began elsewhere */
+    }
+    if (!s->way) {
+        /* The way whose first record is this call, else the next way. */
+        for (unsigned i = 0; i < SPU_STAGE_MEMO_WAYS && !s->way; ++i) {
+            spu_stage_memo* w = &s->ways[i];
+            if (w->nrec && w->span == ctx->stage_hdr_span && w->rec[0].n == size &&
+                memcmp(w->bytes, ls, size) == 0)
+                s->way = w;
+        }
+        if (!s->way) {
+            s->way = &s->ways[s->victim++ % SPU_STAGE_MEMO_WAYS];
+            s->recording = 1;
+        }
+        s->next = 0;
+    }
+    if (!s->recording) {
+        spu_stage_memo* w = s->way;
+        const spu_stage_memo_rec* r = s->next < w->nrec ? &w->rec[s->next] : NULL;
+        if (r && r->off == off && r->n == size && memcmp(w->bytes + off, ls, size) == 0) {
+            ctx->stage_fnv = r->fnv;
+            ctx->stage_hdr_fnv = r->hdr_fnv;
+            ctx->stage_hdr_len = r->hdr_len & 0x7FFFFFFFu;
+            ++s->next;
+            const int ready = (int)(r->hdr_len >> 31);
+            stage_memo_save(s, ctx, off, size);
+            return ready;
+        }
+        s->recording = 1;   /* the burst is new from this record on */
+    }
+    const int header_ready = stage_hash_plain(ctx, ls, size);
+    if (s->recording == 1) {
+        spu_stage_memo* w = s->way;
+        if (off + size <= SPU_STAGE_MEMO_CAP && s->next < SPU_STAGE_MEMO_RECS) {
+            spu_stage_memo_rec* r = &w->rec[s->next++];
+            r->off = off;
+            r->n = size;
+            r->fnv = ctx->stage_fnv;
+            r->hdr_fnv = ctx->stage_hdr_fnv;
+            r->hdr_len = ctx->stage_hdr_len | (header_ready ? 0x80000000u : 0u);
+            if (!off) w->span = ctx->stage_hdr_span;
+            memcpy(w->bytes + off, ls, size);
+        } else
+            s->recording = 2;   /* the burst outgrew the way: its earlier records stay */
+        w->nrec = s->next;
+    }
+    stage_memo_save(s, ctx, off, size);
+    return header_ready;
+}
+#endif
+/* Hash one transfer of a burst that is not data, or take the states of the
+ * memo. Same return value as stage_hash_plain. */
+static int stage_hash_bytes(spu_context* ctx, const uint8_t* ls, uint32_t size)
+{
+#if SPU_STAGE_MEMO
+    spu_stage_memo_set* s = stage_memo_lease();
+    const int header_ready = s ? stage_memo_hash(s, ctx, ls, size) : stage_hash_plain(ctx, ls, size);
+    if (s) __atomic_clear(&s->leased, __ATOMIC_RELEASE);
+    return header_ready;
+#else
+    return stage_hash_plain(ctx, ls, size);
+#endif
 }
 /* Account one policy-mode transfer into LS [lsa, lsa+size). Writes the
  * candidate registry keys, legacy first, and returns how many (0..2). */
@@ -2607,6 +2787,24 @@ static unsigned spu_stage_accumulate(spu_context* ctx, const uint8_t* ls, uint32
 }
 /* ---- end staged jobmod identity ---- */
 
+/* O(1) reject for the MFC GET path, for a transfer after the resident-code
+ * loop. The transfer can change no decision and no state that a later
+ * transfer reads when: no entry keyed by EA holds its EA (the registry
+ * summary gives the range), no entry keyed by signature can match (they need
+ * at least 512 bytes), and the staging path cannot hash. The staging path
+ * cannot hash outside the policy window, and in header mode for a burst
+ * start without the C0DEC0DE magic: that burst is data. A burst in progress
+ * is never rejected: its transfer continues the burst. */
+static inline int spu_overlay_get_reject(spu_context* ctx, uint32_t ea, const uint8_t* ls,
+                                         uint32_t lsa, uint32_t size)
+{
+    if (ea >= s_ovl_ea_lo && ea <= s_ovl_ea_hi) return 0;
+    if (size >= 512 && s_ovl_sig_n) return 0;
+    if (!(ctx->policy_mode && lsa >= 0x4000u && lsa + size <= 0x3E000u)) return 1;
+    return ctx->stage_hashed == 0u && size >= 0x30u && stage_be32(ls + 0x20) != 0xC0DEC0DEu &&
+           spu_jobmod_header_fnv_enabled();
+}
+
 void spu_overlay_note_get(spu_context* ctx, uint32_t ea, const uint8_t* ls, uint32_t size)
 {
     uint32_t lsa = (uint32_t)(ls - ctx->ls);
@@ -2619,6 +2817,7 @@ void spu_overlay_note_get(spu_context* ctx, uint32_t ea, const uint8_t* ls, uint
             (lsa < base || ea != ctx->resident_code[slot].source_ea + (lsa - base)))
             ctx->resident_code[slot].image_id = 0;
     }
+    if (spu_overlay_get_reject(ctx, ea, ls, lsa, size)) return;
     {
         int a = spu_ovl_find_ea(ea);
         int b = (size >= 512) ? spu_ovl_find_sig(ls) : -1;

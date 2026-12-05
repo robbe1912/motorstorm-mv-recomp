@@ -4394,3 +4394,91 @@ shift counts `-32..31`), and rejects 19 targeted source mutants. Existing
 `scripts/check_spu_float_fast.py`, and `scripts/check_spu_simd.py` remain green.
 
 Measured result: none. No game run yet.
+
+## SPU GET overlay note reject and staging hash memo (#390)
+
+Game source commit: this branch. Not in the fork.
+
+Files: `vendor/ps3recomp/runtime/spu/spu_channels.c`.
+
+The runtime calls `spu_overlay_note_get` on each SPU GET. The dense sampler
+dump of run `20261205T043419` attributes 9.8 percent of the busy lane time to
+this function. The FNV-1a-64 loop of the staging hash is that cost. The
+function body without the hash is 0.48 percent of the busy lane time. In the
+race, each lane loads a job module 440 to 620 times per second, and each load
+hashes each byte of the module.
+
+1. O(1) reject. `spu_overlay_get_reject` runs after the `resident_code` loop.
+   It returns at once for a transfer that cannot change a decision or a
+   state. That is the case when the EA is outside the EA range of the overlay
+   registry, when the registry has no signature entry or the transfer is
+   below 512 bytes, when the staging path cannot hash (no policy mode, or
+   outside the window), or when the transfer starts a burst without the
+   `C0DEC0DE` magic in header mode. `spu_ovl_append_entry` updates the
+   summary (lowest EA, highest EA, count of signature entries) before it
+   sets `s_ovl_src_count`. The registry format does not change. The registry
+   of MS1 is empty: no lifted module registers an overlay source.
+2. Hash memo. `stage_hash_bytes` leases one of 16 sets for the length of one
+   hash call. A set holds 4 ways. A way holds one image: its bytes (up to
+   0x20000) and, for each hash call of the burst that filled it, the offset,
+   the length and both FNV states after the call. A call that equals the
+   next record of its way (offset, length and bytes compared) adopts the two
+   states and hashes no byte. The first call that differs records the burst
+   from that record on. A burst that fits no way hashes and takes the next
+   way. The cursor of the burst in progress names the context and the state
+   that the context must have at its next call: the burst offset and the
+   three hash fields. A burst that began in another context, in a copy of the
+   context, or in another set hashes to its end. `spu_context` does not
+   change. `SPU_STAGE_MEMO=0` compiles the hash without the memo.
+
+Each decision stays bit-exact. A record gives the states of equal bytes at an
+equal offset, and the bytes are compared before a record is used. The cursor
+accepts a burst when its hash states are those of the recorded burst. Equal
+states prove equal bytes as the registry keys do.
+
+`python scripts/check_spu_overlay_note.py` compiles the production blocks
+with an authored fixture. It compares the decisions and the state of the
+production build with the reference build (`SPU_STAGE_MEMO=0`, reject call
+removed) in header mode `1` and in legacy mode `0`: 989 trace lines in each
+mode. The corpus has the first load, the repeat load, changed bytes at the
+same address, other bytes of the same size, other transfer sizes, a burst
+longer than a way, the limit of 64 records, a copy of a context in a burst, a
+burst that began on another host thread, a second host thread, registry
+entries by EA, region and signature, and the EA, size and window boundaries
+of the reject. `--mutants` rejects 8 source mutants: reject removed, reject
+too wide, summary held across a registry change, memo compare removed, key
+stored without size, sets shared across threads, cursor shared across
+contexts, lease kept. The check is in both jobs of
+`.github/workflows/source-audit.yml`.
+
+`--bench` measures this host only (nanoseconds per call, median, optimized
+build, one thread, DMA copy outside the timing). A load is the row of
+0x4000-byte GETs that stages one job image. The image sizes are those of the
+ten lifted job images.
+
+| image size | GETs | before | after, first load | after, repeat load |
+|---:|---:|---:|---:|---:|
+| 75360 | 5 | 66700 | 66600 | 2700 |
+| 122288 | 8 | 108700 | 108300 | 4100 |
+| 9008 | 1 | 8000 | 8200 | 700 |
+| 31376 | 2 | 27500 | 27900 | 1900 |
+| 60112 | 4 | 53500 | 54000 | 2800 |
+| 96688 | 6 | 85500 | 87000 | 3400 |
+| 79088 | 5 | 69600 | 72000 | 3700 |
+| 119440 | 8 | 107900 | 108700 | 5100 |
+| 5936 | 1 | 5200 | 5400 | 300 |
+| 45360 | 3 | 40400 | 41000 | 1800 |
+
+The hash costs 0.88 ns per byte before the change. The first load costs the
+same as before, within 4 percent. A repeat load costs 4 to 9 percent of the
+hash time. A data GET into the staging window costs 6.1 to 6.7 ns before and
+5.5 ns after.
+
+Estimate for the race, not a measurement: the dump holds 2943 samples in the
+hash loop in 20 s on 6 lanes. That is 9.76 percent of the busy lane time, or
+8.5 lane-milliseconds per frame at 27.8 ms. A 4-way memo covers an estimated
+87 to 97 percent of the loads of a lane. The upper bound of the saving is
+7.1 to 7.9 lane-milliseconds per frame. That is 1.3 ms of frame time only
+when each saved lane-millisecond is on the critical path.
+
+Measured result: none. No run yet.
