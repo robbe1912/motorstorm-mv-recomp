@@ -4394,3 +4394,51 @@ shift counts `-32..31`), and rejects 19 targeted source mutants. Existing
 `scripts/check_spu_float_fast.py`, and `scripts/check_spu_simd.py` remain green.
 
 Measured result: none. No game run yet.
+
+## Native SPURS policy pass switch (issue #394)
+
+Game source commit: this branch. Not in the fork.
+
+Issue [#394](https://github.com/robbe1912/motorstorm-mv-recomp/issues/394)
+reports that the SPURS policy pass of image 3 is lifted but runs interpreted.
+The owned gate admits policy text only inside a native service scope. An
+opt-in switch now admits the lifted policy text outside the kernel-home
+window, under a text identity that the module load proves.
+
+Four changes in `vendor/ps3recomp/runtime/spu/`:
+
+1. `spu_native_owned.h` adds the option word `SPU_NATIVE_POLICY_PASS` (0 or 1,
+   default off, read once per process) and `spu_pm_policy_pass_ok`. The owned
+   gate admits a pc in `[img_ls_base + 0xA00, pm_pass_end)` of a policy
+   context while `pm_pass_end` is not 0. The gate tests the stop list, the
+   resident-code owners and the image scope first. Their rules do not change.
+2. `spu_context.h` adds `pm_pass_end` to `spu_context`. The legacy record of
+   `scripts/check_native_leaf_dispatch.py` includes the whole context, so that
+   check holds new hashes for the record. The pre-port record and the
+   production record stay equal.
+3. `spurs_policy.c` proves the identity in `pm_policy_pass_load` at each
+   module load, after the kernel-hook patch loop. The loaded window
+   `[img_ls_base, img_ls_base + pm_size)` must hash (FNV-1a-64) to a key that
+   the registry holds for the image of the context. The lifted entry must be
+   registered at the load base. The text above the home window must hold no
+   constant-target `bra`, `brasl`, `br` or `brsl` into the home window: lifted
+   code follows such a transfer with a host call, and that call does not pass
+   the gate. A failed proof leaves `pm_pass_end` at 0 and the interpreter runs
+   the text. Nothing is hashed while the switch is off.
+4. `spu_channels.c` adds the option reader `spu_native_policy_pass_enabled`.
+   The three lookup sites keep the label retry (`pc - img_ls_base`) off for a
+   pass context. The lift carries LS addresses as its labels, so a label can
+   equal an LS pc that holds other bytes.
+
+Limits: the proof covers the text at the load. The runtime does not detect a
+DMA that changes the text after the load. The switch makes the policy pass
+faster, so it also changes the time at which the policy module dispatches
+jobs.
+
+`python scripts/check_spu_native_policy_pass.py --mutants` builds the actual
+SPU runtime with `scripts/fixtures/spu_native_policy_pass.c` and rejects 7
+source mutants: switch ignored, identity check missing, identity check
+outside the load, scope not restored, home-window rule changed, lift labels
+unchecked, collision retry enabled.
+
+Measured result: none. No run yet.

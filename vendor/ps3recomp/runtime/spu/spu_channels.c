@@ -534,7 +534,7 @@ void spu_stop(spu_context* ctx)
 
 /* Run a lifted SPU entry with a halt landing pad. Returns 1 if the job halted
  * (via spu_halt), 0 if it returned normally. */
-/* The three option readers of spu_native_owned.h. Each reads the process
+/* The four option readers of spu_native_owned.h. Each reads the process
  * environment once, stores the value plus one into its process-wide global
  * word with an atomic exchange, and returns the cached value on later calls. */
 int spu_native_owned_enabled(void) {
@@ -581,6 +581,17 @@ int spu_native_owned_image(void) {
     }
     spu_owned_word_store(&g_spu_native_owned_image, image + 1);
     return image;
+}
+int spu_native_policy_pass_enabled(void) {
+    int word = spu_owned_word_load(&g_spu_native_policy_pass);
+    if (word) return word - 1;
+    const char* value = getenv("SPU_NATIVE_POLICY_PASS");
+    int mode;
+    if (!value || !strcmp(value,"0")) mode=0;
+    else if (!strcmp(value,"1")) mode=1;
+    else { fprintf(stderr,"invalid SPU_NATIVE_POLICY_PASS: expected 0 or 1\n"); abort(); }
+    spu_owned_word_store(&g_spu_native_policy_pass, mode + 1);
+    return mode;
 }
 void spu_native_owned_interpret(spu_context* ctx) {
     spu_pm_interp_trampoline(ctx);
@@ -2218,8 +2229,10 @@ static spu_lifted_fn spu_lifted_lookup_full(const spu_context* ctx, uint32_t lsa
      * function pointers -- are LS-space, so a miss retries at
      * lsa - img_ls_base. MS1 wwsjob PM: vector bra 0xA2C = label 0x2C,
      * srr0 0x2B98 = mid func_00002190; without the retry the interpreter
-     * could never rejoin the lift and the PM run wedged. */
-    if (!fn && ctx && ctx->policy_mode && ctx->img_ls_base &&
+     * could never rejoin the lift and the PM run wedged. A native policy pass
+     * context (pm_pass_end set by its module load) holds LS-address lifts: the
+     * retry there would resolve a label onto an LS pc that holds other bytes. */
+    if (!fn && ctx && ctx->policy_mode && ctx->img_ls_base && !ctx->pm_pass_end &&
         lsa >= ctx->img_ls_base)
         fn = (spu_lifted_fn)spu_lookup_hash(lsa - ctx->img_ls_base, ctx->image_id);
     return fn;
@@ -2257,7 +2270,7 @@ spu_lifted_fn spu_lifted_lookup(const spu_context* ctx, uint32_t lsa)
         if (__builtin_expect(fn != NULL, 1))
             return (spu_lifted_fn)fn;
         fn = spu_lookup_hash(lsa, ctx->image_id);
-        if (!fn && ctx->policy_mode && ctx->img_ls_base &&
+        if (!fn && ctx->policy_mode && ctx->img_ls_base && !ctx->pm_pass_end &&
             lsa >= ctx->img_ls_base) {
             const uint32_t rel_lsa = lsa - ctx->img_ls_base;
             fn = spu_flat_get(ctx->image_id, rel_lsa);
@@ -2268,7 +2281,7 @@ spu_lifted_fn spu_lifted_lookup(const spu_context* ctx, uint32_t lsa)
     }
     spu_lifted_fn full = spu_lifted_lookup_full(ctx, lsa);
     spu_fn flat = spu_flat_get(ctx->image_id, lsa);
-    if (!flat && ctx->policy_mode && ctx->img_ls_base &&
+    if (!flat && ctx->policy_mode && ctx->img_ls_base && !ctx->pm_pass_end &&
         lsa >= ctx->img_ls_base && !spu_lookup_hash(lsa, ctx->image_id))
         flat = spu_flat_get(ctx->image_id, lsa - ctx->img_ls_base);
     if (flat != NULL && (spu_lifted_fn)flat != full) {

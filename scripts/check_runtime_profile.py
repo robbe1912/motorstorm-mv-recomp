@@ -677,6 +677,24 @@ class ExecutionProfileTests(unittest.TestCase):
         self.assertEqual(env.get('SPU_NATIVE_OWNED_JOBS'), '1')
         self.assertEqual(record['environment'].get('SPU_PM_NATIVE_SVC'), '1')
 
+    def test_native_policy_pass_default_clears_inherited_selection(self):
+        with patch.dict(os.environ, {'SPU_NATIVE_POLICY_PASS': '1'}):
+            record, env = self.launch('--native-owned-jobs')
+        self.assertNotIn('SPU_NATIVE_POLICY_PASS', env)
+        self.assertNotIn('SPU_NATIVE_POLICY_PASS', record['environment'])
+
+    def test_native_policy_pass_selection_is_recorded(self):
+        record, env = self.launch('--native-owned-jobs', '--native-policy-pass')
+        self.assertEqual(env.get('SPU_NATIVE_POLICY_PASS'), '1')
+        self.assertEqual(env.get('SPU_NATIVE_OWNED_JOBS'), '1')
+        self.assertEqual(record['environment'].get('SPU_NATIVE_POLICY_PASS'), '1')
+
+    def test_native_policy_pass_requires_owned_jobs(self):
+        self.rejected('Native policy pass requires --native-owned-jobs', '--native-policy-pass')
+
+    def test_native_policy_pass_excludes_image_scope(self):
+        self.rejected('requires the policy pass to be off', '--native-owned-jobs', '--native-policy-pass', '--native-owned-image', '3')
+
     def check_spurs_marker_wake(self, mode):
         with patch.dict(os.environ, {'SPURS_MARKER_WAKE': '1'}):
             record, env = self.launch('--spurs-marker-wake', mode)

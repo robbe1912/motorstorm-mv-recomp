@@ -46,7 +46,7 @@ MUTANTS = {
     'gate-bypass': [('if (!spu_native_owned_can_run(ctx, pc)) { t_svc = saved; return 0; }', '')],
     'verify-blind': [('if (!bad) InterlockedIncrement(&s_svc_vok);', 'bad = 0; if (!bad) InterlockedIncrement(&s_svc_vok);')],
     'replay-unfed': [('if (o) r = o->val; else memset(&r, 0, sizeof r);', 'memset(&r, 0, sizeof r);')],
-    'registry-ignored': [('return g_spu_pm_svc_on && spu_pm_svc_can_run(ctx,pc);', 'return 0;')],
+    'registry-ignored': [('return g_spu_pm_svc_on && spu_pm_svc_can_run(ctx,pc) || spu_pm_policy_pass_ok(ctx,pc);', 'return spu_pm_policy_pass_ok(ctx,pc);')],
     'service-ignores-image-scope': [('    if (image) return 0;\n    return g_spu_pm_svc_on',
                                      '    return g_spu_pm_svc_on')],
 }

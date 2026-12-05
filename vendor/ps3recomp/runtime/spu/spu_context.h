@@ -301,6 +301,11 @@ typedef struct spu_context {
      * pointers) are LS-space and must retry the lookup at pc - img_ls_base.
      * 0 = image at LS 0 (the common case; no retry). */
     uint32_t img_ls_base;
+    /* Native policy pass (SPU_NATIVE_POLICY_PASS=1): exclusive end of the
+     * image window in LS. The module load sets it only when the loaded
+     * window hashes to the registered key of image_id; 0 keeps the policy
+     * text interpreted outside the resident owners and the services. */
+    uint32_t pm_pass_end;
     /* Interpreter iret-bail idle detection: a policy module that returns to
      * its enable-interrupts idle loop (branch-to-self waiting for the next
      * SPU event) re-bails at the same pc forever. Count consecutive bails
