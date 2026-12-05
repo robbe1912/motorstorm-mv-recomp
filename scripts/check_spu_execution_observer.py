@@ -170,6 +170,31 @@ if a.mutants:
         r=build_run(name,1,[(path,before,after)])
         assert r.returncode!=0 and message in r.stdout+r.stderr,(name,r.returncode,r.stdout,r.stderr)
         controls.append({'name':name,'returncode':r.returncode,'assertion':message})
+# The timing of the drain loop is off without SPU_INTERP_STATS. The test of
+# the switch is in the inline lt_dispatch; the timed body is its own function.
+drain_text=sources['runtime/spu/spu_drain.c']
+lt_dispatch_text=function(drain_text,'static inline void lt_dispatch(')
+assert ('if (__builtin_expect(lt_on > 0, 0)) lt_timed(ctx, fn);' in lt_dispatch_text
+        and 'lt_enabled()' not in lt_dispatch_text),'lt_dispatch must test the switch inline'
+assert 'static __attribute__((noinline)) void lt_timed(' in drain_text,'the timed body is its own function'
+timing_controls=[]
+if os.name=='nt':
+    # The production timing block, with the timing off and on.
+    begin=drain_text.index('enum { LT_SLOTS = 64, LT_TOP = 12, LT_DB = 5 };')
+    block=drain_text[begin:drain_text.index(lt_dispatch_text)+len(lt_dispatch_text)]
+    fixture=(root/'scripts/fixtures/spu_drain_timing.c').read_text()
+    assert fixture.count('/* PRODUCTION_TIMING */')==1
+    d=out/'drain-timing';d.mkdir(exist_ok=True)
+    (d/'fixture.c').write_text(fixture.replace('/* PRODUCTION_TIMING */',block))
+    exe=d/'fixture.exe'
+    r=execute([compiler,'/nologo','/std:c17','/O2','/UNDEBUG','/D_CRT_SECURE_NO_WARNINGS',
+        '/Fe'+str(exe),str(d/'fixture.c')],d,'build')
+    assert r.returncode==0,r.stdout+r.stderr
+    for on in (0,1):
+        done=subprocess.run([str(exe)],env=dict(env,SPU_INTERP_STATS=str(on)),capture_output=True,text=True,timeout=120)
+        (d/('run-%d.log'%on)).write_text(done.stdout+done.stderr)
+        assert done.returncode==0 and done.stdout.startswith('timing on' if on else 'timing off'),(on,done.stdout,done.stderr)
+        timing_controls.append({'SPU_INTERP_STATS':on,'returncode':done.returncode,'output':done.stdout.strip()})
 def public_source(x):
     if x=='tests/spu_execution_observer.c': return root/'scripts/fixtures/spu_execution_observer.c'
     if x=='tools/test_spu_execution_observer.py': return Path(__file__)
@@ -182,3 +207,4 @@ manifest={'compiler':compiler,'production_modes':[0,1],'controls':controls,
     'scope':'Actual interpreter/native admission, real return/dispatch macros and exact dispatch/IRQ/call slice in authored loop; authored channel/VM/IRQ dependencies. Not full interrupt/coherence/game timeline or overhead proof.'}
 (out/'result.json').write_text(json.dumps(manifest,indent=2))
 print('PASS actual execution modes 0/1, native admission and specific coverage controls')
+if timing_controls: print('PASS dispatch timing block: off and on')

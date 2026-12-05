@@ -584,12 +584,12 @@ void spu_lt_unwind(void)
     lt_unwinds++;
 }
 
-static void lt_dispatch(spu_context* ctx, void (*fn)(spu_context*))
+/* The timed body of one dispatch. lt_dispatch calls it only with the timing on. */
+static __attribute__((noinline)) void lt_timed(spu_context* ctx, void (*fn)(spu_context*))
 {
     uint32_t image, pc, h, d;
-    int j;
+    int j, k;
     double child_saved, a, b, inc, self;
-    if (!lt_enabled()) { fn(ctx); return; }
     if (!lt_hz) lt_init();
     /* The entry is read before the call: the callee moves pc and image. */
     image = fn == spu_indirect_branch ? 0xFFFFFFFFu : (uint32_t)ctx->image_id;
@@ -609,17 +609,27 @@ static void lt_dispatch(spu_context* ctx, void (*fn)(spu_context*))
     lt_disp_ms += inc;
     if (lt_depth > 0) lt_depth--;
     lt_all++;
+    /* The entry goes to the slot of its hash, or to the next free slot. */
     h = (pc >> 2) * 2654435761u;
     for (j = 0; j < LT_SLOTS; j++) {
-        int k = (int)((h + (uint32_t)j) & (LT_SLOTS - 1));
+        k = (int)((h + (uint32_t)j) & (LT_SLOTS - 1));
         if (!lt_slot[k].n || (lt_slot[k].image == image && lt_slot[k].pc == pc)) break;
     }
-    if (j == LT_SLOTS) { j = 0; lt_slot[0].n = 0; lt_slot[0].ms = 0; }
-    lt_slot[j].image = image; lt_slot[j].pc = pc;
-    lt_slot[j].ms += self; lt_slot[j].n++;
+    if (j == LT_SLOTS) { k = 0; lt_slot[0].n = 0; lt_slot[0].ms = 0; }
+    lt_slot[k].image = image; lt_slot[k].pc = pc;
+    lt_slot[k].ms += self; lt_slot[k].n++;
     if (!lt_depth) { lt_ms += inc; lt_n++; }
     /* A report runs only when no timed frame is active. */
     if (!lt_depth && !lt_bodies && b >= lt_due) lt_report();
+}
+
+/* One dispatch. Without SPU_INTERP_STATS the call of the lifted function is
+ * the only work. spu_drain_call reads the switch of the thread before a
+ * drain body runs, so lt_on is 0 or 1 here. */
+static inline void lt_dispatch(spu_context* ctx, void (*fn)(spu_context*))
+{
+    if (__builtin_expect(lt_on > 0, 0)) lt_timed(ctx, fn);
+    else fn(ctx);
 }
 #else
 #define lt_dispatch(ctx, fn) (fn)(ctx)

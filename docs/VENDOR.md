@@ -4688,3 +4688,123 @@ the switch. It rejects 17 mutants of the header, among them `Sleep`
 pacing, a missing flush, a dump that is always on and wrong record fields.
 
 Measured result: none. No run yet.
+
+## SPU launch hook: step count and LS-0 job end of a job context
+
+Game source commit: this branch. Not in the fork.
+
+Reason: the dense sampler dump of the race (reference build `0680d542c0e6`,
+Havok wait of the main thread) holds `spu_task_launch_check` at 2.1 percent
+and `spu_check_stack_reset` at 2.4 percent of the busy time of the raw SPU
+threads (`spu_async`). Each hop of a job context calls
+`spu_task_launch_check`. The call calls `spu_check_stack_reset` again. The
+resolver has the same check at its tail. No stack-reset entry is registered
+in this game, so neither check iterates. The two calls are the cost.
+
+1. `spu_context.h` adds the bit `SPU_ADM_LAUNCH_JOB_STEPS` of the admission
+   word. `spu_admission_read` (`spu_native_owned.h`) sets the bit when the
+   launch options hold no trace option and no stack-reset entry is
+   registered.
+2. With the bit, `spu_hop_launch` holds the step count and the LS-0 job end
+   of a job context. The hook makes the call only at the step where that end
+   can hold: a counted step, pc 0 and an image. The call counts that step.
+   The hook counts each other step. The hook makes the call on each hop while
+   the flow record of the policy module is armed for the context.
+3. `spu_task_launch_check` and `spu_check_stack_reset` keep their bodies.
+
+`python scripts/check_spu_admission_fold.py --mutants` now rejects 33
+mutants. Five are new: the block of the hook removed, the switch ignored, the
+LS-0 end skipped, the step counted twice and the step not counted. Mode `env`
+holds that a trace option keeps the call.
+
+Measured result: chain of this branch (4 runs per arm, candidate `e936d4d5216e`
+against the reference `0680d542c0e6`, both with `--native-policy-pass`): p50
+22.20 +- 0.48 ms against 21.56 +- 0.26 ms, Welch t -1.49. The chain does not
+pass. Dense sampler dump of the race, raw SPU threads during the Havok wait
+of the main thread: `spu_check_stack_reset` fell from 2.44 to 0.00 percent of
+the busy time and `spu_task_launch_check` from 2.34 to 0.00 percent.
+
+## SPU stage hash memo: 16 ways per set
+
+Game source commit: this branch. Not in the fork.
+
+Reason: the dense sampler dump of the race (reference build `0680d542c0e6`,
+wait of the main thread for SPURS jobs) holds `stage_hash_bytes` at 2.05
+percent of the busy time of the lanes (`spurs_pm`), 1.79 percent on the FNV
+loop of `stage_hash_plain`. A lane hashes plain when its load matches no way
+of its memo set. A set held 4 ways and gave a free way in round-robin order.
+A lane of MotorStorm alternates between its policy images and more than four
+job images. With more images than ways, the round-robin order gives the way
+of an image to the next image before the first image comes back. Then each
+load of each image hashes again.
+
+1. `spu_channels.c` sets `SPU_STAGE_MEMO_WAYS` to 16. The bytes of the ways
+   are static (about 34 MB for the 16 sets). The system commits only the
+   pages that a record touches.
+2. The hash, the record format, the way selection and the victim order do
+   not change. The registry keys do not change.
+
+`python scripts/check_spu_overlay_note.py --mutants` holds the new capacity
+in step 4 of its corpus: four ways are full, twelve more load shapes of one
+image each hash one time, and a second round of the twelve hashes no byte.
+The ninth mutant `memo-ways-four` sets the ways to 4 and fails this rule.
+
+Measured result: dense sampler dump of the race, lanes (`spurs_pm`), last 60
+seconds: `stage_hash_bytes` fell from 3.63 to 0.25 percent of the busy time of
+the lanes, and from 2.05 to 0.24 percent during the wait of the main thread
+for SPURS jobs. The chain of the branch does not pass (see the entry `SPU
+launch hook`).
+
+## SPU drain loop: the dispatch timing switch is inline
+
+Game source commit: this branch. Not in the fork.
+
+Reason: without `SPU_INTERP_STATS`, each dispatch of a drain body made one
+call to `lt_dispatch` and one call to `lt_enabled` (a thread-local switch
+that each thread reads one time). The dense sampler dump of the race
+(reference build `0680d542c0e6`, wait of the main thread for SPURS jobs)
+holds `lt_enabled` and `lt_dispatch` at 0.46 percent of the busy time of the
+lanes (`spurs_pm`).
+
+1. `spu_drain.c`: `lt_dispatch` is inline and holds one test of the switch
+   (`lt_on`). The timed body is the function `lt_timed`; the inline function
+   calls it only with the timing on.
+2. `spu_drain_call` reads the switch of the thread before a drain body runs,
+   so the switch is 0 or 1 inside a drain body. With `SPU_INTERP_STATS=1`
+   each dispatch is one timed frame, as before.
+
+`python scripts/check_spu_execution_observer.py --mutants --syntax` builds
+`scripts/fixtures/spu_drain_timing.c` with the production timing block
+(`enum { LT_SLOTS ... }` to the end of `lt_dispatch`). With the timing off,
+1003 lifted calls make no timed frame. With the timing on, they make 1004
+timed frames, 1003 of depth 1, and the frame of the resolver keeps its image
+and its pc. The source audit holds that `lt_dispatch` tests `lt_on` inline
+and holds no `lt_enabled`.
+
+Measured result: dense sampler dump of the race, lanes during the wait of the
+main thread for SPURS jobs: `lt_enabled` and `lt_dispatch` held 0.46 percent
+of the busy time before the change; after it they are below the 34 largest
+host entries (0.31 percent). The chain of the branch does not pass (see the
+entry `SPU launch hook`).
+
+## SPU dispatch timing: the entry goes to the probed slot
+
+Game source commit: this branch. Not in the fork.
+
+Reason: `SPU_INTERP_STATS=1` times each dispatch of a drain loop and keeps
+the self time per image and pc in 64 slots. The search found the slot of the
+hash of the pc (the first free slot or the slot of the entry), but the code
+wrote the entry into the slot number of the probe. Then two entries with
+different keys could merge, and the top list of the report lost frames.
+
+1. `spu_drain.c`: `lt_timed` writes the entry to the probed slot. A full
+   table still resets slot 0.
+
+`python scripts/check_spu_execution_observer.py --mutants --syntax` holds
+this rule in `scripts/fixtures/spu_drain_timing.c`: pc 0x1234 (image 7)
+hashes to slot 61 and keeps 1003 frames, and the frame of the resolver (image
+0xFFFFFFFF, pc 0x4000) hashes to slot 0. With the old code the fixture fails
+on slot 61.
+
+Measured result: none on the frame time. The option is off in the game runs.
+`check_spu_execution_observer.py` holds the slot counts with the timing on.

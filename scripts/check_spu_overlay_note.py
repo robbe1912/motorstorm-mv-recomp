@@ -10,7 +10,7 @@ transfers, a burst longer than a way, a copy of a context mid-burst, a burst
 that began on another host thread, a second host thread with its own ways, the
 EA, size and window boundaries of the reject, and both header modes. The
 traces of the production build must equal those of the reference build (hash
-without the memo, reject call removed). With --mutants, eight source mutants
+without the memo, reject call removed). With --mutants, nine source mutants
 must each fail a rule or change a trace. No native execution or speed claim.
 
 --bench builds the reference and the production code with optimization and
@@ -187,7 +187,21 @@ static void steps_memo(void) {
     mark(); load(L0, B, 0x4000, 0x17A00, 0x4000, 0x10010000u); hashed(0);
     mark(); load(L0, D, 0x4000, 0x1DDC0, 0x4000, 0x10020000u); hashed(0x1DDC0);
     mark(); load(L0, D, 0x4000, 0x1DDC0, 0x4000, 0x10020000u); hashed(0);
-    /* 4. Four ways hold four images. A fifth image replaces the first. */
+    /* 4. The ways hold as many load shapes. Steps 1 to 3 filled four ways.
+     *    Twelve more shapes of image A each hash one time. The second round
+     *    of the twelve hashes nothing. With four ways a lane that alternates
+     *    between more than four images hashed each image at each load: the
+     *    round-robin victim gave its way to the next image before the first
+     *    came back. */
+    static const uint32_t shape[] = {0x1000u, 0x1100u, 0x1200u, 0x1300u, 0x1400u, 0x1500u,
+                                     0x1800u, 0x1900u, 0x1A00u, 0x1B00u, 0x1C00u, 0x1D00u};
+    for (unsigned i = 0; i < sizeof shape / sizeof shape[0]; ++i) {
+        mark(); load(L0, A, 0x4000, A_STAGED, shape[i], 0x10000000u); hashed(A_STAGED);
+    }
+    for (unsigned i = 0; i < sizeof shape / sizeof shape[0]; ++i) {
+        mark(); load(L0, A, 0x4000, A_STAGED, shape[i], 0x10000000u); hashed(0);
+    }
+    /* Full: the next image takes the first way. The first image then hashes again. */
     mark(); load(L0, C, 0x4000, A_STAGED, 0x4000, 0x10030000u); hashed(A_STAGED);
     mark(); load(L0, A, 0x4000, A_STAGED, 0x4000, 0x10000000u); hashed(A_STAGED);
     /* 5. The same address with one changed byte in the third transfer: the
@@ -463,6 +477,9 @@ MUTANTS = {
         '               ctx->stage_hdr_fnv != s->hdr_fnv || ctx->stage_hdr_len != s->hdr_len', '0')],
     # The set stays leased: each later call loses the cursor and hashes.
     'memo-lease-kept': [('__atomic_clear(&s->leased, __ATOMIC_RELEASE);', ';')],
+    # Four ways: a lane that alternates between more than four images hashes
+    # each image at each load.
+    'memo-ways-four': [('#define SPU_STAGE_MEMO_WAYS  16u', '#define SPU_STAGE_MEMO_WAYS  4u')],
 }
 MODES = ('1', '0')
 PARTS = ('registry', 'register_sig', 'dump', 'good', 'identity', 'reject', 'note_get')
