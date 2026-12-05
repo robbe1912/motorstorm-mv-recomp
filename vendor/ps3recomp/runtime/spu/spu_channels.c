@@ -655,6 +655,12 @@ int spu_run_with_halt(void (*entry)(spu_context*), spu_context* ctx)
     /* Take the admission word for this job (spu_native_owned.h). */
     (void)spu_admission();
     const uint32_t stats_mark = spu_interp_stats_mark();
+    /* The entry, an interpreter pass and the trampoline chain of SPU_DRAIN
+     * run outside spu_drain_call, where the float helpers had no scope and
+     * took the scalar path. Hold one scope over the whole top-level run. The
+     * two jumps below restore the mark taken inside it; the run leaves the
+     * scope after the switch. */
+    const uint64_t sf_top = spu_sf_simd_enter();
     /* Both jumps below leave float scopes without running their leave. */
     const uint64_t sf_mark = spu_sf_simd_mark();
     switch (setjmp(s_spu_halt_env)) {
@@ -803,6 +809,7 @@ int spu_run_with_halt(void (*entry)(spu_context*), spu_context* ctx)
               fflush(stderr); } }
         SPU_DRAIN(ctx);
     }
+    spu_sf_simd_leave(sf_top);
     ctx->drain_ret_pc = 0; /* no compiled caller survives this driver return */
     yz_lockstep_unregister(ctx);   /* leave the ring; hand the token onward */
     s_spu_halt_armed = outer_armed;
