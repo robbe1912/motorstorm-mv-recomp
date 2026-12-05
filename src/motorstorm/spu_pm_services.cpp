@@ -8,7 +8,9 @@
 //
 // Entries: the bisl targets of job code (the vehicle job calls 0x1648 from
 // segments 0/1, 0x1670 from segment 2, 0x2D68 from segments 3/4 and 0x1650
-// from segments 5/6). Code ranges: every lifted function those entries reach
+// from segments 5/6; the job code of the six SPURS lanes calls 0x2E18, 22
+// instructions in the registered range 0x2D68 to 0x3008, about 270000 times
+// per race run, #398). Code ranges: every lifted function those entries reach
 // by direct branches and calls (function start to the next function start),
 // plus the targets of their indirect branches that are fixed in the text:
 // 0x19D0 (passed by 0x1650 to 0x1560), 0x1A1C/0x1A60 and the 0x1540 jump
@@ -19,7 +21,7 @@
 #include "spu_native_owned.h"
 
 namespace {
-constexpr uint32_t kEntries[] = {0x1670u, 0x1650u, 0x2D68u, 0x1648u};
+constexpr uint32_t kEntries[] = {0x1670u, 0x1650u, 0x2D68u, 0x1648u, 0x2E18u};
 constexpr uint32_t kCode[][2] = {
     {0x1560u, 0x1580u}, {0x1648u, 0x1908u}, {0x19D0u, 0x2180u}, {0x2190u, 0x21C0u},
     {0x2288u, 0x2400u}, {0x26E4u, 0x2748u}, {0x2750u, 0x2A10u}, {0x2B88u, 0x2CA0u},
