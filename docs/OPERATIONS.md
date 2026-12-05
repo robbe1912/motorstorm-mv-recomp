@@ -1349,3 +1349,68 @@ Example for the PVS job: `--job-dump 210:0x16270:400:50:E:/<worktree>/temp/jobdu
 `python scripts/spu_job_dump.py <directory>` prints one line per job. Add
 `--dma` for the DMA records. The check is
 [check_spu_job_dump.py](../scripts/check_spu_job_dump.py).
+
+## Sampling profiler
+
+`PS3_SAMPLE=<ms>` starts the sampling profiler of the runtime. The launcher
+passes `PS3_SAMPLE`, `PS3_SAMPLE_MAIN` and `PS3_SAMPLE_DUMP` through. The
+profiler is off without `PS3_SAMPLE`: no thread starts, no report prints
+and no file opens. A value of 0 gives 5 ms.
+
+- One round samples each thread of the process. The round suspends all
+  the threads, reads the program counter of each and resumes the threads.
+  The fixture of the check measures about 30 us per thread.
+- The interval is the period of the rounds on a fixed grid. Round n starts
+  at start + n * interval on the clock of `QueryPerformanceCounter`. A
+  high-resolution waitable timer ends each wait. A round that ends after
+  its due time starts at the next point of the grid. The samples of a late
+  round do not burst.
+- `PS3_SAMPLE=1` holds 1 ms with one sampled thread. `PS3_SAMPLE=5` holds
+  5 ms with 16 sampled threads. The interval holds within 10 percent on a
+  host where other processes do not take the processors.
+- `PS3_SAMPLE_MAIN=1` samples the boot thread only. A sample in runtime
+  code then counts for the nearest lifted return address on the stack of
+  the thread.
+- The reports print to the log at 0.5 s, 1 s, 2 s, 4 s, 8 s and then every
+  10 s. The report format does not change.
+
+`PS3_SAMPLE_DUMP=<path>` writes one text line per sample to the file. The
+file opens once at the start of the profiler. Its lines reach the disk at
+each report. The directory of the file must exist. Put the file inside
+`temp/` of the worktree. Example:
+`PS3_SAMPLE=2 PS3_SAMPLE_DUMP=E:/<worktree>/temp/runs/<run>/samples.txt`.
+
+One line has these fields:
+
+```
+t_us=<microseconds since process start> tid=<host tid> gt=<guest tid or 0> pc=0x<address> kind=<guest|host|ntdll|other> name=<function or bucket or ->
+```
+
+- `t_us` is the time at the start of the round. All lines of one round
+  have the same `t_us`.
+- `tid` is the host thread id. `gt` is the guest thread id. It is 0 for a
+  host thread without a guest thread.
+- `pc` is the program counter of the suspended thread, 16 hex digits.
+- `kind` is `guest` for lifted guest code, `host` for the main module,
+  `ntdll` for `ntdll.dll`, and `other` for any other module or an address
+  without a module.
+- `name` is `func_<address>` for a PPU function and `spu<image>_LS_<address>`
+  for an SPU body. It is `<module file>+0x<bucket>` for other code, or `-`
+  when no module owns the address. The bucket is the offset of the program
+  counter in the module, in units of 16 bytes.
+
+Overhead rule: a profiled run is not comparable with an unprofiled run.
+The suspension of the threads and the work of the profiler thread change
+the frame time. The profiler thread runs at time-critical priority, so a
+busy game thread does not delay a round. Compare frame times only between
+runs with the same profiler switches, or between runs without the
+profiler.
+
+The check is [check_sampler_pacing.py](../scripts/check_sampler_pacing.py).
+`python scripts/check_sampler_pacing.py --mutants` on Windows x64 builds
+`scripts/fixtures/sampler_pacing.c` against
+`vendor/ps3recomp/runtime/ppu/ppu_sampler.h`. The fixture runs 1 s at 1 ms
+with one thread and at 5 ms with 16 threads. It asserts the interval, the
+line count, the flush at each report and the record format. Run it on a
+host where other processes do not take the processors. A busy host delays
+the sampler thread. The check reports the host load with a failure.
