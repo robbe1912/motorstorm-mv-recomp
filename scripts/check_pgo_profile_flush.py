@@ -5,8 +5,10 @@ profile runtime never runs. The frame clock of the game writes the raw
 profile through src/pgo_profile_flush.h. The check compiles that header with
 the real instrumentation option of clang or clang-cl: an ordinary build links
 without the profile runtime and returns 0, and a generate build returns 1 and
-leaves a non-empty raw profile after _exit, which skips the exit hook. Each
-mutant of the header and of src/main.cpp must be rejected. No game runs.
+leaves a non-empty raw profile after _exit, which skips the exit hook. The
+consumer is C and C++: src/main.cpp is C++, so the declaration needs C
+linkage. Each mutant of the header and of src/main.cpp must be rejected. No
+game runs.
 
 Run: python scripts/check_pgo_profile_flush.py
 Requires clang or clang-cl. Other systems print SKIP and return 0.
@@ -22,7 +24,11 @@ ROOT = Path(__file__).resolve().parents[1]
 HEADER = ROOT / 'src' / 'pgo_profile_flush.h'
 MAIN = ROOT / 'src' / 'main.cpp'
 GUARD = '#if defined(MOTORSTORM_PGO_GENERATE) && MOTORSTORM_PGO_GENERATE'
-DECL = GUARD + '\nextern int __llvm_profile_write_file(void);\n#endif\n'
+DECL = (GUARD + '\n#ifdef __cplusplus\nextern "C" {\n#endif\n'
+        '/* C linkage: src/main.cpp is C++. The profile runtime defines the C symbol;\n'
+        ' * a C++ declaration makes the link fail on the mangled name. */\n'
+        'extern int __llvm_profile_write_file(void);\n#ifdef __cplusplus\n}\n#endif\n#endif\n')
+CXX_OPEN = '#ifdef __cplusplus\nextern "C" {\n#endif\n'
 BODY = GUARD + '\n    return __llvm_profile_write_file() == 0;\n#else\n    return 0;\n#endif\n'
 CMAKE_LINE = 'list(APPEND compile_options /clang:-fprofile-instr-generate /DMOTORSTORM_PGO_GENERATE=1)'
 CALL = 'pgo_profile_flush();'
@@ -74,7 +80,10 @@ def run(cc, sources, out, macros, work):
     errors = []
     for index, source in enumerate(sources):
         obj = work / f'unit{index}.obj'
-        line = command + [obj_flag + str(obj)] + [define + macro for macro in macros] + ['-c', str(source)]
+        unit = list(command)
+        if source.suffix == '.cpp' and '-std=c11' in unit:
+            unit[unit.index('-std=c11')] = '-std=c++17'  # the clang driver: the fixture as C++
+        line = unit + [obj_flag + str(obj)] + [define + macro for macro in macros] + ['-c', str(source)]
         if 'EXPECT_WRITE' in macros:
             line.append(generate)
             line.append(define + 'MOTORSTORM_PGO_GENERATE=1')
@@ -101,15 +110,17 @@ def run(cc, sources, out, macros, work):
     return done.stdout.strip(), done.stderr[-300:]
 
 
-def forms(cc, work, header):
-    """The outputs of the ordinary and the generate form of one header text."""
+def forms(cc, work, header, suffix='c'):
+    """The outputs of the ordinary and the generate form of one header text.
+    The consumer is fixture.c, or fixture.cpp for suffix 'cpp'."""
     (work / 'pgo_profile_flush.h').write_text(header)
-    (work / 'fixture.c').write_text(FIXTURE)
+    fixture = work / f'fixture.{suffix}'
+    fixture.write_text(FIXTURE)
     out = {}
     for name, macros in [('plain', []), ('generate', ['EXPECT_WRITE'])]:
         for old in work.glob('*.profraw'):
             old.unlink()
-        output, error = run(cc, [work / 'fixture.c'], work / f'{name}.exe', macros, work)
+        output, error = run(cc, [fixture], work / f'{name}.exe', macros, work)
         if name == 'generate' and output == '1':
             sizes = [old.stat().st_size for old in work.glob('*.profraw')]
             output = '1' if sizes and min(sizes) > 0 else '1 NO_PROFILE'
@@ -161,6 +172,13 @@ def main():
             print(f'SKIP {cc[0][0]} has no profile runtime; the ordinary form passed')
             return 0
         expect(out['generate'] == '1', f'generate build: expected 1 and a raw profile after _exit, got {out}')
+        cxx = forms(cc, work, header, 'cpp')
+        expect(cxx['plain'] == '0' and cxx['generate'] == '1', f'C++ consumer: expected 0 and 1 with a raw profile, got {cxx}')
+        no_c_linkage = header.replace(CXX_OPEN, '').replace('\n#ifdef __cplusplus\n}\n#endif\n#endif\n', '\n#endif\n')
+        expect(no_c_linkage != header, 'mutant did not apply: declaration without C linkage')
+        cxx = forms(cc, work, no_c_linkage, 'cpp')
+        expect(cxx['generate'] != '1', f'mutant not rejected: declaration without C linkage {cxx}')
+        print(f'REJECT declaration without C linkage in C++: plain={cxx["plain"]} generate={cxx["generate"]}')
         for name, text, form, wanted in [
             ('ordinary build calls the profile runtime', header.replace(DECL, 'extern int __llvm_profile_write_file(void);\n').replace(BODY, '    return __llvm_profile_write_file() == 0;\n'), 'plain', '0'),
             ('generate branch is not compiled in', header.replace(GUARD, '#if 0'), 'generate', '1'),

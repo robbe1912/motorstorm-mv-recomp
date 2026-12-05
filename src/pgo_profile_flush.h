@@ -18,7 +18,15 @@
 #define PGO_PROFILE_FLUSH_SECONDS 10
 
 #if defined(MOTORSTORM_PGO_GENERATE) && MOTORSTORM_PGO_GENERATE
+#ifdef __cplusplus
+extern "C" {
+#endif
+/* C linkage: src/main.cpp is C++. The profile runtime defines the C symbol;
+ * a C++ declaration makes the link fail on the mangled name. */
 extern int __llvm_profile_write_file(void);
+#ifdef __cplusplus
+}
+#endif
 #endif
 
 /* Returns 1 when a generate build wrote its raw profile, else 0. The function
