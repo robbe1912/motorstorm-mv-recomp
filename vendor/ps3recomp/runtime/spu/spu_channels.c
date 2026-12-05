@@ -2619,10 +2619,15 @@ static unsigned s_stage_good_n;
 #endif
 #if SPU_STAGE_MEMO
 /* Capacity: each lifted jobmod image with its load padding; the largest is
- * 0x1DDC0. A burst that outgrows a way keeps the records before that point. */
+ * 0x1DDC0. A burst that outgrows a way keeps the records before that point.
+ * The ways are the images one set serves. A lane of MotorStorm alternates
+ * between more than four images: with four ways the round-robin victim gave
+ * the way of an image to the next image before the first came back, and each
+ * load of each image hashed again. The bytes of the ways are static and the
+ * system commits only the pages a record touches. */
 #define SPU_STAGE_MEMO_CAP   0x20000u
 #define SPU_STAGE_MEMO_RECS  64u       /* hash calls per way */
-#define SPU_STAGE_MEMO_WAYS  4u        /* images per set */
+#define SPU_STAGE_MEMO_WAYS  16u       /* images per set */
 #define SPU_STAGE_MEMO_POOL  16u       /* sets: hash calls that can run at the same time */
 /* One hash call of a memoized burst: bytes [off, off + n) of the burst and
  * the states after it. Bit 31 of hdr_len: the header key completed in this
