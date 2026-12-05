@@ -1551,7 +1551,7 @@ hits of image 20.
 
 | Range | Guest code | Cause | Bounded change | Share of the async busy time (estimate) |
 | --- | --- | --- | --- | ---: |
-| A. Staged DSP module at `0x2EF80`: `0x2F010`, `0x2F078` and the functions they call | Process functions of a DSP node of the race graph | The tree holds only `mstream_dsp_dbg_compressor` (image 20) and `mstream_dsp_dbg_reverb` (image 21) at this base. The race module is not lifted, so the probe misses. | Lift the race module from a local store dump with `scripts/spu/lift_ms1_debug_dsp.py` and register its stage probe. About 40 lines in that script, plus a tree copy in a new ignored directory. | Part of the 26.7 % |
+| A. Staged DSP module at `0x2EF80`: `0x2F010`, `0x2F078` and the functions they call | Process functions of a DSP node of the race graph | The tree held only `mstream_dsp_dbg_compressor` (image 20) and `mstream_dsp_dbg_reverb` (image 21) at this base. The race module was not lifted, so the probe missed. | Done: the race module is lifted from the local store dump with `scripts/spu/lift_ms1_debug_dsp.py --modules mstream_dsp_dbg_race` (image 24, unit `mstream_dsp_dbg_race_b2EF80`, 7 functions) and registered with two stage probes. A probe that shares its entry and lift base with another probe now hashes at every evaluation (`shared_entry`). See "Race DSP module lift and shared-entry stage probe" in [VENDOR.md](../VENDOR.md). | Part of the 26.7 % |
 | B. Staged code at the 37 table addresses `0x13DD4` to `0x35E20` | Code of other DSP node types | No lifted unit exists for these modules. | Same as A, for the modules that the histogram names. | Part of the 26.7 % |
 | C. Kernel service routines at the 11 table addresses below `0x3000` | Service functions of the SPURS kernel | The tree has no unit for the kernel image. | Lift the kernel image and register it at its load base, or replace the called routines with HLE functions. The line count is open until the histogram names the callers. | Unknown |
 | D. Image 2 (Havok task) | None | The interpreter share of the four image 2 threads is 0.00 %. | None | 0.00 % |
@@ -1561,6 +1561,17 @@ The dump cannot split the 26.7 % between A, B and C. Lifted image 20 and
 `0x2F078`, `0x2F580`, `0x2F618`, `0x31EB0`, `0x310C8`). The graph
 therefore stages the lifted modules at times, and other modules at other
 times.
+
+Result of row A (two runs of 240 s with `--native-policy-pass`,
+`--spu-interp-pc-hist` and `--spu-interp-pc-hist-write 5`). Reference
+identity `0680d542c0e6`: the `spu_async` table holds 679,157,760 steps in
+its 32 most counted lines, all in [0x2F010, 0x2F740); the entry rows are
+`0x2F078` with 82,905 and `0x2F010` with 10,364 counts. Candidate identity
+`df9773332dce`: no `spu_async` table exists and the window has 0 steps. The
+seven tables of the policy image keep their size: 334.5 million steps in
+the reference run, 346.8 million in the candidate run. The `[spu-ovl]`
+probe HIT line prints 16 times per process, so the hits of image 24 do not
+appear in the log.
 
 ### Histogram of the interpreted pcs
 

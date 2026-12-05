@@ -4688,3 +4688,62 @@ the switch. It rejects 17 mutants of the header, among them `Sleep`
 pacing, a missing flush, a dump that is always on and wrong record fields.
 
 Measured result: none. No run yet.
+
+## Race DSP module lift and shared-entry stage probe
+
+The change is in the vendor copy of this repository. It is not in the
+fork `robbe1912/ps3recomp`.
+
+| File | Content |
+| --- | --- |
+| `runtime/spu/spu_workload.c` | `shared_entry` flag of a stage probe; the matcher no longer trusts `hit_once` for such a probe |
+| `scripts/spu/lift_ms1_debug_dsp.py` | the race module `mstream_dsp_dbg_race` (image 24) and the option `--modules` |
+| `scripts/check_spu_stage_probe.py` | reference flag, random shared entries, case H, run table with 14 probes, 2 mutants |
+| `scripts/check_spu_tree.py` | table row for `mstream_dsp_dbg_race_b2EF80` |
+
+The tree holds image 20 (the debug compressor) and image 21 (the reverb)
+at base `0x2EF80`. A race stages another module at that base, so the stage
+probe misses and the policy thread interprets the module. The probe-miss
+dumps hold the bytes. LS [0x2F000, 0x2F740) is the module (PT_LOAD at
+module +0x80, 0x740 bytes). No ELF note follows. The bytes are zero up to
+the codec at `0x32880`. `0x2F010` is module +0x90 (the descriptor init).
+`0x2F078` is module +0xF8 (the process call: MFC GET of 384 bytes, two
+float filter loops, PUT). The type name of the module is not known.
+
+- `scripts/spu/lift_ms1_debug_dsp.py --modules mstream_dsp_dbg_race` lifts
+  the module at base `0x2EF80` into the unit `mstream_dsp_dbg_race_b2EF80`
+  (image 24, 7 functions, no unsupported instruction). The two entries are
+  not static branch targets; `--extra-funcs` seeds them. The tree copy
+  registers the unit and two stage probes: +0xF8 over module [0x80, 0x7C0)
+  with fingerprint `8B06A1CF24001C90`, and +0x90 over [0xA0, 0x7C0) with
+  fingerprint `2411651744D8A4F3`. The probe table then holds 14 of 16.
+- Image 20 has a probe with entry 0x90 at the same lift base `0x2EF80`.
+  Before this change, a probe that had hit once at its lift base hit again
+  without a hash. A compressor hit followed by a race branch to `0x2F010`
+  would then have dispatched the compressor function for the race module.
+  `spu_probe_link_windows` now sets `shared_entry` when another probe has
+  the same entry and lift base, and the matcher hashes such a probe at
+  every evaluation. The affected probes are the image 20 probe at entry
+  0x90 and the image 24 probe at entry 0x90. The other 12 probes keep the
+  latch.
+
+`python scripts/check_spu_stage_probe.py --iterations 400 --mutants` on
+Windows (clang-cl) and on Linux (gcc, `-Wall -Wextra -Werror`) passes the
+reference comparison and rejects 13 mutants. The two new mutants are the
+latch kept for a shared entry and the flag set without the lift base.
+`python scripts/check_spu_tree.py` on the tree copy passes with 25 units.
+
+Measured result: the interpreted steps of the race DSP module fell from
+679,157,760 to 0 in two runs of 240 s with `--native-policy-pass`,
+`--spu-interp-pc-hist` and `--spu-interp-pc-hist-write 5` (reference
+identity `0680d542c0e6`, candidate identity `df9773332dce`; sum of the 32
+most counted lines of the last `[spu-pchist]` line in [0x2F010, 0x2F740);
+the entry rows of the reference run are `0x2F078` with 82,905 and `0x2F010`
+with 10,364 counts). Frame time, chain of 4 reference runs and 4 candidate
+runs, last 60 s of each run: p50 23.24 ± 1.60 ms against 22.33 ± 0.39 ms,
+delta −0.91 ms, Welch t −1.29 (the pass limit is below −3); fps 42.70
+against 44.30; p99 29.84 ms against 28.97 ms. The chain does not pass. The
+module runs on a SPURS task thread and does not block the main thread, so
+the gain is one host core, not main-thread time. The `[spu-ovl]` probe HIT
+line prints 16 times per process, so the log holds no line of the image 24
+dispatch.

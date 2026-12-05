@@ -63,6 +63,7 @@ MINIMUM = {
     'mstream_dsp_dbg_compressor_b2EF80': (23, ()),
     'mstream_dsp_dbg_reverb': (87, ()),
     'mstream_dsp_dbg_reverb_b2FD00': (87, ()),
+    'mstream_dsp_dbg_race_b2EF80': (7, (0x2F010, 0x2F078)),
     'spu_0000_at_00EDE500': (615, ()),
     'spu_0001_at_00F06000': (910, (0x4080, 0x7660)),
     'spu_0002_policy_10135e00': (189, ()),
