@@ -363,6 +363,11 @@ void (*spu_take_interrupt(spu_context* ctx,
                     ctx->event_status, ctx->event_mask, w);
         return tf;
     }
+    /* Kernel-home pass: a lifted iret arms the register restore for the next
+     * dispatch. A pending event takes the next interrupt before that
+     * dispatch, so restore the file here first: else the save below
+     * replaces the saved registers with the registers of the handler. */
+    if (spu_pm_home_pass(ctx) && ctx->irq_saved && ctx->int_enable) spu_irq_regs_maybe_restore(ctx);
     ctx->srr0 = ctx->pc;             /* resume point for iret */
     ctx->int_enable = 0;
     spu_irq_regs_save(ctx);          /* hardware contract: handler preserves regs */

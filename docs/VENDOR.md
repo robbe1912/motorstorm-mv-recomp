@@ -4610,6 +4610,94 @@ source mutants: switch ignored, identity check missing, identity check
 outside the load, scope not restored, home-window rule changed, lift labels
 unchecked, collision retry enabled.
 
+## Native SPURS policy kernel-home pass switch (lane interrupts)
+
+Game source commit: this branch. Not in the fork.
+
+The policy pass above leaves the first `0xA00` bytes of a policy image to
+the interpreter. That window holds the module entry at the load base and
+the interrupt glue at load base `+ 0x2C`. Run `20261205T155123.426128Z`
+(race replay, policy pass on) shows the cost on the six lanes
+`spurs_pm:4003F380:0..5`. Each lane enters the interpreter 69,312 to
+99,804 times at the glue and 39,066 to 67,639 times at the entry in about
+150 s. The numbers are in `docs/research/NATIVE_JOB_TIMELINE.md`.
+
+Three facts stop the lift of that window:
+
+- The glue has no lifted entry. No branch of the image targets it. The
+  interrupt vector at LS 0 is data.
+- The owned gate refuses a context in an interrupt (`irq_frame` or
+  `irq_saved` set). The functions that the glue calls in the admitted
+  window run interpreted too.
+- The module entry is below the window of the policy pass
+  (`img_ls_base + 0xA00`). The gate has no owner for that pc.
+
+After `iret`, `srr0` is a lifted label, and the next dispatch rejoins
+lifted code. The interpreted steps are before the `iret`: 568 per
+interrupt on lane 0 (glue 196, handler 372).
+
+An opt-in switch `SPU_PM_HOME_PASS` (0 or 1, default off) admits the
+window. It needs `SPU_NATIVE_POLICY_PASS=1`.
+
+Changes:
+
+1. `scripts/project.py` passes `--extra-funcs
+   spu_0002_policy_10135e00=0xA2C` to `build_spu_workloads.py`. The lifted
+   policy unit gets a function at `0xA2C` (190 functions in place of 189).
+   The shared tree `build/generated/spu-tree-hk3` does not change. A build
+   needs a copy of the tree in an ignored directory, and
+   `config/local.json` must point `spu_generated` at the copy.
+   The lifter of this branch emits a call bracket that saves and restores
+   `drain_ret_pc`. The shared tree predates it: a full relift of the policy
+   unit changes 69 call sites. The copy in the worktree
+   `motorstorm-wave3-lane-irq` (`temp/spu-tree-lane-irq/spu`) holds the
+   shared unit plus the one function: 17 added lines in `spu_recomp.c` and
+   1 added line in `spu_recomp.h`. The script
+   `temp/spu-tree-lane-irq/add_glue_entry.py` makes that unit from the
+   shared unit and the relift.
+2. `spu_native_owned.h` adds the option word, the inline reader
+   `spu_owned_pm_home_pass`, the hash `spu_pm_home_hash`, and the tests
+   `spu_pm_home_pass` and `spu_pm_home_ok`. The owned gate admits a pc in
+   `[img_ls_base, img_ls_base + 0x100)` of a policy context when the
+   window bytes in local store hash (FNV-1a-64) to the hash that the
+   module load stored. The gate tests the hash at each admission. A
+   changed window goes to the interpreter at the next dispatch.
+3. `spu_native_owned_run_ok` and `spu_native_owned_stop_reason` refuse
+   `irq_frame` and `irq_saved` only when the switch is off for the context.
+   A job context never holds the hash, so the rule for job code does not
+   change.
+4. `spurs_policy.c`: `pm_policy_pass_load` stores `pm_home_hash` at each
+   module load, after the kernel-hook patch loop. The store needs the
+   policy pass, the switch, and a lifted entry at `img_ls_base + 0x2C`.
+   The log line is `[pm-home] image <n> ls=<base> span=0x100 entry=<ls or
+   none>: native home pass <on or off>`.
+5. `spu_context.h` adds `pm_home_hash` to `spu_context`.
+6. `spu_drain.c`: `spu_take_interrupt` restores the saved register file
+   before it saves a new one, when the switch is on, a file is saved, and
+   interrupts are enabled. A pending event that the dispatch of a lifted
+   `iret` takes must save the registers of the interrupted code, not the
+   registers of the handler.
+7. `spu_channels.c` adds the option reader `spu_pm_home_pass_enabled`. A
+   value other than 0 or 1 stops the process with an error line.
+
+The interpreter is not changed. Its rejoin uses `spu_native_owned_can_run`,
+so a lifted function can also run inside the interrupt when the switch is
+on.
+
+Limits: the proof covers the window at the load. The gate detects a change
+of the window bytes only. The switch makes the policy lanes faster, so it
+also changes the time at which the policy module dispatches jobs. The
+window is one image (`spu_0002_policy_10135e00`, load base `0xA00`).
+
+`python scripts/check_spu_pm_home_pass.py --mutants` builds the actual SPU
+runtime with `scripts/fixtures/spu_pm_home_pass.c` and rejects 8 source
+mutants: switch ignored, hash not checked, refusal of the interrupt frame
+dropped without the switch (2 forms), home window admitted for a job
+context, take guard removed, home pass stored when the policy pass is
+refused, glue entry unchecked, span widened.
+
+Measured result: none. No run yet.
+
 ## SPU interpreter pc histogram (#400)
 
 The change is in the vendor copy of this repository. It is not in the

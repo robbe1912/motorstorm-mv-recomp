@@ -1630,3 +1630,82 @@ modules on a quiet host.
   a new launcher argument.
 - The preserved tree is read-only. A relift needs a copy in a new ignored
   local directory and a new `config/local.json` entry.
+
+## Policy lanes: interrupt glue and module entry of image 3
+
+Source: run `temp/runs/20261205T155123.426128Z` of
+`E:/GitRepos/motorstorm-wave3-integration` (race replay, policy pass on,
+interpreter pc histogram on). The numbers are from the last
+`[spu-pchist] period` line of each lane table. The tables cover about
+150 s of guest time. The lifted image is `spu_0002_policy_10135e00` with
+load base `0xA00`.
+
+| Lane | Entries at `0x00A00` (module entry) | Entries at `0x00A2C` (glue) |
+| --- | --- | --- |
+| `spurs_pm:4003F380:0` | 67,639 | 99,804 |
+| `spurs_pm:4003F380:1` | 64,851 | 95,830 |
+| `spurs_pm:4003F380:2` | 67,344 | 99,274 |
+| `spurs_pm:4003F380:3` | 65,116 | 96,393 |
+| `spurs_pm:4003F380:4` | 66,343 | 97,912 |
+| `spurs_pm:4003F380:5` | 39,066 | 69,312 |
+
+No other entry pc is recorded. Hot lines of lane 0: `0x00A60` and
+`0x00AB0` 7,585,028 each (save loop and restore loop of the glue),
+`0x00A50` and `0x00AC0` 2,195,666 each, `0x01A20` to `0x01AA0` and
+`0x02C20` to `0x02C90` 1,771,456 each, `0x02750` to `0x027B0` about
+1.48 M each, `0x01D80` to `0x01DA0` about 1.0 M each. Each lane steps
+55 to 58 million interpreted instructions.
+
+1. Why the glue at `0x00A2C` runs interpreted. The lift has no label at
+   `0x00A2C`. The function `func_00000A00` covers `0xA00` to `0xA2B`. The
+   next function starts at `0xA5C`. No branch targets the glue: the
+   interrupt vector at LS 0 holds its address as data. The gate
+   `spu_native_owned_run_ok` also returns 0 when `irq_frame` or
+   `irq_saved` is set, and the dispatch inside the interrupt sets
+   `irq_saved`.
+2. Where `srr0` points after `iret`, and the interpreted steps.
+   `native.err` holds 13 readable `[pm-iret] interp bail` lines. `srr0` is
+   `0x02188` on 8 lines and `0x02B58` on 5 lines. Both pcs are lifted
+   labels (`func_00002188`, `func_00002B58`, 2 instructions each). After
+   the `iret`, `spu_irq_regs_maybe_restore` (`spu_drain.c`) restores the
+   register file, and the next dispatch at `srr0` rejoins lifted code.
+   The interpreted steps are before the `iret`. The `steps=` field is
+   the step count of the interpreter call at the bail: 480 with
+   `srr0=0x02188` and 1481 with `srr0=0x02B58`, mean 865 over the 13
+   lines. The 13 lines are the first bails of the process, not a sample
+   of the race.
+   The histogram gives the steady state of lane 0. Its hot lines are 568
+   interpreted instructions per interrupt (56,714,040 steps for 99,804
+   interrupts). The glue takes 196 (lines `0x00A50` to `0x00AC0`). The
+   other 372 are in the admitted window: `0x01A20` to `0x01AB0`,
+   `0x01D80` to `0x01DA0`, `0x02750` to `0x027B0` and `0x02C20` to
+   `0x02C90`. The lifted glue makes three calls through a register
+   (`spu_link(0xA90)`, `spu_link(0xA98)`, `spu_link(0xAE0)`). The comment
+   of the kernel-hook patch in `spurs_policy.c` names the handler at
+   image `0x1810` (LS `0x2210`: `RdEventStat`, `WrEventAck`,
+   `WrListStallAck`). Its lifted functions exist, but the gate refuses
+   them during the interrupt. Inference: the four ranges are the handler
+   and its callees. The histogram holds no call stack.
+3. The guest event. The lines `[spu-int] TAKEN img=3 events=0x402&0x2
+   vector->0x00A2C ... stallstat=0x1 parked=0x1` show the mask `0x2`:
+   SPU event 0x2 (`SPU_EVENT_SN`). The DMA list element with the
+   stall-and-notify bit raises it (`vendor/ps3recomp/runtime/spu/spu_dma.h`,
+   `spu->event_status |= 0x2u`), and the event ack clears it
+   (`spu_channels.c`, `event_status &= ~0x2u`). The rate is 665
+   interrupts per second on lane 0 (99,804 in about 150 s), and about
+   3,724 per second on the six lanes.
+4. Why `0x00A00` runs interpreted. `spu_run_policy_module` starts each
+   module run at the load base. The policy pass admits
+   `[img_ls_base + 0xA00, pm_pass_end)` only. The entry has no store of
+   a hash, so the gate returns `SPU_STOP_NO_OWNER`. The interpreter
+   runs `0xA00` to `0xA28` (11 instructions), then `bi r0` reaches the
+   admitted `0x2A10` and rejoins. No hot line lies between `0x00AF0`
+   and `0x013FF`, so that call is short. The count is 67,639 module runs
+   per lane 0 in about 150 s: about 450 per second, about 2,469 per
+   second on the six lanes. `[pm-pass] image 3` is logged 25 times, so
+   most runs do not load the module again.
+
+The switch `SPU_PM_HOME_PASS` covers items 1 and 4, and the refusal of
+the interrupt frame in item 2. See `docs/VENDOR.md`, section "Native
+SPURS policy kernel-home pass switch".
+Measured result: none. No run yet.

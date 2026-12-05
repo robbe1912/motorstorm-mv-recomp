@@ -185,6 +185,14 @@ static int pm_policy_pass_home_transfer(const uint8_t* ls, uint32_t pm_size, uin
     }
     return 0;
 }
+/* Kernel-home pass (SPU_PM_HOME_PASS=1). The entry and the interrupt glue
+ * at the start of the image window need a lifted entry at the glue address:
+ * no branch targets the glue, so a lift without that extra entry leaves the
+ * window interpreted. With the entry, the load stores the hash of the first
+ * SPU_PM_HOME_PASS_SPAN bytes, and the owned gate admits a pc of the span
+ * only while the bytes hash to that value (spu_native_owned.h). The switch
+ * needs the policy pass: an image that pm_policy_pass_load refused gets no
+ * home hash. Nothing is hashed while the switch is off. */
 static void pm_policy_pass_load(spu_context* ctx, uint32_t pm_size, spu_lifted_entry_fn entry)
 {
     if (!spu_owned_policy_pass()) return;
@@ -201,6 +209,14 @@ static void pm_policy_pass_load(spu_context* ctx, uint32_t pm_size, spu_lifted_e
             ctx->image_id, ctx->img_ls_base, pm_size, (unsigned long long)key,
             ls_labels ? "ls" : "image", home_transfer ? "home" : "none",
             ctx->pm_pass_end ? "on" : "off");
+    ctx->pm_home_hash = 0;
+    if (ctx->pm_pass_end && spu_owned_pm_home_pass()) {
+        const int glue_entry = spu_lookup(ctx->img_ls_base + SPU_PM_HOME_PASS_GLUE, ctx->image_id) != NULL;
+        if (glue_entry) ctx->pm_home_hash = spu_pm_home_hash(ctx->ls + ctx->img_ls_base);
+        fprintf(stderr, "[pm-home] image %d ls=0x%05X span=0x%X entry=%s: native home pass %s\n",
+                ctx->image_id, ctx->img_ls_base, SPU_PM_HOME_PASS_SPAN,
+                glue_entry ? "ls" : "none", ctx->pm_home_hash ? "on" : "off");
+    }
 }
 int spu_run_policy_module(spu_lifted_entry_fn entry, int image_id,
                           const uint8_t* pm_host, uint32_t pm_size,

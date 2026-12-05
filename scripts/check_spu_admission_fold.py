@@ -55,8 +55,10 @@ MUTANTS = {
     # A switch that a call reads again: the fold is undone.
     'tick-call-per-hop': [(HOP, '    if (__builtin_expect(g_spu_admission & SPU_ADM_NO_LOCKSTEP, 1)) return;\n', '')],
     'launch-call-per-hop': [(HOP, LAUNCH_SKIP, '')],
-    'service-switch-per-call': [(GATE, '    return ((admission & SPU_ADM_SVC) && g_spu_svc_scope.ctx == ctx && spu_pm_svc_can_run(ctx,pc)) || spu_pm_policy_pass_ok(ctx,pc);\n',
-                                 '    return g_spu_pm_svc_on && spu_pm_svc_can_run(ctx,pc) || spu_pm_policy_pass_ok(ctx,pc);\n')],
+    'service-switch-per-call': [(GATE, '    return ((admission & SPU_ADM_SVC) && g_spu_svc_scope.ctx == ctx && spu_pm_svc_can_run(ctx,pc)) ||\n'
+                                '           spu_pm_policy_pass_ok(ctx,pc) || spu_pm_home_ok(ctx,pc);\n',
+                                '    return g_spu_pm_svc_on && spu_pm_svc_can_run(ctx,pc) || spu_pm_policy_pass_ok(ctx,pc) ||\n'
+                                '           spu_pm_home_ok(ctx,pc);\n')],
     'stop-switches-per-call': [(GATE, '        (admission & SPU_ADM_STOP)) return 0;\n',
                                '        g_spu_ls_watch_n > 0 || g_spu_ls_probe > 0 || g_spu_smc_watch > 0 ||\n'
                                '        spu_owned_observed()) return 0;\n')],
@@ -74,8 +76,7 @@ MUTANTS = {
     'image-switch-ignored': [(GATE, '        if (spu_owned_image()) admission |= SPU_ADM_IMAGE;\n', '')],
     'service-switch-ignored': [(GATE, '        if (g_spu_pm_svc_on) admission |= SPU_ADM_SVC;\n', '')],
     # A check of mutable state that the word holds in its place.
-    'interrupt-registers-not-per-call': [(GATE, 'pc >= SPU_LS_SIZE || (pc & 3) || ctx->irq_frame || ctx->irq_saved ||',
-                                          'pc >= SPU_LS_SIZE || (pc & 3) ||')],
+    'interrupt-registers-not-per-call': [(GATE, '        ((ctx->irq_frame || ctx->irq_saved) && !spu_pm_home_pass(ctx)) ||\n', '')],
     'pending-interrupt-not-per-call': [(GATE, '        (ctx->int_enable && (ctx->event_status & ctx->event_mask)) ||\n', '')],
     'policy-fixed-for-job': [(HOP, '(ctx->policy_mode ? SPU_ADM_LAUNCH_QUIET_POLICY', '(1 ? SPU_ADM_LAUNCH_QUIET_POLICY')],
     'flow-record-not-per-hop': [(HOP, '        g_pm_flow_ctx != (void*)ctx) {\n', '        1) {\n')],
