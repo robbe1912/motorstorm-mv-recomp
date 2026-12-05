@@ -100,6 +100,10 @@ extern ps3_guest_caller_fn g_ps3_guest_caller;
 uint64_t ppu_guest_call(uint32_t, uint64_t, uint64_t, uint64_t, uint64_t,
                         uint64_t, uint64_t, uint64_t, uint64_t);
 
+/* GUEST_TIME_WARP (vendor runtime/syscalls/sys_timer.c). */
+unsigned ps3_time_warp_n(void);
+void     ps3_time_warp_end(const char* why);
+
 /* The GCM half of the frame clock. */
 void     cellGcmTickVBlank(void);
 void     cellGcmTickFlip(void);
@@ -246,6 +250,26 @@ static DWORD WINAPI frame_clock(LPVOID)
     QueryPerformanceCounter(&qpc_li);
     const ULONGLONG vblank_period = (ULONGLONG)(qpf_li.QuadPart * 1001ULL / 60000ULL);
     ULONGLONG next_tick = (ULONGLONG)qpc_li.QuadPart;
+    /* GUEST_TIME_WARP=N (2..8, test harness only): the guest clock, sleeps
+     * and this vblank beat run N times faster from boot through the menus, so
+     * A/B races reach the race sooner. The warp ends for good at the third
+     * whole second in a row (from 5 s on) with fewer than 30 presents, which
+     * is the race load, or at GUEST_TIME_WARP_LIMIT_S real seconds (default
+     * 45), whichever comes first; the race itself runs at the normal rate.
+     * One or two low seconds are menu hitches (seen: 0 then 2 presents, then
+     * back over 100); the warped race load stays below 30 for about 8 s. One
+     * "[WARP] end race-load|limit ..." line says which; a harness should
+     * accept a run only when it says race-load before the race starts. */
+    const bool warp_on = ps3_time_warp_n() > 1;
+    unsigned warp_limit_s = 45;
+    if (warp_on) {
+        const char* e = getenv("GUEST_TIME_WARP_LIMIT_S");
+        long v = e ? strtol(e, NULL, 10) : 0;
+        if (v >= 5 && v <= 600) warp_limit_s = (unsigned)v;
+    }
+    ULONGLONG turbo_second_end = (ULONGLONG)qpc_li.QuadPart + (ULONGLONG)qpf_li.QuadPart;
+    unsigned turbo_seconds = 0, turbo_low_run = 0;
+    LONG turbo_presents_at = 0;
     /* High-resolution waitable timer for the fast cadence. Sleep() rounds to
      * the 15.6 ms scheduler tick -- and Windows 10+ ignores timeBeginPeriod
      * for unfocused processes -- which capped the FIFO-drain cadence at
@@ -278,12 +302,27 @@ static DWORD WINAPI frame_clock(LPVOID)
              * with the fast fence drain below, an unpaced guest otherwise
              * runs far past 60 fps. */
             cellGcmTickFlip();
-            next_tick += vblank_period;
+            next_tick += vblank_period / ps3_time_warp_n();
             /* Fell >1 s behind (debugger pause, machine sleep): resync
              * instead of machine-gunning catch-up vblanks. */
             if ((long long)(now - next_tick) > (long long)(qpf_li.QuadPart)) {
                 next_tick = now;
                 break;
+            }
+        }
+        if (warp_on && ps3_time_warp_n() > 1 && (long long)(now - turbo_second_end) >= 0) {
+            LONG presented = g_frames_presented;
+            LONG in_second = presented - turbo_presents_at;
+            turbo_presents_at = presented;
+            turbo_second_end += (ULONGLONG)qpf_li.QuadPart;
+            ++turbo_seconds;
+            turbo_low_run = in_second < 30 ? turbo_low_run + 1 : 0;
+            const bool load = turbo_seconds >= 5 && turbo_low_run >= 3;
+            if (load || turbo_seconds >= warp_limit_s) {
+                char why[96];
+                snprintf(why, sizeof why, "%s real=%us presents_last_s=%ld",
+                         load ? "race-load" : "limit", turbo_seconds, (long)in_second);
+                ps3_time_warp_end(why);
             }
         }
         if (!frame_clock_iteration(rsx_ok)) rsx_ok = 0;

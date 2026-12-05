@@ -563,12 +563,16 @@ static unsigned __stdcall audio_mix_thread_func(void* arg)
      * (GH3's FMOD) that could not keep ahead of the read index played gaps.
      * With no device, pace on the performance counter instead. */
     LARGE_INTEGER qf, q0; QueryPerformanceFrequency(&qf); QueryPerformanceCounter(&q0);
+    { extern long long ps3_warp_qpc(long long real); q0.QuadPart = ps3_warp_qpc(q0.QuadPart); }   /* GUEST_TIME_WARP */
     unsigned long long blocks = 0;
     while (s_mix_thread_running) {
         const int room = audio_backend_room();
         if (room >= 0 && room < CELL_AUDIO_BLOCK_SAMPLES) { audio_backend_wait(); continue; }
         if (room < 0) {
             LARGE_INTEGER now; QueryPerformanceCounter(&now);
+            /* GUEST_TIME_WARP: pace on the guest clock, so a warped menu's
+             * audio blocks come N times faster too. */
+            { extern long long ps3_warp_qpc(long long real); now.QuadPart = ps3_warp_qpc(now.QuadPart); }
             const long long due = q0.QuadPart +
                 (long long)(blocks * CELL_AUDIO_BLOCK_SAMPLES * qf.QuadPart / CELL_AUDIO_SAMPLE_RATE);
             if (now.QuadPart < due) { Sleep(1); continue; }

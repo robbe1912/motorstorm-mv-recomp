@@ -31,6 +31,11 @@ extern "C" {
 /* The guest mftb/mftbu clock: one global monotonic counter, host time scaled
  * to the PS3 timebase. Called from every lifted mftb site (ppu_lifter.py). */
 uint64_t ppu_timebase_now(void);
+/* GUEST_TIME_WARP (see sys_timer.c). */
+unsigned ps3_time_warp_n(void);
+long long ps3_warp_qpc(long long real);
+void ps3_time_warp_end(const char* why);
+uint64_t ps3_warp_usec(uint64_t usec);
 
 #ifdef _WIN32
 /* Sub-millisecond timed-wait support for the lv2 sync primitives.

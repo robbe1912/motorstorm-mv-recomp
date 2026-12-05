@@ -98,8 +98,90 @@ static void ensure_qpc_init(void)
     }
 }
 
+/* ---------------------------------------------------------------------------
+ * Guest time warp (GUEST_TIME_WARP=N, 2..8; test harness only, off by default).
+ *
+ * Every clock the guest can read runs N times faster from the first read
+ * until ps3_time_warp_end() (the frame clock calls it at the race load or at
+ * its real-time limit), and guest sleeps and wait timeouts are N times
+ * shorter. After the end the guest clock continues from where it got to at
+ * the real rate. Host-side diagnostics ([FPS] lines, traces) keep real time.
+ *
+ * No step back: the end picks a switch point s_warp_end_real a little in the
+ * future and publishes it (with the guest time there) before it clears the
+ * factor. A reader maps real < switch point at N times and real >= switch
+ * point at 1 times from the guest time there, so every reader uses the same
+ * continuous, rising map, whichever of the two stores it sees first.
+ * -----------------------------------------------------------------------*/
+static volatile LONG     s_warp_n = -1;      /* -1 = not read yet; 1 after the end */
+static volatile LONGLONG s_warp_t0;          /* real QPC anchor */
+static volatile LONGLONG s_warp_end_real;    /* real QPC of the switch point, 0 while on */
+static volatile LONGLONG s_warp_end_guest;   /* guest QPC at the switch point */
+static volatile LONG     s_warp_factor;      /* N, kept after the end */
+
+unsigned ps3_time_warp_n(void)
+{
+    LONG n = s_warp_n;
+    if (n < 0) {
+        const char* e = getenv("GUEST_TIME_WARP");
+        long v = e ? strtol(e, NULL, 10) : 1;
+        n = (v >= 2 && v <= 8) ? (LONG)v : 1;
+        if (n > 1) {
+            LARGE_INTEGER now; QueryPerformanceCounter(&now);
+            InterlockedCompareExchange64((volatile LONGLONG*)&s_warp_t0, now.QuadPart, 0);
+        }
+        if (n > 1) InterlockedExchange(&s_warp_factor, n);
+        if (InterlockedCompareExchange(&s_warp_n, n, -1) == -1 && n > 1)
+            fprintf(stderr, "[WARP] guest clock x%ld until the race load\n", (long)n);
+        n = s_warp_n;
+    }
+    return (unsigned)n;
+}
+
+/* Real QPC -> guest QPC. */
+LONGLONG ps3_warp_qpc(LONGLONG real)
+{
+    /* The switch point is stored before the factor is cleared: a reader that
+     * sees no switch point and N > 1 is before it; one that sees 1 reloads
+     * and finds the switch point. */
+    unsigned n = s_warp_end_real ? 1u : ps3_time_warp_n();
+    if (n > 1) return s_warp_t0 + (real - s_warp_t0) * (LONGLONG)n;
+    LONGLONG end_real = s_warp_end_real;
+    if (end_real) {
+        if (real >= end_real) return s_warp_end_guest + (real - end_real);
+        return s_warp_t0 + (real - s_warp_t0) * (LONGLONG)s_warp_factor;
+    }
+    return real;
+}
+
+/* why: what ended the warp, for the log ("race-load ...", "limit ..."). */
+void ps3_time_warp_end(const char* why)
+{
+    if (ps3_time_warp_n() <= 1) return;
+    LARGE_INTEGER now; QueryPerformanceCounter(&now);
+    LONGLONG freq = s_qpc_freq.QuadPart ? s_qpc_freq.QuadPart : 10000000;
+    /* 20 ms ahead: a reader that sampled real time just before this call
+     * and reads the factor just after still lands before the switch point. */
+    LONGLONG end_real = now.QuadPart + freq / 50;
+    s_warp_end_guest = s_warp_t0 + (end_real - s_warp_t0) * (LONGLONG)s_warp_factor;
+    MemoryBarrier();
+    s_warp_end_real = end_real;
+    MemoryBarrier();
+    InterlockedExchange(&s_warp_n, 1);
+    fprintf(stderr, "[WARP] end %s guest_ahead=%.2fs\n", why ? why : "-",
+            (double)(s_warp_end_guest - end_real) / (double)freq);
+}
+
+/* A guest wait of usec microseconds, in real microseconds. */
+uint64_t ps3_warp_usec(uint64_t usec)
+{
+    unsigned n = ps3_time_warp_n();
+    return n > 1 ? usec / n : usec;
+}
+
 int64_t lv2_usec_deadline(uint64_t usec)
 {
+    usec = ps3_warp_usec(usec);
     LARGE_INTEGER now;
     ensure_qpc_init();
     QueryPerformanceCounter(&now);
@@ -167,6 +249,13 @@ void lv2_spin_usec(uint64_t usec)
     } while (qpc_now.QuadPart < qpc_deadline);
 }
 #endif
+#ifndef _WIN32
+/* The warp is Windows-only; elsewhere the guest clock is real time. */
+unsigned ps3_time_warp_n(void) { return 1; }
+long long ps3_warp_qpc(long long real) { return real; }
+void ps3_time_warp_end(const char* why) { (void)why; }
+uint64_t ps3_warp_usec(uint64_t usec) { return usec; }
+#endif
 
 /* ---------------------------------------------------------------------------
  * PPU timebase (mftb/mftbu) -- THE guest clock.
@@ -186,6 +275,7 @@ uint64_t ppu_timebase_now(void)
     ensure_qpc_init();
     LARGE_INTEGER now;
     QueryPerformanceCounter(&now);
+    now.QuadPart = ps3_warp_qpc(now.QuadPart);   /* GUEST_TIME_WARP */
     if (!t0) t0 = now.QuadPart;   /* benign race: same anchor either way */
     uint64_t d = (uint64_t)(now.QuadPart - t0);
     uint64_t q = (uint64_t)s_qpc_freq.QuadPart;
@@ -231,7 +321,7 @@ static void write_be64(uint32_t addr, uint64_t val)
  * -----------------------------------------------------------------------*/
 static int64_t sys_timer_usleep_untraced(ppu_context* ctx)
 {
-    uint64_t usec = LV2_ARG_U64(ctx, 0);
+    uint64_t usec = ps3_warp_usec(LV2_ARG_U64(ctx, 0));   /* GUEST_TIME_WARP */
     { extern unsigned long long ps3_qpc_us(void);
       static unsigned n=0; if (n++ < 60 || (n % 2000) == 0)
         fprintf(stderr, "[WAIT] t=%lluus timer_usleep(%llu us) lr=0x%08llX cia=0x%08llX #%u\n", ps3_qpc_us(),
@@ -406,7 +496,7 @@ static int64_t sys_timer_sleep_untraced(ppu_context* ctx)
     uint32_t sec = LV2_ARG_U32(ctx, 0);
 
 #ifdef _WIN32
-    Sleep(sec * 1000);
+    Sleep((DWORD)(ps3_warp_usec((uint64_t)sec * 1000000ull) / 1000));   /* GUEST_TIME_WARP */
 #else
     sleep(sec);
 #endif
@@ -448,6 +538,7 @@ int64_t sys_time_get_current_time(ppu_context* ctx)
     ensure_qpc_init();
     LARGE_INTEGER now;
     QueryPerformanceCounter(&now);
+    now.QuadPart = ps3_warp_qpc(now.QuadPart);   /* GUEST_TIME_WARP */
 
     /* Convert QPC to seconds + nanoseconds */
     sec  = (uint64_t)(now.QuadPart / s_qpc_freq.QuadPart);

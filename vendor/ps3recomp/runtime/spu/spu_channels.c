@@ -116,6 +116,7 @@ static uint64_t spu_host_ns(void)
     LARGE_INTEGER c;
     if (!s_freq.QuadPart) QueryPerformanceFrequency(&s_freq);
     QueryPerformanceCounter(&c);
+    { extern long long ps3_warp_qpc(long long real); c.QuadPart = ps3_warp_qpc(c.QuadPart); }   /* GUEST_TIME_WARP */
     /* Split the divide to keep the multiply from overflowing: QPC counters are
      * large enough that (count * 1e9) wraps a u64 within hours of uptime. */
     return (uint64_t)(c.QuadPart / s_freq.QuadPart) * 1000000000ull

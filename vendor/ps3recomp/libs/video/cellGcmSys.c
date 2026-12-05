@@ -116,6 +116,7 @@ static u64 get_timestamp_ns(void)
     LARGE_INTEGER now;
     ensure_qpc_init();
     QueryPerformanceCounter(&now);
+    { extern long long ps3_warp_qpc(long long real); now.QuadPart = ps3_warp_qpc(now.QuadPart); }   /* GUEST_TIME_WARP */
     /* Convert to nanoseconds: (count * 1e9) / freq */
     return (u64)((double)now.QuadPart * 1000000000.0 / (double)s_qpc_freq.QuadPart);
 }

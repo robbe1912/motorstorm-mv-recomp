@@ -169,3 +169,6 @@ uint32_t sysmem_spu_alias_fixup(uint32_t ea) { (void)ea; abort(); }
 uint32_t spu_thread_register_phantom(void) { abort(); }
 unsigned int mainspin_watch_n(void) { abort(); }
 unsigned int mainspin_watch_at(int i) { (void)i; abort(); }
+
+/* GUEST_TIME_WARP (runtime/syscalls/sys_timer.c): this fixture runs in real time. */
+long long ps3_warp_qpc(long long real) { return real; }

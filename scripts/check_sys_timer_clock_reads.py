@@ -7,9 +7,9 @@ deadline helpers of the timed syscalls (lv2_usec_deadline, lv2_deadline_passed).
 
 1. Audits the clock section of sys_timer.c: the spin reads no clock before its
    invariant-TSC test, the invariant-TSC loop polls no clock, the fallback
-   polls QPC from a start read, the calibration is never reset, the section
-   holds exactly six QueryPerformanceCounter calls, and the guest timebase
-   reads one. Mutants must fail.
+   polls QPC from a start read, the calibration is never reset, the sleep
+   clock holds exactly six QueryPerformanceCounter calls, the guest time warp
+   holds two, and the guest timebase reads one. Mutants must fail.
 2. Compiles that section with an authored fixture that redirects
    QueryPerformanceCounter and QueryPerformanceFrequency to counting
    functions. The invariant-TSC path reads 0 QPC for every sleep length, the
@@ -33,14 +33,21 @@ PATH = "runtime/syscalls/sys_timer.c"
 PREFIX = "[SYS_TIMER_CLOCK_READS] "
 
 # The clock section runs from the QPC statics to the end of the Windows block
-# that holds lv2_spin_usec. Each text must occur in sys_timer.c exactly once.
+# that holds lv2_spin_usec. The non-Windows warp stubs follow that block. Each
+# text must occur in sys_timer.c exactly once.
 START = "static LARGE_INTEGER s_qpc_freq;"
-END = "#endif\n\n/* ---------------------------------------------------------------------------\n * PPU timebase"
+END = "#endif\n#ifndef _WIN32\n/* The warp is Windows-only"
 SPIN = "void lv2_spin_usec(uint64_t usec)"
 RATIO_TEST = "if (ratio > 0) {"
 FALLBACK = "/* No invariant TSC: poll QPC to a QPC deadline. */"
 # Calibration start and poll, lv2_usec_deadline, lv2_deadline_passed, fallback start and poll.
 SECTION_READS = 6
+# The guest time warp (GUEST_TIME_WARP) sits in the same section, between the
+# QPC init and the deadline helpers. It reads the clock twice: the anchor of
+# its first read, and the end of the warp.
+WARP_START = "static volatile LONG     s_warp_n = -1;"
+WARP_END = "int64_t lv2_usec_deadline(uint64_t usec)"
+WARP_READS = 2
 
 SLEEPS = (1, 10, 30, 200, 500, 999)
 FALLBACK_SLEEPS = (30, 200, 999)
@@ -78,6 +85,10 @@ MUTANTS = [
     ("spin-skipped",
      "    const LONGLONG ratio = tsc_per_qpc();\n    if (ratio > 0) {",
      "    return;\n    const LONGLONG ratio = tsc_per_qpc();\n    if (ratio > 0) {"),
+    ("warp-extra-read",
+     "    if (n > 1) return s_warp_t0 + (real - s_warp_t0) * (LONGLONG)n;",
+     "    LARGE_INTEGER extra; QueryPerformanceCounter(&extra);\n"
+     "    if (n > 1) return s_warp_t0 + (real - s_warp_t0) * (LONGLONG)n;"),
     ("timebase-extra-read",
      "    if (!t0) t0 = now.QuadPart;   /* benign race: same anchor either way */",
      "    QueryPerformanceCounter(&now);\n"
@@ -207,7 +218,7 @@ def index_of(text, needle):
 
 
 def section_of(source):
-    """The clock section of sys_timer.c: statics, deadline helpers, calibration, spin."""
+    """The clock section of sys_timer.c: statics, warp, deadline helpers, calibration, spin."""
     assert source.count(START) == 1, ("clock section start", source.count(START))
     assert source.count(END) == 1, ("clock section end", source.count(END))
     return source[index_of(source, START):index_of(source, END)]
@@ -216,8 +227,15 @@ def section_of(source):
 def audit(source):
     """Raise AssertionError when the clock section or the guest timebase breaks one rule."""
     section = section_of(source)
-    assert section.count(SPIN) == 1, "one spin"
-    spin = section[index_of(section, SPIN):]
+    start, end = index_of(section, WARP_START), index_of(section, WARP_END)
+    warp = section[start:end]
+    assert warp.count(SPIN) == 0, "the warp holds no spin"
+    assert warp.count("QueryPerformanceCounter") == WARP_READS, \
+        ("clock reads in the warp", warp.count("QueryPerformanceCounter"))
+    # The sleep clock: the section without the warp block.
+    clock = section[:start] + section[end:]
+    assert clock.count(SPIN) == 1, "one spin"
+    spin = clock[index_of(clock, SPIN):]
     head = spin[:index_of(spin, RATIO_TEST)]
     assert "QueryPerformanceCounter" not in head, "the spin reads no clock before the TSC test"
     tsc = spin[index_of(spin, RATIO_TEST):index_of(spin, FALLBACK)]
@@ -228,8 +246,8 @@ def audit(source):
     assert tail.count("QueryPerformanceCounter") == 2, "the fallback reads its start and polls"
     assert "SwitchToThread()" in tail, "the fallback yields"
     assert "s_tsc_per_qpc = 0" not in spin, "the spin does not reset the calibration"
-    assert section.count("QueryPerformanceCounter") == SECTION_READS, \
-        ("clock reads in the section", section.count("QueryPerformanceCounter"))
+    assert clock.count("QueryPerformanceCounter") == SECTION_READS, \
+        ("clock reads outside the warp", clock.count("QueryPerformanceCounter"))
     # The guest clock (mftb/mftbu) costs one QPC read per call.
     timebase = source[index_of(source, "uint64_t ppu_timebase_now(void)"):]
     timebase = timebase[:index_of(timebase, "static void write_be32(")]
@@ -330,6 +348,9 @@ def main():
     source = (args.vendor / PATH).read_text()
     audit(source)
     environment = project.build_environment()
+    # The fixture tests the real-time sleep. The warp adds its anchor read to
+    # the first call of a deadline helper.
+    environment.pop("GUEST_TIME_WARP", None)
     audit_count = fixture_count = 0
     with tempfile.TemporaryDirectory(prefix="sys-timer-clock-reads-") as directory:
         root = Path(directory)
@@ -346,8 +367,8 @@ def main():
     if os.name == "nt":
         syntax_only(environment, args.vendor / PATH)
     print("PASS actual sleep spin: TSC path 0 QPC, fallback start and poll, calibration once, "
-          "never early, deadline helpers one read, timebase one read; %d of %d mutants by the "
-          "audit, %d by the fixture, syntax-only sys_timer"
+          "never early, warp two reads, deadline helpers one read, timebase one read; %d of %d "
+          "mutants by the audit, %d by the fixture, syntax-only sys_timer"
           % (audit_count, len(MUTANTS), fixture_count))
 
 

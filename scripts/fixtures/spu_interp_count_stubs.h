@@ -23,6 +23,8 @@ UNEXPECTED(lv2_usec_deadline, int64_t lv2_usec_deadline(uint64_t usec))
 UNEXPECTED(lv2_deadline_passed, int lv2_deadline_passed(int64_t deadline))
 UNEXPECTED(ppu_thread_wait_begin, void ppu_thread_wait_begin(void* c, const char* kind, uint64_t a, uint64_t b))
 void ps3_spu_job_complete_pending(void) {}
+/* GUEST_TIME_WARP (runtime/syscalls/sys_timer.c): this fixture runs in real time. */
+long long ps3_warp_qpc(long long real) { return real; }
 uint32_t g_ww_lo = 0xFFFFFFFFu, g_ww_hi;
 int g_resv_store_active;
 uint32_t g_barrier_sync_watch;

@@ -60,6 +60,8 @@ void spu_coh_notify_write(uint32_t a) { (void)a; }
 void spu_lockline_lock(void) {}
 void spu_lockline_unlock(void) {}
 uint32_t sysmem_spu_alias_fixup(uint32_t ea) { return ea; }
+/* GUEST_TIME_WARP (runtime/syscalls/sys_timer.c): this fixture runs in real time. */
+long long ps3_warp_qpc(long long real) { return real; }
 /* The read sync transport (vm_read_sync_pages, vm_read_sync_any,
  * vm_read_sync_dispatch) comes from runtime/memory/guest_read_sync.c. */
 void rsx_fps_stats_on_flip(void) {}

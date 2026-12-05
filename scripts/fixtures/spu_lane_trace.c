@@ -177,6 +177,8 @@ void lbp_breadcrumb_dump(const char* tag) { (void)tag; unexpected("lbp_breadcrum
 void ppu_log_host_chain(const char* tag) { (void)tag; unexpected("ppu_log_host_chain"); }
 int64_t lv2_usec_deadline(uint64_t usec) { (void)usec; unexpected("lv2_usec_deadline"); abort(); }
 int lv2_deadline_passed(int64_t deadline) { (void)deadline; unexpected("lv2_deadline_passed"); abort(); }
+/* GUEST_TIME_WARP (runtime/syscalls/sys_timer.c): this fixture runs in real time. */
+long long ps3_warp_qpc(long long real) { return real; }
 
 /* ---- Link-only boundaries of the SPU runtime outside this fixture. Fail if
  * any is reached. The fixture runs its own contexts: no LV2 SPU thread, no
