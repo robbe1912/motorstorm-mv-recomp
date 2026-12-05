@@ -88,6 +88,8 @@ jobs:
         run: python scripts/check_spu_jobmod_identity.py
       - name: Native policy-module services from owned jobs
         run: python scripts/check_spu_pm_services.py
+      - name: Native SPURS policy pass gate
+        run: python scripts/check_spu_native_policy_pass.py --mutants
       - name: Native world transforms and independent FP oracle
         run: python scripts/check_native_world_transforms.py
       - name: Native deformation depth and exact rational oracle
@@ -541,6 +543,8 @@ jobs:
         run: python scripts/check_spu_jobmod_identity.py
       - name: Native policy-module services from owned jobs
         run: python scripts/check_spu_pm_services.py
+      - name: Native SPURS policy pass gate
+        run: python scripts/check_spu_native_policy_pass.py --mutants
       - name: Native world transforms and independent FP oracle
         run: python scripts/check_native_world_transforms.py
       - name: Native deformation depth and exact rational oracle
