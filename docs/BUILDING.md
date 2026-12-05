@@ -219,12 +219,13 @@ holds the flags of both options. Measured result: none. No run yet.
 
 `--pgo-generate DIR` (CMake `PORT_PGO_MODE=generate`, `PORT_PGO_DIR=DIR`)
 compiles every unit with `/clang:-fprofile-instr-generate` and links the
-profile runtime of the LLVM directory of Visual Studio.
-`--pgo-use DIR` (`PORT_PGO_MODE=use`) compiles every unit with
-`/clang:-fprofile-instr-use=DIR/default.profdata`. The build stops when
-that file does not exist. The two options exclude each other. `pgo` in
-build identity records the mode, the directory and the SHA-256 of the merged
-profile. The order is: generate build, one run, merge, use build. See
+profile runtime of the LLVM directory of Visual Studio. DIR is absolute, or
+relative to the current directory. `--pgo-use DIR` (`PORT_PGO_MODE=use`)
+compiles every unit with `/clang:-fprofile-instr-use=DIR/default.profdata`.
+The build stops when that file does not exist. The two options exclude each
+other. `pgo` in build identity records the mode, the directory and the
+SHA-256 of the merged profile. The order is: generate build, one run, merge,
+use build. See
 [profile-guided optimization](OPERATIONS.md#profile-guided-optimization).
 Measured result: none. No run yet.
 
