@@ -4967,3 +4967,24 @@ and its pc. The source audit holds that `lt_dispatch` tests `lt_on` inline
 and holds no `lt_enabled`.
 
 Measured result: none. No run yet.
+
+## SPU dispatch timing: the entry goes to the probed slot
+
+Game source commit: this branch. Not in the fork.
+
+Reason: `SPU_INTERP_STATS=1` times each dispatch of a drain loop and keeps
+the self time per image and pc in 64 slots. The search found the slot of the
+hash of the pc (the first free slot or the slot of the entry), but the code
+wrote the entry into the slot number of the probe. Then two entries with
+different keys could merge, and the top list of the report lost frames.
+
+1. `spu_drain.c`: `lt_timed` writes the entry to the probed slot. A full
+   table still resets slot 0.
+
+`python scripts/check_spu_execution_observer.py --mutants --syntax` holds
+this rule in `scripts/fixtures/spu_drain_timing.c`: pc 0x1234 (image 7)
+hashes to slot 61 and keeps 1003 frames, and the frame of the resolver (image
+0xFFFFFFFF, pc 0x4000) hashes to slot 0. With the old code the fixture fails
+on slot 61.
+
+Measured result: none. No run yet. The change is in an option that is off.
