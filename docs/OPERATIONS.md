@@ -1201,6 +1201,32 @@ runs with the same options class.
 State the median and the p95 of each range. The goal needs a p95 within
 20 percent of the median, so count the frames above 150 ms too.
 
+## Profile-guided optimization
+
+The options `--pgo-generate` and `--pgo-use` need this order: generate
+build, one run, merge, use build. Add the options of the baseline build to
+each build command. The example uses `--optimize` only.
+
+```powershell
+python scripts/project.py build --optimize --pgo-generate temp/pgo
+python scripts/run.py --seconds 600
+$llvm = "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Tools\Llvm\x64\bin"
+& "$llvm\llvm-profdata.exe" merge -o temp/pgo/default.profdata (Get-ChildItem temp/pgo/*.profraw)
+python scripts/project.py build --optimize --pgo-use temp/pgo
+```
+
+The launcher removes an inherited `LLVM_PROFILE_FILE`. For a generate
+build, it sets the variable to `<dir>/%p.profraw`, and `launch.json`
+records the value. The run then writes one raw profile for the game
+process into the directory of the build. Every other build leaves the
+variable unset, so no run writes a profile by accident. Use one run that
+reaches the race frames of the comparison as the profile input. The use
+build records the SHA-256 of
+`default.profdata` in `build_identity.json`. A merge over the directory
+also collects the raw profiles of earlier runs; remove them first when the
+profile must come from one run. `--lto` combines with each mode, for
+example `build --optimize --lto --pgo-use temp/pgo`.
+
 ## Hardware budget of a run
 
 `--target-profile deck` runs the game inside the budget of a Steam Deck. A user
