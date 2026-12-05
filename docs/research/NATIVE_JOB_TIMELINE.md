@@ -1568,8 +1568,9 @@ times.
 (`runtime/spu/spu_interp_pc_hist.h`). Each host thread that interprets
 claims one of 16 static tables. A table has one count per 16-byte line of
 local store and eight entry rows. `SPU_INTERP_PC_HIST_WRITE=N` writes one
-`[spu-pchist]` line per table each N seconds: the 32 most counted lines
-and the entry pcs. The default is off. `python
+[spu-pchist] line per table each N seconds: the 32 most counted lines
+and the entry pcs. The period is tested at each interpreter entry. The
+default is off. `python
 scripts/check_spu_interp_pc_hist.py --mutants` runs 3 environment cases
 and rejects 4 mutants.
 

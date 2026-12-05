@@ -157,7 +157,7 @@ undo('#include <windows.h>\n#else\n#include <time.h>\n#endif\n','#include <windo
 begin=reference.index('/* SPU_INTERP_PC_HIST=1 (default off)')
 end=reference.index('static uint32_t interp_run_until_impl(spu_context* ctx, uint32_t start_lsa, uint32_t stop_lsa, uint64_t local_budget) {')
 reference=reference[:begin]+reference[end:]
-undo('    if (!s_pc_hist) s_pc_hist = spu_pc_hist_claim();\n    if (s_pc_hist) spu_pc_hist_enter(s_pc_hist, ctx->pc);\n','')
+undo('    if (!s_pc_hist) s_pc_hist = spu_pc_hist_claim();\n    if (s_pc_hist) spu_pc_hist_enter(s_pc_hist, ctx->pc);\n    if (s_pc_hist) spu_pc_hist_periodic();\n','')
 undo('        if (s_pc_hist) {\n            spu_pc_hist_step(s_pc_hist, ctx->pc);\n            if (!(steps & 0xFFFFF)) spu_pc_hist_periodic();\n        }\n','')
 undo('#include "spu_native_leaf.h"\n#include <stdatomic.h>\n','')
 begin=reference.index('enum { NATIVE_LEAVES')

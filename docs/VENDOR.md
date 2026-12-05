@@ -4631,8 +4631,9 @@ thread-local pointer per step.
 
 `spu_interp_pc_hist_write` writes one `[spu-pchist]` line per table with
 steps: the 32 most counted lines, then the entry pcs with their counts.
-The write comes at process exit. `SPU_INTERP_PC_HIST_WRITE=N` writes the
-line each N seconds during the run. `scripts/run.py` terminates the game
+The write comes at process exit. `SPU_INTERP_PC_HIST_WRITE=N` also writes
+the line each N seconds. The period is tested at each interpreter entry and
+each 1,048,576 steps. `scripts/run.py` terminates the game
 process, so a run needs `--spu-interp-pc-hist` and
 `--spu-interp-pc-hist-write N`. The counts are cumulative and are modulo
 2^32 for each line.
