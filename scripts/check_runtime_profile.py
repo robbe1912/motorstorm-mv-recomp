@@ -947,6 +947,7 @@ class ExecutionProfileTests(unittest.TestCase):
         helper.write_text('# authored renderer-optimization helper identity\n', encoding='utf-8')
         (self.root / 'src/runtime_optimization.cmake').write_text('# authored runtime-optimization helper identity\n', encoding='utf-8')
         (self.root / 'src/native_game_optimization.cmake').write_text('# authored native-game-optimization helper identity\n', encoding='utf-8')
+        (self.root / 'src/lto_pgo.cmake').write_text('# authored lto-pgo helper identity\n', encoding='utf-8')
         # The wrapper hashes the platform's own output name (ms1_recomp.exe on
         # Windows, ms1_recomp elsewhere). The mocked compiler creates that inert
         # output; the launcher's selected executable fixture is left as it is.
@@ -964,6 +965,13 @@ class ExecutionProfileTests(unittest.TestCase):
                     '{"enabled":%s}' % ('true' if '-DPORT_OPTIMIZE_NATIVE_GAME=ON' in command else 'false')), encoding='utf-8')
                 (binary / 'crt.json').write_text(authored.get('crt.json',
                     '{"release":%s}' % ('true' if '-DPORT_RELEASE_CRT=ON' in command else 'false')), encoding='utf-8')
+                # ThinLTO and PGO follow the same pattern: mode and directory come from the command.
+                mode = next(c.partition('=')[2] for c in map(str, command) if c.startswith('-DPORT_PGO_MODE='))
+                directory = next(c.partition('=')[2] for c in map(str, command) if c.startswith('-DPORT_PGO_DIR='))
+                (binary / 'lto-pgo.json').write_text(authored.get('lto-pgo.json',
+                    '{"lto":%s,"pgo":{"mode":"%s","directory":%s,"profile_sha256":null}}' % (
+                        'true' if '-DPORT_LTO=ON' in command else 'false', mode,
+                        json.dumps(directory or None))), encoding='utf-8')
             if command[1] == '--build':
                 if not output.exists():
                     output.write_bytes(b'authored inert build output; never executed')

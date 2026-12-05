@@ -210,6 +210,36 @@ the option stays off. Build `170f1d44` (`build/native-rcrt`) against `4089966d`
 83.9, 83.7 and 86.7 ms against 80.0, 84.4 and 98.7 ms; p95 112 to 120 ms
 against 105 to 146 ms.
 
+`--lto` (CMake `PORT_LTO`, default off) compiles every unit of the game
+executable and of `ps3recomp_runtime` as ThinLTO bitcode
+(`/clang:-flto=thin`). `lld-link` runs ThinLTO at the link step. `--jobs`
+also bounds the codegen jobs of that step (CMake `PORT_LTO_JOBS`). `lto` in
+build identity records the mode. [src/lto_pgo.cmake](../src/lto_pgo.cmake)
+holds the flags of both options. Measured result: none. No run yet.
+
+`--pgo-generate DIR` (CMake `PORT_PGO_MODE=generate`, `PORT_PGO_DIR=DIR`)
+compiles every unit with `/clang:-fprofile-instr-generate` and links the
+profile runtime of the LLVM directory of Visual Studio. DIR is absolute, or
+relative to the current directory. `--pgo-use DIR` (`PORT_PGO_MODE=use`)
+compiles every unit with `/clang:-fprofile-instr-use=DIR/default.profdata`.
+The build stops when that file does not exist. The two options exclude each
+other. `pgo` in build identity records the mode, the directory and the
+SHA-256 of the merged profile. The order is: generate build, one run, merge,
+use build. See
+[profile-guided optimization](OPERATIONS.md#profile-guided-optimization).
+Measured result: none. No run yet.
+
+Both options change the complete executable. Measure each against the same
+baseline build. ThinLTO needs more memory and more time for the ten large
+PPU units; `--jobs` bounds the link step. A ThinLTO link of the lifted
+chunks failed on 2026-10-09 with `Load operand is not a pointer type` (LLVM
+17.0.3); see the note at `LINKER_LANGUAGE` in
+[CMakeLists.txt](../CMakeLists.txt). A `--lto` build on the same toolchain
+can fail in the same way. `scripts/check_lto_pgo.py` compiles, links and
+runs a small C and C++ program in each mode and rejects 24 mutants of the
+option block, the helper, the wrapper and the launcher. It needs the Visual
+Studio LLVM tools, CMake and Ninja.
+
 The renderer option's first native evaluation changed exactly eight object commands, leaving 207
 others unchanged. With matching executable/PDB identity, normal gated PLAY
 reached original menu/bike assets and a race. Its unsuspended diagnostic window

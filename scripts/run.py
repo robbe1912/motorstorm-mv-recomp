@@ -256,6 +256,10 @@ def main():
     env['MS_DEPTH_OBSERVER']='1' if args.depth_observer else '0'
     env['MS_NATIVE_DEPTH']=args.native_depth
     env['MS_HAVOK_THREADS']=str(args.havok_threads)
+    # A --pgo-generate build writes its raw profile to the directory of its build identity.
+    env.pop('LLVM_PROFILE_FILE',None)
+    if (admitted['build_identity'].get('pgo') or {}).get('mode')=='generate':
+        env['LLVM_PROFILE_FILE']=str(Path(admitted['build_identity']['pgo']['directory'])/'%p.profraw')
     env.pop('D3D12_DBG',None)
     env.pop('PERF',None)
     for key in ('PS3RECOMP_VM_WRITE_WATCH','PS3RECOMP_VM_WRITE_WATCH_STRICT'):env.pop(key,None)
@@ -401,6 +405,7 @@ def main():
     if 'PPU_FM' in env:record['environment']['PPU_FM']=env['PPU_FM']
     if 'PPU_FM_COUNT' in env:record['environment']['PPU_FM_COUNT']=env['PPU_FM_COUNT']
     if 'PPU_RESV_STORE' in env:record['environment']['PPU_RESV_STORE']=env['PPU_RESV_STORE']
+    if 'LLVM_PROFILE_FILE' in env:record['environment']['LLVM_PROFILE_FILE']=env['LLVM_PROFILE_FILE']
     record['ppu_fastmem3']=admitted['build_identity'].get('ppu_fastmem3')
     record['spu_simd']=admitted['build_identity'].get('spu_simd')
     record['spu_float_fast']=admitted['build_identity'].get('spu_float_fast')
