@@ -1227,6 +1227,14 @@ also collects the raw profiles of earlier runs; remove them first when the
 profile must come from one run. `--lto` combines with each mode, for
 example `build --optimize --lto --pgo-use temp/pgo`.
 
+A generate build writes its raw profile every 10 seconds from the frame
+clock (`src/pgo_profile_flush.h`). The launcher ends a run with
+`TerminateProcess`, so the exit hook of the profile runtime does not run.
+The profile of a run holds the counters up to the last write, and a run
+that ends inside the first 10 seconds leaves an empty file. An ordinary
+build has no reference to the profile runtime.
+`python scripts/check_pgo_profile_flush.py` covers both forms.
+
 ## Hardware budget of a run
 
 `--target-profile deck` runs the game inside the budget of a Steam Deck. A user

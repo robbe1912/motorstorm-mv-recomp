@@ -42,6 +42,7 @@
 #ifdef PORT_ENABLE_JOB_CAPTURE
 #include "motorstorm/job_capture_control.h"
 #endif
+#include "pgo_profile_flush.h"  /* a --pgo-generate build writes its raw profile (#386) */
 #include "motorstorm/no_dialogs.h"   /* a diagnostic build writes its reports to stderr, not to a dialog */
 #if defined(MOTORSTORM_DEFORMATION_DEPTH_OBSERVER)
 #include "motorstorm/deformation_depth_observer.h"
@@ -246,6 +247,10 @@ static DWORD WINAPI frame_clock(LPVOID)
     QueryPerformanceCounter(&qpc_li);
     const ULONGLONG vblank_period = (ULONGLONG)(qpf_li.QuadPart * 1001ULL / 60000ULL);
     ULONGLONG next_tick = (ULONGLONG)qpc_li.QuadPart;
+    /* A --pgo-generate build writes its raw profile here: the launcher ends a
+     * run with TerminateProcess, so the exit hook of the profile runtime never
+     * runs. An ordinary build drops this at once (src/pgo_profile_flush.h). */
+    ULONGLONG next_profile = (ULONGLONG)qpc_li.QuadPart + qpf_li.QuadPart * PGO_PROFILE_FLUSH_SECONDS;
     /* High-resolution waitable timer for the fast cadence. Sleep() rounds to
      * the 15.6 ms scheduler tick -- and Windows 10+ ignores timeBeginPeriod
      * for unfocused processes -- which capped the FIFO-drain cadence at
@@ -272,6 +277,10 @@ static DWORD WINAPI frame_clock(LPVOID)
         }
         QueryPerformanceCounter(&qpc_li);
         ULONGLONG now = (ULONGLONG)qpc_li.QuadPart;
+        if ((long long)(now - next_profile) >= 0) {
+            next_profile = now + qpf_li.QuadPart * PGO_PROFILE_FLUSH_SECONDS;
+            pgo_profile_flush();
+        }
         while ((long long)(now - next_tick) >= 0) {
             cellGcmTickVBlank();
             /* Flip completion on the vblank beat = 59.94 Hz vsync pacing;

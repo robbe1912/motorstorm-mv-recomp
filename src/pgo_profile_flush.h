@@ -1,0 +1,34 @@
+/* Profile write of a --pgo-generate build (#386, #388).
+ *
+ * The profile runtime of clang writes the raw profile in an exit hook. The
+ * launcher ends a run with TerminateProcess, so that hook never runs and the
+ * run leaves an empty file. The frame clock of the game calls
+ * pgo_profile_flush() while the guest runs, so the last write holds the
+ * counters of the complete run up to one period before the end.
+ *
+ * An ordinary build keeps no reference to the profile runtime: the call and
+ * the declaration exist only under the macro that -fprofile-instr-generate
+ * defines. */
+#ifndef MOTORSTORM_PGO_PROFILE_FLUSH_H
+#define MOTORSTORM_PGO_PROFILE_FLUSH_H
+
+/* Seconds of the guest between two writes of the raw profile. */
+#define PGO_PROFILE_FLUSH_SECONDS 10
+
+#if defined(__LLVM_INSTR_PROFILE_GENERATE)
+extern int __llvm_profile_write_file(void);
+#endif
+
+/* Returns 1 when a generate build wrote its raw profile, else 0. The function
+ * of the profile runtime is safe to call while the other threads of the
+ * process run. An ordinary build returns 0. */
+static inline int pgo_profile_flush(void)
+{
+#if defined(__LLVM_INSTR_PROFILE_GENERATE)
+    return __llvm_profile_write_file() == 0;
+#else
+    return 0;
+#endif
+}
+
+#endif

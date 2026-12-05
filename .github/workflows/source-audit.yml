@@ -30,6 +30,8 @@ jobs:
         run: python scripts/check_renderer_optimization.py
       - name: Checked runtime optimization scope
         run: python scripts/check_runtime_optimization.py
+      - name: Profile write of a generate run
+        run: python scripts/check_pgo_profile_flush.py
       - name: Run retention filesystem safety
         run: python scripts/check_run_retention.py
       - name: Bounded frame capture selector
@@ -426,6 +428,8 @@ jobs:
         run: python scripts/check_runtime_optimization.py
       - name: ThinLTO and profile-guided build options
         run: python scripts/check_lto_pgo.py
+      - name: Profile write of a generate run
+        run: python scripts/check_pgo_profile_flush.py
       - name: Run retention filesystem safety
         run: python scripts/check_run_retention.py
       - name: Bounded frame capture selector
