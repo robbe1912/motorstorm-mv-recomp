@@ -55,8 +55,8 @@ MUTANTS = {
     # A switch that a call reads again: the fold is undone.
     'tick-call-per-hop': [(HOP, '    if (__builtin_expect(g_spu_admission & SPU_ADM_NO_LOCKSTEP, 1)) return;\n', '')],
     'launch-call-per-hop': [(HOP, LAUNCH_SKIP, '')],
-    'service-switch-per-call': [(GATE, '    return (admission & SPU_ADM_SVC) && g_spu_svc_scope.ctx == ctx && spu_pm_svc_can_run(ctx,pc);\n',
-                                 '    return g_spu_pm_svc_on && spu_pm_svc_can_run(ctx,pc);\n')],
+    'service-switch-per-call': [(GATE, '    return ((admission & SPU_ADM_SVC) && g_spu_svc_scope.ctx == ctx && spu_pm_svc_can_run(ctx,pc)) || spu_pm_policy_pass_ok(ctx,pc);\n',
+                                 '    return g_spu_pm_svc_on && spu_pm_svc_can_run(ctx,pc) || spu_pm_policy_pass_ok(ctx,pc);\n')],
     'stop-switches-per-call': [(GATE, '        (admission & SPU_ADM_STOP)) return 0;\n',
                                '        g_spu_ls_watch_n > 0 || g_spu_ls_probe > 0 || g_spu_smc_watch > 0 ||\n'
                                '        spu_owned_observed()) return 0;\n')],
