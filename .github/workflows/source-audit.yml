@@ -629,6 +629,8 @@ jobs:
         run: python scripts/check_memory_capacity.py
       - name: Container allocation ABI and accounting
         run: python scripts/check_memory_container.py
+      - name: Contended lwmutex trylock answers EBUSY
+        run: python scripts/check_lwmutex_trylock_busy.py
       - name: Actual SPURS guest-field contract
         run: python scripts/check_spurs_guest_fields.py
       - name: SPURS task-create log gate

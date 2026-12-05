@@ -39,6 +39,52 @@ The policy probe counter (`d16d2741`) is diagnostic. The learned-prefix
 draft has no game comparison and does not serialize concurrent writers.
 The main-thread memory helper study produced no patch.
 
+## Contended lwmutex trylock answers EBUSY (#402)
+
+Change to `runtime/ppu/ppu_sysprx.cpp` of the vendored runtime. This commit
+has the change, the check and this section. Upstream `sp00nznet/ps3recomp`
+has the same change in `aca2b25c22` ("ppu_sysprx: contended
+sys_lwmutex_trylock returns CELL_EBUSY", 2026-11-04). The fork branch
+`combined` (`bb7386a7`) still has the old line. The fork commit
+`210e2147` is on `fix/lwmutex-trylock-busy`, a local branch from
+`combined`. It is not pushed.
+
+`sys_lwmutex_trylock` returned `0x8001000B` (`CELL_ETIMEDOUT`) when another
+thread held the lwmutex. lv2 answers `CELL_EBUSY` (`0x8001000A`). The game has
+45 call sites of `sys_lwmutex_trylock`. 43 block with `sys_lwmutex_lock` only
+on `0x8001000A`; on any other value they continue without the lock.
+
+In `evo::filesystem` the main thread and its IO thread share 16 request
+slots under one lwmutex. Without the lock the IO thread can read state 2
+before the main thread stores the buffer. It skips the read and stores
+state 0. The main thread polls the slot, reads it as complete and parses a
+buffer that no read filled. That is the fatal `Resource file was not
+created with FileOStream` (`resourcesystem.cpp` 938) of
+[#402](https://github.com/robbe1912/motorstorm-mv-recomp/issues/402).
+
+Check: `python scripts/check_lwmutex_trylock_busy.py` compiles the production
+handler with `scripts/fixtures/lwmutex_trylock_busy.cpp` over one Win32
+semaphore. It rejects four mutants; the first is the old result code. It runs
+in the Windows job of the source audit.
+
+Measured result (2026-12-06, `build/w3-pp`, Debug, boot runs of #402 with
+`--native-policy-pass`, 12 s per boot):
+
+- Exe with this change only (`e8b17c8b446d`): 146 boots, 0 fatal. The IO
+  thread waited on the queue lwmutex in 133 of them (`[LWM-BLOCK]`).
+- Old line: exe `3db0b20e28db` gave 1 fatal in 103 boots. A local trace
+  build with the old result code (`3ab7943ac1cf`, not committed) gave 1
+  fatal in 24 boots. In these 24 boots the IO thread ran 96 scans without
+  the lock.
+- Amplified race on the trace build: a hold keeps the main thread between
+  its `state = 2` store and its buffer store and wakes the IO thread. Old
+  result code: 3 of 3 boots stop with the fatal (2 boots with the hold on
+  each post, 1 boot with the hold on the 300th post only). With this change
+  the state stays 2 through 1176 holds in 2 boots, and no boot stops.
+- Fisher (one-sided) on 0 of 146 against 2 of 127 gives p = 0.22. The counts
+  agree with the change and do not prove it alone. The amplified race
+  carries the proof. No frame-time measurement.
+
 ## PPU fast memory step 3: inline reads and alias answer
 
 Fork branch `codex/ppu-fastmem3`, based on `codex/frame60-fastmem-v2`
