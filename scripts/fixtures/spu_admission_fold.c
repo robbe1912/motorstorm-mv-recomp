@@ -8,7 +8,9 @@
  *    (!spu_native_owned_stop_reason) on each state of the context, and reads
  *    no switch on a call;
  *  - a hop hook (spu_hop_lockstep, spu_hop_launch) has the effect of the call
- *    that it replaces, and makes no call when the admission word permits;
+ *    that it replaces, and makes no call when the admission word permits. With
+ *    SPU_ADM_LAUNCH_JOB_STEPS the launch hook makes the call only at the step
+ *    where the LS-0 job end can hold;
  *  - the word holds no switch that the runtime did not read.
  * Mode "env": the launch options and the lockstep switch read the environment
  * one time and publish their word.
@@ -94,6 +96,7 @@ static unsigned model_word(void) {
         if (S.no_ls0_end) w |= SPU_ADM_NO_LS0_END;
         if (!(trace || S.jobdrain)) w |= SPU_ADM_LAUNCH_QUIET_POLICY;
         if (!(trace || S.stack) && S.no_ls0_end) w |= SPU_ADM_LAUNCH_QUIET_JOB;
+        if (!(trace || S.stack)) w |= SPU_ADM_LAUNCH_JOB_STEPS;
     }
     if (gate_reads == 7) {
         w |= SPU_ADM_GATE;
@@ -250,10 +253,15 @@ static void check_hop_launch(void) {
                         CHECK(halt_calls - halts == ref_halts);
                         if (t_recent_n) CHECK(t_recent[(t_recent_n - 1) & 31] == ref_pc);
                         if (g_pm_flow_n) CHECK(g_pm_flow_buf[g_pm_flow_n - 1] == ref_flow_pc);
-                        /* the call is made, and only when the word does not permit the skip */
+                        /* the call is made, and only when the word does not permit the skip.
+                         * SPU_ADM_LAUNCH_JOB_STEPS: the hook holds the step count and the LS-0
+                         * job end. The call is made at the step where that end can hold:
+                         * a counted step, pc 0 and an image. */
                         const unsigned quiet = g_spu_admission &
                             (policy ? SPU_ADM_LAUNCH_QUIET_POLICY : SPU_ADM_LAUNCH_QUIET_JOB);
-                        CHECK(launch_calls - calls == ((quiet && !flow) ? 0u : 1u));
+                        const unsigned steps_only = !policy && !flow && (g_spu_admission & SPU_ADM_LAUNCH_JOB_STEPS);
+                        const unsigned end = steps && !p && i != 0;
+                        CHECK(launch_calls - calls == ((quiet && !flow) ? 0u : steps_only ? (end ? 1u : 0u) : 1u));
                     }
     g_pm_flow_ctx = 0;
     free(ls_a); free(ls_b); free(a); free(b);
@@ -372,7 +380,9 @@ static int check_env(void) {
     const unsigned admission = spu_admission();
     CHECK((admission & (SPU_ADM_NO_LOCKSTEP | SPU_ADM_NO_STACK_RESET | SPU_ADM_NO_LS0_END)) ==
           (SPU_ADM_NO_LOCKSTEP | SPU_ADM_NO_STACK_RESET | SPU_ADM_NO_LS0_END));
-    CHECK((admission & (SPU_ADM_LAUNCH_QUIET_POLICY | SPU_ADM_LAUNCH_QUIET_JOB | SPU_ADM_GATE)) == 0);
+    /* A trace option keeps the launch call of each hop. */
+    CHECK((admission & (SPU_ADM_LAUNCH_QUIET_POLICY | SPU_ADM_LAUNCH_QUIET_JOB | SPU_ADM_LAUNCH_JOB_STEPS |
+                        SPU_ADM_GATE)) == 0);
     CHECK((admission & SPU_ADM_UNRESOLVED) != 0);
     puts("PASS the launch options and the lockstep switch are read one time and published");
     return 0;

@@ -11,7 +11,8 @@ switches that have one value for a job.
    - spu_native_owned_run_ok gives the result of the retained per-call test
      (!spu_native_owned_stop_reason) on each state of the context;
    - spu_hop_lockstep and spu_hop_launch have the effect of the calls that they replace,
-     and make no call when the word permits the skip;
+     and make no call when the word permits the skip; with SPU_ADM_LAUNCH_JOB_STEPS the
+     launch hook makes the call only at the step where the LS-0 job end can hold;
    - the word holds no switch that the runtime did not read.
 3. --mutants builds one mutant of the production text for each rule. A mutant is rejected
    when the audit names it, or when the build succeeds and the fixture then fails:
@@ -50,11 +51,14 @@ LAUNCH_OPTIONS = ['SPU_EXITTRACE', 'SPU_NO_LS0_END', 'SPU_STEPTRACE', 'SPU_STEPT
 # The reads of a switch that the folded gate and the hop hooks must not make.
 SWITCH_READS = ['g_spu_ls_watch_n', 'g_spu_ls_probe', 'g_spu_smc_watch', 'g_spu_pm_svc_on', 'spu_owned_observed(',
                 'getenv(', 'g_yz_lockstep_on', 'g_spu_launch_options', 'g_spu_stack_reset_n', 'spu_admission_read(']
-LAUNCH_SKIP = '@launch_skip@'   # the skip block of spu_hop_launch
+LAUNCH_SKIP = '@launch_skip@'   # the skip blocks of spu_hop_launch
+JOB_STEPS_SKIP = '@job_steps_skip@'   # the block of spu_hop_launch that holds the step count and the LS-0 job end
 MUTANTS = {
     # A switch that a call reads again: the fold is undone.
     'tick-call-per-hop': [(HOP, '    if (__builtin_expect(g_spu_admission & SPU_ADM_NO_LOCKSTEP, 1)) return;\n', '')],
     'launch-call-per-hop': [(HOP, LAUNCH_SKIP, '')],
+    'job-steps-call-per-hop': [(HOP, JOB_STEPS_SKIP, '')],
+    'job-steps-switch-ignored': [(GATE, '        if (!(trace | stack)) admission |= SPU_ADM_LAUNCH_JOB_STEPS;\n', '')],
     'service-switch-per-call': [(GATE, '    return ((admission & SPU_ADM_SVC) && g_spu_svc_scope.ctx == ctx && spu_pm_svc_can_run(ctx,pc)) || spu_pm_policy_pass_ok(ctx,pc);\n',
                                  '    return g_spu_pm_svc_on && spu_pm_svc_can_run(ctx,pc) || spu_pm_policy_pass_ok(ctx,pc);\n')],
     'stop-switches-per-call': [(GATE, '        (admission & SPU_ADM_STOP)) return 0;\n',
@@ -80,6 +84,11 @@ MUTANTS = {
     'policy-fixed-for-job': [(HOP, '(ctx->policy_mode ? SPU_ADM_LAUNCH_QUIET_POLICY', '(1 ? SPU_ADM_LAUNCH_QUIET_POLICY')],
     'flow-record-not-per-hop': [(HOP, '        g_pm_flow_ctx != (void*)ctx) {\n', '        1) {\n')],
     'steps-not-counted': [(HOP, '        if (!(admission & SPU_ADM_NO_LS0_END)) ++ctx->steps;\n', '')],
+    'job-steps-end-skipped': [(HOP, '        if (__builtin_expect(ctx->steps && !((uint32_t)ctx->pc & SPU_LS_MASK) && ctx->image_id > 0, 0))\n            spu_task_launch_check(ctx, fn);\n',
+                               '        if (0)\n            spu_task_launch_check(ctx, fn);\n')],
+    'job-steps-end-counted-twice': [(HOP, '            spu_task_launch_check(ctx, fn);\n        else\n            ++ctx->steps;\n',
+                                    '            ++ctx->steps, spu_task_launch_check(ctx, fn);\n        else\n            ++ctx->steps;\n')],
+    'job-steps-not-counted': [(HOP, '        else\n            ++ctx->steps;\n', '        else\n            (void)0;\n')],
     # A word taken before a switch was read.
     'word-before-probes-read': [(GATE, 'g_spu_ls_watch_n >= 0 && g_spu_ls_probe >= 0 && g_spu_smc_watch >= 0 &&', '1 &&')],
     'word-before-dump-read': [(GATE, '    if (g_spu_job_dump && g_spu_ls_watch_n >= 0', '    if (1 && g_spu_ls_watch_n >= 0')],
@@ -121,10 +130,21 @@ def function_body(text, name):
     return text[m.start():i]
 
 
+def hop_launch_body(text):
+    return function_body(text, 'spu_hop_launch')
+
 def launch_skip(text):
-    """The block of spu_hop_launch that skips the call."""
-    start = text.index('    if (__builtin_expect(admission & (ctx->policy_mode ? SPU_ADM_LAUNCH_QUIET_POLICY\n')
-    return text[start:text.index('    spu_task_launch_check(ctx, fn);\n', start)]
+    """The blocks of spu_hop_launch that skip the call."""
+    body = hop_launch_body(text)
+    start = body.index('    if (__builtin_expect(admission & (ctx->policy_mode ? SPU_ADM_LAUNCH_QUIET_POLICY\n')
+    return body[start:body.rindex('    spu_task_launch_check(ctx, fn);\n')]
+
+def job_steps_skip(text):
+    """The block of spu_hop_launch that holds the step count and the LS-0 job end
+    of a job context (SPU_ADM_LAUNCH_JOB_STEPS)."""
+    body = hop_launch_body(text)
+    start = body.index('    if (__builtin_expect((admission & SPU_ADM_LAUNCH_JOB_STEPS) && !ctx->policy_mode &&\n')
+    return body[start:body.rindex('    spu_task_launch_check(ctx, fn);\n')]
 
 
 def launch_block(drain):
@@ -280,8 +300,8 @@ def main():
             changed = dict(sources)
             try:
                 for target, old, new in patches:
-                    if old == LAUNCH_SKIP:
-                        old = launch_skip(changed[HOP])
+                    if old in (LAUNCH_SKIP, JOB_STEPS_SKIP):
+                        old = launch_skip(changed[HOP]) if old == LAUNCH_SKIP else job_steps_skip(changed[HOP])
                     assert changed[target].count(old) == 1, (target, old)
                     changed[target] = changed[target].replace(old, new)
             except AssertionError as error:
