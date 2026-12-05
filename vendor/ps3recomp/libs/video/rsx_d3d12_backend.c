@@ -8506,6 +8506,7 @@ skip_dump_consider: ;
      * is restored to PRESENT after each readback. */
     { const char* cap = rsx_env_once("RSX_CAP");
       const char* arm = rsx_env_once("RSX_CAP_ARM_FILE");
+      const char* stop = rsx_env_once("RSX_CAP_STOP");
       if (cap || arm) {
         static int s_cap_parsed = 0;
         static int s_cap_backbuffer_only = 0;
@@ -8574,6 +8575,13 @@ skip_dump_consider: ;
         u32 index;
         unsigned reason = rsx_capture_schedule_next(&s_cap, s_d3d.frame_count,
             s_dbg_last_draws > 0, s_present_this_frame, &index);
+        /* The stop marker is read only when a scheduled capture is due. */
+        if ((reason & RSX_CAPTURE_SCHEDULED) && stop &&
+            rsx_capture_schedule_stop(&s_cap, GetFileAttributesA(stop) != INVALID_FILE_ATTRIBUTES)) {
+            fprintf(stderr, "[rsx-cap] stopped: replay result present at frame=%llu\n",
+                (unsigned long long)s_d3d.frame_count);
+            reason &= ~RSX_CAPTURE_SCHEDULED;
+        }
         if (reason) rsx_capture_frame(fi, s_dbg_last_draws, index, reason, s_present_this_frame,
                                       s_cap_backbuffer_only && reason == RSX_CAPTURE_SCHEDULED);
       } }

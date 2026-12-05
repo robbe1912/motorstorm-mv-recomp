@@ -13,6 +13,7 @@ typedef struct rsx_capture_schedule {
     uint32_t burst_remaining;
     int burst_seen;
     int screen_only;
+    int stopped;
 } rsx_capture_schedule;
 
 static inline void rsx_capture_schedule_init(rsx_capture_schedule* s,
@@ -51,7 +52,7 @@ static inline unsigned rsx_capture_schedule_next(rsx_capture_schedule* s,
     /* A due screen sample stays due across offscreen capacity drains. */
     if (s->screen_only && !presenting) return 0;
     unsigned reason = 0;
-    if (s->done < s->count && frame >= (uint64_t)s->start + (uint64_t)s->done * s->stride)
+    if (!s->stopped && s->done < s->count && frame >= (uint64_t)s->start + (uint64_t)s->done * s->stride)
         reason |= RSX_CAPTURE_SCHEDULED;
     if (s->burst_remaining && presenting) reason |= RSX_CAPTURE_BURST;
     if (!reason) return 0;
@@ -59,5 +60,16 @@ static inline unsigned rsx_capture_schedule_next(rsx_capture_schedule* s,
     if (reason & RSX_CAPTURE_BURST) --s->burst_remaining;
     *index = s->index++;
     return reason;
+}
+
+/* The caller reads its stop marker only when a scheduled capture is due and
+ * passes the result here. The first present marker ends the scheduled
+ * captures for the rest of the process and reports the stop once. A burst
+ * that another marker arms later stays available. */
+static inline int rsx_capture_schedule_stop(rsx_capture_schedule* s, int marker_present)
+{
+    if (!marker_present || s->stopped) return 0;
+    s->stopped = 1;
+    return 1;
 }
 #endif

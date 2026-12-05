@@ -4394,3 +4394,24 @@ shift counts `-32..31`), and rejects 19 targeted source mutants. Existing
 `scripts/check_spu_float_fast.py`, and `scripts/check_spu_simd.py` remain green.
 
 Measured result: none. No game run yet.
+
+## Capture stop marker
+
+Game source commit: this branch (`review/pr384-time-warp`). Not in the fork.
+The review of PR #384 needs the bounded capture to end at the replay result.
+
+`libs/video/rsx_capture_schedule.h` adds the `stopped` field and
+`rsx_capture_schedule_stop`. A stopped selector returns no scheduled capture
+for the rest of the process. `libs/video/rsx_d3d12_backend.c` reads
+`RSX_CAP_STOP` with `GetFileAttributesA` only when a scheduled capture is due.
+A present marker stops the schedule and prints one line. A burst that another
+marker arms later stays available. The frame window rule does not change.
+
+`scripts/fixtures/rsx_capture_stop.c` builds the actual producer block
+against the actual selector and the event latch. It proves the read on due
+captures only, no scheduled capture after the marker, a later burst, and the
+unchanged path without the variable. `scripts/check_rsx_capture_stop.py`
+also rejects a missing read, a read on every frame, an unlatched stop and a
+selector that ignores the stop.
+
+Measured result: none. No run yet.
