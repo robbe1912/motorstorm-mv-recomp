@@ -584,12 +584,12 @@ void spu_lt_unwind(void)
     lt_unwinds++;
 }
 
-static void lt_dispatch(spu_context* ctx, void (*fn)(spu_context*))
+/* The timed body of one dispatch. lt_dispatch calls it only with the timing on. */
+static __attribute__((noinline)) void lt_timed(spu_context* ctx, void (*fn)(spu_context*))
 {
     uint32_t image, pc, h, d;
     int j;
     double child_saved, a, b, inc, self;
-    if (!lt_enabled()) { fn(ctx); return; }
     if (!lt_hz) lt_init();
     /* The entry is read before the call: the callee moves pc and image. */
     image = fn == spu_indirect_branch ? 0xFFFFFFFFu : (uint32_t)ctx->image_id;
@@ -620,6 +620,15 @@ static void lt_dispatch(spu_context* ctx, void (*fn)(spu_context*))
     if (!lt_depth) { lt_ms += inc; lt_n++; }
     /* A report runs only when no timed frame is active. */
     if (!lt_depth && !lt_bodies && b >= lt_due) lt_report();
+}
+
+/* One dispatch. Without SPU_INTERP_STATS the call of the lifted function is
+ * the only work. spu_drain_call reads the switch of the thread before a
+ * drain body runs, so lt_on is 0 or 1 here. */
+static inline void lt_dispatch(spu_context* ctx, void (*fn)(spu_context*))
+{
+    if (__builtin_expect(lt_on > 0, 0)) lt_timed(ctx, fn);
+    else fn(ctx);
 }
 #else
 #define lt_dispatch(ctx, fn) (fn)(ctx)
