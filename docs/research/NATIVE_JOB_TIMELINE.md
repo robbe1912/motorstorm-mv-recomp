@@ -1450,3 +1450,182 @@ Private runs: `temp/runs/20261127T102224.243566Z` to
 `temp/runs/20261127T143401.294991Z` and `temp/runs/20261127T143808.157833Z`
 (DK1, DK2), `temp/runs/20261127T145938.037362Z` (DL2),
 `temp/runs/20261127T144607.593138Z` (DL1, not valid).
+
+## Interpreted code of the async SPU threads
+
+Issue [#400](https://github.com/robbe1912/motorstorm-mv-recomp/issues/400)
+asks which guest code runs through the interpreter on the `spu_async`
+threads, and which change makes that code run lifted. This section is
+static work. It reads the dump of run `20261205T043419.912566Z` (build
+`w3-sampler`, executable `178caf9d`), the two task images, the preserved
+tree `spu-tree-hk3` and the runtime source. No run was made for it. The
+dump has no guest pc inside an interpreter sample, so each share of a
+range is an estimate until the histogram of the run plan exists.
+
+### Where the interpreter time is
+
+Nine host threads have the name `spu_async`. Five of them have samples in
+the last 20 seconds of the dump, 9971 samples each. Tids 6388, 14484,
+26400 and 27516 have none.
+
+| Thread | Image | Busy share | Interpreter core, share of the busy time of the thread |
+| --- | --- | ---: | ---: |
+| tid 3440 (taskset `0x1027DC00`, task 0) | 1 | 74.8 % | 40.21 % |
+| tid 13116 | 2 | 9.5 % | 0.00 % |
+| tid 17184 | 2 | 9.4 % | 0.00 % |
+| tid 23184 | 2 | 9.5 % | 0.00 % |
+| tid 24804 | 2 | 9.4 % | 0.00 % |
+
+The interpreter core is `spu_step` (2013 samples) and
+`interp_run_until_impl` (985 samples) in `spu_interp.c`. All 2998 samples
+are on tid 3440. They are 26.7 % of the busy time of the five threads.
+The issue states 23.2 ms of thread time of tid 3440 per frame at 28 ms.
+40.21 % of that is 9.3 ms per frame (estimate from the window means).
+
+The host samples with the name `spu1_LS_10290` (3.7 % of the busy time of
+tid 3440) are float helpers, not guest code. Row `0x10290` is the last
+function of the image 1 unit. The sampler names static code after it with
+that row. The inline frames are `spu__fma_fix`, `spu__fm_fix`,
+`spu_sf_mul`, `spu_sf_pack` and `spu_sf_sum`.
+
+### Images 1 and 2 against the preserved tree
+
+Both task images load at LS `0x3000`. Image 1 (`spu_0000_at_00EDE500`, the
+task image of the audio graph) has no symbol table. Image 2
+(`spu_0001_at_00F06000`, the Havok constraint task) has 135 function
+symbols. Function starts are the direct call targets and the discovery
+seeds of `tools/find_spu_functions.py`.
+
+| Image | `.text` | Instructions | Tree rows | Direct callees lifted | Seeds lifted | Instructions outside a tree function |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | `0x3010` to `0xED58` | 12114 | 615 | 58 of 58 | 563 of 563 | 0 |
+| 2 | `0x3010` to `0x1A8C0` | 24108 | 910 | 83 of 83 | 856 of 856 | 0 |
+
+The lift covers the code of both images. Image 1 has 27 rows in `.rodata`
+(`0xED90` to `0x10290`) and image 2 has none. Those rows are data words
+that decode as instructions. The lifter made them functions, and it made
+48 indirect-dispatch stubs for their branch targets. Each stub sets the pc
+and arms `spu_indirect_branch`. The stubs name the code outside the image
+that the `.rodata` tables point to:
+
+- 11 kernel addresses below `0x3000`: `0x12C`, `0x1BC`, `0x9F8`, `0xA44`,
+  `0xAA4`, `0xBB4`, `0xC04`, `0x1214`, `0x1618`, `0x1CA4`, `0x1D10`.
+- 37 addresses of runtime-staged code: `0x13DD4`, `0x13EAC`, `0x1523C`,
+  `0x171C8`, `0x1F614`, `0x1FC54`, `0x1FC58`, `0x1FC8C`, `0x1FC90`,
+  `0x1FFE0`, `0x2002C`, `0x2008C`, `0x2019C`, `0x201EC`, `0x218E4`,
+  `0x21920`, `0x219B0`, `0x22ADC`, `0x23134`, `0x23184`, `0x231D4`,
+  `0x23214`, `0x24494`, `0x24500`, `0x26808`, `0x26868`, `0x28824`,
+  `0x2A428`, `0x2C0FC`, `0x31030`, `0x31080`, `0x310A4`, `0x310D0`,
+  `0x31110`, `0x32A18`, `0x33118`, `0x35E20`.
+
+### How the async threads enter interpreted code
+
+Lifted code calls a target through a register with
+`spu_indirect_branch(ctx)` and `spu_drain_call(ctx, return pc)` (example:
+function `0xE298`, `bisl $r0, $r2` at `0xE2C0`). The target comes from a
+table in `.rodata` or from the task descriptor. The resolver then takes
+one of three paths (`runtime/spu/spu_channels.c`):
+
+- Target at or above `0x15000` with no lifted function: the stage probe
+  hashes the span. On a miss the `SPU_INTERP_UNLIFTED` block sets the stop
+  pc to the link register and calls `spu_staged_interp_resume`. The
+  interpreter runs the staged code and returns to the drain of the caller.
+- Target below `0x3000`: no lifted function exists there.
+  `spu_smc_microstep` hands the pc to the interpreter with the return pc
+  of the drain.
+- Target `0xA70` (the task syscall): the resolver runs the HLE
+  `spu_spurs_taskset_syscall` for a standalone task, also from lifted
+  code. This path does not use the interpreter.
+
+The run log shows the first path at the start of the race (t = 65 s):
+`[spu] img=1 branched into unlifted LS 0x2F010 (lr=0x03C50)` and `LS
+0x2F078 (lr=0x043D0)`. The 16 words at `0x2F010` decode to `ila $r2,0x98`,
+`brsl $r79, 0x2F018`, `lqd $r4, 0($r3)`, `il $r7, 4` and so on. The lifted
+compressor at `0x2F010` (`mstream_dsp_dbg_compressor_b2EF80`) starts with
+`ila $r2, 0x10203`. The race graph stages a different DSP module at
+`0x2EF80` than the lifted debug compressor. The probe misses, and the
+module runs interpreted. In boot and menu the same address gave 15 probe
+hits of image 20.
+
+### Interpreted ranges, cause and bounded change
+
+| Range | Guest code | Cause | Bounded change | Share of the async busy time (estimate) |
+| --- | --- | --- | --- | ---: |
+| A. Staged DSP module at `0x2EF80`: `0x2F010`, `0x2F078` and the functions they call | Process functions of a DSP node of the race graph | The tree holds only `mstream_dsp_dbg_compressor` (image 20) and `mstream_dsp_dbg_reverb` (image 21) at this base. The race module is not lifted, so the probe misses. | Lift the race module from a local store dump with `scripts/spu/lift_ms1_debug_dsp.py` and register its stage probe. About 40 lines in that script, plus a tree copy in a new ignored directory. | Part of the 26.7 % |
+| B. Staged code at the 37 table addresses `0x13DD4` to `0x35E20` | Code of other DSP node types | No lifted unit exists for these modules. | Same as A, for the modules that the histogram names. | Part of the 26.7 % |
+| C. Kernel service routines at the 11 table addresses below `0x3000` | Service functions of the SPURS kernel | The tree has no unit for the kernel image. | Lift the kernel image and register it at its load base, or replace the called routines with HLE functions. The line count is open until the histogram names the callers. | Unknown |
+| D. Image 2 (Havok task) | None | The interpreter share of the four image 2 threads is 0.00 %. | None | 0.00 % |
+
+The dump cannot split the 26.7 % between A, B and C. Lifted image 20 and
+21 functions also run natively on tid 3440 in the window (`0x2F010`,
+`0x2F078`, `0x2F580`, `0x2F618`, `0x31EB0`, `0x310C8`). The graph
+therefore stages the lifted modules at times, and other modules at other
+times.
+
+### Histogram of the interpreted pcs
+
+`SPU_INTERP_PC_HIST=1` turns on a bounded histogram in the interpreter
+(`runtime/spu/spu_interp_pc_hist.h`). Each host thread that interprets
+claims one of 16 static tables. A table has one count per 16-byte line of
+local store and eight entry rows. `SPU_INTERP_PC_HIST_WRITE=N` writes one
+`[spu-pchist]` line per table each N seconds: the 32 most counted lines
+and the entry pcs. The default is off. `python
+scripts/check_spu_interp_pc_hist.py --mutants` runs 3 environment cases
+and rejects 4 mutants.
+
+### Run plan for the main agent
+
+One race run gives the guest pcs of the ranges A, B and C. Build the
+branch first. `scripts/run.py` terminates the game process, so the run
+needs the write switch.
+
+```bash
+cd <worktree with the build>
+REPLAY=temp/depth-observer-replay/normal-play-profile-menu-boot-settled-ticket.json
+COMMON=(--seconds 240 --menu-replay "$REPLAY"
+  --native-owned-jobs --jobmod-header-fnv --pm-native-services
+  --native-pcm-cubic 0 --native-particle-thresholds 1 --native-particle-collisions 1
+  --native-vehicle-update 1 --native-particle-kernel 1 --native-pvs 0
+  --native-particle-random 1 --native-visibility 0 --native-visibility-batch 1
+  --native-compressor-block 0
+  --spurs-kernel-notify 1 --spurs-wait-priority 1 --spurs-marker-wake 1 --spurs-lanes 6
+  --spu-task-pool 1 --spu-inplace-merge 1
+  --d3d12-debug 0 --vsync 0
+  --texture-cache-mib 512 --texture-retention 1 --texture-mips 0 --texture-watch 1
+  --vertex-cache 1 --submit-draws 1024 --drain-overlap 1 --prompt-flip
+  --cpu-surface-fast 1 --cpu-surface-snapshot-fast 1 --surface-prefetch 1 --eager-surface-submit 1
+  --depth-observer --native-depth 1 --havok-threads 0 --fastmem-spin-detector 0
+  --replay-observe-seconds 70
+  --rsx-switch RSX_DEFORM_TARGETS=00A80500
+  --rsx-switch RSX_DEFORM_BUFFER=1
+  --rsx-switch RSX_VP_COMPACT=1)
+python scripts/run.py --executable build/native/ms1_recomp.exe --title pchist-async \
+  --spu-interp-pc-hist --spu-interp-pc-hist-write 30 "${COMMON[@]}"
+```
+
+`COMMON` is the `COMMON` array of `temp/wave2_followup_ab.sh` of the Wave
+1 worktree. The result is in `native.err` of the run directory. Read the
+last `[spu-pchist] period` line of each table:
+
+1. Map `tid` to a thread with the `[thr] tid=<n> name=<name>` lines.
+2. Sort the lines of the table of tid 3440 into four groups: below
+   `0x3000` (range C), `0x3010` to `0xED58` (image 1 code), the spans of
+   the lifted codecs (`0x2EF80` to `0x2FC80`, `0x2FD00` and above; a count
+   there is a probe miss), and all other addresses at or above `0x15000`
+   (ranges A and B).
+3. The entry rows give the count of interpreter entries per entry pc.
+
+The histogram adds one count per interpreter step. The run is not a
+timing run. A timing claim needs an alternating chain with the lifted
+modules on a quiet host.
+
+### Limits
+
+- The split of the 26.7 % between the ranges A, B and C is open.
+- The name of the race DSP module at `0x2EF80` is unknown. The probe-miss
+  dump of the resolver (`spu_channels.c`, lines 4145 to 4165) or a full
+  local store dump gives its bytes. `scripts/run.py` strips the `SPU_*`
+  switches of both dumps, so they need a run outside `scripts/run.py` or
+  a new launcher argument.
+- The preserved tree is read-only. A relift needs a copy in a new ignored
+  local directory and a new `config/local.json` entry.

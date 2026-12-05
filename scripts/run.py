@@ -57,6 +57,8 @@ def main():
     ap.add_argument('--trace-video',action='store_true',help='Video/FS/semaphore observations; adds observer overhead')
     ap.add_argument('--trace-task-lifecycle',type=int,default=0,help='Opt-in task exit/return trace, 1..4096 events per runtime component')
     ap.add_argument('--spu-interp-stats',action='store_true',help='Lane interpreter and lifted-dispatch time statistics: [SPUINTERP] and [lanetime] lines once per second and thread')
+    ap.add_argument('--spu-interp-pc-hist',action='store_true',help='Histogram of the interpreted guest pcs per thread: [spu-pchist] lines; adds one count per interpreter step')
+    ap.add_argument('--spu-interp-pc-hist-write',type=int,default=0,help='Seconds between two [spu-pchist] table writes during the run; needs --spu-interp-pc-hist')
     ap.add_argument('--title',default='',help='Base of the game window title: names the run and what it tests (default ps3recomp)')
     ap.add_argument('--trace-task-image',type=int,help='Restrict the lifecycle trace to a registered image ID')
     ap.add_argument('--capture-menu',action='store_true',help='Internal menu frames for screen-gated PAD_FILE reproduction; no desktop capture')
@@ -275,6 +277,8 @@ def main():
     if args.pm_native_services:env['SPU_PM_NATIVE_SVC']='1'
     if args.native_policy_pass:env['SPU_NATIVE_POLICY_PASS']='1'
     if args.spu_interp_stats:env['SPU_INTERP_STATS']='1'
+    if args.spu_interp_pc_hist:env['SPU_INTERP_PC_HIST']='1'
+    if args.spu_interp_pc_hist_write:env['SPU_INTERP_PC_HIST_WRITE']=str(args.spu_interp_pc_hist_write)
     env.pop('PS3RECOMP_SPU_TASK_POOL',None)
     if args.spu_task_pool=='1':env['PS3RECOMP_SPU_TASK_POOL']='1'
     if args.spu_inplace_merge=='1':env.update(SPU_INPLACE_MERGE='1',SPU_INPLACE_MERGE_IMAGES='211')

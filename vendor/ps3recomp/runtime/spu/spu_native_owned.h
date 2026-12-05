@@ -86,14 +86,12 @@ void spu_pm_services_counters(uint64_t out[SPU_PM_SERVICES_COUNTERS]);
 extern int g_spu_pm_svc_on;
 int spu_pm_svc_can_run(const spu_context* ctx, uint32_t pc);
 void spu_pm_svc_drain_done(spu_context* ctx, uint32_t return_pc);
-<<<<<<< HEAD
 /* The bracket a native service was entered from: the caller's context, the
  * job's return pc and the bracket depth (spu_channels.c owns the scope). The
  * admission test reads the context here without a call. */
 typedef struct { const spu_context* ctx; uint32_t ret; int depth; } svc_scope;
 SPU_GATE SPU_THREAD_LOCAL svc_scope g_spu_svc_scope = {0};
 
-=======
 /* Native policy pass (SPU_NATIVE_POLICY_PASS=1, default off). A policy
  * context runs its lifted policy text outside the kernel-home window
  * [img_ls_base, img_ls_base + SPU_PM_POLICY_PASS_HOME) while pm_pass_end
@@ -111,7 +109,6 @@ static inline int spu_pm_policy_pass_ok(const spu_context* ctx, uint32_t pc) {
     return ctx->pm_pass_end != 0 && pc >= ctx->img_ls_base + SPU_PM_POLICY_PASS_HOME &&
            pc < ctx->pm_pass_end;
 }
->>>>>>> origin/perf/wave3-policy-pass
 /* Policy test. The drain loop makes this test one time per iteration and
  * hands the result to spu_native_owned_run_ok. */
 static inline int spu_native_owned_policy(const spu_context* ctx) {
