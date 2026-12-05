@@ -59,6 +59,7 @@ def main():
     ap.add_argument('--spu-interp-stats',action='store_true',help='Lane interpreter and lifted-dispatch time statistics: [SPUINTERP] and [lanetime] lines once per second and thread')
     ap.add_argument('--spu-interp-pc-hist',action='store_true',help='Histogram of the interpreted guest pcs per thread: [spu-pchist] lines; adds one count per interpreter step')
     ap.add_argument('--spu-interp-pc-hist-write',type=int,default=0,help='Seconds between two [spu-pchist] table writes during the run; needs --spu-interp-pc-hist')
+    ap.add_argument('--spu-staged-miss-dir',metavar='DIR',help='Diagnostic: SPU_STAGED_MISS_DIR of the runtime, the directory of the local store dumps that a stage probe miss writes (at most 4 per process); DIR is under this worktree temp directory')
     ap.add_argument('--title',default='',help='Base of the game window title: names the run and what it tests (default ps3recomp)')
     ap.add_argument('--trace-task-image',type=int,help='Restrict the lifecycle trace to a registered image ID')
     ap.add_argument('--capture-menu',action='store_true',help='Internal menu frames for screen-gated PAD_FILE reproduction; no desktop capture')
@@ -144,6 +145,9 @@ def main():
         if job_dump_dir is None: raise SystemExit('--job-dump takes <image>:<entry>[:<max jobs>[:<every n-th job>]]:<directory> with a decimal image above 0, a 0x entry and two optional numbers above 0: '+args.job_dump)
         try: Path(job_dump_dir).resolve().relative_to((ROOT/'temp').resolve())
         except ValueError: raise SystemExit('--job-dump directory escapes this worktree temp directory; no process launched')
+    if args.spu_staged_miss_dir is not None:
+        try: Path(args.spu_staged_miss_dir).resolve().relative_to((ROOT/'temp').resolve())
+        except ValueError: raise SystemExit('--spu-staged-miss-dir escapes this worktree temp directory; no process launched')
     if args.job_capture_execution_pc and (not args.capture_jobs or
             len(args.job_capture_execution_pc) > 32 or
             any(pc < 0 or pc > 0x3fffc or pc % 4 for pc in args.job_capture_execution_pc)):
@@ -283,6 +287,10 @@ def main():
     if args.spu_interp_stats:env['SPU_INTERP_STATS']='1'
     if args.spu_interp_pc_hist:env['SPU_INTERP_PC_HIST']='1'
     if args.spu_interp_pc_hist_write:env['SPU_INTERP_PC_HIST_WRITE']=str(args.spu_interp_pc_hist_write)
+    if args.spu_staged_miss_dir is not None:
+        staged_miss_dir=Path(args.spu_staged_miss_dir).resolve()
+        staged_miss_dir.mkdir(parents=True,exist_ok=True)
+        env['SPU_STAGED_MISS_DIR']=str(staged_miss_dir)
     env.pop('PS3RECOMP_SPU_TASK_POOL',None)
     if args.spu_task_pool=='1':env['PS3RECOMP_SPU_TASK_POOL']='1'
     if args.spu_inplace_merge=='1':env.update(SPU_INPLACE_MERGE='1',SPU_INPLACE_MERGE_IMAGES='211')

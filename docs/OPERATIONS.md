@@ -18,6 +18,13 @@ seconds. `scripts/run.py` terminates the game process, so a run needs the
 second argument. The histogram adds one count per interpreter step. A run
 with it is not a timing run. See `docs/research/NATIVE_JOB_TIMELINE.md`.
 
+`--spu-staged-miss-dir <directory>` sets the directory of the local store
+dumps that the runtime writes when a stage probe misses. The runtime dumps
+the window of 0x8400 bytes below the branch target, at most four times per
+process, and prints one `[spu-ovl] probe miss` line for each dump. The
+directory must be under the `temp` directory of the worktree. The dump is
+the input of the lift of a staged module. A run with it is not a timing run.
+
 `--trace-task-lifecycle N` enables a separate task exit/return diagnostic budget,
 1..4096 events per runtime component. `--trace-task-image ID` optionally restricts
 it to a registered image without spending the budget on other images. The
