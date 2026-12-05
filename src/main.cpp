@@ -252,10 +252,13 @@ static DWORD WINAPI frame_clock(LPVOID)
     ULONGLONG next_tick = (ULONGLONG)qpc_li.QuadPart;
     /* GUEST_TIME_WARP=N (2..8, test harness only): the guest clock, sleeps
      * and this vblank beat run N times faster from boot through the menus, so
-     * A/B races reach the race sooner. The warp ends for good at the first
-     * whole second (from 5 s on) with fewer than 30 presents, which is the
-     * race load; the race itself runs at the normal rate. */
+     * A/B races reach the race sooner. The warp ends for good when the replay
+     * controller stores its result (the marker file of RSX_CAP_STOP, which is
+     * the observed race screen), so the race runs at the normal rate. Without
+     * that marker, the warp ends at the first whole second (from 5 s on) with
+     * fewer than 30 presents. */
     const bool warp_on = ps3_time_warp_n() > 1;
+    const char* warp_stop = warp_on ? getenv("RSX_CAP_STOP") : NULL;
     ULONGLONG turbo_second_end = (ULONGLONG)qpc_li.QuadPart + (ULONGLONG)qpf_li.QuadPart;
     unsigned turbo_seconds = 0;
     LONG turbo_presents_at = 0;
@@ -299,15 +302,22 @@ static DWORD WINAPI frame_clock(LPVOID)
                 break;
             }
         }
-        if (warp_on && ps3_time_warp_n() > 1 && (long long)(now - turbo_second_end) >= 0) {
-            LONG presented = g_frames_presented;
-            LONG in_second = presented - turbo_presents_at;
-            turbo_presents_at = presented;
-            turbo_second_end += (ULONGLONG)qpf_li.QuadPart;
-            if (++turbo_seconds >= 5 && in_second < 30) {
-                fprintf(stderr, "[WARP] race load at %u s real (%ld presents in the last second)\n",
-                        turbo_seconds, (long)in_second);
-                ps3_time_warp_end();
+        if (warp_on && ps3_time_warp_n() > 1) {
+            if (warp_stop) {
+                if (GetFileAttributesA(warp_stop) != INVALID_FILE_ATTRIBUTES) {
+                    fprintf(stderr, "[WARP] replay result marker; race runs at the normal rate\n");
+                    ps3_time_warp_end();
+                }
+            } else if ((long long)(now - turbo_second_end) >= 0) {
+                LONG presented = g_frames_presented;
+                LONG in_second = presented - turbo_presents_at;
+                turbo_presents_at = presented;
+                turbo_second_end += (ULONGLONG)qpf_li.QuadPart;
+                if (++turbo_seconds >= 5 && in_second < 30) {
+                    fprintf(stderr, "[WARP] race load at %u s real (%ld presents in the last second)\n",
+                            turbo_seconds, (long)in_second);
+                    ps3_time_warp_end();
+                }
             }
         }
         if (!frame_clock_iteration(rsx_ok)) rsx_ok = 0;

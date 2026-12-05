@@ -36,6 +36,8 @@ jobs:
         run: python scripts/check_rsx_capture_schedule.py
       - name: Capture stop marker
         run: python scripts/check_rsx_capture_stop.py
+      - name: Warp stop marker
+        run: python scripts/check_warp_stop.py
       - name: Latest-five retention filesystem safety
         run: python scripts/check_latest_runs.py
       - name: Long-lived SPU decrementer arithmetic
@@ -432,6 +434,8 @@ jobs:
         run: python scripts/check_rsx_capture_schedule.py
       - name: Capture stop marker
         run: python scripts/check_rsx_capture_stop.py
+      - name: Warp stop marker
+        run: python scripts/check_warp_stop.py
       - name: Ordered record batches and retirement controls
         run: |
           python scripts/check_rsx_record_batch.py

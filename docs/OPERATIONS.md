@@ -37,6 +37,12 @@ An inherited `GUEST_TIME_WARP` value doubles the frame window of the
 periodic screen capture. The warped menus draw more frames before the race.
 The launch identity records the value. An empty value, `0` or `1` keeps the
 default window.
+With a warp value, the game ends the warp when the file `RSX_CAP_STOP` exists.
+The `--menu-replay` controller creates that file when it stores its result, so
+the warp covers the menus and the race runs at the normal rate. The game prints
+`[WARP] replay result marker; race runs at the normal rate`. Without that
+variable, the warp ends at the first whole second from 5 s on with fewer than
+30 presents.
 The `--menu-replay` launcher passes `RSX_CAP_STOP=<run>/capture.stop` to
 the game. The replay controller creates the file when it stores its result.
 The game reads the marker on the next due capture and prints one line
@@ -461,6 +467,13 @@ producer block against a fixture. It then runs the actual launcher capture
 expressions and the actual replay controller. It rejects a producer without
 the marker read, with the read on every frame, without the stop latch, a
 launcher without the variable and a controller without the marker file.
+
+`python scripts/check_warp_stop.py` reads the warp block of the frame clock
+in `src/main.cpp`. A run with the stop marker must end the warp on the marker
+file only. The present-count rule runs only without the marker. The check
+rejects six changed forms of the block. It proves no game behavior; a game run
+with `GUEST_TIME_WARP=4` shows the line
+`[WARP] replay result marker; race runs at the normal rate`.
 
 
 ## Offline native stack attribution
