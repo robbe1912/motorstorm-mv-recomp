@@ -63,7 +63,7 @@ python scripts/project.py generate --stage ppu
 python scripts/project.py generate --stage spu
 ```
 
-PPU: loader/import metadata, named executable .symtab bounds, preserved lifter with HLE imports and C++ nonlocal jumps. Stripped retail needs independently validated function metadata. SPU: embedded ELF extraction, symtab-named job/policy extraction (`scripts/spu/extract_ms1_named.py`, identity-checked against `scripts/spu/jobmod_meta.json`), build_spu_workloads and the job-module lift. Review unsupported-instruction diagnostics and registration; firmware codecs (9-13) and DSP captures (14, 15, 20, 21) remain outside this stage.
+PPU: loader/import metadata, named executable .symtab bounds, preserved lifter with HLE imports and C++ nonlocal jumps. Stripped retail needs independently validated function metadata. SPU: embedded ELF extraction, symtab-named job/policy extraction (`scripts/spu/extract_ms1_named.py`, identity-checked against `scripts/spu/jobmod_meta.json`), build_spu_workloads and the job-module lift. Review unsupported-instruction diagnostics and registration; firmware codecs (9-13) and DSP captures (14, 15, 20, 21, 24) remain outside this stage.
 
 The PPU lifter admits each call target in an executable section of the ELF
 and takes the function names from the ELF symbol table. Two checks prove a
@@ -85,7 +85,7 @@ Additional scripts accept explicit inputs/outputs; inspect `--help`:
 - `scripts/spu/lift_ms1_jobmods.py`: original job-module extraction/lifting; retain unique IDs and staged span identity.
 - `scripts/spu/lift_coverage.py report --tree TREE --jobmods DIR --check` checks static branch targets in the ten debug-US job modules. Use `diff OLD NEW --check` to detect changed or removed function bodies. A coverage pass is not a replay result. Keep the selected tree until the replacement passes replay.
 - `scripts/spu/lift_flash_codec_at_base.py --elf INPUT --base BASE --prefix NAME --code-end END --out OUTPUT`: observed link-base codec lift, fixed-low-LS extern restoration; `--module-lift` is the separate module-relative form.
-- `scripts/spu/lift_ms1_debug_dsp.py --dump INPUT --trees OUTPUT_TREE[,OUTPUT_TREE]`: capture-based reconstruction; trees need existing target-specific workload files. Observed bases/content provenance remain necessary.
+- `scripts/spu/lift_ms1_debug_dsp.py --dump INPUT --trees OUTPUT_TREE[,OUTPUT_TREE] [--modules NAME[,NAME]]`: capture-based reconstruction; trees need existing target-specific workload files. The script prints the lines to add to `<tree>/spu_workloads.c`. Observed bases/content provenance remain necessary.
 - `scripts/analysis/debug_elf_functions.py ELF --out OUTPUT`: executable function bounds, rejects empty/overlapping spans.
 - `scripts/analysis/audit_ms1_asset_names.py`: requires `--ra-tool`, `--index`, `--elf`; optional `--dat`, `--cnk`, `--extract`, `--out-dir` for explicit read-only extraction.
 

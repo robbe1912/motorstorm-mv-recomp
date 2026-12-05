@@ -43,6 +43,7 @@ Entries are absolute local-store addresses. For codec and DSP stage probes, add 
 | 15 | `mstream_dsp_dbg_reverb` | 8576 (PT_LOAD) | 0xA0 | 0 | whole D8649C39710A04DE (rebuilt .pic), staged 9D123B5450D8248F | same capture window | D | capture-only ([#38](https://github.com/robbe1912/motorstorm-mv-recomp/issues/38)) |
 | 20 | `mstream_dsp_dbg_compressor_b2EF80` | 3328 | 0x2F430 primary | 0x2EF80 | staged 3F57764801E41780 (probes at module +0x4B0/+0x888/+0x90/+0x3C0) | same bytes as id 14 | D | capture-only |
 | 21 | `mstream_dsp_dbg_reverb_b2FD00` | 8576 | 0x2FDA0 | 0x2FD00 | staged 9D123B5450D8248F (probe) | same bytes as id 15 | D | capture-only |
+| 24 | `mstream_dsp_dbg_race_b2EF80` | 1856 (0x740, PT_LOAD) | 0x2F078 process, 0x2F010 init | 0x2EF80 | staged 8B06A1CF24001C90 (probe at module +0xF8), companion 2411651744D8A4F3 (probe at +0x90 over +0xA0/+0x720) | race capture `spu_staged_miss_2F010.bin`, LS [0x2F000, 0x2F740); no note, type name unknown | D | capture-only |
 | 210 | `jobmod_056ac0eea1a6_e12270` (spupvs) | 75360 | 0x16270 | 0x4000 | staged 1D912920D52B9FE0; 958 funcs | EBOOT file [0x00F76F80, +75360) | B | reproducible ([#36](https://github.com/robbe1912/motorstorm-mv-recomp/issues/36)) |
 | 211 | `jobmod_0c12886b2f86_e2100` (spuconstraints) | 9008 | 0x6100 | 0x4000 | staged B103D0BED870FD18; 143 funcs | EBOOT file [0x00F4EB00, +9008) | B | reproducible |
 | 212 | `jobmod_16b664ad80c1_e7850` (spuvertexbuffer) | 31376 | 0xB850 | 0x4000 | staged BCAE4F4D8FE977EE; 315 funcs | EBOOT file [0x00F6F500, +31376) | B | reproducible |

@@ -4,6 +4,9 @@ Compiles the PRODUCTION fingerprint and probe code next to an independent
 statement of the original two-pass first-match semantics, then drives both
 with the same random tables, local stores and branch targets. Every call must
 return the same verdict and outputs, and leave the same hit_once flags.
+Two probes with one entry and lift base (two images that stage at one base)
+hash at every evaluation: the first hit of either one does not stand for the
+bytes of a later branch.
 
 Byte accounting proves the optimization, not only its safety:
   reference  = original semantics, one hash per evaluated probe
@@ -57,6 +60,12 @@ MUTANTS = [
     ('dedup-state-across-calls',
      'uint32_t missed = 0;',
      'static uint32_t missed = 0;'),
+    ('latch-shared-entry',
+     'int hit = p->hit_once && !p->shared_entry && pass == 0 && base == p->lift_base;',
+     'int hit = p->hit_once && pass == 0 && base == p->lift_base;'),
+    ('shared-entry-ignores-lift-base',
+     's_probes[j].lift_base == s_probes[i].lift_base) shared = 1;',
+     's_probes[j].fp == s_probes[i].fp) shared = 1;'),
     ('memo-before-hit-once', [
      ('        if (!hit) {\n', '        if (1) {\n'),
      ('if (hit || (!miss &&', 'if ((!miss && hit) || (!miss &&')]),
@@ -133,10 +142,23 @@ static void* t_memcpy(void* d, const void* s, size_t n) { g_cpy_bytes += n; retu
 /* ---- reference: the original semantics, stated independently ---- */
 typedef struct {
     uint64_t fp; int image_id; uint32_t lift_base, entry, seg_vaddr, seg_size;
-    int hit_once;
+    int hit_once, shared_entry;
 } ref_probe;
 static ref_probe R[PROBE_MAX];
 static unsigned Rn;
+
+/* Same flags as spu_probe_link_windows: an entry that another probe has at
+ * the same lift base. */
+static void ref_link(void)
+{
+    unsigned i, j;
+    for (i = 0; i < Rn; i++) {
+        R[i].shared_entry = 0;
+        for (j = 0; j < Rn; j++)
+            if (j != i && R[j].entry == R[i].entry && R[j].lift_base == R[i].lift_base)
+                R[i].shared_entry = 1;
+    }
+}
 
 static void ref_register(uint64_t fp, int image_id, uint32_t lift_base,
                          uint32_t entry, uint32_t seg_vaddr, uint32_t seg_size)
@@ -147,6 +169,7 @@ static void ref_register(uint64_t fp, int image_id, uint32_t lift_base,
         if (R[i].fp == fp && R[i].lift_base == lift_base) {
             R[i].image_id = image_id; R[i].entry = entry;
             R[i].seg_vaddr = seg_vaddr; R[i].seg_size = seg_size;
+            ref_link();
             return;
         }
     if (Rn == PROBE_MAX) return;
@@ -154,6 +177,7 @@ static void ref_register(uint64_t fp, int image_id, uint32_t lift_base,
     R[Rn].entry = entry; R[Rn].seg_vaddr = seg_vaddr; R[Rn].seg_size = seg_size;
     R[Rn].hit_once = 0;
     Rn++;
+    ref_link();
 }
 
 static uint64_t ref_fnv(const uint8_t* p, size_t n)
@@ -220,7 +244,7 @@ static int ref_run(int mode, const uint8_t* ls, uint32_t pc, uint32_t* base_out,
         uint32_t base = pc - p->entry;
         if ((uint64_t)base + p->seg_vaddr + p->seg_size > SPU_LS_SIZE) continue;
         if (pass == 0 && base != p->lift_base) continue;
-        if (p->hit_once && pass == 0 && base == p->lift_base) {
+        if (p->hit_once && !p->shared_entry && pass == 0 && base == p->lift_base) {
             out(p, base, base_out, image_id_out, lift_base_out, span_out);
             return 1;
         }
@@ -284,7 +308,8 @@ static void register_both(uint64_t fp, int image_id, uint32_t lift_base,
         if (s_probes[i].fp != R[i].fp || s_probes[i].entry != R[i].entry ||
             s_probes[i].seg_vaddr != R[i].seg_vaddr || s_probes[i].seg_size != R[i].seg_size ||
             s_probes[i].lift_base != R[i].lift_base || s_probes[i].image_id != R[i].image_id ||
-            !!s_probes[i].hit_once != !!R[i].hit_once)
+            !!s_probes[i].hit_once != !!R[i].hit_once ||
+            !!s_probes[i].shared_entry != !!R[i].shared_entry)
             fail("registration tables differ", i, 0);
 }
 
@@ -354,6 +379,10 @@ static void scenario(unsigned probes)
         if (rnd() % 5 == 0) size = 16 + rnd() % 2000;   /* different length: can never match */
         uint32_t lift_base = (rnd() % 2) ? 0 : 0x10000 + rnd() % 0x20000;
         if (rnd() % 4 == 0 && twin) lift_base = 0;      /* module-relative twin */
+        if (i && rnd() % 4 == 0) {    /* another image at an earlier probe's entry and lift base */
+            const ref_probe* q = &R[rnd() % i];
+            if (q->lift_base) { entry = q->entry; lift_base = q->lift_base; }
+        }
         register_both(fp, (int)(i + 1), lift_base, entry, vaddr, size);
         last_fp = fp; last_entry = entry; last_vaddr = vaddr; last_size = size;
     }
@@ -390,11 +419,13 @@ static void scenario(unsigned probes)
     }
 }
 
+static int g_img;                 /* image id of the last bytes_of verdict */
 static unsigned long long bytes_of(uint32_t pc, int* verdict)
 {
     unsigned long long before = g_hash_bytes;
-    uint32_t b, l, s; int img;
+    uint32_t b, l, s; int img = -1;
     *verdict = spu_workload_stage_probe(LS, pc, &b, &img, &l, &s);
+    g_img = img;
     return g_hash_bytes - before;
 }
 
@@ -467,6 +498,26 @@ static void authored(void)
     register_both(ref_fnv(LS + 0x20080, CASE_S), 9, 0, 0x100, 0x80, CASE_S);   /* matches them */
     b = bytes_of(0x20100, &v);
     if (!v || b != (expect_memo ? CASE_S : 2 * CASE_S)) fail("G: same window, other fp hashes and hits", 1, 0x20100);
+    /* H: two images at one entry and lift base. The first hit of either one
+     * does not stand for the bytes of a later branch. */
+    reset();
+    random_ls();
+    static uint8_t other[CASE_S];
+    for (unsigned i = 0; i < CASE_S; i++) other[i] = (uint8_t)(codec[i] ^ 0xFF);
+    register_both(FC, 7, CASE_L, 0x100, 0x80, CASE_S);
+    register_both(ref_fnv(other, CASE_S), 8, CASE_L, 0x100, 0x80, CASE_S);
+    if (!s_probes[0].shared_entry || !s_probes[1].shared_entry) fail("H0: both probes share the entry", 0, 0);
+    memcpy(LS + CASE_L + 0x80, codec, CASE_S);
+    b = bytes_of(CASE_L + 0x100, &v);
+    if (!v || g_img != 7 || b != CASE_S) fail("H1: the first image hits on its own hash", 0, CASE_L + 0x100);
+    b = bytes_of(CASE_L + 0x100, &v);
+    if (!v || g_img != 7 || b != CASE_S) fail("H2: a shared entry hashes at every branch", 0, CASE_L + 0x100);
+    memcpy(LS + CASE_L + 0x80, other, CASE_S);
+    b = bytes_of(CASE_L + 0x100, &v);
+    if (!v || g_img != 8 || b != 2 * CASE_S) fail("H3: the other image hits after the first one misses", 1, CASE_L + 0x100);
+    memcpy(LS + CASE_L + 0x80, codec, CASE_S);
+    b = bytes_of(CASE_L + 0x100, &v);
+    if (!v || g_img != 7 || b != CASE_S) fail("H4: the first image hits again", 0, CASE_L + 0x100);
 }
 
 /* The MotorStorm table (build/native/native-world-input/spu/spu_workloads.c):
@@ -491,8 +542,11 @@ static void run_table(void)
     register_both(0x38CD8C6DEF40C80BULL, 20, 0x2EF80, 0x90, 0xC0, 0xCC0);
     register_both(0x76CE4809164391DFULL, 20, 0x2EF80, 0x3C0, 0xE0, 0xCA0);
     register_both(fp_rev, 21, 0x2FD00, 0xA0, 0x80, 0x2180);
-    if (s_probe_count != 12 || Rn != 12) { printf("FAIL: run table registration\n"); exit(1); }
-    static const uint32_t pcs[] = { 0x3C50, 0x43D0, 0x2F010, 0x2F340, 0x2F618, 0x2F8B0, 0x2FD10, 0x32910, 0x33910 };
+    /* Race module (id 24): entry 0x90 is also image 20's helper entry, 0xF8 is its process entry. */
+    register_both(0x8B06A1CF24001C90ULL, 24, 0x2EF80, 0xF8, 0x80, 0x740);
+    register_both(0x2411651744D8A4F3ULL, 24, 0x2EF80, 0x90, 0xA0, 0x720);
+    if (s_probe_count != 14 || Rn != 14) { printf("FAIL: run table registration\n"); exit(1); }
+    static const uint32_t pcs[] = { 0x3C50, 0x43D0, 0x2F010, 0x2F078, 0x2F340, 0x2F618, 0x2F8B0, 0x2FD10, 0x32910, 0x33910 };
     for (unsigned k = 0; k < sizeof pcs / sizeof *pcs; k++) {
         uint32_t rb; int ri, pi; uint32_t rl, rs;
         unsigned long long rb_bytes = 0, mb_bytes = 0;
