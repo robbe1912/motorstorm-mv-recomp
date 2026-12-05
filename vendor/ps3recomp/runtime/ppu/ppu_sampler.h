@@ -319,29 +319,56 @@ static ps3_sampler_query_thread_t ps3_sampler_query_thread(void)
  * of the thread gives the limit and the base of the committed stack of the
  * thread. The copy holds at most PS3_SAMPLER_STACK_COPY bytes; the rest of
  * the slot becomes zero. Returns 0 when the stack pointer of the thread is
- * not in its stack. Runs while the thread is suspended: it takes no lock. */
+ * not in its stack, and -1 when a read raised an exception: the memory of a
+ * thread that ends can go away under the copy. Runs while the thread is
+ * suspended: it takes no lock. */
+static int ps3_sampler_stack_copy_body(const char* teb, uint64_t rsp, unsigned char* slot)
+{
+    /* NT_TIB of x64: ExceptionList, StackBase, StackLimit. */
+    const uint64_t base = *(const uint64_t*)(teb + 8);
+    const uint64_t limit = *(const uint64_t*)(teb + 16);
+    uint64_t size;
+    if (rsp < limit || rsp + sizeof(uint64_t) > base) return 0;
+    size = base - rsp;
+    if (size > PS3_SAMPLER_STACK_COPY) size = PS3_SAMPLER_STACK_COPY;
+    memcpy(slot, (const void*)(uintptr_t)rsp, (size_t)size);
+    memset(slot + size, 0, (size_t)(PS3_SAMPLER_STACK_SLOT - size));
+    return 1;
+}
+
+static int ps3_sampler_stack_copy_guarded(const char* teb, uint64_t rsp, unsigned char* slot)
+{
+    __try {
+        return ps3_sampler_stack_copy_body(teb, rsp, slot);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+}
+
 static int ps3_sampler_stack_copy(ps3_sampler_query_thread_t query, HANDLE thread,
                                   const CONTEXT* context, unsigned char* slot)
 {
     ps3_sampler_thread_basic basic;
-    const char* teb;
-    const uint64_t rsp = (uint64_t)context->Rsp;
-    uint64_t limit, base, size;
-    memset(&basic, 0, sizeof basic);
+    basic.teb = NULL;
     if (!query ||
         query(thread, 0 /* ThreadBasicInformation */, &basic, sizeof basic, NULL) != 0 ||
         !basic.teb)
         return 0;
-    /* NT_TIB of x64: ExceptionList, StackBase, StackLimit. */
-    teb = (const char*)basic.teb;
-    base = *(const uint64_t*)(teb + 8);
-    limit = *(const uint64_t*)(teb + 16);
-    if (rsp < limit || rsp + sizeof(uint64_t) > base) return 0;
-    size = base - rsp;
-    if (size > PS3_SAMPLER_STACK_COPY) size = PS3_SAMPLER_STACK_COPY;
-    memcpy(slot, (const void*)rsp, (size_t)size);
-    memset(slot + size, 0, (size_t)(PS3_SAMPLER_STACK_SLOT - size));
-    return 1;
+    return ps3_sampler_stack_copy_guarded((const char*)basic.teb, (uint64_t)context->Rsp, slot);
+}
+
+/* One unwind step under SEH. RtlVirtualUnwind raises an exception for a
+ * return address whose frame does not hold on the copy. Returns 0 then. */
+static int ps3_sampler_unwind(DWORD64 image_base, const PRUNTIME_FUNCTION function, CONTEXT* ctx,
+                              PVOID* handler_data, DWORD64* establisher)
+{
+    __try {
+        RtlVirtualUnwind(UNW_FLAG_NHANDLER, image_base, ctx->Rip, function, ctx, handler_data,
+                         establisher, NULL);
+        return 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return 0;
+    }
 }
 
 /* Walks the chain of callers of the suspended thread on the copy of its
@@ -349,7 +376,8 @@ static int ps3_sampler_stack_copy(ps3_sampler_query_thread_t query, HANDLE threa
  * The walk reads the copy and the unwind tables of the modules only, so it
  * runs after the resume of the threads: a suspended thread can hold a lock
  * of the loader. A leaf function without unwind information keeps the
- * return address at the top of the stack. Returns the number of entries. */
+ * return address at the top of the stack. Returns the number of entries, or
+ * -1 when an unwind step raised an exception. */
 static int ps3_sampler_chain_walk(const CONTEXT* context, const unsigned char* slot,
                                   uint64_t* chain, int max_frames)
 {
@@ -369,10 +397,8 @@ static int ps3_sampler_chain_walk(const CONTEXT* context, const unsigned char* s
         if (!function) {
             ctx.Rip = *(const uint64_t*)ctx.Rsp;
             ctx.Rsp += sizeof(uint64_t);
-        } else {
-            RtlVirtualUnwind(UNW_FLAG_NHANDLER, image_base, ctx.Rip, function, &ctx,
-                             &handler_data, &establisher, NULL);
-        }
+        } else if (!ps3_sampler_unwind(image_base, function, &ctx, &handler_data, &establisher))
+            return -1;
         if (!ctx.Rip) break;
         chain[n++] = ctx.Rip;
         /* A frame pointer that the walk restored is an address of the stack
@@ -460,8 +486,9 @@ typedef struct ps3_sampler_work {
     int     suspended[PS3_SAMPLER_THREADS];  /* 1: the last pass resumes the thread */
     /* The chain of the sample, when PS3_SAMPLE_CHAIN is set and the dump is on. */
     uint64_t chain[PS3_SAMPLER_THREADS][PS3_SAMPLER_CHAIN]; /* return addresses, the leaf's caller first */
-    int      chain_n[PS3_SAMPLER_THREADS];   /* entries of chain; -1: pass 2 could not copy the stack */
-    unsigned char stacks[PS3_SAMPLER_THREADS][PS3_SAMPLER_STACK_SLOT]; /* stack tops of pass 2 */
+    int      chain_n[PS3_SAMPLER_THREADS];   /* entries of chain; -1: the stack was not copied or the walk stopped */
+    unsigned chain_copy_faults, chain_walk_faults; /* reads and unwind steps that raised an exception */
+    __declspec(align(16)) unsigned char stacks[PS3_SAMPLER_THREADS][PS3_SAMPLER_STACK_SLOT]; /* stack tops of pass 2 */
 } ps3_sampler_work;
 
 /* One round: each thread of the process that select takes gets one sample.
@@ -509,9 +536,11 @@ static void ps3_sampler_round(const ps3_sampler_hooks* hooks, const ps3_sampler_
             hooks->suspended(hooks->user, work->tids[i], context);
             /* The stack holds still here. The chain keeps a copy of its top;
              * the walk runs after the resume. */
-            if (chain_frames && !ps3_sampler_stack_copy(query_thread, threads[i], context,
-                                                        work->stacks[i]))
-                work->chain_n[i] = -1;
+            if (chain_frames) {
+                work->chain_n[i] = ps3_sampler_stack_copy(query_thread, threads[i], context,
+                                                          work->stacks[i]);
+                if (work->chain_n[i] < 0) work->chain_copy_faults++;
+            }
         } else
             work->tids[i] = 0;
     }
@@ -534,9 +563,11 @@ static void ps3_sampler_round(const ps3_sampler_hooks* hooks, const ps3_sampler_
             else
                 ps3_sampler_module_of(&sample);
             chain_text[0] = '\0';
-            if (chain_frames && work->chain_n[i] == 0)
+            if (chain_frames && work->chain_n[i] == 0) {
                 work->chain_n[i] = ps3_sampler_chain_walk(context, work->stacks[i], work->chain[i],
                                                           chain_frames);
+                if (work->chain_n[i] < 0) work->chain_walk_faults++;
+            }
             if (work->chain_n[i] > 0)
                 ps3_sampler_chain_text(hooks, tid, work->chain[i], work->chain_n[i],
                                        chain_text, sizeof chain_text);
@@ -592,6 +623,9 @@ static int ps3_sampler_run(const ps3_sampler_config* config, const ps3_sampler_h
         if (hooks->report_due(hooks->user)) {
             hooks->report(hooks->user);
             ps3_sampler_dump_flush(&dump);
+            if (chain_frames)
+                fprintf(stderr, "[samp] chain: copy_faults=%lu walk_faults=%lu\n",
+                        (unsigned long)work->chain_copy_faults, (unsigned long)work->chain_walk_faults);
         }
         if (hooks->stop && hooks->stop(hooks->user)) break;
     }

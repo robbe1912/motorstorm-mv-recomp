@@ -1467,7 +1467,8 @@ t_us=<microseconds since process start> tid=<host tid> gt=<guest tid or 0> pc=0x
   lists the callers of the sampled code from the inside out, apart by `|`.
   A name is the lifted guest function of a return address, or
   `<module file>+0x<offset>` with the exact offset in the module. The field
-  is absent when the stack of the thread was not available. A parser must
+  is absent when the stack of the thread was not available or a read of it
+  failed. A parser must
   read `name` up to the first space.
 
 Overhead rule: a profiled run is not comparable with an unprofiled run.

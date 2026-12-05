@@ -4688,3 +4688,40 @@ the switch. It rejects 17 mutants of the header, among them `Sleep`
 pacing, a missing flush, a dump that is always on and wrong record fields.
 
 Measured result: none. No run yet.
+
+## Sampling profiler: call chains of a sample
+
+Game source commit: this branch (`perf/sample-chains`). Not in the fork.
+
+Reason: the main game thread is blocked for half of each frame. The leaf
+of its program counter names a system call only. The stack scan of the
+report (`st` lines) cannot give ordered chains: lifted frames are small,
+so old return addresses stay inside the scanned 1 KB. A chain needs an
+unwind of the stack.
+
+Changes in `vendor/ps3recomp/runtime/ppu/ppu_sampler.h`:
+
+- `PS3_SAMPLE_CHAIN=<frames>` (1 to 32) adds ` chain=<name>|...` to each
+  line of the dump. The names are the callers of the sampled code from
+  the inside out: the lifted guest function of a return address, or the
+  module file and the exact offset of the address.
+- Each round copies the top of the stack of each suspended thread: at
+  most 32 KiB of `[Rsp, StackBase)`, with the bounds from the TEB that
+  `NtQueryInformationThread` gives. The walk runs after the resume on the
+  copy, because `RtlLookupFunctionEntry` and `RtlVirtualUnwind` take the
+  loader lock. A function without unwind information gives the return
+  address at the top of the stack.
+- The copy and each unwind step run under SEH. A fault ends the chain of
+  that sample (the line has no field) and counts in the report line
+  `[samp] chain: copy_faults=<n> walk_faults=<n>`. The first build of this
+  change (`fabf3e3cdd6d`) ended 180 ms after the start of the game with
+  no line in the log; the cause is not proven.
+
+`scripts/check_sampler_pacing.py --mutants` rejects 21 mutants of the
+header. The fixture scenario `chain` checks the lines of the three
+thread roles: a guest line names only the guest function, a host line
+holds three callers with `worker_proc` first, a wait line holds
+`worker_proc`, and a line outside guest code holds an `ntdll.dll` entry.
+
+Measured result: none for frame time; the profiler is a diagnostic. The
+dump of the integration build with chains is pending.
