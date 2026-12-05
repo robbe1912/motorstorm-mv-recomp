@@ -33,7 +33,7 @@ MUTANTS={
  'smc-watch-dropped':(GATE,'g_spu_ls_probe > 0 || g_spu_smc_watch > 0 ||','g_spu_ls_probe > 0 ||'),
  'ls-probe-dropped':(GATE,'g_spu_ls_watch_n > 0 || g_spu_ls_probe > 0 ||','g_spu_ls_watch_n > 0 ||'),
  'interrupt-pending-dropped':(GATE,'(ctx->int_enable && (ctx->event_status & ctx->event_mask)) ||\n',''),
- 'interrupt-state-dropped':(GATE,'|| ctx->irq_frame || ctx->irq_saved ||','||'),
+ 'interrupt-state-dropped':(GATE,'        ((ctx->irq_frame || ctx->irq_saved) && !spu_pm_home_pass(ctx)) ||\n',''),
  'owner-range-dropped':(GATE,'return ctx->resident_code[i].image_id > 0 &&\n               (!image || image == ctx->resident_code[i].image_id) &&\n               base < SPU_LS_SIZE &&\n               size <= SPU_LS_SIZE-base;','return 1;'),
  'image-scope-dropped':(GATE,'(!image || image == ctx->resident_code[i].image_id) &&\n ',''),
  'observed-dropped':(GATE,'spu_owned_observed()) admission |= SPU_ADM_STOP;','0) admission |= SPU_ADM_STOP;'),

@@ -593,6 +593,17 @@ int spu_native_policy_pass_enabled(void) {
     spu_owned_word_store(&g_spu_native_policy_pass, mode + 1);
     return mode;
 }
+int spu_pm_home_pass_enabled(void) {
+    int word = spu_owned_word_load(&g_spu_pm_home_pass);
+    if (word) return word - 1;
+    const char* value = getenv("SPU_PM_HOME_PASS");
+    int mode;
+    if (!value || !strcmp(value,"0")) mode=0;
+    else if (!strcmp(value,"1")) mode=1;
+    else { fprintf(stderr,"invalid SPU_PM_HOME_PASS: expected 0 or 1\n"); abort(); }
+    spu_owned_word_store(&g_spu_pm_home_pass, mode + 1);
+    return mode;
+}
 void spu_native_owned_interpret(spu_context* ctx) {
     spu_pm_interp_trampoline(ctx);
 }

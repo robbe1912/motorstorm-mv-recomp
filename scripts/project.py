@@ -148,7 +148,9 @@ def main():
             run([sys.executable,TOOLS/'extract_spu_images.py',c['elf'],'--output',images])
             # Symtab-named inputs: policy module id 3 joins the class-A images; job binaries 210-219.
             run([sys.executable,ROOT/'scripts/spu/extract_ms1_named.py','--elf',c['elf'],'--out',named,'--images',images])
-            run([sys.executable,TOOLS/'build_spu_workloads.py','--images',images,'--lifted',out,'--out',out/'spu_workloads.c','--title','MotorStorm MV','--constructor'])
+            # The interrupt vector at LS 0 is data: no branch targets the policy glue at 0xA2C, so the
+            # lifter needs that entry for the SPU_PM_HOME_PASS switch of the runtime.
+            run([sys.executable,TOOLS/'build_spu_workloads.py','--images',images,'--lifted',out,'--out',out/'spu_workloads.c','--title','MotorStorm MV','--constructor','--extra-funcs','spu_0002_policy_10135e00=0xA2C'])
             run([sys.executable,ROOT/'scripts/spu/lift_ms1_jobmods.py','--jobmods',named/'jobmods','--out',out])
         print('Generated output is private and ignored. See docs/BUILDING.md for additional module requirements.'); return
     if args.cmd=='build':

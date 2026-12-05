@@ -306,6 +306,10 @@ typedef struct spu_context {
      * window hashes to the registered key of image_id; 0 keeps the policy
      * text interpreted outside the resident owners and the services. */
     uint32_t pm_pass_end;
+    /* Kernel-home pass (SPU_PM_HOME_PASS=1): FNV-1a-64 of the first
+     * SPU_PM_HOME_PASS_SPAN bytes of the image window, set by the module
+     * load; 0 keeps the entry and the interrupt glue interpreted. */
+    uint64_t pm_home_hash;
     /* Interpreter iret-bail idle detection: a policy module that returns to
      * its enable-interrupts idle loop (branch-to-self waiting for the next
      * SPU event) re-bails at the same pc forever. Count consecutive bails
