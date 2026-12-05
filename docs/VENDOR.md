@@ -4414,4 +4414,8 @@ unchanged path without the variable. `scripts/check_rsx_capture_stop.py`
 also rejects a missing read, a read on every frame, an unlatched stop and a
 selector that ignores the stop.
 
+The launcher `scripts/run.py` passes `RSX_CAP_STOP=<run>/capture.stop` with
+`--menu-replay`. The replay controller `scripts/menu_replay.py` creates the
+file when it stores the replay result. The check proves both.
+
 Measured result: none. No run yet.

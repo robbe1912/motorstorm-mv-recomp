@@ -64,6 +64,9 @@ def screen_launch(tree, out):
             assert recorded.get('RSX_CAP_SCREEN_ONLY') == '1', 'screen mode not recorded'
             assert env['RSX_CAP'] == recorded.get('RSX_CAP') == schedule, 'capture window changed'
             assert recorded.get('RSX_CAP_BACKBUFFER_ONLY') == ('1' if backbuffer_only else None)
+            # A capture-only run keeps its window for a separate controller.
+            stop = str(case / 'capture.stop') if replay else None
+            assert env.get('RSX_CAP_STOP') == recorded.get('RSX_CAP_STOP') == stop, 'stop marker not passed'
         receipts.append(dict(case=label, environment=recorded))
     return receipts
 

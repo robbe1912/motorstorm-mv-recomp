@@ -243,6 +243,7 @@ class MenuReplayTests(unittest.TestCase):
             self.assertEqual(send.call_args.kwargs['expected_frame'], settled)
             self.assertEqual(result['inputs'], 1)
             self.assertTrue(result['target_observed'])
+            self.assertFalse((root / 'capture.stop').exists())
 
     def test_reference_variants_choose_observed_gate_and_skip_only_once(self):
         with tempfile.TemporaryDirectory() as d:
@@ -646,7 +647,8 @@ class MenuReplayTests(unittest.TestCase):
             def acknowledged(run, reference, roi, mask, polls, label, **kwargs):
                 masks.append(mask)
                 return {'observed_frame': str(reference)}
-            with patch('menu_replay.owned', return_value={'elf_sha256': 'synthetic identity'}), \
+            with patch('menu_replay.owned', return_value={'elf_sha256': 'synthetic identity',
+                                                          'environment': {'RSX_CAP_STOP': str(root / 'capture.stop')}}), \
                  patch('menu_replay.latest_frame', side_effect=[Path(s['reference']) for s in states]), \
                  patch('menu_replay.send', side_effect=acknowledged), patch('menu_replay.time.sleep'):
                 result = replay(root, path)
@@ -654,6 +656,8 @@ class MenuReplayTests(unittest.TestCase):
             self.assertTrue(result['target_observed'])
             self.assertFalse(result['graphics_correctness_verified'])
             self.assertTrue((root / 'draw-arm.txt').exists())
+            self.assertTrue((root / 'menu-replay.json').exists())
+            self.assertTrue((root / 'capture.stop').exists())
 
     def test_missed_step_retries_only_when_previous_screen_still_matches(self):
         with tempfile.TemporaryDirectory() as d:

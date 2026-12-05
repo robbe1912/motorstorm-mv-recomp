@@ -127,6 +127,7 @@ def replay(run, profile_path, timeout=480, retry_delay=6.0, max_step_retries=3):
     run = Path(run).resolve()
     profile = load_profile(profile_path)
     launch = owned(run)
+    stop_marker = (launch.get('environment') or {}).get('RSX_CAP_STOP')
     if launch['elf_sha256'] != profile['elf_sha256']:
         raise ValueError('Profile executable identity differs; do not replay another game target')
     deadline = time.monotonic() + timeout
@@ -242,3 +243,6 @@ def replay(run, profile_path, timeout=480, retry_delay=6.0, max_step_retries=3):
         raise
     finally:
         (run / 'menu-replay.json').write_text(json.dumps(result, indent=2))
+        # The bounded capture ends with the stored result. The game reads the marker on its next due capture.
+        if stop_marker:
+            Path(stop_marker).touch()

@@ -37,6 +37,13 @@ An inherited `GUEST_TIME_WARP` value doubles the frame window of the
 periodic screen capture. The warped menus draw more frames before the race.
 The launch identity records the value. An empty value, `0` or `1` keeps the
 default window.
+The `--menu-replay` launcher passes `RSX_CAP_STOP=<run>/capture.stop` to
+the game. The replay controller creates the file when it stores its result.
+The game reads the marker on the next due capture and prints one line
+`[rsx-cap] stopped: replay result present`. The periodic capture then ends,
+so the observe window has no capture stalls. Frame times of the observe
+window are comparable only between runs with the same rule. A capture-only
+run keeps its window for a separate controller.
 For a normal step whose caption appears before it accepts input, a private
 profile can set `stable_frames` to require up to four distinct matching
 captures before one press. Intro skip remains a one-time optional action.
@@ -349,7 +356,7 @@ cold hosted Windows builds (issue108); it changes no native runtime limits.
 The private baseline contains ten PPU sources, 24 SPU images and five capture hooks; it is instrumented. Original EXE/PDB are retained under build/preserved/, and rebuilt identities are in build/native/build_identity.json. Build success is not gameplay proof.
 
 Record same-resource raw ID/length/hash, root/variants and lookup args at the same operation. Current observer: four 16MiB raw slots, fatal dump budget 128MiB and buffer 16MiB. Successful animations previously exhausted the 128-event quota; reserve fatal budget and cover both constructors. A fatal_gate label can describe a successful animation-present gate, not a fatal. Heavy diagnostics change timing.
-
+RSX_CAP=start:count:interval plus RSX_CAP_DIR retains manifests/backbuffer/targets locally. RSX_CAP_STOP=<file> ends the periodic capture at the next due capture after the file exists. Shader identity must use bound snapshots, not later recycled addresses. Check print budgets before inferring dead threads. Brightness, title FPS, presents/s or an autosave read are not acceptance.
 Before native symbolization check EXE/PDB CodeView GUID+age. Actual PC, unwound frames and raw stack candidates are distinct; stale CIA0 is not current PC. RPCS3 GDB attach pauses execution: validate guest bytes, set breakpoint, explicitly resume vCont;c, distinguish trap from frozen post-fault capture. Compare effective full configs/version logs/disc/HDD inputs and explicit target mapping.
 
 RSX_CAP=start:count:interval plus RSX_CAP_DIR retains manifests/backbuffer/targets locally. Shader identity must use bound snapshots, not later recycled addresses. Check print budgets before inferring dead threads. Brightness, title FPS, presents/s or an autosave read are not acceptance.
@@ -448,6 +455,12 @@ Native event/manifest evidence is required in addition to selector tests.
 and event latch with an authored game-free fixture, then checks launch
 preflight. It runs on Ubuntu and Windows. Capture readback perturbs timing;
 these runs do not prove normal frame rates or correct vehicle rendering.
+
+`python scripts/check_rsx_capture_stop.py` builds the actual capture
+producer block against a fixture. It then runs the actual launcher capture
+expressions and the actual replay controller. It rejects a producer without
+the marker read, with the read on every frame, without the stop latch, a
+launcher without the variable and a controller without the marker file.
 
 
 ## Offline native stack attribution

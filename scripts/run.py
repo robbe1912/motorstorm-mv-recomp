@@ -353,7 +353,11 @@ def main():
         # GUEST_TIME_WARP shortens guest waits, so the title draws more frames before the race HUD.
         # The frame window doubles for any value that can start the warp in the game.
         window=24000 if env.get('GUEST_TIME_WARP','') not in ('','0','1') else 12000
+        # The automatic replay creates the stop marker when it stores its result.
+        # A capture-only run keeps its window for a separate controller.
         env.update(RSX_CAP=f'1:{window//stride}:{stride}',RSX_CAP_DIR=str(out/'rsx'),RSX_CAP_SCREEN_ONLY='1')
+        if args.menu_replay:
+            env['RSX_CAP_STOP']=str(out/'capture.stop')
         if (args.menu_replay and not args.capture_menu and
                 admitted['build_identity'].get('replay_backbuffer_capture') is True):
             env['RSX_CAP_BACKBUFFER_ONLY']='1'
