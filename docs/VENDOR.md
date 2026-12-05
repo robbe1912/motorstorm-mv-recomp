@@ -4394,3 +4394,36 @@ shift counts `-32..31`), and rejects 19 targeted source mutants. Existing
 `scripts/check_spu_float_fast.py`, and `scripts/check_spu_simd.py` remain green.
 
 Measured result: none. No game run yet.
+
+## SPU interpreter pc histogram (#400)
+
+The change is in the vendor copy of this repository. It is not in the
+fork `robbe1912/ps3recomp`.
+
+| File | Content |
+| --- | --- |
+| `runtime/spu/spu_interp_pc_hist.h` | `spu_pc_hist`: the table type and three helpers |
+| `runtime/spu/spu_interp.c` | 16 static tables, the claim of a thread, the write, and the count in the interpreter loop |
+| `scripts/check_spu_interp_pc_hist.py`, `scripts/fixtures/spu_interp_pc_hist.c` | 5 source rules, 3 environment cases, 4 mutants |
+
+`SPU_INTERP_PC_HIST=1` turns on the histogram of the guest pcs that the
+interpreter steps. The default is off. A host thread that runs the
+interpreter claims one of 16 static tables. A table holds one count per
+16-byte line of the 256 KiB local store and eight entry rows. Nothing is
+allocated and nothing grows. Threads past the table count share the last
+table. While the switch is off, the interpreter loop tests one null
+thread-local pointer per step.
+
+`spu_interp_pc_hist_write` writes one `[spu-pchist]` line per table with
+steps: the 32 most counted lines, then the entry pcs with their counts.
+The write comes at process exit. `SPU_INTERP_PC_HIST_WRITE=N` writes the
+line each N seconds during the run. `scripts/run.py` terminates the game
+process, so a run needs `--spu-interp-pc-hist` and
+`--spu-interp-pc-hist-write N`. The counts are cumulative and are modulo
+2^32 for each line.
+
+`python scripts/check_spu_interp_pc_hist.py --mutants` rejects four
+mutants: the switch ignored, the index without its bound, the step counted
+outside the loop, and the most counted lines in no order.
+
+Measured result: none. No run yet.
