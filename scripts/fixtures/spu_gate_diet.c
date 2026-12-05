@@ -72,16 +72,23 @@ static void exittrace_states(int expect_halt, int expect_trace) {
 }
 static void direct_states(void) {
     spu_context c;
+    /* The game runtime reads the local store options at its first local store
+     * access. This mode runs none: make the read here. A change of a gate word
+     * after the admission word was taken is a write of a switch: the writer
+     * takes the word again (spu_admission_retake). */
+#if SPU_LS_PROBES
+    if (g_spu_ls_gate < 0) spu_ls_gate_init();
+#endif
     admission_context(&c);
     OWNED_CHECK(spu_native_owned_can_run(&c,0x4000));
     /* each gate word alone stops the lifted code */
     const int probe=g_spu_ls_probe,smc=g_spu_smc_watch;
-    g_spu_smc_watch=1;OWNED_CHECK(!spu_native_owned_can_run(&c,0x4000));
-    g_spu_smc_watch=smc;
-    g_spu_ls_probe=1;OWNED_CHECK(!spu_native_owned_can_run(&c,0x4000));
-    g_spu_ls_probe=probe;
-    g_spu_ls_watch_n=1;OWNED_CHECK(!spu_native_owned_can_run(&c,0x4000));
-    g_spu_ls_watch_n=0;
+    g_spu_smc_watch=1;spu_admission_retake();OWNED_CHECK(!spu_native_owned_can_run(&c,0x4000));
+    g_spu_smc_watch=smc;spu_admission_retake();
+    g_spu_ls_probe=1;spu_admission_retake();OWNED_CHECK(!spu_native_owned_can_run(&c,0x4000));
+    g_spu_ls_probe=probe;spu_admission_retake();
+    g_spu_ls_watch_n=1;spu_admission_retake();OWNED_CHECK(!spu_native_owned_can_run(&c,0x4000));
+    g_spu_ls_watch_n=0;spu_admission_retake();
     /* no local store, no image: no lifted code can run */
     uint8_t* ls=c.ls;c.ls=NULL;OWNED_CHECK(!spu_native_owned_can_run(&c,0x4000));c.ls=ls;
     c.image_id=-1;OWNED_CHECK(!spu_native_owned_can_run(&c,0x4000));c.image_id=77;
@@ -118,7 +125,7 @@ static void direct_states(void) {
 static void arming_job(spu_context* c) {
     ++native_calls;
     c->gpr[3]=spu_ai(c->gpr[3],3);
-    g_spu_smc_watch=1;
+    g_spu_smc_watch=1;spu_admission_retake();
     c->pc=0x4004;
     g_spu_trampoline_fn=owned_job;
     spu_drain_call(c,0x204);
@@ -143,14 +150,23 @@ static void lifted_stop(void) {
     memset(reference.resident_code,0,sizeof reference.resident_code);
     spu_run_with_halt(forbidden_policy,&reference);
     spu_run_with_halt(forbidden_policy,&ctx);
-    const int smc=g_spu_smc_watch;g_spu_smc_watch=0;
+    const int smc=g_spu_smc_watch;g_spu_smc_watch=0;spu_admission_retake();
     /* arming_job ran; the drain loop stopped lifted code, so owned_job did not */
     printf("stop-in-lifted native=%u pc=0x%05X tramp=%d r3=%u\r\n",native_calls,ctx.pc&SPU_LS_MASK,g_spu_trampoline_fn!=0,ctx.gpr[3]._u32[0]);
     OWNED_CHECK(native_calls==1);
     OWNED_CHECK(!memcmp(ctx.gpr,reference.gpr,sizeof ctx.gpr));
     OWNED_CHECK(!memcmp(ctx.ls,reference.ls,SPU_LS_SIZE));
-    g_spu_smc_watch=smc;
+    g_spu_smc_watch=smc;spu_admission_retake();
     printf("stop-in-lifted PASS native=%u r3=%u\n",native_calls,ctx.gpr[3]._u32[0]);
+}
+/* The game runtime reads the local store options at its first local store
+ * access (spu_ls_gate_init). The scenarios of this fixture write the local
+ * store bytes directly: they make the read here, so that the owned gate takes
+ * its admission word as in the game. */
+static void read_ls_options(void) {
+#if SPU_LS_PROBES
+    if (g_spu_ls_gate < 0) spu_ls_gate_init();
+#endif
 }
 
 int main(int argc,char** argv) {
@@ -166,7 +182,8 @@ int main(int argc,char** argv) {
     else if (!strcmp(mode,"stop-smc")) set_option("SPU_SMC_WATCH=1");
     else if (!strcmp(mode,"stop-lowread")) set_option("SPU_LS_LOWREAD=1");
     else if (!strcmp(mode,"dump")) set_option("SPU_JOB_DUMP=25:16384:4:1:dumpdir");
-    else if (strncmp(mode,"stop-",5) && strcmp(mode,"dump")) return gate_base_main(argc,argv);
+    else if (strncmp(mode,"stop-",5) && strcmp(mode,"dump")) { read_ls_options(); return gate_base_main(argc,argv); }
     char* base[]={(char*)"gate",(char*)"owned",NULL};
+    read_ls_options();
     return gate_base_main(2,base);
 }

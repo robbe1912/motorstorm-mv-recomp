@@ -36,7 +36,7 @@ MUTANTS={
  'interrupt-state-dropped':(GATE,'|| ctx->irq_frame || ctx->irq_saved ||','||'),
  'owner-range-dropped':(GATE,'return ctx->resident_code[i].image_id > 0 &&\n               (!image || image == ctx->resident_code[i].image_id) &&\n               base < SPU_LS_SIZE &&\n               size <= SPU_LS_SIZE-base;','return 1;'),
  'image-scope-dropped':(GATE,'(!image || image == ctx->resident_code[i].image_id) &&\n ',''),
- 'observed-dropped':(GATE,'spu_owned_observed()) return 0;','0) return 0;'),
+ 'observed-dropped':(GATE,'spu_owned_observed()) admission |= SPU_ADM_STOP;','0) admission |= SPU_ADM_STOP;'),
  'policy-test-inverted':(DRAIN,'const int owned = spu_native_owned_policy(ctx);','const int owned = !spu_native_owned_policy(ctx);'),
  'drain-gate-skipped':(DRAIN,'if (owned && !spu_native_owned_run_ok(ctx,ctx->pc))\n                fn=spu_indirect_branch;','if (0 && owned && !spu_native_owned_run_ok(ctx,ctx->pc))\n                fn=spu_indirect_branch;'),
  'misaligned-pc-dropped':(GATE,'pc >= SPU_LS_SIZE || (pc & 3) ||','pc >= SPU_LS_SIZE ||'),

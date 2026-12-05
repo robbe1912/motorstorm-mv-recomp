@@ -75,7 +75,7 @@ def build_run(name,enabled,changes=None):
     drain=function(contents['runtime/spu/spu_drain.c'],'static void spu_drain_call_scoped_body_impl(')
     # The curated drain has additional diagnostics and policy routing. Exercise
     # its exact selection/IRQ/call slice in an authored loop, not a fork model.
-    begin=drain.index('            spu_task_launch_check(ctx, (void*)fn);')
+    begin=drain.index('            spu_hop_launch(ctx, (void*)fn);')
     end=drain.index('            lt_dispatch(ctx, fn);',begin)+len('            lt_dispatch(ctx, fn);')
     pop=next(line for line in drain.splitlines() if line.startswith('#define SPU_DRAIN_POP_IRQ()'))
     base=next(line for line in drain.splitlines() if 'PS3_SPU_DISPATCH_BASE(fn);' in line)
