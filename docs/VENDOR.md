@@ -5174,3 +5174,30 @@ LS-0 end skipped, the step counted twice and the step not counted. Mode `env`
 holds that a trace option keeps the call.
 
 Measured result: none. No run yet.
+
+## SPU stage hash memo: 16 ways per set
+
+Game source commit: this branch. Not in the fork.
+
+Reason: the dense sampler dump of the race (reference build `0680d542c0e6`,
+wait of the main thread for SPURS jobs) holds `stage_hash_bytes` at 2.05
+percent of the busy time of the lanes (`spurs_pm`), 1.79 percent on the FNV
+loop of `stage_hash_plain`. A lane hashes plain when its load matches no way
+of its memo set. A set held 4 ways and gave a free way in round-robin order.
+A lane of MotorStorm alternates between its policy images and more than four
+job images. With more images than ways, the round-robin order gives the way
+of an image to the next image before the first image comes back. Then each
+load of each image hashes again.
+
+1. `spu_channels.c` sets `SPU_STAGE_MEMO_WAYS` to 16. The bytes of the ways
+   are static (about 34 MB for the 16 sets). The system commits only the
+   pages that a record touches.
+2. The hash, the record format, the way selection and the victim order do
+   not change. The registry keys do not change.
+
+`python scripts/check_spu_overlay_note.py --mutants` holds the new capacity
+in step 4 of its corpus: four ways are full, twelve more load shapes of one
+image each hash one time, and a second round of the twelve hashes no byte.
+The ninth mutant `memo-ways-four` sets the ways to 4 and fails this rule.
+
+Measured result: none. No run yet.
