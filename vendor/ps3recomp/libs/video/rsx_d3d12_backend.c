@@ -3302,6 +3302,9 @@ static D3D12_STENCIL_OP rsx_stencil_op_d3d(u32 op)
  *   [17..20] SFAIL op            NV4097_SET_STENCIL_OP_FAIL   0x033C
  *   [21..24] ZFAIL op            NV4097_SET_STENCIL_OP_ZFAIL  0x0340
  *   [25..28] ZPASS op            NV4097_SET_STENCIL_OP_ZPASS  0x0344
+ *   [29..36] stencil write mask  NV4097_SET_STENCIL_MASK      0x032C,
+ *            stored inverted (0 = all planes writable, the reset value) and
+ *            only while the stencil test is on, so unmasked keys are unchanged
  * The stencil REF (0x0334) is OM state, not PSO state, so it rides in the
  * draw record and reaches OMSetStencilRef at replay. */
 #define RSX_DSK_DEPTH_EN   (1ull << 0)
@@ -3313,6 +3316,7 @@ static D3D12_STENCIL_OP rsx_stencil_op_d3d(u32 op)
 #define RSX_DSK_SFAIL      (0xFull << 17)
 #define RSX_DSK_SZFAIL     (0xFull << 21)
 #define RSX_DSK_SZPASS     (0xFull << 25)
+#define RSX_DSK_SWMASK_INV (0xFFull << 29)
 static u64 rsx_depth_stencil_key(const rsx_state* st)
 {
     u64 k;
@@ -3330,6 +3334,8 @@ static u64 rsx_depth_stencil_key(const rsx_state* st)
     k |= (u64)rsx_stencil_op_d3d(st->stencil_op_fail)  << 17;
     k |= (u64)rsx_stencil_op_d3d(st->stencil_op_zfail) << 21;
     k |= (u64)rsx_stencil_op_d3d(st->stencil_op_zpass) << 25;
+    if (st->stencil_test_enable)
+        k |= (u64)(~st->stencil_write_mask & 0xFFu) << 29;
     return k;
 }
 
@@ -4085,11 +4091,15 @@ static ID3D12PipelineState* vp_get_fp_pso(int vs_idx, u32 fp_addr, u32 blend, in
         so->StencilDepthFailOp = (D3D12_STENCIL_OP)((ds_key & RSX_DSK_SZFAIL) >> 21);
         so->StencilPassOp      = (D3D12_STENCIL_OP)((ds_key & RSX_DSK_SZPASS) >> 25);
         so->StencilFunc        = rsx_cmp_d3d((u32)((ds_key & RSX_DSK_SFUNC) >> 6));
-        /* The guest has no separate stencil write mask; the ops above decide
-         * what is written. Two-sided stencil is not exposed, so BackFace
-         * mirrors FrontFace (zero-init would leave an invalid func 0). */
+        /* The write mask is the guest's NV4097_SET_STENCIL_MASK. A title that
+         * masks planes loses fragments if every plane is written: MotorStorm's
+         * shadow pass tests bit 7 and zeroes the stencil on pass, so with all
+         * planes writable the first caster on a texel blocks every later one.
+         * Two-sided stencil is not exposed, so BackFace mirrors FrontFace
+         * (zero-init would leave an invalid func 0). */
         pd.DepthStencilState.StencilReadMask  = (UINT8)((ds_key & RSX_DSK_SMASK) >> 9);
-        pd.DepthStencilState.StencilWriteMask = 0xFF;
+        pd.DepthStencilState.StencilWriteMask =
+            (UINT8)~(UINT8)((ds_key & RSX_DSK_SWMASK_INV) >> 29);
         pd.DepthStencilState.BackFace = *so;
     }
     /* DEPTH_OFF=1: drop the depth test for guest-FP draws, so submission order

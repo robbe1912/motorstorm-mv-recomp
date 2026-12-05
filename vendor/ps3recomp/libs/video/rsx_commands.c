@@ -80,6 +80,7 @@ void rsx_state_init(rsx_state* state)
     state->stencil_func = 0x0207; /* ALWAYS */
     state->stencil_ref = 0;
     state->stencil_mask = 0xFF;
+    state->stencil_write_mask = 0xFF;
     state->stencil_op_fail = 0x1E00;  /* KEEP */
     state->stencil_op_zfail = 0x1E00; /* KEEP */
     state->stencil_op_zpass = 0x1E00; /* KEEP */
@@ -681,6 +682,11 @@ int rsx_process_method(rsx_state* state, u32 method, u32 data)
     /* Stencil */
     if (method == NV4097_SET_STENCIL_TEST_ENABLE) {
         state->stencil_test_enable = data ? 1 : 0;
+        state->stencil_dirty = 1;
+        return 0;
+    }
+    if (method == NV4097_SET_STENCIL_MASK) {
+        state->stencil_write_mask = data & 0xFFu;
         state->stencil_dirty = 1;
         return 0;
     }
