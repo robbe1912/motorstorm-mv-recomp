@@ -376,8 +376,22 @@ def main():
     run([profdata, 'merge', '-o', lto_raw / 'default.profdata', raw])
     counted(lto_raw / 'default.profdata', dict(c_add=2, **{'lifted_guest.c:guest_leaf': 1}, guest_dispatch=1))
     checks += 1
+    # 6. One build directory switches modes in the order of the wrapper: generate, use, off.
+    #    The wrapper passes the complete option set each time, also an empty -DPORT_PGO_DIR=,
+    #    so no earlier selection stays in the cache. The last build is the plain build and
+    #    writes no profile.
+    wrapper_form = dict(generate=['-DPORT_LTO=ON', '-DPORT_LTO_JOBS=3', '-DPORT_PGO_MODE=generate', f'-DPORT_PGO_DIR={profile_dir}'],
+                        use=['-DPORT_LTO=ON', '-DPORT_LTO_JOBS=3', '-DPORT_PGO_MODE=use', f'-DPORT_PGO_DIR={profile_dir}'],
+                        off=['-DPORT_LTO=OFF', '-DPORT_LTO_JOBS=3', '-DPORT_PGO_MODE=off', '-DPORT_PGO_DIR='])
+    for mode in ('generate', 'use', 'off'):
+        _, switched = configure('switched', flags=wrapper_form[mode])
+        verify(mode != 'off', mode, switched, plain)
+    result = execute(switched)
+    ran(result)
+    assert not any(bitcode(p) for p in objects(switched)) and not list(result.scratch.glob('*.profraw'))
+    checks += 1
 
-    # 6. The real helper and option block refuse invalid selections, and each mutant of them fails
+    # 7. The real helper and option block refuse invalid selections, and each mutant of them fails
     #    the same checks. A fresh build directory and explicit options each time: the cache of an
     #    earlier configure must not answer for the source under test.
     def selection(lto, mode):
@@ -449,7 +463,7 @@ def main():
         must_fail(flags, message)(helper_text, options_text)
         checks += 1
 
-    # 7. The build wrapper and the launcher from their source, then each mutant of them.
+    # 8. The build wrapper and the launcher from their source, then each mutant of them.
     worktree = Worktree(out)
     generate_dir = worktree.root / 'generate'
     use_dir = worktree.root / 'use'
