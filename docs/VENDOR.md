@@ -5201,3 +5201,31 @@ image each hash one time, and a second round of the twelve hashes no byte.
 The ninth mutant `memo-ways-four` sets the ways to 4 and fails this rule.
 
 Measured result: none. No run yet.
+
+## SPU drain loop: the dispatch timing switch is inline
+
+Game source commit: this branch. Not in the fork.
+
+Reason: without `SPU_INTERP_STATS`, each dispatch of a drain body made one
+call to `lt_dispatch` and one call to `lt_enabled` (a thread-local switch
+that each thread reads one time). The dense sampler dump of the race
+(reference build `0680d542c0e6`, wait of the main thread for SPURS jobs)
+holds `lt_enabled` and `lt_dispatch` at 0.46 percent of the busy time of the
+lanes (`spurs_pm`).
+
+1. `spu_drain.c`: `lt_dispatch` is inline and holds one test of the switch
+   (`lt_on`). The timed body is the function `lt_timed`; the inline function
+   calls it only with the timing on.
+2. `spu_drain_call` reads the switch of the thread before a drain body runs,
+   so the switch is 0 or 1 inside a drain body. With `SPU_INTERP_STATS=1`
+   each dispatch is one timed frame, as before.
+
+`python scripts/check_spu_execution_observer.py --mutants --syntax` builds
+`scripts/fixtures/spu_drain_timing.c` with the production timing block
+(`enum { LT_SLOTS ... }` to the end of `lt_dispatch`). With the timing off,
+1003 lifted calls make no timed frame. With the timing on, they make 1004
+timed frames, 1003 of depth 1, and the frame of the resolver keeps its image
+and its pc. The source audit holds that `lt_dispatch` tests `lt_on` inline
+and holds no `lt_enabled`.
+
+Measured result: none. No run yet.
