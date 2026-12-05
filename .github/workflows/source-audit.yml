@@ -553,6 +553,8 @@ jobs:
         run: python scripts/check_spu_admission_fold.py --mutants
       - name: Native SPURS policy pass gate
         run: python scripts/check_spu_native_policy_pass.py --mutants
+      - name: SPU interpreter pc histogram switch
+        run: python scripts/check_spu_interp_pc_hist.py --mutants
       - name: Native world transforms and independent FP oracle
         run: python scripts/check_native_world_transforms.py
       - name: Native deformation depth and exact rational oracle
