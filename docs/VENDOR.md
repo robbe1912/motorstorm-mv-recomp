@@ -4717,7 +4717,12 @@ mutants. Five are new: the block of the hook removed, the switch ignored, the
 LS-0 end skipped, the step counted twice and the step not counted. Mode `env`
 holds that a trace option keeps the call.
 
-Measured result: none. No run yet.
+Measured result: chain of this branch (4 runs per arm, candidate `e936d4d5216e`
+against the reference `0680d542c0e6`, both with `--native-policy-pass`): p50
+22.20 +- 0.48 ms against 21.56 +- 0.26 ms, Welch t -1.49. The chain does not
+pass. Dense sampler dump of the race, raw SPU threads during the Havok wait
+of the main thread: `spu_check_stack_reset` fell from 2.44 to 0.00 percent of
+the busy time and `spu_task_launch_check` from 2.34 to 0.00 percent.
 
 ## SPU stage hash memo: 16 ways per set
 
@@ -4744,7 +4749,11 @@ in step 4 of its corpus: four ways are full, twelve more load shapes of one
 image each hash one time, and a second round of the twelve hashes no byte.
 The ninth mutant `memo-ways-four` sets the ways to 4 and fails this rule.
 
-Measured result: none. No run yet.
+Measured result: dense sampler dump of the race, lanes (`spurs_pm`), last 60
+seconds: `stage_hash_bytes` fell from 3.63 to 0.25 percent of the busy time of
+the lanes, and from 2.05 to 0.24 percent during the wait of the main thread
+for SPURS jobs. The chain of the branch does not pass (see the entry `SPU
+launch hook`).
 
 ## SPU drain loop: the dispatch timing switch is inline
 
@@ -4772,7 +4781,11 @@ timed frames, 1003 of depth 1, and the frame of the resolver keeps its image
 and its pc. The source audit holds that `lt_dispatch` tests `lt_on` inline
 and holds no `lt_enabled`.
 
-Measured result: none. No run yet.
+Measured result: dense sampler dump of the race, lanes during the wait of the
+main thread for SPURS jobs: `lt_enabled` and `lt_dispatch` held 0.46 percent
+of the busy time before the change; after it they are below the 34 largest
+host entries (0.31 percent). The chain of the branch does not pass (see the
+entry `SPU launch hook`).
 
 ## SPU dispatch timing: the entry goes to the probed slot
 
@@ -4793,4 +4806,5 @@ hashes to slot 61 and keeps 1003 frames, and the frame of the resolver (image
 0xFFFFFFFF, pc 0x4000) hashes to slot 0. With the old code the fixture fails
 on slot 61.
 
-Measured result: none. No run yet. The change is in an option that is off.
+Measured result: none on the frame time. The option is off in the game runs.
+`check_spu_execution_observer.py` holds the slot counts with the timing on.
