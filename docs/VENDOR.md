@@ -4642,4 +4642,49 @@ process, so a run needs `--spu-interp-pc-hist` and
 mutants: the switch ignored, the index without its bound, the step counted
 outside the loop, and the most counted lines in no order.
 
+## Sampling profiler: grid pacing and raw dump (#387)
+
+Game source commit: this branch. Not in the fork.
+
+Reason: `samp_thread` paced its rounds with `Sleep(period)`. `Sleep(1)`
+takes 15.6 ms on Windows. Each round also walked every thread of the system
+with `CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD)`: 65 to 96 ms per round on
+a host with 4600 threads. Issue 387 reports about 50 ms per sample at
+`PS3_SAMPLE=1`.
+
+Changes in `vendor/ps3recomp/runtime/ppu/`:
+
+- New `ppu_sampler.h` holds the engine of the profiler thread. The
+  switches come from `PS3_SAMPLE`, `PS3_SAMPLE_MAIN` and `PS3_SAMPLE_DUMP`.
+  The rounds follow a fixed grid on the clock of `QueryPerformanceCounter`.
+  A high-resolution waitable timer (`CreateWaitableTimerExW` with
+  `CREATE_WAITABLE_TIMER_HIGH_RESOLUTION`) ends each wait at an absolute
+  due time. A late round skips the points of the grid that passed.
+  `NtGetNextThread` of `ntdll.dll` walks the threads of the process only.
+- The round suspends all the threads first, then reads each context, then
+  resumes them. With 13 running threads, a context read right after the
+  suspension took a mean of 1.6 ms per thread and the round took 26 ms.
+  The three passes took 0.54 ms for 16 threads. The profiler thread runs
+  at time-critical priority. With 13 busy threads one level below normal
+  priority, a profiler thread at normal priority woke a median of 16 ms
+  late. At time-critical priority it woke 0.3 ms late.
+- `PS3_SAMPLE_DUMP=<path>` opens one `FILE` and writes one text line per
+  sample. `fflush` runs at each report. Without the switch no file opens
+  and no line is written.
+- `ppu_loader.cpp` keeps the guest map, the report tables, the report times
+  and the report format. Its hooks add the thread filter, the stack scan,
+  the guest function names and the report to the engine. The guest thread
+  id comes from `ppu_thread_host_handle`: `GetThreadId` gives the host
+  thread id of the handle.
+- The profiler is still off without `PS3_SAMPLE`. The `.pdata` self-check
+  and `ppu_poke_start` are unchanged.
+
+`python scripts/check_sampler_pacing.py --mutants` on Windows x64 builds
+the fixture `scripts/fixtures/sampler_pacing.c` against the header with
+real threads. It runs 1 s at 1 ms with one thread and at 5 ms with 16
+threads. It asserts the interval within 10 percent, the line count, the
+flush at each report, the record format and the absence of a file without
+the switch. It rejects 17 mutants of the header, among them `Sleep`
+pacing, a missing flush, a dump that is always on and wrong record fields.
+
 Measured result: none. No run yet.
