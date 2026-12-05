@@ -29,7 +29,6 @@ static unsigned slots(void)
 int main(void)
 {
     spu_context c;
-    unsigned resolver_slot = 0;
     memset(&c, 0, sizeof c);
     c.image_id = 7; c.pc = 0x1234;
     /* spu_drain_call reads the switch of the thread before a drain body runs. */
@@ -56,9 +55,11 @@ int main(void)
      * so 1004 frames: the leaf, the resolver, 1000 leaves, the parent and the
      * nested function. The resolver has image 0xFFFFFFFF and pc 0x4000. */
     CHECK(lt_all == 1004 && lt_n == 1003 && slots() == 1004);
-    for (int j = 0; j < LT_SLOTS; j++)
-        if (lt_slot[j].n && lt_slot[j].image == 0xFFFFFFFFu && lt_slot[j].pc == 0x4000) resolver_slot += lt_slot[j].n;
-    CHECK(resolver_slot == 1);
+    /* Each entry is in the slot of its hash. pc 0x1234 hashes to slot 61 and
+     * holds the 1003 frames of image 7. The resolver hashes to slot 0. */
+    CHECK(lt_slot[61].n == 1003 && lt_slot[61].image == 7 && lt_slot[61].pc == 0x1234);
+    CHECK(lt_slot[0].n == 1 && lt_slot[0].image == 0xFFFFFFFFu && lt_slot[0].pc == 0x4000);
+    CHECK(slots() == 1004);
     puts("timing on: 1004 timed frames, 1003 of depth 1, resolver frame kept");
     return 0;
 }

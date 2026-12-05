@@ -593,7 +593,7 @@ void spu_lt_unwind(void)
 static __attribute__((noinline)) void lt_timed(spu_context* ctx, void (*fn)(spu_context*))
 {
     uint32_t image, pc, h, d;
-    int j;
+    int j, k;
     double child_saved, a, b, inc, self;
     if (!lt_hz) lt_init();
     /* The entry is read before the call: the callee moves pc and image. */
@@ -614,14 +614,15 @@ static __attribute__((noinline)) void lt_timed(spu_context* ctx, void (*fn)(spu_
     lt_disp_ms += inc;
     if (lt_depth > 0) lt_depth--;
     lt_all++;
+    /* The entry goes to the slot of its hash, or to the next free slot. */
     h = (pc >> 2) * 2654435761u;
     for (j = 0; j < LT_SLOTS; j++) {
-        int k = (int)((h + (uint32_t)j) & (LT_SLOTS - 1));
+        k = (int)((h + (uint32_t)j) & (LT_SLOTS - 1));
         if (!lt_slot[k].n || (lt_slot[k].image == image && lt_slot[k].pc == pc)) break;
     }
-    if (j == LT_SLOTS) { j = 0; lt_slot[0].n = 0; lt_slot[0].ms = 0; }
-    lt_slot[j].image = image; lt_slot[j].pc = pc;
-    lt_slot[j].ms += self; lt_slot[j].n++;
+    if (j == LT_SLOTS) { k = 0; lt_slot[0].n = 0; lt_slot[0].ms = 0; }
+    lt_slot[k].image = image; lt_slot[k].pc = pc;
+    lt_slot[k].ms += self; lt_slot[k].n++;
     if (!lt_depth) { lt_ms += inc; lt_n++; }
     /* A report runs only when no timed frame is active. */
     if (!lt_depth && !lt_bodies && b >= lt_due) lt_report();
