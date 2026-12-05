@@ -939,6 +939,22 @@ drain and owned gate with lifter-emitted calls and service bodies. It checks
 full GPR/LS/status parity in eleven modes and rejects nine compiled mutants,
 including a jump at the purported call site. The fixture uses authored bytes.
 
+## Service entry 0x2E18 for the job code (#398)
+
+The job code of the six SPURS lanes calls image 3 routine `0x2E18` with
+`bisl`. The routine has 22 instructions in the registered code range
+`0x2D68` to `0x3008`. Run `20261205T043419` shows 260 of 1342 walk-in exits
+into `0x2E18`. The entry was not registered, so the service gate refused the
+call and the interpreter ran the routine.
+
+`src/motorstorm/spu_pm_services.cpp` adds `0x2E18` to `kEntries`. The
+runtime does not change. The code range of the entry is registered already.
+
+Gates: a race run with `SPU_PM_SVC_VERIFY=1` gives zero mismatches, and
+`scripts/check_spu_pm_services.py` exits 0.
+
+Measured result: none. No run yet.
+
 ## Held textures validated by guest write watch (#332)
 
 The runtime uses own-fork commit
