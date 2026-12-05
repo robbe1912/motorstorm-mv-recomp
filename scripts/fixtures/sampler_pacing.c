@@ -6,6 +6,8 @@
  * asserts the pacing, the flush at each report, the record format of the
  * dump, and that the dump stays off without PS3_SAMPLE_DUMP. A failed
  * assertion ends the process with exit code 1.
+ * With PS3_SAMPLE_CHAIN it also asserts the chain of each line: the callers
+ * of the sampled function, up to the start of the thread by the system.
  *
  * Start it with PS3_SAMPLE and PS3_SAMPLE_MAIN not set.
  *
@@ -38,6 +40,8 @@ typedef struct record {
     uint32_t tid;
     int      kind;                      /* -1: the kind is not one of the four */
     char     name[256];
+    char     chain[4096];               /* the text after ` chain=`, or empty */
+    int      chain_n;                   /* names in the chain */
 } record;
 
 static worker g_worker[WORKERS];
@@ -54,6 +58,7 @@ static unsigned g_reports, g_flush_checks;
 static unsigned g_host_busy;         /* per mille of the processor time that the other processes use */
 static uint64_t g_written;              /* samples that the dump took */
 static int      g_dump_on;              /* the scenario sets PS3_SAMPLE_DUMP */
+static unsigned g_chain_frames;         /* callers that the scenario selects; 0: no chain */
 static char     g_dump_path[PS3_SAMPLER_PATH];
 static char     g_image_name[64];
 static uint64_t g_image_base, g_image_end, g_ntdll_base, g_ntdll_end;
@@ -152,7 +157,11 @@ static __declspec(noinline) void worker_spin(volatile LONG* stop)
     while (!*stop) {}
 }
 
-static DWORD WINAPI worker_proc(LPVOID p)
+static volatile LONG g_calls_returned;  /* returns of the calls of the workers */
+
+/* The chain of a worker holds this function. The count after the call keeps
+ * each call from a tail call. */
+static __declspec(noinline) DWORD WINAPI worker_proc(LPVOID p)
 {
     worker* w = (worker*)p;
     if (w->role == ROLE_WAIT) {
@@ -162,6 +171,7 @@ static DWORD WINAPI worker_proc(LPVOID p)
         SetEvent(w->ready);
         worker_spin(&w->stop);
     }
+    InterlockedIncrement(&g_calls_returned);
     return 0;
 }
 
@@ -365,12 +375,16 @@ static const char* kind_name(int kind)
 
 /* One line in the exact format of the dump:
  * t_us=<digits> tid=<digits> gt=<digits> pc=0x<16 upper-case hex digits>
- * kind=<guest|host|ntdll|other> name=<the rest of the line, not empty> */
+ * kind=<guest|host|ntdll|other> name=<name: not empty, without a space>
+ * then, when the scenario selects a chain, ` chain=<name>|<name>|...`. */
 static int take_record(const char* p, record* r)
 {
     uint64_t tid;
+    const char* rest;
     static const char* const names[] = { "guest", "host", "ntdll", "other" };
     r->kind = -1;
+    r->chain[0] = '\0';
+    r->chain_n = 0;
     if (!take_text(&p, "t_us=") || !take_decimal(&p, &r->t_us)) return 0;
     if (!take_text(&p, " tid=") || !take_decimal(&p, &tid) || tid > 0xFFFFFFFFu) return 0;
     r->tid = (uint32_t)tid;
@@ -385,14 +399,86 @@ static int take_record(const char* p, record* r)
         }
     }
     if (r->kind < 0) return 0;
-    if (!*p || strlen(p) >= sizeof r->name) return 0;
-    strcpy(r->name, p);
-    return strchr(r->name, '\r') == NULL;
+    /* The name ends at the first space. The rest is the chain. */
+    rest = strchr(p, ' ');
+    {
+        size_t length = rest ? (size_t)(rest - p) : strlen(p);
+        if (!length || length >= sizeof r->name) return 0;
+        memcpy(r->name, p, length);
+        r->name[length] = '\0';
+    }
+    if (rest) {
+        rest++;
+        if (!take_text(&rest, "chain=") || !*rest || strchr(rest, ' ') ||
+            strlen(rest) >= sizeof r->chain)
+            return 0;
+        strcpy(r->chain, rest);
+        r->chain_n++;
+        for (const char* s = rest; *s; s++)
+            if (*s == '|') r->chain_n++;
+    }
+    return strchr(r->name, '\r') == NULL && strchr(r->chain, '\r') == NULL;
+}
+
+/* Bytes of one name of a chain in chain_entries. */
+#define CHAIN_NAME 160
+
+/* The names of a chain apart by `|`, at most max. Returns the count, or -1
+ * when a name is empty or longer than CHAIN_NAME bytes. */
+static int chain_entries(const char* chain, char names[][CHAIN_NAME], int max)
+{
+    int n = 0;
+    while (*chain && n < max) {
+        const char* bar = strchr(chain, '|');
+        size_t length = bar ? (size_t)(bar - chain) : strlen(chain);
+        if (!length || length >= CHAIN_NAME) return -1;
+        memcpy(names[n], chain, length);
+        names[n][length] = '\0';
+        n++;
+        chain += length;
+        if (bar) chain++;
+    }
+    return *chain ? -1 : n;
+}
+
+/* 1 when one name of the chain is the module `module` with an offset. */
+static int chain_has_module(char names[][CHAIN_NAME], int n, const char* module)
+{
+    char prefix[96];
+    snprintf(prefix, sizeof prefix, "%s+0x", module);
+    for (int i = 0; i < n; i++)
+        if (strncmp(names[i], prefix, strlen(prefix)) == 0) return 1;
+    return 0;
+}
+
+/* 1 when one name of the chain is the fixture image with an offset inside
+ * the function that holds `function`. */
+static int chain_has_function(char names[][CHAIN_NAME], int n, uint64_t function)
+{
+    DWORD64 base = 0;
+    PRUNTIME_FUNCTION range = RtlLookupFunctionEntry(function, &base, NULL);
+    char prefix[96];
+    size_t length;
+    CHECK(range != NULL, "%s: the function at 0x%llX has no unwind information",
+          g_label, (unsigned long long)function);
+    snprintf(prefix, sizeof prefix, "%s+0x", g_image_name);
+    length = strlen(prefix);
+    for (int i = 0; i < n; i++) {
+        const char* digits = names[i] + length;
+        uint64_t rva;
+        if (strlen(names[i]) != length + 8 || strncmp(names[i], prefix, length) != 0 ||
+            !take_hex(&digits, 8, &rva))
+            continue;
+        if (rva >= range->BeginAddress && rva < range->EndAddress) return 1;
+    }
+    return 0;
 }
 
 static void check_record(const worker* w, const record* r, unsigned line)
 {
     char name[96];
+    char names[PS3_SAMPLER_CHAIN][CHAIN_NAME];
+    int n, i;
     CHECK(r->guest_tid == w->guest_tid,
           "%s: line %u: gt=%llu, the guest thread id of host thread %lu is %llu",
           g_label, line, (unsigned long long)r->guest_tid, (unsigned long)w->tid,
@@ -424,6 +510,37 @@ static void check_record(const worker* w, const record* r, unsigned line)
         CHECK(r->kind == 2 && strcmp(r->name, name) == 0,
               "%s: line %u: kind %s name %s, expected ntdll %s",
               g_label, line, kind_name(r->kind), r->name, name);
+    }
+    if (!g_chain_frames) {
+        CHECK(r->chain_n == 0, "%s: line %u has a chain and PS3_SAMPLE_CHAIN is not set: %s",
+              g_label, line, r->chain);
+        return;
+    }
+    CHECK(r->chain_n > 0, "%s: line %u has no chain", g_label, line);
+    n = chain_entries(r->chain, names, PS3_SAMPLER_CHAIN);
+    CHECK(n == r->chain_n, "%s: line %u: %d names in the chain %s", g_label, line, n, r->chain);
+    if (w->role == ROLE_GUEST) {
+        /* The fixture names each address of a guest thread with its guest function. */
+        for (i = 0; i < n; i++)
+            CHECK(strcmp(names[i], name) == 0,
+                  "%s: line %u: caller %d is %s, the thread is guest code %s",
+                  g_label, line, i, names[i], name);
+    } else {
+        /* The system starts the thread in worker_proc. worker_spin returns
+         * into worker_proc: its caller is the first name of the chain. */
+        if (w->role == ROLE_HOST) {
+            CHECK(n >= 3, "%s: line %u: a host thread has %d callers: %s",
+                  g_label, line, n, r->chain);
+            CHECK(chain_has_function(names, 1, (uint64_t)worker_proc),
+                  "%s: line %u: the caller of worker_spin is %s, expected an offset in worker_proc",
+                  g_label, line, names[0]);
+        } else {
+            CHECK(chain_has_function(names, n, (uint64_t)worker_proc),
+                  "%s: line %u: the chain of a waiting thread holds no worker_proc: %s",
+                  g_label, line, r->chain);
+        }
+        CHECK(chain_has_module(names, n, "ntdll.dll"),
+              "%s: line %u: the chain holds no ntdll.dll: %s", g_label, line, r->chain);
     }
 }
 
@@ -525,9 +642,10 @@ static void check_dump(void)
 
 static void run_scenario(const char* label, const char* out_dir, unsigned period_ms,
                          int guests, int hosts, int waits, unsigned work_us,
-                         unsigned expected_us, unsigned duration_ms, int dump_on)
+                         unsigned expected_us, unsigned duration_ms, int dump_on,
+                         unsigned chain_frames)
 {
-    char period[16];
+    char period[16], chain[16];
     ps3_sampler_config config;
     ps3_sampler_hooks hooks;
     memset(&hooks, 0, sizeof hooks);
@@ -545,6 +663,10 @@ static void run_scenario(const char* label, const char* out_dir, unsigned period
     _putenv_s("PS3_SAMPLE", period);
     /* An empty path keeps the dump off, as a variable that is not set. */
     _putenv_s("PS3_SAMPLE_DUMP", dump_on ? g_dump_path : "");
+    g_chain_frames = chain_frames;
+    /* An empty value keeps the chain off, as a variable that is not set. */
+    snprintf(chain, sizeof chain, "%u", chain_frames);
+    _putenv_s("PS3_SAMPLE_CHAIN", chain_frames ? chain : "");
     DeleteFileA(g_dump_path);
     if (dump_on) {
         /* The engine truncates the file when it opens it. */
@@ -559,6 +681,9 @@ static void run_scenario(const char* label, const char* out_dir, unsigned period
     CHECK((config.dump_path[0] != 0) == (dump_on != 0),
           "%s: the dump path is %s, the dump is %s", label,
           config.dump_path[0] ? config.dump_path : "empty", dump_on ? "on" : "off");
+    CHECK(config.chain_frames == g_chain_frames,
+          "%s: PS3_SAMPLE_CHAIN gives %u frames, expected %u", label, config.chain_frames,
+          g_chain_frames);
     host_time(&g_host_idle0, &g_host_total0);
     g_process0 = process_time();
     start_workers(guests, hosts, waits);
@@ -618,7 +743,15 @@ static void check_config(void)
     _putenv_s("PS3_SAMPLE_MAIN", "1");
     CHECK(ps3_sampler_config_load(&config) && config.main_only, "PS3_SAMPLE_MAIN is off");
     _putenv_s("PS3_SAMPLE_MAIN", "");
-    printf("PASS config: off without PS3_SAMPLE, period and main flag\n");
+    _putenv_s("PS3_SAMPLE_CHAIN", "abc");
+    CHECK(ps3_sampler_config_load(&config) && config.chain_frames == 0,
+          "PS3_SAMPLE_CHAIN=abc gives %u frames", config.chain_frames);
+    _putenv_s("PS3_SAMPLE_CHAIN", "999");
+    CHECK(ps3_sampler_config_load(&config) && config.chain_frames == PS3_SAMPLER_CHAIN,
+          "PS3_SAMPLE_CHAIN=999 gives %u frames, the limit is %u", config.chain_frames,
+          (unsigned)PS3_SAMPLER_CHAIN);
+    _putenv_s("PS3_SAMPLE_CHAIN", "");
+    printf("PASS config: off without PS3_SAMPLE, period, main flag and chain\n");
 }
 
 int main(int argc, char** argv)
@@ -641,19 +774,21 @@ int main(int argc, char** argv)
     CHECK(CreateDirectoryA(nodump, NULL) || GetLastError() == ERROR_ALREADY_EXISTS,
           "CreateDirectoryA %s", nodump);
     check_config();
-    run_scenario("one", argv[1], 1, 1, 0, 0, 200, 1000, 1000, 1);
-    run_scenario("all", argv[1], 5, 10, 3, 3, 50, 5000, 1000, 1);
+    run_scenario("one", argv[1], 1, 1, 0, 0, 200, 1000, 1000, 1, 0);
+    run_scenario("all", argv[1], 5, 10, 3, 3, 50, 5000, 1000, 1, 0);
+    /* PS3_SAMPLE_CHAIN adds the callers of the sampled function to each line. */
+    run_scenario("chain", argv[1], 5, 4, 3, 3, 50, 5000, 1000, 1, 12);
     /* A round that ends after its due time starts at the next point of the
      * grid. The round takes 0.9 ms of work and about 0.3 ms for the sample,
      * so its end is near the next point of 1 ms and the timer fires there:
      * the mean interval is 2 ms. A pacer that adds the period to the end of
      * the round gives 2.45 ms. A pacer that lets a late round burst gives
      * 1.2 ms. */
-    run_scenario("late", argv[1], 1, 1, 0, 0, 900, 2000, 500, 1);
+    run_scenario("late", argv[1], 1, 1, 0, 0, 900, 2000, 500, 1, 0);
     /* Without PS3_SAMPLE_DUMP no file opens. A file that opens by error lands
      * in the working directory, which stays empty. */
     CHECK(SetCurrentDirectoryA(nodump), "SetCurrentDirectoryA %s", nodump);
-    run_scenario("nodump", argv[1], 2, 1, 1, 0, 0, 2000, 300, 0);
+    run_scenario("nodump", argv[1], 2, 1, 1, 0, 0, 2000, 300, 0, 0);
     CHECK(SetCurrentDirectoryA(cwd), "SetCurrentDirectoryA %s", cwd);
     puts("PASS sampler_pacing");
     return 0;

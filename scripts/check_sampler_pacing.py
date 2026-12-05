@@ -174,11 +174,23 @@ if args.mutants:
         'record-pc-decimal': (
             'pc=0x%016llX', 'pc=%llu'),
         'record-kind-fixed': (
-            '            ps3_sampler_kind_name[sample->kind], sample->name);\n',
-            '            "guest", sample->name);\n'),
+            '            ps3_sampler_kind_name[sample->kind]);\n',
+            '            "guest");\n'),
         'record-name-fixed': (
-            'kind=%s name=%s\\n",\n            (unsigned long long)t_us',
-            'kind=%s name=-\\n",\n            (unsigned long long)t_us'),
+            '    fprintf(dump->file, "name=%s", sample->name);\n',
+            '    fprintf(dump->file, "name=-");\n'),
+        'chain-switch-ignored': (
+            '    config->chain_frames = chain ? (unsigned)atoi(chain) : 0;\n',
+            '    config->chain_frames = 0;\n'),
+        'chain-without-switch': (
+            '    const unsigned chain_frames = config->chain_frames;\n',
+            '    const unsigned chain_frames = config->chain_frames ? config->chain_frames : 8;\n'),
+        'chain-first-caller-only': (
+            '    while (n < max_frames) {\n',
+            '    while (n < 1) {\n'),
+        'chain-caller-is-leaf': (
+            '        chain[n++] = ctx.Rip;\n',
+            '        chain[n++] = context->Rip;\n'),
         'record-main-module-is-other': (
             '    if (module == (HMODULE)GetModuleHandleA(NULL)) sample->kind = PS3_SAMPLER_HOST;\n',
             '    if (0) sample->kind = PS3_SAMPLER_HOST;\n'),

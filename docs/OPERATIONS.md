@@ -1413,7 +1413,8 @@ Example for the PVS job: `--job-dump 210:0x16270:400:50:E:/<worktree>/temp/jobdu
 ## Sampling profiler
 
 `PS3_SAMPLE=<ms>` starts the sampling profiler of the runtime. The launcher
-passes `PS3_SAMPLE`, `PS3_SAMPLE_MAIN` and `PS3_SAMPLE_DUMP` through. The
+passes `PS3_SAMPLE`, `PS3_SAMPLE_MAIN`, `PS3_SAMPLE_DUMP` and
+`PS3_SAMPLE_CHAIN` through. The
 profiler is off without `PS3_SAMPLE`: no thread starts, no report prints
 and no file opens. A value of 0 gives 5 ms.
 
@@ -1439,6 +1440,10 @@ file opens once at the start of the profiler. Its lines reach the disk at
 each report. The directory of the file must exist. Put the file inside
 `temp/` of the worktree. Example:
 `PS3_SAMPLE=2 PS3_SAMPLE_DUMP=E:/<worktree>/temp/runs/<run>/samples.txt`.
+`PS3_SAMPLE_CHAIN=<frames>` (1 to 32) adds the call chain of each sample to
+its line. Each round copies the top of each thread's stack while it is
+suspended and walks the copy after the resume. The walk stops when the copy
+holds no further frame.
 
 One line has these fields:
 
@@ -1458,6 +1463,12 @@ t_us=<microseconds since process start> tid=<host tid> gt=<guest tid or 0> pc=0x
   for an SPU body. It is `<module file>+0x<bucket>` for other code, or `-`
   when no module owns the address. The bucket is the offset of the program
   counter in the module, in units of 16 bytes.
+- `chain` follows `name` when `PS3_SAMPLE_CHAIN` selects a frame count. It
+  lists the callers of the sampled code from the inside out, apart by `|`.
+  A name is the lifted guest function of a return address, or
+  `<module file>+0x<offset>` with the exact offset in the module. The field
+  is absent when the stack of the thread was not available. A parser must
+  read `name` up to the first space.
 
 Overhead rule: a profiled run is not comparable with an unprofiled run.
 The suspension of the threads and the work of the profiler thread change
