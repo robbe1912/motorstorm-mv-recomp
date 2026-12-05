@@ -402,10 +402,3 @@ static inline void spu_miss_hit(spu_context* ctx, int cause)
 }
 #endif
 #endif
-line);
-    }
-}
-#ifdef __cplusplus
-}
-#endif
-#endif
