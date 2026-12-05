@@ -33,6 +33,7 @@
 #include <string.h>
 
 extern int spu_run_with_halt(void (*)(spu_context*), spu_context*);
+spu_lifted_fn spu_lookup(uint32_t addr, int image_id);  /* spu_channels.c (exported) */
 
 /* Counters the intercepts in spu_channels.c maintain for the CURRENT run
  * (per runner, including semantic exit classification). */
@@ -152,6 +153,55 @@ void spurs_policy_release_instance(uint32_t ea)
     ReleaseSRWLockExclusive(&s_pm_directory_lock);
 }
 
+/* Native policy pass (SPU_NATIVE_POLICY_PASS=1, default off): the text
+ * identity that admits a policy module's lifted text outside its
+ * kernel-home window. The module load calls this once per load, after it
+ * copies the image into local store and after the kernel-hook patch below.
+ * The loaded window [img_ls_base, img_ls_base + pm_size) must hash (FNV-1a-64,
+ * the workload registry key of the lifted image) to a key that the registry
+ * holds for the context's image. Two more facts of the lift must hold, since
+ * the owned gate sees a pc and nothing else: the lifts carry LS addresses as
+ * their labels, which the lifted entry registered at the load base shows (a
+ * policy pc resolves in LS space first and retries at pc - img_ls_base, and
+ * for image-relative lifts a label can equal an LS pc that holds other
+ * bytes); and the text holds no constant-target transfer from outside the
+ * home window into it, since lifted code follows such a transfer with a host
+ * call or a tail trampoline that never meets the gate. Then pm_pass_end holds
+ * the end of the window and the owned gate admits lifted entries in it above
+ * the home window. Any other window leaves pm_pass_end at 0: the policy text
+ * stays interpreted. Nothing is hashed while the switch is off. */
+static int pm_policy_pass_home_transfer(const uint8_t* ls, uint32_t pm_size, uint32_t ls_base)
+{
+    for (uint32_t o = SPU_PM_POLICY_PASS_HOME; o + 4 <= pm_size; o += 4) {
+        const uint32_t w = ((uint32_t)ls[o] << 24) | ((uint32_t)ls[o + 1] << 16) |
+                           ((uint32_t)ls[o + 2] << 8) | ls[o + 3];
+        const uint32_t op = (w >> 23) & 0x1FFu;     /* RI16 opcode, as the interpreter decodes it */
+        if (op - 0x60u > 6u || (op & 1u)) continue; /* bra 0x60, brasl 0x62, br 0x64, brsl 0x66 */
+        const uint32_t i = (w >> 7) & 0xFFFFu;
+        int32_t target = (int32_t)(i < 0x8000u ? i : i - 0x10000u) * 4;   /* signed I16 word displacement */
+        if (op & 4u) target += (int32_t)o;            /* br and brsl are relative to their own offset */
+        else target -= (int32_t)ls_base;              /* bra and brasl name an LS address */
+        if (target >= 0 && target < (int32_t)SPU_PM_POLICY_PASS_HOME) return 1;
+    }
+    return 0;
+}
+static void pm_policy_pass_load(spu_context* ctx, uint32_t pm_size, spu_lifted_entry_fn entry)
+{
+    if (!spu_owned_policy_pass()) return;
+    const uint64_t key = spu_workload_fingerprint(ctx->ls + ctx->img_ls_base, pm_size);
+    int image = 0;
+    /* The registry names the image of a key; a miss reports image 0, which
+     * is also the id of entries registered without an image. */
+    const int known = spu_workload_find_img(key, &image) != NULL && image == ctx->image_id;
+    const int ls_labels = spu_lookup(ctx->img_ls_base, ctx->image_id) == (spu_lifted_fn)entry;
+    const int home_transfer = pm_policy_pass_home_transfer(ctx->ls + ctx->img_ls_base, pm_size, ctx->img_ls_base);
+    ctx->pm_pass_end = known && ls_labels && !home_transfer ? ctx->img_ls_base + pm_size : 0;
+    fprintf(stderr, "[pm-pass] image %d ls=0x%05X len=0x%X fnv=%016llX labels=%s transfers=%s: "
+            "native policy pass %s\n",
+            ctx->image_id, ctx->img_ls_base, pm_size, (unsigned long long)key,
+            ls_labels ? "ls" : "image", home_transfer ? "home" : "none",
+            ctx->pm_pass_end ? "on" : "off");
+}
 int spu_run_policy_module(spu_lifted_entry_fn entry, int image_id,
                           const uint8_t* pm_host, uint32_t pm_size,
                           uint64_t wkl_data, uint32_t wid, uint32_t spurs_ea,
@@ -270,6 +320,7 @@ int spu_run_policy_module(spu_lifted_entry_fn entry, int image_id,
         if (patched)
             fprintf(stderr, "[spurs-pm] ea=0x%08X wid=%u: NOP'd %u kernel-hook "
                     "brasl(s) in staged image\n", spurs_ea, wid, patched);
+        pm_policy_pass_load(ctx, pm_size, entry);
     }
 
     /* SpursKernelContext at LS 0x100 (fields big-endian, like all guest data). */

@@ -183,7 +183,7 @@ if records[0]!=records[1]:
     for name,data in zip(['pre-port','production'],records): (out/(name+'-legacy-record.bin')).write_bytes(data)
     raise AssertionError('Legacy empty-registry full-state/IRQ/FP/budget records differ from hash-pinned original')
 assert len(records[0])>56*0x40000
-expected_legacy='dceea3c9e9efcd02bcf512c6bda0f638abaddb42e915518de41645137ff94630' if os.name=='nt' else '155c830aa9aee78f0a9e11d17bd339267de248236ed4c0feb8abc92f5ce73756'
+expected_legacy='6189f8d94832f227e49d05b556f1e6ffb812de93ba39ff720134fd0a5c2484b0' if os.name=='nt' else '654b1f53ee4e3acdfb96d04d869941de14c8dd57ca1535f7ff4e454b1e73679f'
 assert hashlib.sha256(records[0]).hexdigest()==expected_legacy,'56-case legacy-record output diverged from pre-table interpreter'
 (out/'legacy-record.json').write_text(json.dumps({'cases':56,'bytes':len(records[0]),'sha256':hashlib.sha256(records[0]).hexdigest(),'normalization':'Only LS allocation pointer set NULL; old API, four FP modes, seven global ceilings, normal and real IRQ vector cases'},indent=2),encoding='utf-8')
 

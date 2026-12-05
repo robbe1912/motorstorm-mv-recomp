@@ -485,6 +485,17 @@ remain private; CI uploads authored-test logs/JSON only.
 
 For the default-off fingerprint-owned job experiment, pass `--native-owned-jobs` to [run.py](../scripts/run.py). The launcher clears inherited SPU flags, explicitly selects and records `SPU_NATIVE_OWNED_JOBS=1`, and retains required policy interpretation. Environment inheritance alone does not select this mode.
 
+Pass `--native-owned-jobs --native-policy-pass` to run the lifted SPURS policy
+text outside its kernel-home window (`SPU_NATIVE_POLICY_PASS=1`, default off).
+The launcher selects and records the switch. The switch requires
+`--native-owned-jobs` and excludes `--native-owned-image`. The runtime admits
+the text only when the module load proves its identity
+([VENDOR.md](VENDOR.md#native-spurs-policy-pass-switch-issue-394)). A native
+policy pass changes the time at which the policy module dispatches jobs.
+Compare it with the switch off in one chain. Confirm that the race boots and
+runs through the same replay gates. The `[pm-pass]` log line of each module
+load states whether the pass is on.
+
 Use `--native-owned-jobs --native-owned-image 210` to isolate compiled
 admission to the verified debug-US PVS image. The selected executable must
 record the image selector capability. Use a build without job capture, and

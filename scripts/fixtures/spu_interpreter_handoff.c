@@ -149,7 +149,9 @@ int main(int argc, char** argv) {
 void spu_thread_publish_ctx(uint32_t tid, void* c) { (void)tid; (void)c; abort(); }
 void ppu_resv_break_store(uint64_t ea) { (void)ea; abort(); }
 void ps3_ww_report_inline(uint32_t a, uint64_t v, int w) { (void)a; (void)v; (void)w; abort(); }
+#ifndef FIXTURE_REAL_MS_NOW
 unsigned long long ps3_ms_now(void) { abort(); }
+#endif
 uint32_t g_ww_lo = 0xFFFFFFFFu, g_ww_hi;
 int g_resv_store_active;
 uint32_t g_barrier_sync_watch;

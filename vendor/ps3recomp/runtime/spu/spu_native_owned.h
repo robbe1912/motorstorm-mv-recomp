@@ -2,7 +2,10 @@
  * resident-code owners may execute compiled jobs. The staging loader remains
  * responsible for code identity and invalidating overwritten owners. Configure
  * SPU_NATIVE_OWNED_JOBS=0|1 before workers start; unset preserves the runtime.
- * SPU_NATIVE_OWNED_IMAGE optionally restricts admission to one resident image. */
+ * SPU_NATIVE_OWNED_IMAGE optionally restricts admission to one resident image.
+ * SPU_NATIVE_POLICY_PASS=1 admits the lifted policy text outside the
+ * kernel-home window of a policy context whose module load proved its text
+ * identity. */
 #ifndef SPU_NATIVE_OWNED_H
 #define SPU_NATIVE_OWNED_H
 #include "spu_context.h"
@@ -13,8 +16,9 @@ extern "C" {
 int spu_native_owned_enabled(void);
 int spu_native_owned_image(void); /* zero means unrestricted */
 int spu_native_owned_observed(void);
+int spu_native_policy_pass_enabled(void);
 /* The option readers run once per process. They store the option value plus
- * one with an atomic exchange into the three process-wide words below, and
+ * one with an atomic exchange into the four process-wide words below, and
  * return the option value. */
 /* Process-wide option values as plain globals: the hot paths read them with
  * one load and no TLS indirection or call. A word is 0 until the option is
@@ -25,6 +29,7 @@ int spu_native_owned_observed(void);
 SPU_GATE int g_spu_native_owned_mode = 0;     /* SPU_NATIVE_OWNED_JOBS */
 SPU_GATE int g_spu_native_owned_observed = 0; /* an observation option is on */
 SPU_GATE int g_spu_native_owned_image = 0;    /* SPU_NATIVE_OWNED_IMAGE */
+SPU_GATE int g_spu_native_policy_pass = 0;  /* SPU_NATIVE_POLICY_PASS */
 static inline int spu_owned_word_load(const int* word) {
 #if defined(_MSC_VER) && !defined(__clang__)
     return *(const volatile int*)word;
@@ -50,6 +55,10 @@ static inline int spu_owned_observed(void) {
 static inline int spu_owned_image(void) {
     int word = spu_owned_word_load(&g_spu_native_owned_image);
     return word ? word - 1 : spu_native_owned_image();
+}
+static inline int spu_owned_policy_pass(void) {
+    int word = spu_owned_word_load(&g_spu_native_policy_pass);
+    return word ? word - 1 : spu_native_policy_pass_enabled();
 }
 void spu_native_owned_interpret(spu_context* ctx);
 /* Bounded native dispatcher call; ordinary stop/budget APIs stay reference. */
@@ -77,12 +86,32 @@ void spu_pm_services_counters(uint64_t out[SPU_PM_SERVICES_COUNTERS]);
 extern int g_spu_pm_svc_on;
 int spu_pm_svc_can_run(const spu_context* ctx, uint32_t pc);
 void spu_pm_svc_drain_done(spu_context* ctx, uint32_t return_pc);
+<<<<<<< HEAD
 /* The bracket a native service was entered from: the caller's context, the
  * job's return pc and the bracket depth (spu_channels.c owns the scope). The
  * admission test reads the context here without a call. */
 typedef struct { const spu_context* ctx; uint32_t ret; int depth; } svc_scope;
 SPU_GATE SPU_THREAD_LOCAL svc_scope g_spu_svc_scope = {0};
 
+=======
+/* Native policy pass (SPU_NATIVE_POLICY_PASS=1, default off). A policy
+ * context runs its lifted policy text outside the kernel-home window
+ * [img_ls_base, img_ls_base + SPU_PM_POLICY_PASS_HOME) while pm_pass_end
+ * holds the exclusive end of its image window. Only the module load sets
+ * that end, and only when the loaded window hashes to the registered key of
+ * the context's image and the lifts carry LS addresses as their labels
+ * (spurs_policy.c). The admission covers pcs, not entries: native policy
+ * code starts only where spu_lifted_lookup finds a lifted entry, and every
+ * other pc of the window stays interpreted. The stop list, the resident
+ * owners, the image scope and the services come first and keep their rules.
+ * The admission ends with the image: code above the window, such as a job,
+ * still needs a resident owner. */
+#define SPU_PM_POLICY_PASS_HOME 0xA00u
+static inline int spu_pm_policy_pass_ok(const spu_context* ctx, uint32_t pc) {
+    return ctx->pm_pass_end != 0 && pc >= ctx->img_ls_base + SPU_PM_POLICY_PASS_HOME &&
+           pc < ctx->pm_pass_end;
+}
+>>>>>>> origin/perf/wave3-policy-pass
 /* Policy test. The drain loop makes this test one time per iteration and
  * hands the result to spu_native_owned_run_ok. */
 static inline int spu_native_owned_policy(const spu_context* ctx) {
@@ -179,7 +208,7 @@ static inline int spu_native_owned_run_ok(const spu_context* ctx, uint32_t pc) {
     if (image) return 0;
     /* spu_pm_svc_can_run returns 0 without a scope of this context: the scope
      * is read here without the call. */
-    return (admission & SPU_ADM_SVC) && g_spu_svc_scope.ctx == ctx && spu_pm_svc_can_run(ctx,pc);
+    return ((admission & SPU_ADM_SVC) && g_spu_svc_scope.ctx == ctx && spu_pm_svc_can_run(ctx,pc)) || spu_pm_policy_pass_ok(ctx,pc);
 }
 static inline int spu_native_owned_can_run(const spu_context* ctx, uint32_t pc) {
     return spu_native_owned_policy(ctx) && spu_native_owned_run_ok(ctx, pc);
@@ -217,7 +246,8 @@ static inline int spu_native_owned_stop_reason(const spu_context* ctx, uint32_t 
         return 0;
     }
     if (image) return SPU_STOP_OWNER_IMAGE;
-    return g_spu_pm_svc_on && spu_pm_svc_can_run(ctx,pc) ? 0 : SPU_STOP_NO_OWNER;
+    return g_spu_pm_svc_on && spu_pm_svc_can_run(ctx,pc) || spu_pm_policy_pass_ok(ctx,pc) ?
+           0 : SPU_STOP_NO_OWNER;
 }
 
 /* SPU_NATIVE_OWNED_MISS_LOG=1: count the dispatches that send owned code to
@@ -369,6 +399,13 @@ static inline void spu_miss_hit(spu_context* ctx, int cause)
         char line[SPU_MISS_LINE];
         if (spu_miss_count(&g_spu_miss, spu_miss_lane(), ctx->image_id, cause, ctx->pc, spu_miss_ms(), line))
             fprintf(stderr, "%s\n", line);
+    }
+}
+#ifdef __cplusplus
+}
+#endif
+#endif
+line);
     }
 }
 #ifdef __cplusplus
