@@ -506,7 +506,8 @@ uint32_t spu_interp_run(spu_context* ctx, uint32_t start_lsa) {
 /* SPU_INTERP_PC_HIST=1 (default off): the histogram of the guest pcs that
  * this thread's interpreter steps (spu_interp_pc_hist.h). The pointer is null
  * while the switch is off: the loop tests one pointer per step.
- * SPU_INTERP_PC_HIST_WRITE=<seconds> also writes the tables during the run. */
+ * SPU_INTERP_PC_HIST_WRITE=<seconds> also writes the tables during the run:
+ * the period is tested at each interpreter entry and each 0xFFFFF steps. */
 static _Thread_local spu_pc_hist* s_pc_hist;
 static spu_pc_hist g_pc_hist[SPU_PC_HIST_TABLES];
 static uint32_t g_pc_hist_tid[SPU_PC_HIST_TABLES];
@@ -579,6 +580,7 @@ static uint32_t interp_run_until_impl(spu_context* ctx, uint32_t start_lsa, uint
     ctx->pc = start_lsa & 0x3FFFC;
     if (!s_pc_hist) s_pc_hist = spu_pc_hist_claim();
     if (s_pc_hist) spu_pc_hist_enter(s_pc_hist, ctx->pc);
+    if (s_pc_hist) spu_pc_hist_periodic();
     ctx->status = SPU_STATUS_RUNNING;
     uint64_t steps = 0;
     PS3_SPU_EXECUTION(PS3_SPU_INTERPRETER_INVOKE, ctx, 0, ctx->pc, 0,
