@@ -9,8 +9,8 @@
 #include "spu_interp.h"
 #include "spu_helpers.h"
 #include "spu_native_leaf.h"
-#include "spu_interp_pc_hist.h"
 #include <stdatomic.h>
+#include "spu_interp_pc_hist.h"
 #include <stdio.h>
 #include <stdlib.h>
 #ifdef _WIN32
