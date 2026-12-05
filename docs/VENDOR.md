@@ -4394,3 +4394,72 @@ shift counts `-32..31`), and rejects 19 targeted source mutants. Existing
 `scripts/check_spu_float_fast.py`, and `scripts/check_spu_simd.py` remain green.
 
 Measured result: none. No game run yet.
+
+## SPU admission word: one decision per job for constant switches (#391)
+
+Game source commit: this branch. Not in the fork.
+
+1. `vendor/ps3recomp/runtime/spu/spu_context.h` defines one process-wide word,
+   `g_spu_admission` (`SPU_GATE int`), and its bits `SPU_ADM_*`.
+   `spu_native_owned.h` takes the word (`spu_admission_read`) from switches
+   that the runtime has read already: `SPU_LOCKSTEP` (`g_yz_lockstep_on`), the
+   launch options of `spu_task_launch_check` (`SPU_EXITTRACE`,
+   `SPU_NO_LS0_END`, `SPU_STEPTRACE`, `SPU_JOBDRAIN`), the count of the
+   stack-reset entries, `SPU_JOB_DUMP`, the three local store probes, the
+   observation option, `SPU_NATIVE_OWNED_IMAGE` and `SPU_PM_NATIVE_SVC`. The
+   reader reads no switch. While one switch of the gate is not read, the word
+   holds the hop bits only, without `SPU_ADM_GATE`.
+2. `spu_native_owned_run_ok` keeps its tests of the context state on each
+   call: image, local store, address range, alignment, `irq_frame`,
+   `irq_saved`, a pending interrupt, the resident owner and the service scope.
+   The job dump probe keeps its per-call test (`g_spu_job_dump >= 0`). The
+   three probes, the watch list, the observation option, the owner image limit
+   and the service switch come from the word. Without `SPU_ADM_GATE`, the
+   function returns `!spu_native_owned_stop_reason(ctx, pc)`, which is the
+   retained per-call list.
+3. `spu_context.h` adds two inline hooks of one trampoline hop.
+   `spu_hop_lockstep` calls `yz_lockstep_tick` unless the word holds
+   `SPU_ADM_NO_LOCKSTEP`. `spu_hop_launch` calls `spu_task_launch_check` unless
+   the word holds the quiet bit of the context kind and the flow record of the
+   policy module is not armed. The hook reads `policy_mode` and `g_pm_flow_ctx`
+   on each hop. `ctx->steps` stays a count on each hop. The `SPU_DRAIN` macro
+   and `spu_drain_call_scoped_body_impl` call the two hooks.
+4. `spu_task_launch_check` keeps its body. It stays the path for a trace
+   option, a stack-reset entry, the LS-0 job end, and each call before the
+   word is taken. `spu_drain.c` publishes the launch options in
+   `g_spu_launch_options` one time per process.
+5. The service scope is the header thread-local word `g_spu_svc_scope` (the
+   former static `t_svc`). `spu_native_owned_run_ok` reads its context without
+   a call. `g_yz_lockstep_on`, `g_pm_flow_ctx`, `g_spu_launch_options` and
+   `g_spu_stack_reset_n` are merged definitions in `spu_context.h`.
+6. `spu_run_with_halt` takes the word when the job starts. `spu_launch_flags_init`,
+   `ls_arm_now`, `spu_pm_services_register` and `spu_register_stack_reset_entry`
+   call `spu_admission_retake()` after each write, so that the next call takes
+   the word again.
+7. The tail of `spu_indirect_branch` calls `spu_check_stack_reset` unless the
+   word holds `SPU_ADM_NO_STACK_RESET`. The GETLLAR wait path in
+   `spu_mfc_atomic` calls `spu_hop_lockstep`.
+8. A fixture that writes the local store bytes directly and uses the
+   production `spu_run_with_halt` reads the local store options at its start
+   (`spu_ls_gate_init`), as the first local store access of the game does:
+   `spu_gate_diet.c` and `spu_pm_services.c`. A fixture that changes a gate
+   word after the word was taken calls `spu_admission_retake()`.
+
+`python scripts/check_spu_admission_fold.py --mutants` compiles
+`scripts/fixtures/spu_admission_fold.c` with the production headers, the
+production `spu_task_launch_check` and the production `ls_arm_now`. Mode `env`
+holds that the launch options and the lockstep switch are read one time per
+process, that each publication takes the word again, and that the launch hook
+keeps its call before the launch options are read. Mode `fold` holds, for on,
+off and mixed switches and for each order in which the runtime reads the
+switches: `spu_native_owned_run_ok` equals `!spu_native_owned_stop_reason` on
+each context state. Each hop hook has the effect of the call that it replaces,
+and makes no call when the word permits the skip. The word holds no switch
+that the runtime did not read. The check also audits that the folded
+functions read no switch on a call and that each writer of a switch takes the
+word again. It rejects 28 mutants: a switch read on each call, a folded check
+that ignores one switch, a mutable-state check held by the word, a word taken
+before a switch was read, and a publication or a take of the word that is
+removed. The check runs in both jobs of `.github/workflows/source-audit.yml`.
+
+Measured result: none. No run yet.
