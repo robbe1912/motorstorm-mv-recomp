@@ -54,7 +54,8 @@ function(motorstorm_configure_lto_pgo game_target runtime_target jobs)
             if(NOT PORT_PGO_DIR)
                 message(FATAL_ERROR "PORT_PGO_MODE generate requires PORT_PGO_DIR, the directory of the raw profiles")
             endif()
-            list(APPEND compile_options /clang:-fprofile-instr-generate)
+            # MOTORSTORM_PGO_GENERATE turns on the profile write of src/pgo_profile_flush.h.
+            list(APPEND compile_options /clang:-fprofile-instr-generate /DMOTORSTORM_PGO_GENERATE=1)
             # The clang driver links this runtime from its resource directory.
             # The objects name the CRT of the build first (/MDd, /MD or /MT),
             # so the runtime uses that CRT.

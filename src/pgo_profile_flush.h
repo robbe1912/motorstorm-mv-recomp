@@ -6,16 +6,18 @@
  * pgo_profile_flush() while the guest runs, so the last write holds the
  * counters of the complete run up to one period before the end.
  *
- * An ordinary build keeps no reference to the profile runtime: the call and
- * the declaration exist only under the macro that -fprofile-instr-generate
- * defines. */
+ * src/lto_pgo.cmake defines MOTORSTORM_PGO_GENERATE together with the
+ * instrumentation option of a generate build. clang-cl 17 defines no macro
+ * of its own for the instrumentation (__LLVM_INSTR_PROFILE_GENERATE and
+ * __has_feature(coverage_mapping) are both absent). An ordinary build keeps
+ * no reference to the profile runtime. */
 #ifndef MOTORSTORM_PGO_PROFILE_FLUSH_H
 #define MOTORSTORM_PGO_PROFILE_FLUSH_H
 
 /* Seconds of the guest between two writes of the raw profile. */
 #define PGO_PROFILE_FLUSH_SECONDS 10
 
-#if defined(__LLVM_INSTR_PROFILE_GENERATE)
+#if defined(MOTORSTORM_PGO_GENERATE) && MOTORSTORM_PGO_GENERATE
 extern int __llvm_profile_write_file(void);
 #endif
 
@@ -24,7 +26,7 @@ extern int __llvm_profile_write_file(void);
  * process run. An ordinary build returns 0. */
 static inline int pgo_profile_flush(void)
 {
-#if defined(__LLVM_INSTR_PROFILE_GENERATE)
+#if defined(MOTORSTORM_PGO_GENERATE) && MOTORSTORM_PGO_GENERATE
     return __llvm_profile_write_file() == 0;
 #else
     return 0;

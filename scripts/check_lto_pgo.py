@@ -253,7 +253,8 @@ def main():
     MODE = dict(lto=['-DPORT_LTO=ON', '-DPORT_LTO_JOBS=3'],
                 generate=['-DPORT_PGO_MODE=generate', f'-DPORT_PGO_DIR={profile_dir}'],
                 use=['-DPORT_PGO_MODE=use', f'-DPORT_PGO_DIR={profile_dir}'])
-    COMPILE = dict(lto='/clang:-flto=thin', generate='/clang:-fprofile-instr-generate')
+    COMPILE = dict(lto='/clang:-flto=thin',
+                  generate=('/clang:-fprofile-instr-generate', '/DMOTORSTORM_PGO_GENERATE=1'))
     baselines = {}
 
     def verify(lto, mode, build, plain):
@@ -270,7 +271,7 @@ def main():
         else:
             assert same_path(pgo['directory'], profile_dir), ('Wrong pgo directory', record)
             assert pgo['profile_sha256'] == (digest((profile_dir / 'default.profdata').read_bytes()) if mode == 'use' else None), record
-            added.append(COMPILE['generate'] if mode == 'generate' else f"/clang:-fprofile-instr-use={pgo['directory']}/default.profdata")
+            added.extend(COMPILE['generate'] if mode == 'generate' else [f"/clang:-fprofile-instr-use={pgo['directory']}/default.profdata"])
         actual = commands(build)
         assert set(actual) == {'sdk/' + name for name in RUNTIME} | set(GAME), sorted(actual)
         for name, cmd in actual.items():
@@ -424,7 +425,8 @@ def main():
         'lto-compile-flag-missing': (helper_text.replace('set(compile_options /clang:-flto=thin)', 'set(compile_options "")'), static(True, 'off')),
         'lto-link-flag-missing': (helper_text.replace('            list(APPEND link_options "/opt:lldltojobs=${jobs}")\n', ''), static(True, 'off')),
         'lto-runtime-target-skipped': (helper_text.replace('foreach(target IN ITEMS "${game_target}" "${runtime_target}")', 'foreach(target IN ITEMS "${game_target}")'), static(True, 'off')),
-        'pgo-generate-compile-flag-missing': (helper_text.replace('            list(APPEND compile_options /clang:-fprofile-instr-generate)\n', ''), static(False, 'generate')),
+        'pgo-generate-compile-flag-missing': (helper_text.replace('            list(APPEND compile_options /clang:-fprofile-instr-generate /DMOTORSTORM_PGO_GENERATE=1)\n', ''), static(False, 'generate')),
+        'pgo-generate-macro-missing': (helper_text.replace(' /DMOTORSTORM_PGO_GENERATE=1)', ')'), static(False, 'generate')),
         'pgo-generate-link-runtime-missing': (helper_text.replace('            set(link_libraries clang_rt.profile-x86_64)\n', ''), static(False, 'generate')),
         'pgo-use-compile-flag-missing': (helper_text.replace('            list(APPEND compile_options "/clang:-fprofile-instr-use=${profile}")\n', ''), static(False, 'use')),
         'pgo-use-without-profile-accepted': (helper_text.replace(profile_guard, ''), must_fail(use_without_profile, 'PORT_PGO_MODE use requires')),
