@@ -531,15 +531,20 @@ static void ps3_sampler_round(const ps3_sampler_hooks* hooks, const ps3_sampler_
         CONTEXT* context = &work->contexts[i];
         if (!work->suspended[i]) work->tids[i] = 0;
         if (!work->tids[i]) continue;
-        context->ContextFlags = CONTEXT_CONTROL;
+        /* The integer registers complete the context that the chain walk
+         * unwinds: a frame can hold its base in a register other than Rbp. */
+        context->ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
         if (GetThreadContext(threads[i], context)) {
             hooks->suspended(hooks->user, work->tids[i], context);
             /* The stack holds still here. The chain keeps a copy of its top;
              * the walk runs after the resume. */
             if (chain_frames) {
-                work->chain_n[i] = ps3_sampler_stack_copy(query_thread, threads[i], context,
+                const int copied = ps3_sampler_stack_copy(query_thread, threads[i], context,
                                                           work->stacks[i]);
-                if (work->chain_n[i] < 0) work->chain_copy_faults++;
+                /* 0: the stack is in the slot and the walk is due. -1: no
+                 * copy, so no walk. */
+                work->chain_n[i] = copied > 0 ? 0 : -1;
+                if (copied < 0) work->chain_copy_faults++;
             }
         } else
             work->tids[i] = 0;

@@ -191,6 +191,9 @@ if args.mutants:
         'chain-caller-is-leaf': (
             '        chain[n++] = ctx.Rip;\n',
             '        chain[n++] = context->Rip;\n'),
+        'chain-copy-result-is-entry-count': (
+            '                work->chain_n[i] = copied > 0 ? 0 : -1;\n',
+            '                work->chain_n[i] = copied;\n'),
         'record-main-module-is-other': (
             '    if (module == (HMODULE)GetModuleHandleA(NULL)) sample->kind = PS3_SAMPLER_HOST;\n',
             '    if (0) sample->kind = PS3_SAMPLER_HOST;\n'),

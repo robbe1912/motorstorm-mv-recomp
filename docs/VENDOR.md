@@ -4713,11 +4713,20 @@ Changes in `vendor/ps3recomp/runtime/ppu/ppu_sampler.h`:
   address at the top of the stack.
 - The copy and each unwind step run under SEH. A fault ends the chain of
   that sample (the line has no field) and counts in the report line
-  `[samp] chain: copy_faults=<n> walk_faults=<n>`. The first build of this
-  change (`fabf3e3cdd6d`) ended 180 ms after the start of the game with
-  no line in the log; the cause is not proven.
+  `[samp] chain: copy_faults=<n> walk_faults=<n>`.
+- The round reads the integer registers of the thread with its control
+  registers.
+- The walk runs after a copied stack only. The first version of the guard
+  stored the result of the copy as the entry count of the chain: no walk
+  ran and each line held `chain=-`. `scripts/check_sampler_pacing.py`
+  rejected it; the mutant `chain-copy-result-is-entry-count` pins the fix.
+- Without the SEH, a dump run ends 0.14 s to 0.6 s after the start of the
+  game (5 runs of 5 with `85b9feeb8c6b`, 4 under the debugger): the walk
+  gives `RtlVirtualUnwind` a frame base of `0xF8`, and the read of a
+  saved register at that address is the access violation that ends the
+  process. The build `fabf3e3cdd6d` ended the same way in one run.
 
-`scripts/check_sampler_pacing.py --mutants` rejects 21 mutants of the
+`scripts/check_sampler_pacing.py --mutants` rejects 22 mutants of the
 header. The fixture scenario `chain` checks the lines of the three
 thread roles: a guest line names only the guest function, a host line
 holds three callers with `worker_proc` first, a wait line holds
