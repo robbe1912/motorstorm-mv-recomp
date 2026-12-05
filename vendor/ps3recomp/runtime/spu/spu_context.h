@@ -1222,6 +1222,7 @@ enum {
     SPU_ADM_LAUNCH_QUIET_POLICY = 1u<<7,  /* policy context: the launch check only counts steps */
     SPU_ADM_LAUNCH_QUIET_JOB    = 1u<<8,  /* job context: the launch check has nothing to do */
     SPU_ADM_GATE                = 1u<<9,  /* PROBE, STOP, IMAGE and SVC are taken */
+    SPU_ADM_LAUNCH_JOB_STEPS    = 1u<<10, /* job context: the launch check has only the step count and the LS-0 job end */
     SPU_ADM_UNRESOLVED          = 1u<<31  /* returned by spu_admission_read, never stored */
 };
 SPU_GATE int g_spu_admission = 0;
@@ -1237,14 +1238,25 @@ static inline void spu_hop_lockstep(spu_context* ctx) {
 /* spu_task_launch_check counts the steps of a job and holds the trace options.
  * Without a trace option, a policy context has only the step count. A job
  * context (policy_mode 0) has also the stack-reset entries and the LS-0 job
- * end, so the word permits the skip only without both. The flow record of the
- * policy module is armed per run, so it is read on each hop. */
+ * end, so the word permits the skip only without both. A job context without
+ * a stack-reset entry holds the step count and the LS-0 job end in the hook,
+ * and makes the call only at the step where that end can hold: the call
+ * counts that step. The flow record of the policy module is armed per run, so
+ * it is read on each hop. */
 static inline void spu_hop_launch(spu_context* ctx, void* fn) {
     const int admission = g_spu_admission;
     if (__builtin_expect(admission & (ctx->policy_mode ? SPU_ADM_LAUNCH_QUIET_POLICY
                                                        : SPU_ADM_LAUNCH_QUIET_JOB), 1) &&
         g_pm_flow_ctx != (void*)ctx) {
         if (!(admission & SPU_ADM_NO_LS0_END)) ++ctx->steps;
+        return;
+    }
+    if (__builtin_expect((admission & SPU_ADM_LAUNCH_JOB_STEPS) && !ctx->policy_mode &&
+                         g_pm_flow_ctx != (void*)ctx, 1)) {
+        if (__builtin_expect(ctx->steps && !((uint32_t)ctx->pc & SPU_LS_MASK) && ctx->image_id > 0, 0))
+            spu_task_launch_check(ctx, fn);
+        else
+            ++ctx->steps;
         return;
     }
     spu_task_launch_check(ctx, fn);

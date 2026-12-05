@@ -4882,3 +4882,33 @@ sampler held 41 to 44 fps (p50 22 to 24 ms). The sampler with chains
 costs about 15 ms per frame here. Use its shares to rank waits, not as
 frame time. The report of the main thread found the `cellFsFstat` wait
 (17.2 % of the window, issue 413).
+
+## SPU launch hook: step count and LS-0 job end of a job context
+
+Game source commit: this branch. Not in the fork.
+
+Reason: the dense sampler dump of the race (reference build `0680d542c0e6`,
+Havok wait of the main thread) holds `spu_task_launch_check` at 2.1 percent
+and `spu_check_stack_reset` at 2.4 percent of the busy time of the raw SPU
+threads (`spu_async`). Each hop of a job context calls
+`spu_task_launch_check`. The call calls `spu_check_stack_reset` again. The
+resolver has the same check at its tail. No stack-reset entry is registered
+in this game, so neither check iterates. The two calls are the cost.
+
+1. `spu_context.h` adds the bit `SPU_ADM_LAUNCH_JOB_STEPS` of the admission
+   word. `spu_admission_read` (`spu_native_owned.h`) sets the bit when the
+   launch options hold no trace option and no stack-reset entry is
+   registered.
+2. With the bit, `spu_hop_launch` holds the step count and the LS-0 job end
+   of a job context. The hook makes the call only at the step where that end
+   can hold: a counted step, pc 0 and an image. The call counts that step.
+   The hook counts each other step. The hook makes the call on each hop while
+   the flow record of the policy module is armed for the context.
+3. `spu_task_launch_check` and `spu_check_stack_reset` keep their bodies.
+
+`python scripts/check_spu_admission_fold.py --mutants` now rejects 33
+mutants. Five are new: the block of the hook removed, the switch ignored, the
+LS-0 end skipped, the step counted twice and the step not counted. Mode `env`
+holds that a trace option keeps the call.
+
+Measured result: none. No run yet.
