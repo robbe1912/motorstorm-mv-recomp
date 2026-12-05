@@ -127,6 +127,7 @@ def main():
     ap.add_argument('--jobmod-header-fnv',action='store_true',help='Also identify staged job images by their declared C0DEC0DE span, ignoring load padding')
     ap.add_argument('--pm-native-services',action='store_true',help='Run the job manager services native jobs call (registered in src/motorstorm/spu_pm_services.cpp) compiled while their LS text is pristine; requires --native-owned-jobs')
     ap.add_argument('--native-policy-pass',action='store_true',help='Run the SPURS policy module compiled outside its kernel-home window while its loaded text equals the lifted image (SPU_NATIVE_POLICY_PASS=1, default off); changes task dispatch timing; requires --native-owned-jobs')
+    ap.add_argument('--spu-pm-home-pass',action='store_true',help='Run the SPURS policy module home window and its interrupt glue as lifted code while the loaded text equals the lifted image (SPU_PM_HOME_PASS=1, default off); requires --native-owned-jobs')
     ap.add_argument('--min-free-physical-gib',type=physical_reserve,default=4,help='Host free physical RAM reserve, 1..4 GiB (default 4); lower explicitly for concurrent host work')
     ap.add_argument('--havok-threads',type=int,default=0,help='Havok PPU worker threads for the physics step: 0 keeps the game count (2), 1..6; above 0 requires a matching --havok-threads build')
     ap.add_argument('--job-dump',metavar='IMAGE:ENTRY[:MAX[:EVERY]]:DIR',help='Diagnostic: SPU_JOB_DUMP of the runtime, a dump of jobs that enter ENTRY of image IMAGE (at most MAX jobs, 64 by default; EVERY n-th job) into DIR inside this worktree temp directory; slows SPU threads, do not time that run')
@@ -166,6 +167,7 @@ def main():
     if args.capture_burst_frames and not (args.capture_menu or args.menu_replay): raise SystemExit('Capture burst requires --capture-menu or --menu-replay')
     if args.pm_native_services and not args.native_owned_jobs: raise SystemExit('Native policy services require --native-owned-jobs')
     if args.native_policy_pass and not args.native_owned_jobs: raise SystemExit('Native policy pass requires --native-owned-jobs')
+    if args.spu_pm_home_pass and not args.native_owned_jobs: raise SystemExit('Policy home pass requires --native-owned-jobs')
     if args.native_owned_image is not None:
         if not args.native_owned_jobs or not 1 <= args.native_owned_image <= 0x7fffffff:
             raise SystemExit('--native-owned-image requires --native-owned-jobs and an image ID in 1..2147483647')
@@ -173,6 +175,8 @@ def main():
             raise SystemExit('--native-owned-image requires policy services and job capture to be off')
         if args.native_policy_pass:
             raise SystemExit('--native-owned-image requires the policy pass to be off: the image scope admits no policy text')
+        if args.spu_pm_home_pass:
+            raise SystemExit('--native-owned-image requires the home pass to be off: the image scope admits no policy text')
     if args.menu_replay:
         from menu_replay import load_profile
         replay_profile=load_profile(args.menu_replay)  # Reject blind routes before process creation.
@@ -284,6 +288,7 @@ def main():
     if args.job_dump is not None: env['SPU_JOB_DUMP']=args.job_dump
     if args.pm_native_services:env['SPU_PM_NATIVE_SVC']='1'
     if args.native_policy_pass:env['SPU_NATIVE_POLICY_PASS']='1'
+    if args.spu_pm_home_pass:env['SPU_PM_HOME_PASS']='1'
     if args.spu_interp_stats:env['SPU_INTERP_STATS']='1'
     if args.spu_interp_pc_hist:env['SPU_INTERP_PC_HIST']='1'
     if args.spu_interp_pc_hist_write:env['SPU_INTERP_PC_HIST_WRITE']=str(args.spu_interp_pc_hist_write)
