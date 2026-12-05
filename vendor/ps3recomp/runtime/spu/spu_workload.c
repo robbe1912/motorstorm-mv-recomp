@@ -156,6 +156,11 @@ typedef struct {
      * with the same implied base dispatch without re-hashing. A re-staged
      * image rewrites pristine bytes, so a fresh hash still matches. */
     uint8_t     hit_once;
+    /* Another probe has the same entry and lift base: two images stage at
+     * one base and are first-entered at the same offset. The first hit of
+     * this probe then says nothing about the bytes of a later branch, so
+     * the probe hashes at every evaluation. */
+    uint8_t     shared_entry;
     /* Bit i set: probe i hashes the same LS window against the same fp as
      * this probe (same fp, entry, seg_vaddr and seg_size). Own bit is set. */
     uint32_t    same_win;
@@ -175,9 +180,14 @@ static void spu_probe_link_windows(void)
 {
     for (unsigned i = 0; i < s_probe_count; i++) {
         uint32_t mask = 0;
-        for (unsigned j = 0; j < s_probe_count; j++)
+        uint8_t shared = 0;
+        for (unsigned j = 0; j < s_probe_count; j++) {
             if (spu_probe_same_window(&s_probes[i], &s_probes[j])) mask |= 1u << j;
+            if (j != i && s_probes[j].entry == s_probes[i].entry &&
+                s_probes[j].lift_base == s_probes[i].lift_base) shared = 1;
+        }
         s_probes[i].same_win = mask;
+        s_probes[i].shared_entry = shared;
     }
 }
 
@@ -354,7 +364,7 @@ int spu_workload_stage_probe(const uint8_t* ls, uint32_t pc,
         if ((uint64_t)base + p->seg_vaddr + p->seg_size > SPU_LS_SIZE)
             continue;                              /* window off the end */
         if (pass == 0 && base != p->lift_base) continue;
-        int hit = p->hit_once && pass == 0 && base == p->lift_base;
+        int hit = p->hit_once && !p->shared_entry && pass == 0 && base == p->lift_base;
         int miss = 0;
         if (!hit) {
             /* Common subexpression in this call: this probe in pass 0, or any
