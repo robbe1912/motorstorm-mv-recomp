@@ -33,6 +33,10 @@ a short manifest for periodic screen checks. Explicit `--capture-menu` and
 armed bursts retain the full capture. `--replay-screen-stride 40` samples
 more often than the default stride of 120. PAD_FILE actions still require
 the same observed screen and acknowledgment.
+An inherited `GUEST_TIME_WARP` value doubles the frame window of the
+periodic screen capture. The warped menus draw more frames before the race.
+The launch identity records the value. An empty value, `0` or `1` keeps the
+default window.
 For a normal step whose caption appears before it accepts input, a private
 profile can set `stable_frames` to require up to four distinct matching
 captures before one press. Intro skip remains a one-time optional action.
