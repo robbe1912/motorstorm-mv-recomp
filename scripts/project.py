@@ -66,6 +66,9 @@ def main():
     b.add_argument('--optimize-runtime',action='store_true',help='Use checked O2/automatic inlining for the whole ps3recomp runtime; requires --optimize')
     b.add_argument('--optimize-native-game',action='store_true',help='Use checked O2/automatic inlining for the native game sources of src/motorstorm; requires --optimize')
     b.add_argument('--release-crt',action='store_true',help='Link the release CRT in the Debug build (measurement build; default off)')
+    b.add_argument('--lto',action='store_true',help='ThinLTO: every unit of the game executable and its runtime library compiles as bitcode; --jobs also bounds the codegen jobs of the link step (measurement build; default off)')
+    b.add_argument('--pgo-generate',type=Path,metavar='DIR',help='Profile-guided optimization, generate step: instrument the build; the run writes raw profiles into DIR (default off)')
+    b.add_argument('--pgo-use',type=Path,metavar='DIR',help='Profile-guided optimization, use step: optimize with DIR/default.profdata, the llvm-profdata merge of the raw profiles of a --pgo-generate run (default off)')
     b.add_argument('--build-dir',type=Path,help='Build directory, absolute or relative to the project root (default build/native)')
     b.add_argument('--ps3recomp-dir',type=Path,help='Selected toolkit source (default: curated vendor runtime)')
     b.add_argument('--native-world-transforms',action=argparse.BooleanOptionalAction,default=True,
@@ -108,6 +111,10 @@ def main():
         ap.error('--optimize-runtime requires --optimize')
     if args.cmd=='build' and args.optimize_native_game and not args.optimize:
         ap.error('--optimize-native-game requires --optimize')
+    if args.cmd=='build' and args.pgo_generate and args.pgo_use:
+        ap.error('--pgo-generate and --pgo-use exclude each other')
+    if args.cmd=='build' and args.pgo_use and not (args.pgo_use/'default.profdata').is_file():
+        ap.error('--pgo-use requires <dir>/default.profdata; merge the raw profiles with llvm-profdata first')
     if args.cmd=='setup':
         c={'elf':str(Path(args.elf).resolve()),'disc':str(Path(args.disc).resolve()),'ffmpeg':str(Path(args.ffmpeg).resolve()),'keys':str(Path(args.keys_dir).resolve()),'userdata':'game/userdata','generated':'build/generated/named'}
         for key in ('elf','disc','ffmpeg'):
@@ -174,6 +181,13 @@ def main():
         command.append(f'-DPORT_OPTIMIZE_RUNTIME={"ON" if args.optimize_runtime else "OFF"}')
         command.append(f'-DPORT_OPTIMIZE_NATIVE_GAME={"ON" if args.optimize_native_game else "OFF"}')
         command.append(f'-DPORT_RELEASE_CRT={"ON" if args.release_crt else "OFF"}')
+        pgo_dir=args.pgo_generate or args.pgo_use
+        pgo_mode='generate' if args.pgo_generate else 'use' if args.pgo_use else 'off'
+        if pgo_mode=='generate': pgo_dir.mkdir(parents=True,exist_ok=True)
+        command.append(f'-DPORT_LTO={"ON" if args.lto else "OFF"}')
+        command.append(f'-DPORT_LTO_JOBS={args.jobs}')
+        command.append(f'-DPORT_PGO_MODE={pgo_mode}')
+        command.append(f'-DPORT_PGO_DIR={pgo_dir.resolve() if pgo_dir else ""}')
         command.extend([f'-DPORT_NATIVE_WORLD_TRANSFORMS={"ON" if args.native_world_transforms else "OFF"}',
                         f'-DPORT_NATIVE_JOB_WAIT={"ON" if args.native_job_wait else "OFF"}',
                         f'-DPORT_NATIVE_VISIBILITY={"ON" if args.native_visibility else "OFF"}',
@@ -244,6 +258,17 @@ def main():
         identity['release_crt']=json.loads((binary/'crt.json').read_text())['release']
         if identity['release_crt'] != args.release_crt:
             raise SystemExit('CRT build configuration did not match the requested mode')
+        identity['lto_pgo_helper_sha256']=hashlib.sha256((ROOT/'src/lto_pgo.cmake').read_bytes()).hexdigest()
+        lto_pgo=json.loads((binary/'lto-pgo.json').read_text())
+        identity['lto']=lto_pgo['lto']
+        identity['pgo']=lto_pgo['pgo']
+        pgo_directory=identity['pgo']['directory']
+        if (identity['lto']!=args.lto or identity['pgo']['mode']!=pgo_mode or
+                (pgo_directory is None)!=(pgo_dir is None) or
+                (pgo_dir and os.path.normcase(os.path.normpath(pgo_directory))!=os.path.normcase(os.path.normpath(pgo_dir.resolve())))):
+            raise SystemExit('LTO/PGO build configuration did not match the requested mode')
+        if pgo_mode=='use' and hashlib.sha256((pgo_dir/'default.profdata').read_bytes()).hexdigest()!=identity['pgo']['profile_sha256']:
+            raise SystemExit('PGO profile changed during the build; rebuild before running')
         if args.native_particle_thresholds:
             identity['native_particle_binding']=json.loads((binary/'native-particle-input/identity.json').read_text())
             identity['native_particle_binding_generator_sha256']=hashlib.sha256((ROOT/'scripts/native_particle_binding.py').read_bytes()).hexdigest()

@@ -57,6 +57,18 @@ else()
 endif()
 file(WRITE "${CMAKE_BINARY_DIR}/crt.json" "{\"release\":${port_release_crt}}\n")
 
+# ThinLTO and profile-guided optimization (#386), both off by default. The
+# ordinary Debug build keeps every compile command and the link command.
+# PORT_LTO: every unit of the game executable and of the runtime library it
+# links compiles as ThinLTO bitcode. PORT_LTO_JOBS bounds the codegen jobs of
+# the link step. PORT_PGO_MODE is off, generate or use; PORT_PGO_DIR is the
+# profile directory of that mode. The guard and the flags are in
+# src/lto_pgo.cmake. The build identity records both.
+option(PORT_LTO "Compile every unit of the game executable and its runtime library as ThinLTO bitcode" OFF)
+set(PORT_LTO_JOBS "8" CACHE STRING "Bound of the ThinLTO codegen jobs of the link step")
+set(PORT_PGO_MODE "off" CACHE STRING "Profile-guided optimization: off, generate or use")
+set(PORT_PGO_DIR "" CACHE PATH "Profile directory of PORT_PGO_MODE generate or use")
+
 # PPU fast memory step 3. 1, the default: the read accessors of
 # include/ps3emu/ppu_fastmem.h hold no label address, so Clang inlines them
 # into the lifted code, and the gate gives the alias answer of a page of the
@@ -301,6 +313,8 @@ motorstorm_configure_world_transforms(${PROJECT_NAME})
 
 include("${CMAKE_CURRENT_SOURCE_DIR}/src/native_game_optimization.cmake")
 motorstorm_configure_native_game_optimization("${PROJECT_NAME}")
+include("${CMAKE_CURRENT_SOURCE_DIR}/src/lto_pgo.cmake")
+motorstorm_configure_lto_pgo("${PROJECT_NAME}" ps3recomp_runtime "${PORT_LTO_JOBS}")
 
 # The lifted SPU sources use bare #include "spu_context.h". Scope that include
 # directory (and their flags) to those TUs alone: adding it to the whole target
@@ -373,6 +387,8 @@ set_target_properties(${PROJECT_NAME} PROPERTIES LINKER_LANGUAGE CXX)
 # thin-LTO hits "Load operand is not a pointer type" (LLVM 17.0.3 producer ==
 # reader, bitcode incompatibility in lld), leaving function_table refs from
 # chunk 009 unresolved. Revisit when the toolchain moves past LLVM 17.
+# PORT_LTO selects ThinLTO for a measurement build (src/lto_pgo.cmake). The
+# failed link above is a risk of that build on the same toolchain.
 
 # Windows system import libraries. dbghelp symbolizes crash-handler addresses
 # against the PDB, user32 and gdi32 are what the backend's window and its GDI
