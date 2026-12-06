@@ -4,9 +4,10 @@ a contended call that does not answer CELL_EBUSY.
 MotorStorm evo::filesystem polls its queue lwmutex with trylock and blocks on
 CELL_EBUSY (0x8001000A) only. The handler answered 0x8001000B (CELL_ETIMEDOUT),
 so the caller entered without the lock and the IO thread skipped reads
-(issue #402). The handler and its three defines come from the source file; two
-guest threads meet on one real Win32 semaphore. Four source mutants must fail.
-Windows only: the handler has no contended path on other systems.
+(issue #402). The handler, its compare-exchange helper and their five defines
+come from the source file; two guest threads meet on one state word. Four
+source mutants must fail. Windows only: the handler has no contended path on
+other systems.
 No game input; no performance claim."""
 import datetime
 import hashlib
@@ -18,8 +19,8 @@ import subprocess
 ROOT = Path(__file__).resolve().parent.parent
 SOURCE = ROOT / 'vendor/ps3recomp/runtime/ppu/ppu_sysprx.cpp'
 FIXTURE = ROOT / 'scripts/fixtures/lwmutex_trylock_busy.cpp'
-START = 'static void sys_lwmutex_trylock(ppu_context* ctx)'
-DEFINES = ('LWM_OWNER', 'LWM_RECUR', 'LWM_SELF')
+STARTS = ('static long lwm_try_take(struct LwmSlot* sl)', 'static void sys_lwmutex_trylock(ppu_context* ctx)')
+DEFINES = ('LWM_OWNER', 'LWM_RECUR', 'LWM_SELF', 'LWM_FREE', 'LWM_HELD')
 BUSY = 'ctx->gpr[3] = (uint64_t)(int64_t)(int32_t)0x8001000Au; return; }'
 MUTANTS = {  # name: (original, replacement)
     'timeout-code': (BUSY, BUSY.replace('0x8001000Au', '0x8001000Bu')),
@@ -38,26 +39,27 @@ def extract(source):
         if len(found) != 1:
             raise SystemExit(f'Expected one define of {name} in {SOURCE}')
         lines.append(found[0])
-    begin = source.find(START)
-    if begin < 0:
-        raise SystemExit(f'{START} not found in {SOURCE}')
-    open_brace = source.index('{', begin)
-    depth = 0
-    end = None
-    for index in range(open_brace, len(source)):
-        if source[index] == '{':
-            depth += 1
-        elif source[index] == '}':
-            depth -= 1
-            if depth == 0:
-                end = index + 1
-                break
-    if end is None:
-        raise SystemExit(f'No closing brace for {START}')
-    body = source[begin:end]
-    if not body.startswith(START + '\n{'):
-        raise SystemExit(f'{START} must start on its own line')
-    lines.append(body)
+    for start in STARTS:
+        begin = source.find(start)
+        if begin < 0:
+            raise SystemExit(f'{start} not found in {SOURCE}')
+        open_brace = source.index('{', begin)
+        depth = 0
+        end = None
+        for index in range(open_brace, len(source)):
+            if source[index] == '{':
+                depth += 1
+            elif source[index] == '}':
+                depth -= 1
+                if depth == 0:
+                    end = index + 1
+                    break
+        if end is None:
+            raise SystemExit(f'No closing brace for {start}')
+        body = source[begin:end]
+        if not body.startswith(start + '\n{'):
+            raise SystemExit(f'{start} must start on its own line')
+        lines.append(body)
     return '\n'.join(lines) + '\n'
 
 

@@ -1,23 +1,24 @@
 /* Issue #402: a contended sys_lwmutex_trylock answers CELL_EBUSY (0x8001000A).
  *
- * The production handler of vendor/ps3recomp/runtime/ppu/ppu_sysprx.cpp runs
- * here over big-endian stub guest memory and one real Win32 semaphore, as in the
- * runtime (initial count 1, maximum 1). Two guest threads, two contexts on one
- * host thread, meet on one lwmutex: free, held by the other thread, held by the
- * same thread, and free again. scripts/check_lwmutex_trylock_busy.py writes the
- * handler and its three defines into TRYLOCK_EXTRACT before this file compiles.
- * No game input. */
+ * The production handler of vendor/ps3recomp/runtime/ppu/ppu_sysprx.cpp and
+ * its compare-exchange helper run here over big-endian stub guest memory and
+ * one state word, as in the runtime. Two guest threads, two contexts on one
+ * host thread, meet on one lwmutex: free, held by the other thread, held by
+ * the same thread, and free again. scripts/check_lwmutex_trylock_busy.py
+ * writes the helper, the handler and their five defines into TRYLOCK_EXTRACT
+ * before this file compiles. No game input. */
 #include <windows.h>
+#include <intrin.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
 #define GUEST_SIZE 0x10000u
 static uint8_t g_guest[GUEST_SIZE];
-static HANDLE g_sem;
 
 struct ppu_context { uint64_t gpr[32]; uint64_t lr; uint64_t thread_id; };
-struct LwmSlot { long holder; long long acq_us; int acq_fences; long long acq_cpu_us; };
+struct LwmSlot { volatile long state; long holder; long long acq_us; int acq_fences; long long acq_cpu_us; };
+static struct LwmSlot g_slot;
 
 static uint32_t be32(uint32_t a)
 {
@@ -33,9 +34,8 @@ static void vm_write32(uint32_t a, uint32_t v)
     g_guest[a + 2] = (uint8_t)(v >> 8); g_guest[a + 3] = (uint8_t)v;
 }
 
-static HANDLE lwm_sem(uint32_t) { return g_sem; }
+static struct LwmSlot* lwm_slot(uint32_t) { return &g_slot; }
 static int lwm_trace(void) { return 0; }
-static struct LwmSlot* lwm_find(uint32_t) { return 0; }
 static long long lwm_now_us(void) { return 0; }
 static int g_gcm_ref_pub_count;
 static long long ppu_thread_cpu_us(uint32_t) { return 0; }
@@ -67,8 +67,6 @@ static int trylock(ppu_context* ctx, uint32_t thread)
 int main(void)
 {
     ppu_context a, b;
-    g_sem = CreateSemaphoreA(0, 1, 1, 0);
-    if (!g_sem) { printf("no semaphore\n"); return 2; }
     memset(g_guest, 0, sizeof g_guest);
 
     /* Free: the caller owns the lwmutex. */
@@ -95,13 +93,12 @@ int main(void)
     /* The owner releases twice (count 2 to 1 keeps the lock, 1 to 0 releases). */
     vm_write32(LWM + LWM_RECUR, 0);
     vm_write32(LWM + LWM_OWNER, 0);
-    ReleaseSemaphore(g_sem, 1, 0);
+    g_slot.state = LWM_FREE;
 
     rc = trylock(&b, THREAD_B);
     expect("released: CELL_OK for the other thread", rc == 0);
     expect("released: the other thread owns it", be32(LWM + LWM_OWNER) == THREAD_B && be32(LWM + LWM_RECUR) == 1);
 
-    CloseHandle(g_sem);
     if (failures) printf("FAIL %d\n", failures); else printf("PASS\n");
     return failures ? 1 : 0;
 }

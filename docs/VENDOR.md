@@ -44,10 +44,9 @@ The main-thread memory helper study produced no patch.
 Change to `runtime/ppu/ppu_sysprx.cpp` of the vendored runtime. This commit
 has the change, the check and this section. Upstream `sp00nznet/ps3recomp`
 has the same change in `aca2b25c22` ("ppu_sysprx: contended
-sys_lwmutex_trylock returns CELL_EBUSY", 2026-11-04). The fork branch
-`combined` (`bb7386a7`) still has the old line. The fork commit
-`210e2147` is on `fix/lwmutex-trylock-busy`, a local branch from
-`combined`. It is not pushed.
+sys_lwmutex_trylock returns CELL_EBUSY", 2026-11-04).
+The fork carries the change in `3874ecb64f` on `perf/lwmutex-fast-path`
+(pull request [robbe1912/ps3recomp#31](https://github.com/robbe1912/ps3recomp/pull/31)).
 
 `sys_lwmutex_trylock` returned `0x8001000B` (`CELL_ETIMEDOUT`) when another
 thread held the lwmutex. lv2 answers `CELL_EBUSY` (`0x8001000A`). The game has
@@ -65,7 +64,9 @@ created with FileOStream` (`resourcesystem.cpp` 938) of
 Check: `python scripts/check_lwmutex_trylock_busy.py` compiles the production
 handler with `scripts/fixtures/lwmutex_trylock_busy.cpp` over one Win32
 semaphore. It rejects four mutants; the first is the old result code. It runs
-in the Windows job of the source audit.
+in the Windows job of the source audit. The section "Uncontended lightweight
+mutex fast path" below changes the check: one state word replaces the
+semaphore.
 
 Measured result (2026-12-06, `build/w3-pp`, Debug, boot runs of #402 with
 `--native-policy-pass`, 12 s per boot):
@@ -84,6 +85,140 @@ Measured result (2026-12-06, `build/w3-pp`, Debug, boot runs of #402 with
 - Fisher (one-sided) on 0 of 146 against 2 of 127 gives p = 0.22. The counts
   agree with the change and do not prove it alone. The amplified race
   carries the proof. No frame-time measurement.
+
+## Uncontended lightweight mutex fast path
+
+Change to `runtime/ppu/ppu_sysprx.cpp` of the vendored runtime, Windows
+path: `sys_lwmutex_lock`, `sys_lwmutex_trylock`, `sys_lwmutex_unlock`,
+`sys_lwmutex_create` and `sys_lwcond_wait`. The POSIX path has no change.
+
+One sampler dump of a race run shows 8.7 % of the guest main thread in the
+HLE handlers `sys_lwmutex_lock` and `sys_lwmutex_unlock`. The time is not
+contention: the trace run of one race with `PS3_LWMUTEX_TRACE=1` holds 48
+convoy lines in about 150 s. The cause is the design. The semaphore of a
+slot was the lock. Each uncontended call made one kernel transition. The
+host is saturated (6.0 of 6 cores), so each transition costs microseconds.
+
+Now a state word is the lock. `struct LwmSlot` has `volatile long state`
+with three values: 0 is free, 1 is held, and 2 is held with waiters. The
+semaphore of a slot is the wake signal: initial count 0, maximum 1, one
+token per wake. A second word, `parked`, counts the lockers on the contended
+path, from before their first waiter mark until they hold the lock or give
+up. Only the contended path changes it.
+
+- `lwm_try_take` makes one compare-exchange from 0 to 1. It is the fast
+  path of lock and trylock.
+- `lwm_acquire` is the lock with the guest timeout (0 is infinite). When
+  the compare-exchange fails, the caller counts itself in `parked`. Then
+  it exchanges the state to 2 and reads the old value. The old value 0
+  is free: the caller holds the lock and makes no wait. Any other old
+  value: the caller waits on the semaphore. After each wake it exchanges
+  again and reads the old value, because a token can be old: a waiter
+  that gave up, or a locker that took the lock before the waiter ran.
+  The first exchange has no condition. The answer of the compare-exchange
+  is not enough there: the owner can let go, and a recreate can drain
+  the token, between the compare-exchange and the count. One deadline
+  covers all waits of the call. The result is 0, or 1 for
+  `CELL_ETIMEDOUT` (`0x8001000B`) without acquire.
+- `lwm_release` is the unlock. State 2: store 0 and post one token. Any
+  other state: an atomic decrement. The result 0 releases with no kernel
+  call. Any other result (2 to 1, or 0 to -1) stores 0 and posts one
+  token. This covers a locker that sets the state to 2 between the read
+  and the decrement.
+- `sys_lwmutex_trylock` keeps its result `CELL_EBUSY` (`0x8001000A`) and
+  makes no kernel call.
+- `sys_lwmutex_create` calls `lwm_reset`: the state is set to 0, then the
+  semaphore is drained. A recreate at a reused address gives a free lock.
+  When `parked` is not 0, `lwm_reset` posts one token: a locker that is
+  parked on the address wakes and holds the new lock. One token wakes one
+  locker. A second parked locker wakes when the first one unlocks. The old
+  create woke one parked locker in the same way.
+- `sys_lwcond_wait` calls the same two helpers: release, `Sleep(1)`, then
+  acquire with no timeout. The old code used the semaphore as the lock and
+  did not change the state word. With the new lock, a locker that comes in
+  the sleep window takes the token, and then the two threads wait forever.
+
+The guest semantics do not change: a recursive re-lock counts up, a
+timeout of 0 is infinite, and unlock works from any thread. The
+diagnostics lines keep their text: `[LWM-BLOCK]`, `[LWM-GOT]` and the
+`[LWM-CONVOY]` lines BLOCKs, ACQUIRED and TIMED-OUT print only on the
+contended path of the lock. The long-hold report of the unlock does not
+change.
+
+Kernel calls of one uncontended call, from the source of the two versions:
+
+- `sys_lwmutex_lock`: 1 before (`WaitForSingleObject`), 0 after.
+- `sys_lwmutex_trylock`: 1 before (`WaitForSingleObject`), 0 after.
+- `sys_lwmutex_unlock` with no waiter: 1 before (`ReleaseSemaphore`), 0
+  after.
+- `sys_lwmutex_create`: the count does not change when no locker is parked.
+  A new address makes 2 kernel calls before and after (create semaphore,
+  then release; create semaphore, then the drain). A reused address makes 1
+  before (`ReleaseSemaphore`) and 1 after (the drain with
+  `WaitForSingleObject`). A parked locker adds one `ReleaseSemaphore`.
+- `sys_lwcond_wait` with no other locker: 2 before (`ReleaseSemaphore`,
+  `WaitForSingleObject`), 0 after. `Sleep(1)` stays.
+- lock + unlock: 2 before, 0 after.
+
+Checks:
+
+- `python scripts/check_lwmutex_fast_path.py` compiles the production code
+  with `scripts/fixtures/lwmutex_fast_path.cpp`: the slot table, the
+  lookup, the reset and the two helpers, the four lwmutex handlers and
+  `sys_lwcond_wait`. The fixture counts the kernel calls and uses real
+  host threads. It proves:
+  - Eight threads with 20000 lock and unlock cycles keep one shared
+    counter exact.
+  - lock + trylock + recursive lock + two unlock + unlock make 0 kernel
+    calls.
+  - trylock on a held lock answers `CELL_EBUSY`.
+  - A lock with timeout 20000 us on a held lock answers `CELL_ETIMEDOUT`
+    after at least 15 ms and does not acquire.
+  - Unlock from a thread that is not the holder releases the lock.
+  - A waiter that is woken holds the lock.
+  - A recreate at a reused address gives a free lock with semaphore count
+    0.
+  - A recreate at an address with a parked locker wakes that locker.
+  - A locker that saw state 2 at its compare-exchange holds the lock
+    after an unlock and a recreate that drains the token. A gate in the
+    fixture holds that locker at its compare-exchange.
+  - A wake that comes before the waiter waits gives the lock to the
+    waiter.
+  - A stale token does not give the lock and does not restart the timeout.
+  - Unlock of a free lock keeps the lock usable.
+  - `sys_lwcond_wait` gives the lock back to its caller.
+- The same check builds thirteen mutants, and each one must fail:
+  `lock-through-semaphore`, `unlock-through-semaphore`,
+  `no-waiter-state`, `wake-without-state`, `trylock-ignores-state`,
+  `create-keeps-state`, `create-keeps-token`, `create-no-wake`,
+  `decrement-branch-keeps-state`, `no-recheck-after-wake`,
+  `timeout-restarts`, `lwcond-waits-on-token`, `waiter-trusts-old-mark`.
+- `python scripts/check_lwmutex_trylock_busy.py` now also extracts
+  `lwm_try_take` and its two state defines. Its four mutants must fail.
+- Both checks run in the Windows job of the source audit.
+
+Limits:
+
+- No test gives the race of the decrement branch a fixed order. The race
+  is a locker that sets the state to 2 between the read and the decrement.
+  Only the eight-thread test covers it.
+
+Fork branch `perf/lwmutex-fast-path`, pull request
+[robbe1912/ps3recomp#31](https://github.com/robbe1912/ps3recomp/pull/31):
+commit `3874ecb64f` (the trylock EBUSY fix) and commit `f2593317f7` (the
+fast path). The text of the Windows branches of this file equals the fork
+file from `#include "../platform/win32_compat.h"` through the end of
+`sys_lwcond_wait`. The head and the registration tail of the game file
+stay as `main` has them. The POSIX path has no change. Upstream
+`sp00nznet/ps3recomp` holds an older form of the same design (`dc37f00b`,
+`aca2b25c`). The next sync with upstream resolves that region.
+
+Measured result (2026-12-07, 4 alternating pairs, race replay without
+throttle, frame-based game speed): base build `a924743b6cc3` 43.35 +- 2.60
+FPS, p50 22.29 +- 1.06 ms, p99 39.55 ms, 2.4 % of the frames over 33 ms;
+build `965b2b442d4a` with the change 46.40 +- 1.33 FPS, p50 21.14 +- 0.51
+ms, p99 30.84 ms, 1.0 %. p50 delta -1.15 ms, Welch t = -1.95. The pool
+file is `pool_w3_lwm.txt` of the private work log.
 
 ## PPU fast memory step 3: inline reads and alias answer
 
