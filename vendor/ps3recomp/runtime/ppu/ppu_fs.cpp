@@ -168,9 +168,22 @@ static char    g_fd_path[FS_MAX][192];   /* guest path per fd (diagnostics) */  
 static DIR*  g_dirs[FS_MAX];
 static char  g_dir_path[FS_MAX][1024];   /* host path per open dir (for readdir stat) */
 
-static int fd_alloc_file(FILE* f)
+/* OS handle of each file that is open for reading only, or -1. */
+static intptr_t g_fd_handle[FS_MAX];
+
+/* `mode` is the mode string of the stream. A stream that can write keeps no
+ * handle: its size comes from the seek path, which also writes out the data
+ * that the stream still holds. */
+static int fd_alloc_file(FILE* f, const char* mode)
 {
-    for (int i = 3; i < FS_MAX; i++) if (!g_files[i] && !g_dirs[i]) { g_files[i] = f; return i; }
+    for (int i = 3; i < FS_MAX; i++) if (!g_files[i] && !g_dirs[i]) {
+        g_files[i] = f;
+#ifdef _WIN32
+        g_fd_handle[i] = strpbrk(mode, "wa+") ? -1 : (intptr_t)_get_osfhandle(_fileno(f));
+#else
+        g_fd_handle[i] = strpbrk(mode, "wa+") ? -1 : (intptr_t)fileno(f);
+#endif
+        return i; }
     return -1;
 }
 static int fd_alloc_dir(DIR* d)
@@ -274,7 +287,7 @@ static void cellFsOpen(ppu_context* ctx)
         close(hfd);
         ctx->gpr[3] = (uint64_t)(int64_t)CELL_FS_EIO; return;
     }
-    int fd = fd_alloc_file(f);
+    int fd = fd_alloc_file(f, fmode);
     if (fd < 0) { fclose(f); ctx->gpr[3] = (uint64_t)(int64_t)CELL_FS_EIO; return; }
     if (fd_ptr) vm_write32(fd_ptr, (uint32_t)fd);
     if (loadtime_on()) { char d[1100];
@@ -405,7 +418,7 @@ static void cellFsSdataOpen(ppu_context* ctx)
         }
         free(dec);
         rewind(tf);
-        int fd = fd_alloc_file(tf);
+        int fd = fd_alloc_file(tf, "w+b");
         if (fd < 0) { fclose(tf); ctx->gpr[3] = (uint64_t)(int64_t)CELL_FS_EIO; return; }
         if (fd_ptr) vm_write32(fd_ptr, (uint32_t)fd);
         fprintf(stderr, "[fs] SdataOpen '%s' -> fd %d (NPD decrypted, 0x%zX bytes, magic '%c%c%c%c')\n",
@@ -415,7 +428,7 @@ static void cellFsSdataOpen(ppu_context* ctx)
         ctx->gpr[3] = CELL_OK;
         return;
     }
-    int fd = fd_alloc_file(f);
+    int fd = fd_alloc_file(f, "rb");
     if (fd < 0) { fclose(f); ctx->gpr[3] = (uint64_t)(int64_t)CELL_FS_EIO; return; }
     if (fd_ptr) vm_write32(fd_ptr, (uint32_t)fd);
     fprintf(stderr, "[fs] SdataOpen '%s' -> fd %d (magic %c%c%c%c)\n", gpath, fd,
@@ -627,6 +640,30 @@ static long long fs_tell64(FILE* f) { return (long long)_ftelli64(f); }
 static int fs_seek64(FILE* f, long long off, int whence) { return fseeko(f, (off_t)off, whence); }
 static long long fs_tell64(FILE* f) { return (long long)ftello(f); }
 #endif
+
+/* Size of the open file `fd`. A file that is open for reading only gives its
+ * size through the OS handle. The seek path takes the same size, but seek
+ * and tell hold the lock of the C runtime stream: a cellFsFstat on the main
+ * thread then waits for a read in flight on the same file on an I/O
+ * thread. */
+static long long fs_file_size(int fd)
+{
+#ifdef _WIN32
+    BY_HANDLE_FILE_INFORMATION info;
+    if (g_fd_handle[fd] >= 0 && GetFileInformationByHandle((HANDLE)g_fd_handle[fd], &info))
+        return ((long long)info.nFileSizeHigh << 32) | info.nFileSizeLow;
+#else
+    struct stat st;
+    if (g_fd_handle[fd] >= 0 && fstat((int)g_fd_handle[fd], &st) == 0)
+        return (long long)st.st_size;
+#endif
+    FILE* f = g_files[fd];
+    long long cur = fs_tell64(f);
+    fs_seek64(f, 0, SEEK_END);
+    long long sz = fs_tell64(f);
+    fs_seek64(f, cur, SEEK_SET);
+    return sz;
+}
 static void cellFsLseek(ppu_context* ctx)
 {
     int fd        = (int)(uint32_t)ctx->gpr[3];
@@ -700,10 +737,7 @@ static void cellFsFstat(ppu_context* ctx)
     if (fd < 0 || fd >= FS_MAX || !g_files[fd]) { ctx->gpr[3] = (uint64_t)(int64_t)CELL_FS_EIO; return; }
     if (getenv("FS_CALLER")) { char w[64]="?"; ppu_guest_caller(w,sizeof w);
         fprintf(stderr, "[fs] fstat fd=%d  (by %s)\n", fd, w); }
-    long long cur = fs_tell64(g_files[fd]);
-    fs_seek64(g_files[fd], 0, SEEK_END);
-    long long sz = fs_tell64(g_files[fd]);
-    fs_seek64(g_files[fd], cur, SEEK_SET);
+    long long sz = fs_file_size(fd);
     /* FS_FSTAT_CAP=<bytes>: DIAGNOSTIC. Report a smaller size than the file
      * has. You Don't Know Jack reads a 100 KB archive whole but only probes
      * (open/fstat/close) its 500 KB and 2.4 MB ones; if that branch is driven

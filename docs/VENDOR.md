@@ -4881,4 +4881,51 @@ held 26.5 fps (p50 37.3 ms). The chain runs of the same replay without the
 sampler held 41 to 44 fps (p50 22 to 24 ms). The sampler with chains
 costs about 15 ms per frame here. Use its shares to rank waits, not as
 frame time. The report of the main thread found the `cellFsFstat` wait
-(17.2 % of the window, issue 413).
+(17.2 % of all main-thread samples of the dump, issue 413).
+
+## File size without the stream lock (#413)
+
+Game source commit: this branch. Not in the fork.
+
+Reason: `cellFsFstat` took the size of a file with `tell`, a seek to the
+end, `tell` and a seek back on the shared `FILE*`. These calls hold the
+lock of the C runtime stream. An I/O thread in `cellFsRead` on the same
+file holds that lock for the whole read, so a `cellFsFstat` of the main
+thread waited for the read. In run `20261205T234332` this wait is 17.2 %
+of all main-thread samples of the 165-second dump (11,326 of 65,790:
+menus, loading and the start of the race; chain `cellFsFstat <-
+lv2_syscall <- func_00C8F9F0 <- func_00C7F720 <- func_007DB7A8`). Its last
+60 seconds, the race, hold none of it. On the console `cellFsFstat` reads
+the size from the file system.
+
+Changes in `vendor/ps3recomp/runtime/ppu/ppu_fs.cpp`:
+
+- `g_fd_handle` holds the OS handle of each file that is open for reading
+  only, or -1. `fd_alloc_file(FILE*, const char* mode)` records the handle
+  from the mode string of the stream: `_get_osfhandle(_fileno(f))` on
+  Windows, `fileno(f)` elsewhere. The three callers pass their mode:
+  `cellFsOpen` its `fmode`, `cellFsSdataOpen` `"rb"` for the file and
+  `"w+b"` for the decrypted temporary file.
+- New `fs_file_size(int fd)` gives the size through the handle:
+  `GetFileInformationByHandle` on Windows, `fstat` elsewhere. A stream
+  that can write has no handle and keeps the seek path, because the seek
+  path also writes out the data that the stream still holds.
+- `cellFsFstat` calls `fs_file_size(fd)`. The `FS_FSTAT_CAP` diagnostic
+  and `write_stat` are unchanged.
+
+`python scripts/check_fs_fstat_size.py` builds the fixture
+`scripts/fixtures/fs_fstat_size.c` with the production `fd_alloc_file`,
+`fs_seek64`, `fs_tell64` and `fs_file_size`. Four modes pass on the
+production code: `read-only` (size and position), `locked` (2000 size
+calls while another thread holds the lock of the stream, all before the
+release), `writable` (the seek path gives the 1000 bytes that the stream
+still holds) and `no-handle` (the seek path restores the position). It
+rejects three mutants: the seek path only, a handle for a stream that can
+write, and a seek path without the restore of the position.
+
+Measured result: a shorter load. The chain of 4 runs per arm (main
+`5b748691` without and with this change, replay of the settled ticket,
+policy pass, no sampler) gives 42.80 against 43.96 fps and a p50 of 23.12
+against 22.52 ms (delta -0.60 ms, Welch t -1.42). The longest frame is
+76.7 ms against 54.2 ms. The wait does not occur in the race, so the gain
+of the race phase is small and not significant.
