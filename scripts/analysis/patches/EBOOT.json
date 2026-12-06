@@ -3,12 +3,32 @@
     "name": "game timer: step mode 1, the frame time is measured",
     "address": "0x13030",
     "expect": "0x38C00000",
-    "word": "0x38C00001"
+    "word": "0x38C00001",
+    "was": "li r6, 0",
+    "now": "li r6, 1"
   },
   {
     "name": "game timer: fixed step count 1",
     "address": "0x13034",
     "expect": "0x39000002",
-    "word": "0x39000001"
+    "word": "0x39000001",
+    "was": "li r8, 2",
+    "now": "li r8, 1"
+  },
+  {
+    "name": "menu and vehicle preview timer: step mode 1, the frame time is measured",
+    "address": "0x400400",
+    "expect": "0x38C00000",
+    "word": "0x38C00001",
+    "was": "li r6, 0",
+    "now": "li r6, 1"
+  },
+  {
+    "name": "GoAsync transition timer: step mode 1, the frame time is measured",
+    "address": "0x40044C",
+    "expect": "0x38C00000",
+    "word": "0x38C00001",
+    "was": "li r6, 0",
+    "now": "li r6, 1"
   }
 ]

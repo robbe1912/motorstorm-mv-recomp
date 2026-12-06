@@ -99,12 +99,12 @@ The main timer gets its time mode from three time modes of the game:
 0x46E534. It has no caller in the ELF, so the table does not patch it.
 `Config::C1` (0x46DFE4) has one caller: `Server::Initialise`.
 
-| # | Address | Site | Change | Purpose |
-| --- | --- | --- | --- | --- |
-| 1 | 0x131C0 | `func_000130C4` (`main`), time mode A | step mode 0 to 1 | Race timer: the frame time is measured |
-| 2 | 0x131C4 | `func_000130C4` (`main`), time mode A | fixed step count 2 to 1 | The value of the retail patch |
-| 3 | 0x46E018 | `func_0046DFE4` (`Config::Config`), time mode at `Config + 0x08` | step mode 0 to 1 | Menu and vehicle preview timer: the frame time is measured |
-| 4 | 0x46E064 | `func_0046DFE4` (`Config::Config`), time mode at `Config + 0x30` | step mode 0 to 1 | `Config::GoAsync` transition timer: the frame time is measured |
+| # | Debug address | Retail address | Site | Change | Purpose |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 0x131C0 | 0x13030 | `func_000130C4` (`main`), time mode A | step mode 0 to 1 | Race timer: the frame time is measured |
+| 2 | 0x131C4 | 0x13034 | `func_000130C4` (`main`), time mode A | fixed step count 2 to 1 | The value of the retail patch |
+| 3 | 0x46E018 | 0x400400 | `func_0046DFE4` (`Config::Config`), time mode at `Config + 0x08` | step mode 0 to 1 | Menu and vehicle preview timer: the frame time is measured |
+| 4 | 0x46E064 | 0x40044C | `func_0046DFE4` (`Config::Config`), time mode at `Config + 0x30` | step mode 0 to 1 | `Config::GoAsync` transition timer: the frame time is measured |
 
 `HavokUpdate` runs `ceil(frame time x 59)` physics substeps for each frame
 and divides the frame time by that count, so one substep is at most 16.95 ms.
@@ -117,12 +117,19 @@ Limits of the four entries:
 - The countdown is frame based: 180 frames, thus 4.5 s at 40 FPS.
 - The 1/30 s and 1/60 s constants stay per frame.
 
-Warning for the retail table: the two timer entries of `EBOOT.json`
-(0x13030 and 0x13034) fix the race timer only. The menu and vehicle preview
-timer (`Config + 0x08`) and the `GoAsync` transition timer (`Config + 0x30`)
-are not mapped for the retail ELF. Nobody built or ran the retail table.
-The retail words are the words of the RPCS3 community patch. The retail
-entries have no `was` and `now` fields.
+The retail table `EBOOT.json` holds the same four entries. A static analysis
+mapped the debug sites to the retail ELF by instruction words. The
+`TimeMode::TimeMode` constructor is 0x6730BC in the debug ELF and 0x605E08 in
+the retail ELF. All 49 words are equal. `Config::Config` is 0x46DFE4 in the
+debug ELF and 0x4003CC in the retail ELF. Of 308 words, 260 are equal and the
+other 48 differ only in addresses: TOC offsets, branch targets and `Config`
+member offsets. The function has one caller in each ELF: `Server::Initialise`
+calls it at 0x4DEC18 (debug) and at 0x470084 (retail).
+The argument setup of the two constructor calls is the same in both ELFs:
+`li r6, 0`, `li r8, 1`, `li r9, 0` before each call. The second constructor
+copy (debug 0x46E4B4, retail 0x40089C) has no caller in both ELFs.
+The retail words of entries 1 and 2 are the words of the RPCS3 community
+patch. Nobody built, lifted or ran the retail table.
 
 `python scripts/check_ppu_lifter_patches.py` proves the lifter option and both
 tables without the game. It runs the lifter on 16 bytes of guest code and
