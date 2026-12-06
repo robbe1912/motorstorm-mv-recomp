@@ -5078,4 +5078,41 @@ ways. `python scripts/check_spu_dma_hash.py`,
 `python scripts/check_spu_jobmod_identity.py` and
 `python scripts/check_spu_stage_probe.py` pass.
 
+### DMA GET bookkeeping: an index of the active records
+
+`scripts/check_spu_inplace_merge.py`, `scripts/fixtures/spu_mfc_registry.c`,
+`scripts/fixtures/spu_inplace_merge.c.in`.
+
+185 of the 418 samples of `mfc_do_transfer_mode` are in
+`spu_ipm_invalidate`, at the overlap test and at the head of its loop. The
+function ended each record that overlaps the range of a GET. It scanned all
+64 records of the ring for each GET. The ring is full in a steady run, because
+each GET of 16 bytes or more makes a record.
+
+The state now holds an index of the active records. One block is 2 KB of the
+local store (128 blocks).
+
+| Field | Bit i is set when ... |
+| --- | --- |
+| `live` | record i is active. |
+| `unindexed` | record i is active and its range is not fully inside the local store. |
+| `blocks[b]` | record i covers part of block b. |
+
+Each write of the `has` field of a record goes through `spu_ipm_set_has`. It
+updates the index with the record. `spu_ipm_invalidate` returns when no
+record is active. Else it takes its candidates from the blocks of the GET
+range, and from `unindexed`. Each candidate gets the exact overlap test of
+the old loop, and the same clear. `spu_ipm_put_snap_mode` returns before its
+merge work when no record is active.
+
+Safety: a record and a GET overlap only when they share a block. The index
+only selects the candidates. The exact test makes the decision. A GET of 0
+bytes and a GET that ends past the local store take the full scan.
+
+`python scripts/check_spu_inplace_merge.py` and
+`python scripts/check_spu_mfc_registry.py` pass. The fixture has three new
+cases: two learned ranges in one block with a GET inside the first range, a
+wrap of the ring with a reused slot, and a record that ends past the local
+store. Five new mutants are rejected.
+
 Measured result: none. No run yet.

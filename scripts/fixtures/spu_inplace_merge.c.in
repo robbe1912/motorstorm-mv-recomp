@@ -76,7 +76,7 @@ void spu_wp_note(const spu_context* c, uint32_t ea, uint32_t n, const void* p, c
 unsigned mainspin_watch_n(void) { return 0; }
 unsigned mainspin_watch_at(int i) { (void)i; return 0; }
 void spu_halt(spu_context* c) { (void)c; abort(); }
-/* The PS3 guest buffer this fixture writes: EA .. EA + SIZE. All transfers
+/* The PS3 guest buffer this fixture writes: EA .. EA + 0xB020. All transfers
  * stay inside it, so a plain copy of every byte is a correct result. */
 #define EA 0x20000u
 #define SIZE 6464u
@@ -94,6 +94,26 @@ static int all(const uint8_t* p, uint32_t n, uint8_t v)
 {
     for (uint32_t i = 0; i < n; i++) if (p[i] != v) return 0;
     return 1;
+}
+/* The index of the state must equal its records. A record has its bit in
+ * live when it is active, and only then. A block holds the bit of each
+ * active record that covers part of the block. */
+static int index_matches(const spu_ipm_state* st)
+{
+    uint64_t blocks[SPU_IPM_BLOCKS], live = 0, unindexed = 0;
+    memset(blocks, 0, sizeof blocks);
+    for (uint32_t i = 0; i < SPU_IPM_RING; ++i) {
+        const spu_ipm_record* r = &st->records[i];
+        if (!r->has) continue;
+        live |= 1ull << i;
+        if ((uint64_t)r->lsa + r->size > SPU_LS_SIZE) { unindexed |= 1ull << i; continue; }
+        for (uint32_t b = 0; b < SPU_IPM_BLOCKS; ++b)
+            if ((uint64_t)b * SPU_IPM_BLOCK < (uint64_t)r->lsa + r->size &&
+                (uint64_t)r->lsa < (uint64_t)(b + 1u) * SPU_IPM_BLOCK)
+                blocks[b] |= 1ull << i;
+    }
+    return st->live == live && st->unindexed == unindexed &&
+           memcmp(st->blocks, blocks, sizeof blocks) == 0;
 }
 static uint8_t* guest(uint32_t ea) { return vm_base + ea; }
 
@@ -387,6 +407,46 @@ int main(int argc, char** argv)
     check(all(guest(unlearned), 128, 0x54) &&
           !spu_ipm_learned(KEY(unlearned, 128), 211, 0),
           "resumed GET cannot train the acknowledging image");
+    /* 20. Index of the records. Two learned ranges of 64 bytes share one
+     * block of 2 KB in local store. A GET inside the first range ends the
+     * record of that range only. The record of the second range merges. */
+    const uint32_t eaA = EA + 0x8000, eaB = EA + 0x8040, lsA = 0x10000, lsB = 0x10040;
+    fill(guest(eaA), 64, 0xA1); get(c, lsA, eaA, 64); fill(guest(eaA), 16, 0xAA); put(c, lsA, eaA, 64);
+    fill(guest(eaB), 64, 0xB1); get(c, lsB, eaB, 64); fill(guest(eaB), 16, 0xAA); put(c, lsB, eaB, 64);
+    check(spu_ipm_learned(KEY(eaA, 64), 211, 0) && spu_ipm_learned(KEY(eaB, 64), 211, 0),
+          "two ranges in one block are learned");
+    fill(guest(eaA), 64, 0xA2); get(c, lsA, eaA, 64);    /* both records keep their GET bytes */
+    fill(guest(eaB), 64, 0xB2); get(c, lsB, eaB, 64);
+    fill(guest(eaA + 0x400), 16, 0xC3);
+    get(c, lsA + 16, eaA + 0x400, 16);                   /* a GET inside the first range */
+    check(index_matches(spu_ipm_for(c)), "the index equals the active records after a GET");
+    fill(guest(eaA), 16, 0xAA); fill(guest(eaB), 16, 0xAA);
+    put(c, lsA, eaA, 64);
+    check(all(guest(eaA), 16, 0xA2), "a GET inside the first range ends its record");
+    put(c, lsB, eaB, 64);
+    check(all(guest(eaB), 16, 0xAA), "the record of the second range in the same block merges");
+
+    /* 21. The index follows the ring. Each GET takes a local store range
+     * that no record holds, so the record of a reused slot is active. After
+     * more GETs than the ring holds slots, the index equals the records. */
+    for (uint32_t k = 0; k < SPU_IPM_RING + 8u; ++k)
+        get(c, 0x20000u + k * 0x40u, EA + 0x9000u + k * 0x40u, 32);
+    check(index_matches(spu_ipm_for(c)), "the index equals the active records after the ring wrapped");
+    /* 22. A record with a range past the end of the local store is in no
+     * block. The scan still tests it: a GET that overlaps it ends it, and a
+     * GET in a block holds it. */
+    {
+        static uint8_t past[32];
+        fill(past, 32, 0x31);
+        spu_ipm_note_get(c, SPU_LS_SIZE - 16u, EA + 0xB000u, 32, past);
+        check(index_matches(spu_ipm_for(c)), "a record past the end of the local store is in the index");
+        get(c, 0x30000u, EA + 0xA000u, 64);
+        check(index_matches(spu_ipm_for(c)) && (!spu_ipm_on() || spu_ipm_for(c)->unindexed),
+              "a GET in a block holds the record past the end");
+        get(c, SPU_LS_SIZE - 16u, EA + 0xB000u, 16);
+        check(index_matches(spu_ipm_for(c)) && !spu_ipm_for(c)->unindexed,
+              "a GET that overlaps the record past the end ends it");
+    }
     mfc_engine_destroy(&list_engine);
     job_free(z);
     job_free(x); job_free(c);

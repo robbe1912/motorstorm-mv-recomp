@@ -14,6 +14,8 @@ extern "C" {
 #endif
 #define SPU_IPM_KEYS 4096u
 #define SPU_IPM_RING 64u
+#define SPU_IPM_BLOCK 0x800u                          /* local store block of the index */
+#define SPU_IPM_BLOCKS (SPU_LS_SIZE / SPU_IPM_BLOCK)  /* 128 blocks */
 
 typedef struct spu_ipm_record {
     uint32_t ea, lsa, size, cap;
@@ -23,7 +25,34 @@ typedef struct spu_ipm_record {
 typedef struct spu_ipm_state {
     spu_ipm_record records[SPU_IPM_RING];
     uint32_t next;
+    /* Index of the active records (has != 0) for the scan of a GET. Bit i of
+     * live: records[i] is active. Bit i of blocks[b]: records[i] covers part of
+     * local store block b. Bit i of unindexed: the range of records[i] is not
+     * fully inside the local store, so each scan tests it. */
+    uint64_t live, unindexed, blocks[SPU_IPM_BLOCKS];
 } spu_ipm_state;
+/* A record becomes active with its final lsa and size. The index follows
+ * has, so it holds exactly the active records. */
+static inline void spu_ipm_set_has(spu_ipm_state* state, spu_ipm_record* r, int has)
+{
+    uint64_t bit = 1ull << (uint32_t)(r - state->records);
+    uint32_t first = r->lsa / SPU_IPM_BLOCK;
+    uint32_t end = (r->lsa + r->size + SPU_IPM_BLOCK - 1u) / SPU_IPM_BLOCK;
+    int inside = (uint64_t)r->lsa + r->size <= SPU_LS_SIZE;
+    if (has) {
+        state->live |= bit;
+        if (inside)
+            for (uint32_t b = first; b < end; ++b) state->blocks[b] |= bit;
+        else
+            state->unindexed |= bit;
+    } else {
+        state->live &= ~bit;
+        state->unindexed &= ~bit;
+        if (inside)
+            for (uint32_t b = first; b < end; ++b) state->blocks[b] &= ~bit;
+    }
+    r->has = has;
+}
 
 /* The private MFC registry owns this state, including abandoned-stack cleanup.
  * Its single execution owner must stop before release or range cleanup. */
@@ -55,14 +84,26 @@ static inline int spu_ipm_issuing_image(const spu_context* spu)
     return spu->image_id;
 }
 
+/* End the records that overlap a local store range. The index gives the
+ * candidates: the active records with a block in the range, and the records
+ * that the index does not hold. Each candidate gets the exact range test. */
 static inline void spu_ipm_invalidate(spu_context* spu, uint32_t lsa, uint32_t size)
 {
     if (!spu_ipm_on() || spu->ls != spu->ls_store) return;
     spu_ipm_state* state = spu_ipm_for(spu);
-    for (uint32_t i = 0; i < SPU_IPM_RING; ++i) {
-        spu_ipm_record* r = &state->records[i];
-        if (r->has && lsa < r->lsa + r->size && r->lsa < lsa + size)
-            r->has = 0;
+    if (!state->live) return;
+    uint64_t cand = state->unindexed;
+    if (!size || (uint64_t)lsa + size > SPU_LS_SIZE)
+        cand = state->live;        /* an empty range, or one outside the index */
+    else
+        for (uint32_t b = lsa / SPU_IPM_BLOCK,
+             end = (lsa + size + SPU_IPM_BLOCK - 1u) / SPU_IPM_BLOCK; b < end; ++b)
+            cand |= state->blocks[b];
+    while (cand) {
+        spu_ipm_record* r = &state->records[__builtin_ctzll(cand)];
+        cand &= cand - 1u;
+        if (lsa < r->lsa + r->size && r->lsa < lsa + size)
+            spu_ipm_set_has(state, r, 0);
     }
 }
 
@@ -75,7 +116,7 @@ static inline void spu_ipm_invalidate_ea(spu_context* spu, uint32_t ea, uint32_t
         spu_ipm_record* r = &state->records[i];
         if (r->has && (uint64_t)ea < (uint64_t)r->ea + r->size &&
             (uint64_t)r->ea < (uint64_t)ea + size)
-            r->has = 0;
+            spu_ipm_set_has(state, r, 0);
     }
 }
 
@@ -89,7 +130,8 @@ static inline void spu_ipm_note_get(spu_context* spu, uint32_t lsa, uint32_t ea,
         __atomic_load_n(&spu->ipm_ls_exposed, __ATOMIC_ACQUIRE)) return;
     spu_ipm_state* state = spu_ipm_for(spu);
     spu_ipm_record* r = &state->records[state->next++ & (SPU_IPM_RING - 1u)];
-    r->ea = ea; r->lsa = lsa; r->size = size; r->has = 1;
+    if (r->has) spu_ipm_set_has(state, r, 0);    /* the record of the slot leaves the index */
+    r->ea = ea; r->lsa = lsa; r->size = size; spu_ipm_set_has(state, r, 1);
     if (!spu_ipm_learned(((uint64_t)ea << 32) | size, 0, 1)) return;
     if (r->cap < size) {
         free(r->snap);
@@ -100,7 +142,7 @@ static inline void spu_ipm_note_get(spu_context* spu, uint32_t lsa, uint32_t ea,
     if (r->snap) {
         memcpy(r->snap, ls, size);
         memset(r->snap + r->cap, 0, (size + 7u) / 8u);
-        r->has = 2;
+        spu_ipm_set_has(state, r, 2);
     }
 }
 
@@ -112,9 +154,10 @@ static inline uint8_t* spu_ipm_put_snap_mode(spu_context* spu, uint32_t lsa, uin
 {
     if (!spu_ipm_on() || spu->ls != spu->ls_store ||
         __atomic_load_n(&spu->ipm_ls_exposed, __ATOMIC_ACQUIRE)) return NULL;
+    spu_ipm_state* state = spu_ipm_for(spu);
+    if (!state->live) return NULL;
     int image = allow_merge ? spu_ipm_issuing_image(spu) : -1;
     int allowed = allow_merge && spu_ipm_image_allowed(image);
-    spu_ipm_state* state = spu_ipm_for(spu);
     spu_ipm_record* match = NULL;
     for (uint32_t k = 0; k < SPU_IPM_RING; ++k) {
         spu_ipm_record* r = &state->records[(state->next - 1u - k) & (SPU_IPM_RING - 1u)];
@@ -125,7 +168,7 @@ static inline uint8_t* spu_ipm_put_snap_mode(spu_context* spu, uint32_t lsa, uin
         } else if ((lsa < r->lsa + r->size && r->lsa < lsa + size) ||
                    ((uint64_t)ea < (uint64_t)r->ea + r->size &&
                     (uint64_t)r->ea < (uint64_t)ea + size)) {
-            r->has = 0;
+            spu_ipm_set_has(state, r, 0);
         }
     }
     if (match) {
@@ -148,7 +191,7 @@ static inline uint8_t* spu_ipm_put_snap_mode(spu_context* spu, uint32_t lsa, uin
             if (learned && !overlap) return r->snap + offset;
             memcpy(r->snap + offset, spu->ls + lsa, size);
         } else {
-            r->has = 0;
+            spu_ipm_set_has(state, r, 0);
         }
         return NULL;
     }

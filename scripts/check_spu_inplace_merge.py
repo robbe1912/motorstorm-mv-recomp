@@ -27,8 +27,9 @@ MUTANTS = [
      'memcpy(dst + o, ls + o, 16); if (0) {}'),
     ('changed-chunk-dropped', 'if (memcmp(ls + o, snap + o, 16)) memcpy(dst + o, ls + o, 16);',
      'if (memcmp(ls + o, snap + o, 16)) {}'),
-    ('overwritten-record-kept', '        if (r->has && lsa < r->lsa + r->size && r->lsa < lsa + size)\n            r->has = 0;',
-     '        if (r->has && lsa < r->lsa + r->size && r->lsa < lsa + size)\n            {}'),
+    ('overwritten-record-kept', '        if (lsa < r->lsa + r->size && r->lsa < lsa + size)\n'
+     '            spu_ipm_set_has(state, r, 0);',
+     '        if (lsa < r->lsa + r->size && r->lsa < lsa + size)\n            ;'),
     ('address-offset-unchecked', '            ea - r->ea == lsa - r->lsa) {',
      '            1) {'),
     ('snapshot-offset-dropped', '            if (learned && !overlap) return r->snap + offset;',
@@ -45,7 +46,7 @@ MUTANTS = [
     ('alias-put-keeps-record', '        } else if ((lsa < r->lsa + r->size && r->lsa < lsa + size) ||\n'
      '                   ((uint64_t)ea < (uint64_t)r->ea + r->size &&\n'
      '                    (uint64_t)r->ea < (uint64_t)ea + size)) {\n'
-     '            r->has = 0;\n'
+     '            spu_ipm_set_has(state, r, 0);\n'
      '        }',
      '        } else if ((lsa < r->lsa + r->size && r->lsa < lsa + size) ||\n'
      '                   ((uint64_t)ea < (uint64_t)r->ea + r->size &&\n'
@@ -69,6 +70,23 @@ MUTANTS = [
      '                spu_ipm_note_get',
      '            if (1)\n'
      '                spu_ipm_note_get'),
+    # The index of the active records.
+    ('index-not-built',
+     '            for (uint32_t b = first; b < end; ++b) state->blocks[b] |= bit;\n'
+     '        else\n            state->unindexed |= bit;',
+     '            for (uint32_t b = first; b < end; ++b) (void)b;\n'
+     '        else\n            state->unindexed |= bit;'),
+    ('index-kept-after-end',
+     '            for (uint32_t b = first; b < end; ++b) state->blocks[b] &= ~bit;',
+     '            for (uint32_t b = first; b < end; ++b) (void)b;'),
+    ('record-slot-reuse-keeps-index',
+     '    if (r->has) spu_ipm_set_has(state, r, 0);    /* the record of the slot leaves the index */\n', ''),
+    ('index-candidates-all-ended',
+     '        if (lsa < r->lsa + r->size && r->lsa < lsa + size)\n            spu_ipm_set_has(state, r, 0);',
+     '        if (1)\n            spu_ipm_set_has(state, r, 0);'),
+    ('index-drops-record-past-end',
+     '        else\n            state->unindexed |= bit;',
+     '        else (void)0;'),
 ]
 
 

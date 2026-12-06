@@ -25,7 +25,7 @@ static void retain_snapshot(mfc_engine* e) {
     spu_ipm_record* r = &e->ipm.records[snapshots_allocated % SPU_IPM_RING];
     r->snap = (uint8_t*)malloc(32);
     if (!r->snap) abort();
-    r->cap = 32; r->has = 2;
+    r->cap = 32; r->lsa = 0x1000; r->size = 32; spu_ipm_set_has(&e->ipm, r, 2);
     ++snapshots_allocated;
 }
 static volatile LONG locks;
@@ -167,7 +167,7 @@ int main(void) {
     check(preserved, "range upper bound and disjoint owners remain live");
     for (unsigned i = 0; i < 16; ++i) {
         mfc_engine* e = mfc_for(&contexts[i]);
-        if (e->tag_mask || e->queue_count || e->ipm.next) reset = 0;
+        if (e->tag_mask || e->queue_count || e->ipm.next || e->ipm.live) reset = 0;
         for (unsigned j = 0; j < SPU_IPM_RING; ++j)
             if (e->ipm.records[j].snap) reset = 0;
     }
