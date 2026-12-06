@@ -1209,6 +1209,81 @@ class ExecutionProfileTests(unittest.TestCase):
         self.assertEqual(record['environment']['MS_HAVOK_THREADS'], '4')
         self.assertIs(record['build_identity']['havok_threads'], True)
 
+    def test_native_memory_copy_default_overrides_inherited_environment(self):
+        with patch.dict(os.environ, {'MS_NATIVE_MEMORY_COPY': '1',
+                                     'MS_NATIVE_MEMORY_COPY_PROFILE': '1'}):
+            record, env = self.launch()
+        self.assertEqual(env['MS_NATIVE_MEMORY_COPY'], '0')
+        self.assertEqual(env['MS_NATIVE_MEMORY_COPY_PROFILE'], '0')
+        self.assertEqual(record['environment']['MS_NATIVE_MEMORY_COPY'], '0')
+        self.assertEqual(record['environment']['MS_NATIVE_MEMORY_COPY_PROFILE'], '0')
+
+    def test_native_memory_copy_rejects_invalid_value(self):
+        # argparse rejects the value: exit code 2, before admission or pruning.
+        with redirect_stderr(io.StringIO()) as errors:
+            with self.assertRaises(SystemExit) as caught:
+                self.launch('--native-memory-copy', 'shadow')
+        self.assertEqual(caught.exception.code, 2)
+        self.assertIn('invalid choice', errors.getvalue())
+        self.assertEqual(self.calls, [])
+        self.prune.assert_not_called()
+        self.assertFalse((self.root / 'temp/runs').exists())
+
+    def test_native_memory_copy_requires_a_bound_selected_build(self):
+        # The flag must come from the record of the selected executable, not
+        # build/native's (the pattern of the Havok threads test above).
+        default_identity = self.exe.parent / 'build_identity.json'
+        self.exe = self.root / 'selected/ms1_recomp.exe'
+        self.exe.parent.mkdir()
+        self.exe.write_bytes(b'authored inert executable identity; never executed')
+        default_identity.write_text(json.dumps(dict(self.record, memory_copy=True)))
+        message = 'Native memory copy requires a matching --native-memory-copy build'
+        # The selected build does not state the flag, then states it as off.
+        self.save_record()
+        self.rejected(message, '--executable', str(self.exe), '--native-memory-copy', '1')
+        self.record['memory_copy'] = False
+        self.save_record()
+        self.rejected(message, '--executable', str(self.exe), '--native-memory-copy', '1')
+        self.record['memory_copy'] = True
+        self.save_record()
+        with patch.dict(os.environ, {'MS_NATIVE_MEMORY_COPY': '0'}):
+            record, env = self.launch('--executable', str(self.exe), '--native-memory-copy', '1')
+        self.assertEqual(env['MS_NATIVE_MEMORY_COPY'], '1')
+        self.assertEqual(env['MS_NATIVE_MEMORY_COPY_PROFILE'], '0')
+        self.assertEqual(record['environment']['MS_NATIVE_MEMORY_COPY'], '1')
+        self.assertEqual(record['environment']['MS_NATIVE_MEMORY_COPY_PROFILE'], '0')
+        self.assertIs(record['build_identity']['memory_copy'], True)
+
+    def test_native_memory_copy_rejects_stale_build_identity(self):
+        # The record says the copy is bound, but its hash no longer describes
+        # the selected executable: admission refuses it before the guard runs.
+        self.record['memory_copy'] = True
+        self.save_record()
+        self.exe.write_bytes(b'authored build newer than its record; never executed')
+        self.rejected('executable does not match', '--native-memory-copy', '1')
+
+    def test_native_memory_copy_profile_requires_the_switch(self):
+        message = r'--native-memory-copy-profile requires --native-memory-copy 1'
+        self.rejected(message, '--native-memory-copy-profile')
+        self.rejected(message, '--native-memory-copy', '0', '--native-memory-copy-profile')
+        self.record['memory_copy'] = True
+        self.save_record()
+        with patch.dict(os.environ, {'MS_NATIVE_MEMORY_COPY_PROFILE': '0'}):
+            record, env = self.launch('--native-memory-copy', '1', '--native-memory-copy-profile')
+        self.assertEqual(env['MS_NATIVE_MEMORY_COPY'], '1')
+        self.assertEqual(env['MS_NATIVE_MEMORY_COPY_PROFILE'], '1')
+        self.assertEqual(record['environment']['MS_NATIVE_MEMORY_COPY'], '1')
+        self.assertEqual(record['environment']['MS_NATIVE_MEMORY_COPY_PROFILE'], '1')
+
+    def test_native_memory_copy_build_records_the_flag(self):
+        commands, record = self.build()
+        self.assertFalse(record['memory_copy'])
+        self.assertIn('-DPORT_NATIVE_MEMORY_COPY=OFF', commands[0])
+        # The authored ELF is not the production ELF, so the request stays off.
+        commands, record = self.build(['--native-memory-copy'])
+        self.assertFalse(record['memory_copy'])
+        self.assertIn('-DPORT_NATIVE_MEMORY_COPY=OFF', commands[0])
+
 
 HISTORICAL_URL = 'https://github.com/robbe1912/ps3recomp.git'
 HISTORICAL_COMMIT = '39a36296511c445707adabcd312f0b740cfbd694'

@@ -349,6 +349,32 @@ The hook does not change the step order, the substeps, or the stack size of a
 thread (256 KiB). `python scripts/check_havok_threads.py` checks the launcher
 lines, the registration, the hook and the lifted body.
 
+### Native memory copy
+
+The lifted `memcpy` (`func_00C1F8F8`) costs 0.25 ms of each frame on the main
+thread. An opt-in native copy replaces each call that it proves equal to the
+lifted function. The lifted function keeps each other call.
+
+Build with `python scripts/project.py build --native-memory-copy`. This binds
+the lifted function to `src/motorstorm/memory_copy.cpp`. Then start with
+`--native-memory-copy 1`. `--native-memory-copy 0` is the default and keeps
+the lifted function. The launcher sets `MS_NATIVE_MEMORY_COPY=1` and records
+it in `launch.json`. The value 1 needs a build with the identity flag
+`memory_copy`. Without that build, the launcher stops and starts no process.
+
+`--native-memory-copy-profile` counts the native copies and the calls of the
+lifted function. It needs `--native-memory-copy 1`. The launcher sets
+`MS_NATIVE_MEMORY_COPY_PROFILE=1` and records it in `launch.json`.
+
+The adapter writes two lines to `native.err`:
+`[native-memory-copy] enabled=<n> profile=<n>` at the first use, and
+`[native-memory-copy] native=<n> reference=<n>` at exit. The counts stay at 0
+with the profile off. The admission rule is in
+[Native memory copy](NATIVE_GAME.md#native-memory-copy).
+
+`python scripts/check_native_memory_copy.py` checks the launcher lines, the
+registration, the adapter and the lifted body.
+
 ## Capture discipline
 
 The Havok observer check allows 120 seconds for its compiler/linker and 15
