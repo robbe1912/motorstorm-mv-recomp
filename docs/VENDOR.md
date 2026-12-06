@@ -5065,8 +5065,8 @@ Measured result: none. The change is a declaration only.
 
 Change to `tools/ppu_lifter.py` of the vendored tools. The fork commits
 `9f8c0e30` and `caefb140` are on `feat/ppu-lifter-patches`, a branch of the
-fork from `combined` `bb7386a7`. The branch is pushed. `combined` does not
-have the commits.
+the fork from `combined` `bb7386a7`. Fork PR 26 merged them into `combined`
+with merge commit `e5638119`.
 
 The game time is `frames x step`: the main game timer adds a fixed step for
 each frame. Issue #341 needs a change of four guest instruction words. The
@@ -5100,6 +5100,13 @@ without that attribute. The first form of the option read the attribute on
 each instruction and stopped these tests with `AttributeError` in the fork CI
 (Linux jobs of fork PR 26). The vendor copy of this repository holds the same
 4 lines.
+
+The fork CI of the merged head fails in the Linux jobs at 3 tool tests that
+require Windows D3D12 (`test_cpu_surface_prefetch_gpu.py`,
+`test_rsx_snapshot_gpu.py`, `test_rsx_texture_gpu.py`), in the Windows jobs at
+`STL1000` of the runner image, and the macOS jobs were cancelled. The two
+commits change Python tools only. The Release workflow passes on Linux, macOS
+and Windows.
 
 To reproduce the lift of the four words, follow
 [build setup](BUILDING.md#generate): `python scripts/project.py generate
