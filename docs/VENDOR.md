@@ -1009,7 +1009,13 @@ runtime does not change. The code range of the entry is registered already.
 Gates: a race run with `SPU_PM_SVC_VERIFY=1` gives zero mismatches, and
 `scripts/check_spu_pm_services.py` exits 0.
 
-Measured result: none. No run yet.
+Measured result (2026-12-06, exe `e6157433723a`, commit `9eeb543a`, 2 runs of
+240 s with `--native-policy-pass --pm-native-services --pm-svc-verify`): 0
+`[pm-svc] VERIFY MISMATCH` lines. The verifier confirmed 2,438,620 and
+2,305,822 calls (`ok`). `bad`, `incomplete` and `overflow` stay at 0. Both runs
+reached the race (2 of 2 observed). With the verifier on, the frame time is
+31.8 ± 0.1 FPS, p50 31.1 ms. The verifier interprets and replays each call.
+These frame-time numbers are not a result of the service gate.
 
 ## Held textures validated by guest write watch (#332)
 
