@@ -4696,7 +4696,14 @@ dropped without the switch (2 forms), home window admitted for a job
 context, take guard removed, home pass stored when the policy pass is
 refused, glue entry unchecked, span widened.
 
-Measured result: none. No run yet.
+Measured result: chains 5 and 5b (start of a race, last 60 s, 8 runs per
+arm). The home pass build `aa4a74adefb6` ran against the build `0680d542c0e6`
+of `main` at `1e409147`. With the home pass: 44.07 +- 1.62 fps, p50 22.39 +-
+0.78 ms, p90 24.69 ms. Base: 41.71 +- 2.43 fps, p50 23.65 +- 1.21 ms, p90
+26.37 ms. The median changes by -1.26 ms, Welch t -2.53. The home pass
+build used the tree copy with the glue entry (`spu_tree` in
+`build_identity.json`). A build with the shared tree has no entry at
+`0xA2C`, so the switch has no effect there.
 
 ## SPU interpreter pc histogram (#400)
 
