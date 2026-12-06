@@ -5069,9 +5069,9 @@ Change to `tools/ppu_lifter.py` of the vendored tools. The fork commit
 commit.
 
 The game time is `frames x step`: the main game timer adds a fixed step for
-each frame. Issue #341 needs a change of six guest instruction words. The
+each frame. Issue #341 needs a change of seven guest instruction words. The
 lifter had no input for such a change, so a fix needed a hand edit of the
-lifted tree, and the next lift removed the edit. The six words are now a
+lifted tree, and the next lift removed the edit. The seven words are now a
 table of this repository. [Build setup](BUILDING.md#generate) states the
 entries and their limits. The lifter source holds no game bytes.
 
@@ -5087,10 +5087,10 @@ that is not a list. Each patched statement gets the comment
 `patches: N instruction word(s) replaced from FILE`. Without `--patches`,
 the output of the lifter does not change.
 
-To reproduce the lift of the six words, follow
+To reproduce the lift of the seven words, follow
 [build setup](BUILDING.md#generate): `python scripts/project.py generate
 --stage ppu` with the debug ELF. The lifter prints
-`patches: 6 instruction word(s) replaced`. The patch comments are in the
+`patches: 7 instruction word(s) replaced`. The patch comments are in the
 translation units of `main`, `Config::Config` and `HavokUpdate`.
 `python scripts/project.py generate --stage ppu --no-patches` lifts the ELF
 words as they are. That tree has no patch comment. Each lift needs its own
@@ -5101,20 +5101,23 @@ Checks:
   `PASS: --patches replaces two words, prints them, and rejects seven wrong lists`.
 - `python scripts/check_ppu_lifter_patches.py` runs in the `audit` job of
   `source-audit.yml`. The lifter replaces two words and rejects seven wrong
-  lists. Both tables are valid. The check rejects 12 wrong fields: a wrong
-  `expect` and a wrong `word` of each of the six debug entries. With
-  `--elf <debug ELF>`, the six words of the ELF equal `expect`.
-- Lift proof of the six entries (2026-12-06, debug ELF, production function
-  list and import stubs): the lifter of this commit lifted `main`,
+  lists. Both tables are valid. The check rejects 14 wrong fields: a wrong
+  `expect` and a wrong `word` of each of the seven debug entries. With
+  `--elf <debug ELF>`, the seven words of the ELF equal `expect`.
+- Lift proof of the seven entries (2026-12-07, debug ELF, production function
+  list and import stubs): the lifter of this branch lifted `main`,
   `Config::Config` and `HavokUpdate` without the table and with the table.
   The control of each function is equal to its text in the baseline tree
   `ppu5-mainlift-20261204` (1777, 336 and 350 lines). The patched lift
-  differs in the six statements only. Each has its patch comment. The
-  source grows by the six comment lines. `HavokUpdate` is `func_004F0BF0`
-  in the lifted tree.
+  differs in the seven statements only. Each has its patch comment. The
+  source grows by the seven comment lines (1779, 338 and 353 lines). The
+  sites are in `func_000130C4` (`main`, `ppu_recomp.cpp_000.cpp`),
+  `func_0046DFE4` (`Config::Config`) and `func_004F0BF0` (`HavokUpdate`).
+  The last two functions are in `ppu_recomp.cpp_002.cpp`.
 
 Measured result: none for the option. A lift without `--patches` does not
-change. The frame time result of the six entries is open (#341).
+change. The frame time result of the seven entries is open (#341).
 
 Limits: the proof covers three functions, not a full tree. The retail table
-was not lifted or run.
+was not lifted or run. It holds the two timer entries only; [build
+setup](BUILDING.md#generate) states the warning.
