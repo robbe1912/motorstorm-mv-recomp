@@ -4829,3 +4829,34 @@ the switch. It rejects 17 mutants of the header, among them `Sleep`
 pacing, a missing flush, a dump that is always on and wrong record fields.
 
 Measured result: none. No run yet.
+
+## Float scope over the top-level SPU run (#408)
+
+Game source commit: this branch. Not in the fork.
+
+Reason: issue 408. The float helpers of the lifted SPU code take the SIMD
+path only inside a float scope. The scope opened in `spu_drain_call`. The
+entry function of a run, an interpreter pass and the trampoline chain of
+`SPU_DRAIN` run outside it, so their float work took the scalar path.
+
+Changes in `vendor/ps3recomp/runtime/spu/spu_channels.c`:
+
+- `spu_run_with_halt` holds one scope (`sf_top`) from before the `setjmp`
+  to the end of the run.
+- The mark `sf_mark` inside the scope restores the state after the two
+  jumps: the halt and the guest stack reset. The re-entry after a stack
+  reset opens its own scope (`sf_scope`).
+
+`python scripts/check_spu_top_float_scope.py` builds the production
+`spu_run_with_halt` with the production `spu_float_simd.c` and the
+fixture `scripts/fixtures/spu_top_float_scope.c`. Four modes pass on the
+production code: `normal`, `halt`, `reset` and `nested`. Each probe of a
+run checks that a scope is open and that the MXCSR is in SPU mode. It
+rejects six scope mutants: no top scope, a scope around the entry function
+only, no leave, the leave before the run, a leave with the inner mark, and
+a stack reset without a scope. Each mutant fails in each mode.
+
+Measured result: no change of the frame time. Chain Q (start of a race,
+last 60 s, 4 runs per arm): with the scope 40.93 +- 0.86 fps, p50 24.18 +-
+0.41 ms; base 40.95 +- 1.28 fps, p50 24.16 +- 0.58 ms; delta -0.02 ms,
+Welch t -0.04.
