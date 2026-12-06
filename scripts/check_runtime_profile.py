@@ -676,6 +676,14 @@ class ExecutionProfileTests(unittest.TestCase):
         self.assertEqual(env.get('SPU_PM_NATIVE_SVC'), '1')
         self.assertEqual(env.get('SPU_NATIVE_OWNED_JOBS'), '1')
         self.assertEqual(record['environment'].get('SPU_PM_NATIVE_SVC'), '1')
+    def test_pm_svc_verify_selection_is_recorded(self):
+        record, env = self.launch('--native-owned-jobs', '--pm-native-services', '--pm-svc-verify')
+        self.assertEqual(env.get('SPU_PM_SVC_VERIFY'), '1')
+        self.assertEqual(env.get('SPU_PM_NATIVE_SVC'), '1')
+        self.assertEqual(record['environment'].get('SPU_PM_SVC_VERIFY'), '1')
+
+    def test_pm_svc_verify_requires_native_services(self):
+        self.rejected('Service verify requires --pm-native-services', '--native-owned-jobs', '--pm-svc-verify')
 
     def test_native_policy_pass_default_clears_inherited_selection(self):
         with patch.dict(os.environ, {'SPU_NATIVE_POLICY_PASS': '1'}):
