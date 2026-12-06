@@ -982,8 +982,18 @@ drain closes the service scope when the call bracket ends.
 The opt-in `SPU_PM_SVC_VERIFY=1` path compares the interpreted service with a
 private compiled replay. The authored fixture builds the actual interpreter,
 drain and owned gate with lifter-emitted calls and service bodies. It checks
-full GPR/LS/status parity in eleven modes and rejects nine compiled mutants,
-including a jump at the purported call site. The fixture uses authored bytes.
+full GPR/LS/status parity in seventeen modes and rejects thirteen compiled
+mutants, including a jump at the purported call site, a nested call whose call
+site lies outside the registered ranges, and the verifier applied to a nested
+call. The fixture uses authored bytes.
+
+A `bisl` inside a registered service text that reaches another registered
+entry is a service call too: its call site lies in a registered code range.
+The lifted entry runs inside the scope of the first call, and that scope stays
+active after the nested call ends. Before this rule, the service gate refused
+a nested call and counted it as not a job call. The scope rule of the owned
+gate then ran the entry compiled only when its target lay in a registered
+code range. A nested call also replaced the scope of the first call.
 
 ## Service entry 0x2E18 for the job code (#398)
 
