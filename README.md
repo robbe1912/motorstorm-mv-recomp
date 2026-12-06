@@ -7,7 +7,7 @@ Work in progress: Windows runner, translation tools, a modified [ps3recomp](http
 ## Current status and measured framerate
 
 - **Test host:** AMD Ryzen 5 5600X (6 cores / 12 threads) and NVIDIA GeForce RTX 3080, Windows 11, 1280×720 D3D12.
-- **Measured in-race speed:** **30.0 FPS** settled (`33.3 ms` mean, `33.0 ms` median across two screen-verified runs on build `08e42fb6`, 6 SPURS lanes, zero unresolved indirect calls).
+- **Measured in-race speed:** **48.9 FPS** at the race start (`20.19 ms` median frame time, `48.94 ± 0.21` FPS over 4 runs on build `647fb4f92f93`, 6 SPURS lanes, zero unresolved indirect calls). The PPU tree lifted with the current lifter gives this against 45.6 FPS (`21.78 ms`) for the tree before it, in one alternating chain.
 - **Scope note:** Automated menu replay enters the race with idle race input. A full multi-lap player-driven race at target speed has **not** been demonstrated yet.
 - **Performance targets:** at least 30 FPS on Steam Deck and at least 60 FPS on the RTX 3080 / Ryzen 5 5600X host.
 

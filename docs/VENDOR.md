@@ -5004,3 +5004,36 @@ module runs on a SPURS task thread and does not block the main thread, so
 the gain is one host core, not main-thread time. The `[spu-ovl]` probe HIT
 line prints 16 times per process, so the log holds no line of the image 24
 dispatch.
+
+## Production PPU tree lifted with the current lifter
+
+The production builds used the tree `ppu5-vmx-local` (Wave 1) until
+2026-12-06. That tree has no whole-vector VMX emission: 17,977 calls of the
+exact VMX helpers and 21,611 lane-wise vector loads and stores. The tree
+`ppu5-mainlift-20261204` is the lift of the lifter of main (last change
+`d096adf9`): 29,068 `ppu_vx_*` sites and 3,430 lane-wise loads and stores.
+Both trees are local inputs. `config/local.json` names the tree in
+`generated`. A native binding that pins a lifted body pins the body of this
+tree.
+
+Tree checks on `ppu5-mainlift-20261204/ppu`:
+`python scripts/check_ppu_jumptables.py --tree <dir>` and
+`python scripts/check_ppu_lift_coverage.py --tree <dir>` pass.
+
+Measured result (2026-12-06, chain R, game commit `194e9743`, 4 runs per
+arm, alternating arms, race start with idle race input, last 60 s of each
+run):
+
+| arm | exe | fps | p50 ms | p90 ms | p99 ms | over 33 ms |
+| --- | --- | --- | --- | --- | --- | --- |
+| tree before | `4578df444288` | 45.57 ± 0.19 | 21.78 ± 0.08 | 23.70 | 27.13 | 0.6 % |
+| relift | `647fb4f92f93` | 48.94 ± 0.21 | 20.19 ± 0.08 | 22.24 | 25.68 | 0.4 % |
+
+p50 delta −1.59 ms, Welch t −7.93. All 8 runs reached the race (4 of 4 per
+arm). The relift logs 0 `[ppu] unresolved indirect call` lines. Each run of
+both arms logs the same 7 `[pm-jobmod] UNRECOGNIZED module` lines.
+
+Captured frames: the 22 menu captures of a run of each arm are equal (mean
+absolute difference 0). The race captures differ as much between two runs of
+one tree (mean absolute difference 11.8 and 12.8 per channel) as between the
+two trees (11.9 and 12.8).
