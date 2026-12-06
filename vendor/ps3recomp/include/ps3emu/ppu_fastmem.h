@@ -883,7 +883,7 @@ static __inline PPU_FM_NOINLINE void ppu_fm_write64_out(uint64_t a, uint64_t v)
  * out-of-line function. */
 
 #define PPU_FM_LEAN_READ(name, type)                                          \
-    static PPU_FM_FAST type name(uint64_t a)                                  \
+    static __inline PPU_FM_FAST type name(uint64_t a)                         \
     {                                                                         \
         uint32_t ea = (uint32_t)a;                                            \
         unsigned char k = ppu_fm_page(ea >> PPU_FM_PAGE_SHIFT);               \
@@ -896,7 +896,7 @@ static __inline PPU_FM_NOINLINE void ppu_fm_write64_out(uint64_t a, uint64_t v)
     }
 
 #define PPU_FM_LEAN_WRITE(name, type)                                         \
-    static PPU_FM_FAST void name(uint64_t a, type v)                          \
+    static __inline PPU_FM_FAST void name(uint64_t a, type v)                 \
     {                                                                         \
         uint32_t ea = (uint32_t)a;                                            \
         unsigned char k = ppu_fm_page(ea >> PPU_FM_PAGE_SHIFT);               \
