@@ -5115,4 +5115,26 @@ cases: two learned ranges in one block with a GET inside the first range, a
 wrap of the ring with a reused slot, and a record that ends past the local
 store. Five new mutants are rejected.
 
+### Admission test: no change of the code
+
+`spu_native_owned_run_ok` runs at each drain dispatch. The dump holds 446
+samples of the function (3.5 percent of the lane samples). 169 samples are
+at the stop-list condition, 62 at the end of the function and 28 at the
+owner return.
+
+The function takes each process-wide switch from the admission word
+(`SPU_ADM_GATE`, `SPU_ADM_STOP`, `SPU_ADM_IMAGE`, `SPU_ADM_SVC`,
+`SPU_ADM_PROBE`, `SPU_ADM_UNRESOLVED`). Its other tests read state that
+changes at run time: `image_id`, `ls`, `pc`, `irq_frame`, `irq_saved`,
+`int_enable`, `event_status`, `event_mask` and `resident_code[]` of the
+context, and the thread-local service scope. The admission word is one
+value for the process. A fold of that state into the word changes what is
+admitted. `scripts/check_spu_admission_fold.py` rejects that fold (mutants
+`interrupt-registers-not-per-call` and `pending-interrupt-not-per-call`).
+
+The cost is in the reads of fields that are spread over `spu_context`. A
+pack of these fields is a candidate for a later change. This change leaves
+the function as it is. `python scripts/check_spu_gate_diet.py` and
+`python scripts/check_spu_admission_fold.py --mutants` pass unchanged.
+
 Measured result: none. No run yet.
