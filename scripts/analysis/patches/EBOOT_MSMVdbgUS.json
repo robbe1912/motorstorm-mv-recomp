@@ -16,7 +16,15 @@
     "now": "li r8, 1"
   },
   {
-    "name": "menu timer: step mode 1, the frame time is measured",
+    "name": "menu and vehicle preview timer: step mode 1, the frame time is measured",
+    "address": "0x46E018",
+    "expect": "0x38C00000",
+    "word": "0x38C00001",
+    "was": "li r6, 0",
+    "now": "li r6, 1"
+  },
+  {
+    "name": "GoAsync transition timer: step mode 1, the frame time is measured",
     "address": "0x46E064",
     "expect": "0x38C00000",
     "word": "0x38C00001",

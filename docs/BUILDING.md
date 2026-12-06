@@ -77,36 +77,55 @@ An entry can also name its instructions for the check: `was` is the
 instruction of `expect` and `now` is the instruction of `word`, in the text of
 capstone.
 
-The debug table holds six entries for the frame time step (#341). The main
+The debug table holds seven entries for the frame time step (#341). The main
 game timer uses a fixed step of 33,333 us for each frame in the game play
 states. The game time is then `frames x step`, not the wall clock time: at
 52 FPS it runs at 1.73x. A measured step alone failed. The physics then ran
-2 to 3 substeps for each frame, and the race ran at 10 to 13 FPS. Entries 1
-and 3 set a time mode to the measured frame time. Entry 2 sets the fixed step
-count of time mode A to 1. Entries 4 to 6 hold the physics at one substep for
+2 to 3 substeps for each frame, and the race ran at 10 to 13 FPS. Entries 1,
+3 and 4 set a time mode to the measured frame time. Entry 2 sets the fixed step
+count of time mode A to 1. Entries 5 to 7 hold the physics at one substep for
 each frame.
+
+The main timer gets its time mode from three time modes of the game:
+
+- Time mode at `Config + 0x08` (entry 3): the mode from the boot to the race
+  start, thus the mode of the main menu and of the vehicle preview.
+  `Config::Config` builds it. `Config::ExecuteAsync` and `Config::Execute`
+  select it.
+- Time mode at `Config + 0x30` (entry 4): the mode of the transition of
+  `Config::GoAsync` only.
+- Time mode A (entries 1 and 2): the mode of the race. `Config::Execute`
+  selects it at the race start.
+
+`Config::C2` (0x46E4B4) builds the same two fixed modes at 0x46E4E8 and at
+0x46E534. It has no caller in the ELF, so the table does not patch it.
+`Config::C1` (0x46DFE4) has one caller: `Server::Initialise`.
 
 | # | Address | Site | Change | Purpose |
 | --- | --- | --- | --- | --- |
 | 1 | 0x131C0 | `func_000130C4` (`main`), time mode A | step mode 0 to 1 | Race timer: the frame time is measured |
 | 2 | 0x131C4 | `func_000130C4` (`main`), time mode A | fixed step count 2 to 1 | The value of the retail patch |
-| 3 | 0x46E064 | `func_0046DFE4` (`Config::Config`), time mode at `Config + 0x30` | step mode 0 to 1 | Menu and vehicle preview timer: the frame time is measured |
-| 4 | 0x4F0F50 | `func_004F0BF0` (`HavokUpdate`) | substep count factor 59 to 1 | One physics substep for each frame; the substep is the frame time |
-| 5 | 0x4F0D4C | `func_004F0BF0` (`HavokUpdate`), frame over 50.8 ms | substep count 3 to 1 | One substep after a long frame |
-| 6 | 0x4F0D50 | `func_004F0BF0` (`HavokUpdate`), frame over 50.8 ms | substep of 1/59 s to 50.8 ms | The simulation continues after a long frame |
+| 3 | 0x46E018 | `func_0046DFE4` (`Config::Config`), time mode at `Config + 0x08` | step mode 0 to 1 | Menu and vehicle preview timer: the frame time is measured |
+| 4 | 0x46E064 | `func_0046DFE4` (`Config::Config`), time mode at `Config + 0x30` | step mode 0 to 1 | `Config::GoAsync` transition timer: the frame time is measured |
+| 5 | 0x4F0F50 | `func_004F0BF0` (`HavokUpdate`) | substep count factor 59 to 1 | One physics substep for each frame; the substep is the frame time |
+| 6 | 0x4F0D4C | `func_004F0BF0` (`HavokUpdate`), frame over 50.8 ms | substep count 3 to 1 | One substep after a long frame |
+| 7 | 0x4F0D50 | `func_004F0BF0` (`HavokUpdate`), frame over 50.8 ms | substep of 1/59 s to 50.8 ms | The simulation continues after a long frame |
 
-Limits of the six entries:
+Limits of the seven entries:
 
 - The physics step is the frame time. The console uses 16.7 ms. Stability at
   25 to 33 ms steps is not tested. The user evaluates the vehicle behavior.
 - The countdown is frame based: 180 frames, thus 4.5 s at 40 FPS.
 - The 1/30 s and 1/60 s constants stay per frame.
-- The time mode at `Config + 0x08` (0x46E018) stays fixed. No run showed it as
-  the mode of the main timer.
 
-The retail table holds entries 1 and 2 at 0x13030 and 0x13034. Its words are
-the words of the RPCS3 community patch. The retail entries have no `was` and
-`now` fields. The retail table was not built or run here.
+Warning: do not use the retail table for play. The two timer entries of
+`EBOOT.json` (0x13030 and 0x13034) alone are the DT2 configuration. On the
+debug ELF, the same two words left the menus at a fixed step, and the race ran
+at 10 to 13 FPS with 75 to 110 ms frames (run `20261206T213225.459953Z`).
+The four Havok sites and the menu site are not mapped for the retail ELF.
+The retail words are the words of the RPCS3 community patch. The retail
+entries have no `was` and `now` fields. The retail table was not built or run
+here.
 
 `python scripts/check_ppu_lifter_patches.py` proves the lifter option and both
 tables without the game. It runs the lifter on 16 bytes of guest code and
