@@ -30,29 +30,5 @@
     "word": "0x38C00001",
     "was": "li r6, 0",
     "now": "li r6, 1"
-  },
-  {
-    "name": "Havok update: one substep, the substep is the frame time",
-    "address": "0x4F0F50",
-    "expect": "0xEC210032",
-    "word": "0xC0220EFC",
-    "was": "fmuls f1, f1, f0",
-    "now": "lfs f1, 0xefc(r2)"
-  },
-  {
-    "name": "Havok update: one substep after a long frame",
-    "address": "0x4F0D4C",
-    "expect": "0x3B400003",
-    "word": "0x3B400001",
-    "was": "li r26, 3",
-    "now": "li r26, 1"
-  },
-  {
-    "name": "Havok update: long frame substep of 50.8 ms",
-    "address": "0x4F0D50",
-    "expect": "0xC3E21A18",
-    "word": "0xC3E21A10",
-    "was": "lfs f31, 0x1a18(r2)",
-    "now": "lfs f31, 0x1a10(r2)"
   }
 ]
