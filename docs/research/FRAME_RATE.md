@@ -1,6 +1,6 @@
 # Frame rate independence
 
-Status: research, 2026-12-06. One game experiment (section 10). The code change is not made.
+Status: research, 2026-12-07. The game experiments are in sections 10, 11 and 12. The patch table of DT4 (four timer words, section 12) is in pull request #429. The `main` branch has no change of the frame time step.
 All guest addresses are from the debug US ELF `EBOOT_MSMVdbgUS.ELF` (it has a
 symbol table) unless the text says "retail". Addresses of the lifted tree are
 from `build/generated/ppu5-mainlift-20261204/ppu/`. The line numbers of that
@@ -11,10 +11,11 @@ tree are valid for the tree that the lifter produced on 2026-12-04.
 1. The game logic runs with a fixed step for each frame. `main` builds `TimeMode(60, true, StepMode 0, 1.0, 2, true)` at 0x131B4 to 0x131D0: 33,333 us for each frame. `VehicleMenuState::ExitAction` sets the fixed step count to 1 before the race (section 4.6): 16,667 us for each frame. `Timer::Step` 0x673704 copies that value into the frame delta when the step mode is 0.
 2. The game speed is proportional to the frame rate. In the menus the speed is the frame rate / 30. In the race the speed is the frame rate / 60. The recomp race at 41 to 45 FPS runs at 0.68 to 0.75 of the real speed. The menus at 55 to 58 FPS run at 1.8 times the real speed.
 3. The RPCS3 patch writes `li r6,1` and `li r8,1` into that constructor call in the retail ELF (0x13030, 0x13034). r6 is the step mode (1 = measured delta time). r8 is the fixed step count. The debug ELF has the same call at 0x131C0 and 0x131C4.
-4. The recomp must set the step mode to 1 at 0x131C0. Then `Timer::Step` takes the delta from `sys_time_get_system_time`. All readers of the main timer get a measured time.
-5. Four systems do not follow that delta and need their own change: the countdown (frame counter), the Havok substep count (`round(dt * 59)`), render and wheel code with a 1/30 s constant, and menu tickers with a 1/60 s constant. The camera uses its own time stamps. No camera constant was found.
+4. The recomp must set the step mode to 1 in the three fixed `TimeMode` constructions that the main timer uses (section 12): `main` 0x131C0 (race), `Config::Config` 0x46E018 (main menu and vehicle preview) and `Config::Config` 0x46E064 (`Config::GoAsync` transition). Then `Timer::Step` takes the delta from `sys_time_get_system_time`. All readers of the main timer get a measured time.
+5. Three systems do not follow that delta and need their own change, each after DT4: the countdown (frame counter), render and wheel code with a 1/30 s constant, and menu tickers with a 1/60 s constant. The Havok substep logic of the game stays: `n = ceil(dt * 59)` substeps of `dt / n`, at most 16.95 ms. The camera uses its own time stamps. No camera constant was found.
 6. The game has no 30 Hz limiter code. The console cadence comes from one `cellGcmSetWaitFlip` per frame. The recomp releases that wait 16.68 ms after the previous completion. The frame rate is then `1 / max(16.68 ms, frame cost)`.
 7. Timers T2 and T3 (`GlobalVars+0x70`, `+0x90`) already use a real-time step mode. They do not change with item 1.
+8. Only matched runs count for a frame rate (section 12). A stalled replay run runs the race at 10 to 12 FPS in every exe.
 
 ## Sources
 
@@ -131,6 +132,7 @@ The real-time path of `Timer::Step` (0x6737C4 to 0x67380C) has no clamp: delta =
 The debug ELF has the two instructions at `main` 0x131C0 (`li r6,0`) and 0x131C4 (`li r8,2`), with the call at 0x131D0. Lifted form: `ppu_recomp.cpp_000.cpp` lines 3918 and 3919 (`ctx->gpr[6] = 0`, `ctx->gpr[8] = 2`), call at line 3922 (`func_006730BC`).
 
 The default constructor `TimeMode()` 0x672E80 makes step mode 1. The kernel default is the real-time mode. `main` selects the fixed step for the game.
+`Config::Config()` 0x46DFE4 selects the fixed step two more times (calls 0x46E044 and 0x46E070). Section 12 has the four words of the DT4 patch.
 
 ## 3. Time sources
 
@@ -247,7 +249,7 @@ Entry B (lifted label `loc_004F0D10`, line 223998): dt = T1 delta (0x4F0D28). Li
 | 224017 | Label `loc_004F0D54`: start of the substep loop | 0x4F0D54 |
 | 224151 | `f0 = *(float*)(r2 + 0x1A20)` (59.0f at GOT 0xE8C0E0) | 0x4F0F4C |
 | 224152 | `f1 = fmul(dt, f0)` = dt * 59 | 0x4F0F50 |
-| 224156 | `ppu_f2i32(f12, 0)` and the compare with 0x4B7FFFFF: round to nearest | 0x4F0F60 to 0x4F0FB8 |
+| 224156 | `ppu_f2i32(f12, 0)` and the compare with 0x4B7FFFFF: truncate to an integer. The code adds 1 at 0x4F1078, so `n = ceil(dt * 59)` (section 11) | 0x4F0F60 to 0x4F0FB8, 0x4F1078 |
 | 224180 | At `loc_004F0FBC` (line 224179): `ppu_f2i64(f12, 0)` = `n` | 0x4F0FBC |
 | 224181 | `f31 = fdiv(f13, f1)` = dt / n = substep | 0x4F0FC0 |
 | 224185 | `r26 = (u32)n` (line 224184, 0x4F0FCC), `goto loc_004F0D54` | 0x4F0FD0 |
@@ -256,14 +258,15 @@ Entry B (lifted label `loc_004F0D10`, line 223998): dt = T1 delta (0x4F0D28). Li
 
 If dt > 0.05084746, the code uses n = 3 and a substep of 1/59 s (0x3C8AD8F3 at GOT 0xE8C0D8).
 
-| Frame rate | dt | n = round(dt * 59) | Substep |
+| Frame rate | dt | n = ceil(dt * 59) | Substep = dt / n |
 | --- | --- | --- | --- |
 | 30 FPS (console) | 33.3 ms | 2 | 16.7 ms |
-| 45 FPS | 22.2 ms | 1 | 22.2 ms |
-| 50 FPS | 20.0 ms | 1 | 20.0 ms |
+| 40 FPS | 25.0 ms | 2 | 12.5 ms |
+| 45 FPS | 22.2 ms | 2 | 11.1 ms |
+| 50 FPS | 20.0 ms | 2 | 10.0 ms |
 | 60 FPS | 16.7 ms | 1 | 16.7 ms |
 
-With the measured delta at 45 to 50 FPS, the physics substep is 20 to 22 ms.
+With the measured delta at 40 to 50 FPS, the physics substep is 10 to 12.5 ms (`n` = 2).
 The console substep is 16.7 ms. [INFERENCE] This difference causes the change
 of the vehicle grip that the patch notes name.
 
@@ -294,8 +297,8 @@ Reproduce: `python callers_of.py "SetTimeStepMode|SetFixedTimeStep"` and
 `python ppcdis.py 0x55C670 0x55C6C4`.
 
 Vehicle update completions in the recomp (section 10): about 6 for each race
-frame in the base build. That is one Havok substep for each frame (`n` is 1),
-which agrees with a step of 16,667 us (`round(0.016667 * 59)` is 1).
+frame in the base build and in the step mode 1 build. The counter does not
+count Havok substeps (section 10). It cannot prove the substep count.
 
 ### 4.7 Search for time constants
 
@@ -328,15 +331,15 @@ float equal to 1/30, 1/60, 1/50, 30, 60 or 50. SPU code builds constants with
 
 | Address | System | Constant today | Required change |
 | --- | --- | --- | --- |
-| `main` 0x131C0; `Timer::Step` 0x673778 | Frame delta T1 and all systems of section 4.3 | 33,333 us in the menus, 16,667 us in the race (section 4.6), for each frame | Step mode 1: measured delta (change 1) |
-| `HavokUpdate` 0x4F0F4C to 0x4F0FBC | Physics substep | `n = round(dt * 59)`, substep `dt / n`: 16,667 us at 60 FPS and at 30 FPS; 20 to 25 ms at 40 to 50 FPS with the measured delta | Fixed substep 1/60 s with an accumulator (change 3) |
+| `main` 0x131C0; `Config::Config` 0x46E018, 0x46E064; `Timer::Step` 0x673778 | Frame delta T1 and all systems of section 4.3 | 33,333 us in the menus and in the vehicle preview, 16,667 us in the race (section 4.6), for each frame | Step mode 1 in three `TimeMode` constructions: measured delta (change 1, DT4 in section 12) |
+| `HavokUpdate` 0x4F0F4C to 0x4F0FBC | Physics substep | `n = ceil(dt * 59)`, substep `dt / n`: 16,667 us at 60 FPS and at 30 FPS; 10 to 12.5 ms at 40 to 50 FPS with the measured delta | No change. The logic of the game stays (section 7 item 3) |
 | `GAMEFLOWMANAGER::HasCountdownElapsed` 0x38CAD0 to 0x38CAF8; inline copy in `onMsgUpdate` 0x392EB0 to 0x392EC0; tick count at 0x38D8C0 to 0x38D8D4 and 0x391DE0 to 0x391E00 | Countdown | Frames. Ticks = seconds * (refresh rate / fixed step count): 180 in the race (count 1, section 4.6). Counter +0x70 grows by 1 at 0x390D7C to 0x390D80 for each `onMsgUpdate`. Start value in +0x8C (0x391DB4 to 0x391DD4). | Compare a measured time with seconds * 1,000,000 us (change 4) |
 | `MotorStormRender::EvaluateWorldTransforms` 0x26DAC0 | Render: world transforms | 1/30 s for each frame | Multiply by `delta / (1/30)` (change 5) |
 | `WheelCommandListCallback::RenderPreamble` 0x6DCA50, `DefaultCallback` 0x6DD464, `UnblendedCallback` 0x6DDAA4, `BlendedCallback` 0x6DE0E8, `UnblendedRenderCommandListCallback` 0x6DE730 | Render: wheel command lists | 1/30 s for each frame | Multiply by `delta / (1/30)` (change 5) |
 | `evo::Ticker::update` 0x3EB098, `evo::GuiWidget::updateTime` 0x57C9C8, `evo::GuiBack::process` 0x57C460, `dlc::GuiWidget::updateTime` 0x2CAA70, `dlc::GuiBack::process` 0x2E46C8 | Menus and HUD tickers | 1/60 s for each frame | Multiply by `delta / (1/60)` (change 6) |
 | `CameraSystem::Update` 0x217168 | Camera | Own time stamps (`GetHiResTime` 0x21BA44, ring of stamps 0x21BA5C to 0x21BA90). Sets `SetVSyncMode(true)` 0x21BB10 and `ForceMinTimeStepInterval(true)` 0x21BB2C on `GlobalVars+0x00`. T1 delta in `UpdateBoostFOV` 0x1EECC8. | Not found: no per-frame constant identified. Open. |
 | `GagActionRam::OnCollision` 0x1C046C, `RegisterPackets` 0xB567D4, `cMedius::AddToPlayersMetHistory` 0x90C184 | Gag action, online | 1/30 s | Not traced. Open. |
-| `evo::vehicle::Wheel::setFriction` 0x8A9880, `SurfaceProperties::GetSurfaceFriction` 0x6CDE38 | Tire grip | No 1/30 or 1/60 load in these functions. | [INFERENCE] Grip follows the physics substep: change 3. |
+| `evo::vehicle::Wheel::setFriction` 0x8A9880, `SurfaceProperties::GetSurfaceFriction` 0x6CDE38 | Tire grip | No 1/30 or 1/60 s load in these functions. | [INFERENCE] Grip follows the physics substep. DT4 keeps the substep logic of the game (section 7 item 3). |
 | not found | Water drag | No function symbol has "water" in game code. | None for this game. The water defect belongs to the sequel. |
 
 Details of the countdown (for change 4):
@@ -397,36 +400,43 @@ The order is the order of work. Each item names the guest function, the change,
 the proof without a game run, and the risk. "Fixture" means a `ppu_context`
 with a small block of guest memory and a controlled `sys_time_get_system_time`.
 
+DT4 (section 12) is the patch to ship: item 1 at three sites, four words. Items 4 to 7
+are later changes after DT4. Item 3 is not planned.
+
 1. Step mode (the retail patch).
    - Guest function: `main` 0x130C4 (`func_000130C4`, `ppu_recomp.cpp_000.cpp` line 3835). Change 0x131C0 `li r6,0` to `li r6,1` (lifted line 3918: `ctx->gpr[6] = 0` to `1`). Also 0x131C4 `li r8,2` to `li r8,1` (lifted line 3919) to match the retail patch. A native binding replaces a complete function. For one instruction, use a guest patch table with the original instruction word as the anchor. Apply it when the tree is prepared (`prepare` and `transform` in `scripts/native_game_binding.py`). Do not edit the lifted file: the lifter produces it again.
    - Alternative: a `Contract` on `func_006730BC` that forces r6 to 1. It changes all six constructor calls, also the static one at 0x111A8. Less exact.
-   - Proof: fixture test on `func_00673704` with step mode 1 and a time sequence of 16,667, 22,222 and 33,333 us. Assert that each delta is equal to the step and that the total is the sum. Control with step mode 0: 33,333 each time. A check script asserts the two patched words in the prepared tree.
+   - Proof: fixture test on `func_00673704` with step mode 1 and a time sequence of 16,667, 22,222 and 33,333 us. Assert that each delta is equal to the step and that the total is the sum. Control with step mode 0: 33,333 each time. A check script asserts the four patched words in the prepared tree.
    - Risk: low. It is the retail patch. The T1 total follows the wall clock after a stall.
+   - DT4 adds two words in `Config::Config()` 0x46DFE4: 0x46E018 `li r6,0` to `li r6,1` (`Config + 0x08`: main menu and vehicle preview) and 0x46E064 `li r6,0` to `li r6,1` (`Config + 0x30`: `Config::GoAsync` transition). The retail patch alone does not change the main menu and the vehicle preview. Section 12 has the table.
 2. Clamp of the delta.
    - Guest function: `Timer::Step` 0x673704 (`func_00673704`, `ppu_recomp.cpp_003.cpp` line 68887), path 0x6737C4 to 0x67380C. Change: delta = min(delta, 50,847 us) in a native replacement of the function. The Havok code has the same limit at 0x4F0C50 (0x3D50456C at GOT 0xE8C0D0).
    - Proof: fixture with one step of 500,000 us. Assert a total increase of 50,847 us.
    - Risk: the lap time falls behind the wall clock after a stall. Without the clamp, a long step gives one large physics step.
-3. Fixed physics substep with an accumulator.
-   - Guest function: `HavokUpdate(Construct*)` 0x4F0C50 (`func_004F0C50`, `ppu_recomp.cpp_002.cpp`), entry B, statements of section 4.5. Change: replace lifted lines 224151 to 224185 (the computation of `n` and `substep`) with one call to a host helper. The helper keeps a static accumulator and computes: `acc += dt; n = floor(acc * 60)`, minimum 1 and at most 3; `acc -= n / 60`; substep = 1/60 s. The console substep is also 1/60 s: at 60 FPS `n` is 1 and `dt / n` is 16,667 us; at 30 FPS `n` is 2 and `dt / n` is 16,667 us. The constant 59.0 in the guest code is a rounding threshold, not the step rate. The helper writes `n` to r26 and the substep to f31. The code then goes to `loc_004F0D54` as before. The normal path runs only when dt is at most 0.05084746 s (compare at `loc_004F0D10`, lifted lines 224012 to 224014). Three is the count that the unrolled loop supports, so the helper caps `n` at 3 and holds the rest in `acc`. The carry keeps the sum of the substeps equal to the sum of dt while `n` stays below the cap.
-   - Result: 60 physics steps in each second at each frame rate, each of 1/60 s, the same as the console. At 41 FPS a frame has 1 or 2 steps. At 60 FPS most frames have 1 step.
-   - Minimal form without an accumulator: `n = ceil(dt * 59)`. The substep is then at most 1/59 s. At 45 to 50 FPS the cost grows by 50 to 66 percent (2 steps for each frame).
-   - Proof: test of the substep function with the dt sequences 1/30, 1/45, 1/50, 1/60 and one mixed sequence. Assert: each substep is 1/59 s; 59 steps, plus or minus 1, in each window of 1 s; the accumulator is below 1/59 s. Game scenario after the run: replay with a fixed throttle. The vehicle position after N seconds is equal to the 30 FPS baseline within 5 percent.
-   - Risk: the cost of a frame changes between 1 and 2 steps. The virtual method 5 (AI and vehicle logic) runs n times for each frame, the same as the console.
+3. Physics substep: no change planned. The logic of the game stays.
+   - The game computes `n = ceil(dt * 59)` substeps for each frame and `substep = dt / n`. One substep is at most 16.95 ms. At 30 FPS this is 2 substeps of 16.7 ms, the console step. At 40 FPS this is 2 substeps of 12.5 ms.
+   - Reason: the first design of this item was a fixed substep of 1/60 s with an accumulator. It came from a collapse of DT2. That collapse was a stall of the replay, not the patch (section 11). In the matched pair, DT2 with `n` = 2 costs 0.81 ms more p50 than the base with `n` = 1.
+   - An accumulator is a fallback only. Use it if the A/B of DT4 or the user shows glitches at 30 FPS. Fallback design: replace lifted lines 224151 to 224185 (the computation of `n` and `substep`) with one call to a host helper. The helper keeps a static accumulator and computes: `acc += dt; n = floor(acc * 60)`, minimum 1 and at most 3; `acc -= n / 60`; substep = 1/60 s. The helper writes `n` to r26 and the substep to f31. The code then goes to `loc_004F0D54` as before. Proof: test of the helper with the dt sequences 1/30, 1/45, 1/50, 1/60 and one mixed sequence. Assert: each substep is 1/59 s; 59 steps, plus or minus 1, in each window of 1 s; the accumulator is below 1/59 s.
+   - Risk of DT4: none in `HavokUpdate`. DT4 changes no instruction of it. [INFERENCE] The substep is 10 to 12.5 ms at 40 to 50 FPS and 16.7 ms on the console. The user evaluates glitches at 30 FPS.
 4. Countdown with a measured time.
    - Guest functions: `GAMEFLOWMANAGER::HasCountdownElapsed(int)` 0x38CA50 (`func_00038CA50`) and `GAMEFLOWMANAGER::onMsgUpdate` 0x390BD4 (`func_00390BD4`, `ppu_recomp.cpp_001.cpp` line 421803), inline compare at 0x392EB0 to 0x392EC0. Change: at the start of the countdown (0x391DB4 to 0x391DD4), store the T1 total in us (`g_pGlobalVars` -> +0x58) in a new static. Each compare computes `total - start >= GameFlow_CountDown321Secs * 1,000,000`. A native binding of `func_00038CA50` alone is not sufficient: the inline copy stays frame based.
    - Proof: fixture with a delta of 33,333 us, 22,222 us and 16,667 us. Assert that the countdown ends after 3.000 s, plus or minus one frame, in the three sequences. Game scenario: wall time from "3" to "GO" is 3.0 s, plus or minus 0.1 s, at 30, 45 and 60 FPS.
    - Risk: medium. Two compare sites. The display of the numbers (0x38FC6C) also reads the tick count. It needs a check.
+   - Order: a later change after DT4.
 5. Render sites with the 1/30 s constant.
    - Guest functions: 0x26DAC0, 0x6DCA50, 0x6DD464, 0x6DDAA4, 0x6DE0E8, 0x6DE730. Change: load the T1 delta in seconds and multiply by `delta / (1/30)`. One helper gives the scale (the `step / baseline` pattern of the gta-vcs-recomp project).
    - Proof: decompile each site before the change. Then a replay with a fixed throttle: the wheel rotation and the world transform after N seconds are equal to the 30 FPS baseline within 5 percent.
    - Risk: medium. [INFERENCE] The role of the constant at each site is not traced. A wrong scale gives a visible jump of the wheels.
+   - Order: a later change after DT4.
 6. Menu tickers with the 1/60 s constant.
    - Guest functions: 0x3EB098, 0x57C9C8, 0x57C460, 0x2CAA70, 0x2E46C8. Change: multiply by `delta / (1/60)`.
    - Proof: fixture test of `evo::Ticker::update` with a delta of 16,667 us and of 22,222 us. Assert the same scroll position after 1 simulated second.
    - Risk: low. Menus only.
+   - Order: a later change after DT4.
 7. Audit script.
    - New `tools/framerate_audit.py` (pattern of gta-vcs-recomp): forced deltas 33,333 us, 22,222 us, 16,667 us. It compares these metrics with the 30 FPS baseline: timer total against the wall clock, physics steps per simulated second, countdown time, ticker position. Tolerance 5 percent.
    - Risk: none. It is a test.
+   - Order: a later change after DT4.
 
 ## 8. Open items
 
@@ -440,6 +450,8 @@ with a small block of guest memory and a controlled `sys_time_get_system_time`.
 | Display of the countdown numbers | Call list of `GAMEFLOWMANAGER::Render` | Reads the tick count at 0x38FC6C. Logic not traced. |
 | Frame interval distribution in the recomp (menus reach 51 to 78 FPS) | None | Not measured. |
 | Ghidra decompile of `HavokUpdate`, `CameraSystem::Update`, `GAMEFLOWMANAGER::onMsgUpdate` | `dsm.open` | The analysis did not finish in the time of this task. All results are from capstone and the symbol table. |
+| Cause of the stall of the replay at the race confirmation | Last replay label of each run (section 12) | Open. A stalled run runs the race at 10 to 12 FPS in every exe. |
+| Measured A/B of DT4 (four timer words) | None | Open (section 12). |
 
 ## 9. Commands that reproduce the tables
 
@@ -527,7 +539,154 @@ profile with no player input.
 
 The frame time difference is +0.67 ms, Welch t = +1.52 (not significant).
 The vehicle update completions are equal: about 6 for each race frame in
-both arms, which is one Havok substep for each frame. The substep count does
-not change because `round(0.016667 * 59)` and `round(0.024 * 59)` are both 1.
-The counter cannot show the simulation speed. A speed proof needs a
-time-based measure (change 7).
+both arms. `HavokUpdate` computes `n = ceil(dt * 59)` (section 11), so the
+base arm has `n` = 1 (fixed step of 16,667 us) and the step mode 1 arm has
+`n` = 2 (measured delta of about 24 ms). The equal counts show that the
+counter does not count Havok substeps. The counter cannot show the
+simulation speed. A speed proof needs a time-based measure (change 7).
+
+## 11. Ground truth from the write-watch runs (2026-12-06)
+
+Source: `PS3RECOMP_VM_WRITE_WATCH=1` on the timer addresses 0x0FEFFC28 to 0x0FEFFC9C. Runs
+`20261206T212817.562704Z` (base) and `20261206T213225.459953Z` (DT2). Run 213225 is a stalled
+replay run (section 12). Its T1 deltas show the measured path. Its frame rate is not a result.
+Analysis scripts are in `E:/GitRepos/motorstorm-wave1-ppu/temp/framerate/` (`phase_fps.py`,
+`got_floats.py`). The write-watch collapse is `ww_fields2.py` in
+`E:/GitRepos/motorstorm-wave1-ppu/temp/`. Design brief: `dt3_design.md` in the directory of the
+analysis scripts.
+
+- The game switches the `TimeMode*` of T1 (0x0FEFFC90) at run time. The race start
+  (`Config::Execute` +0x5A8) selects the TimeMode that `main` builds (A, 0x0FEFFC28).
+  `Config::ExecuteAsync` +0x180 and `Config::Execute` +0x2FC select a fixed TimeMode at run
+  address 0x440F3A08 (fixed step 16,667 us; 33,333 us after the vehicle menu entry).
+  `Config::GoAsync` +0xD08 selects a fixed TimeMode at run address 0x440F3A30. `ProgressUpdate`
+  0x11450 sets a static real-time mode (0x10138F20) around `ApplicationProcessing` and restores
+  the saved mode. The names of the two fixed modes come from the static analysis of 2026-12-07
+  (section 12): 0x440F3A08 is `Config + 0x08`, the mode of the main menu and the vehicle preview.
+  0x440F3A30 is `Config + 0x30`, a transition of `Config::GoAsync` only.
+- Thus a patch of the `main` constructor alone (the retail patch, DT2) does not change the
+  main menu and the vehicle preview. The base run stays in the vehicle preview at 52 FPS with
+  a T1 delta of 33,333 us: game time runs at 1.73x.
+- `HavokUpdate` entry B computes `n = ceil(dt * 59)` (0x4F0F60 truncate, 0x4F1078 add 1), not
+  the nearest integer. A frame of 17 ms or more gives n = 2. A frame over 50.847 ms gives
+  n = 3 with a substep of 1/59 s.
+- DT2 result in run 213225: this is a stalled replay run. Its last label is
+  `MOHAWK-observed-normal-race-confirmation-stalled`. The replay sends the race-confirmation
+  press a second time while the bike menu is still on screen. The race then runs at 10 to 13 FPS
+  with 75 to 110 ms frames from t=100 s. Each frame has 3 substeps. Game time is 0.66x: a frame
+  over 50.8 ms gets 3 substeps of 1/59 s (the clamp of the game).
+- The stall causes the low frame rate of that run. The DT2 patch does not cause it. Stalled runs
+  run the race at 10 to 12 FPS in every exe (section 12). The matched pair is DT2 run 192610 at
+  38.7 FPS, p50 24.75 ms, against base run 191807 at 39.7 FPS, p50 23.94 ms. So DT2 has no
+  collapse.
+- The first design inferred from the stalled run that one physics substep costs about 25 ms of
+  main thread time, and that item 3 needs a substep cost below about 12 ms. That inference is
+  wrong. In the matched pair, DT2 with `n` = 2 costs 0.81 ms more p50 than the base with `n` = 1.
+  Part of that is the correct game speed (the base runs the race at 0.70x). [INFERENCE] The
+  substep cost on the main thread is small.
+- DT3, first step (6 words; section 12 supersedes it): step mode 1 for A and for
+  `Config + 0x30` (0x131C0, 0x131C4, 0x46E064), and one physics substep for each frame with a
+  substep equal to the frame time (0x4F0F50 `lfs f1,0xEFC(r2)` = 1.0f; 0x4F0D4C `li r26,1`;
+  0x4F0D50 `lfs f31,0x1A10(r2)` = 50.8 ms for a long frame). The vehicle preview uses
+  `Config + 0x08`, not `Config + 0x30`. Run `20261206T225715.730848Z` failed acceptance 2 in the
+  vehicle preview. Game time is the wall clock time down to about 20 FPS. The frame cost does not
+  grow with dt. The 7-word build (DT3B) is the reference arm. Items 4 to 7 stay open.
+- TOC constants: 0xE8C0D0 = 0.05084746, 0xE8C0D8 = 1/59, 0xE8C0E0 = 59.0, 0xE8B5BC = 1.0f
+  (TOC + 0xEFC). The TOC is 0xE8A6C0.
+
+## 12. DT4: four timer words (2026-12-07)
+
+Source: `dt3_design.md`, second revision of 2026-12-07. DT4 is the patch to ship.
+DT3 (7 words) is the reference arm. The repository patch table of DT4 is in PR #429
+(`scripts/analysis/patches/EBOOT_MSMVdbgUS.json`, 4 entries).
+
+### 12.1 Timer mode map of the game
+
+The main timer T1 (`GlobalVars + 0x50`, guest address 0x0FEFFC78) holds a `TimeMode*`
+(guest address 0x0FEFFC90). The game changes that pointer at run time.
+
+| Time mode | Built by | Selected by | Use |
+| --- | --- | --- | --- |
+| A (0x0FEFFC28) | `main` 0x130C4, call 0x131D0: `TimeMode(60, vsync 1, step mode 0, time rate 1.0, fixed step 2, force min 1)` | `Config::Execute` +0x5A8 at the race start | The race |
+| `Config + 0x08` | `Config::Config()` 0x46DFE4 (`Config::C1`), call 0x46E044: `TimeMode(60, vsync 1, step mode 0, 1.0, 1, 0)` | `Config::Config` (lr 0x46E138), `Config::ExecuteAsync` (store 0x4627F8), `Config::Execute` 0x466354 | The main menu and the vehicle preview, from the boot to the race start. The fixed step count is 2 in the vehicle preview (33,333 us): `VehicleMenuState::EntryAction` passes 2 and `ExitAction` passes 1 to `SetFixedTimeStepFromRefresh` |
+| `Config + 0x30` | `Config::Config()` 0x46DFE4, call 0x46E070: `TimeMode(60, vsync 0, step mode 0, 1.0, 1, 0)` | `Config::GoAsync` only (store after 0x46F690) | A transition |
+| Static 0x10138F20 | `__static_initialization_and_destruction_0`, call 0x111A4: refresh 30, step mode 1 | `ProgressUpdate` 0x11450 around `ApplicationProcessing`; it restores the saved mode | Already step mode 1. No patch |
+| Two fixed modes of `Config::C2` 0x46E4B4 | `Config::C2` (`li r6,0` at 0x46E4E8 and 0x46E534) | No caller in the ELF | No patch |
+
+`Config::C1` has one caller: `Server::Initialise` (call 0x4DEC18). `Config + 0x08` is
+the mode of the main menu and the vehicle preview. `Config + 0x30` is not that mode.
+
+### 12.2 The four words
+
+The row numbers are the rows of the design table.
+
+| Row | Address | Expect | Word | Guest change | Purpose |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 0x131C0 | 0x38C00000 | 0x38C00001 | `li r6,0` to `li r6,1` | A: step mode 1 (race) |
+| 2 | 0x131C4 | 0x39000002 | 0x39000001 | `li r8,2` to `li r8,1` | A: fixed step 1 (retail patch) |
+| 3 | 0x46E064 | 0x38C00000 | 0x38C00001 | `li r6,0` to `li r6,1` | `Config + 0x30`: step mode 1 (`GoAsync` transition) |
+| 7 | 0x46E018 | 0x38C00000 | 0x38C00001 | `li r6,0` to `li r6,1` | `Config + 0x08`: step mode 1 (main menu, vehicle preview) |
+
+Result of DT4: game time is the wall clock time in the main menu, the vehicle
+preview and the race. The substep logic of the game stays: `n = ceil(dt * 59)`
+substeps of `dt / n` each, at most 16.95 ms. At 30 FPS this is the console step:
+2 substeps of 16.7 ms. Below 19.6 FPS (a frame over 50.8 ms) the physics time
+slows: 3 substeps of 1/59 s for each frame.
+
+### 12.3 The three Havok words are dropped
+
+Rows 4, 5 and 6 of the design are three words in `HavokUpdate`: 0x4F0F50 (`n` = 1),
+0x4F0D4C (one substep for a frame over 50.8 ms) and 0x4F0D50 (a substep of 50.8 ms
+for a long frame). DT4 drops them from the table. Reason: they set one substep equal
+to the frame time. That is not the console step. The collapse that justified them
+was a replay stall (section 11). The 7-word build (DT3B) runs as the reference arm
+with `n` = 1: the same game time, with exactly one physics substep for each frame,
+equal to the frame time (16.7 to 50.8 ms). The frame cost does not grow with dt.
+
+### 12.4 Only matched runs count for FPS
+
+Rule for all FPS numbers: only matched runs count. The last replay label of a matched
+run is `MOHAWK-observed-normal-race-confirmation`. A stalled replay run has the last
+label `MOHAWK-observed-normal-race-confirmation-stalled`: the replay sends the
+race-confirmation press a second time while the bike menu is still on screen. The
+race then runs at 10 to 12 FPS in every exe, with 0 `[native-particle-kernel]` lines
+for the first 40 to 70 s. A stalled run counts for T1 delta sums on the measured
+path only. The cause of the stall is open.
+
+Report of the experiment agent (2026-12-07). The tables name a run by the six digits
+of its time (213225 is `20261206T213225.459953Z`).
+
+| Stalled run | Arm | Race FPS | Frame time p50 |
+| --- | --- | --- | --- |
+| 210401 | base, flip cap exe | 11.6 | 79.6 ms |
+| 210729 | base, flip cap exe | 11.4 | 84.6 ms |
+| 213225 | DT2 | 11.9 | - |
+| 230711 | DT3, 6 words | 10.3 | - |
+| 231120 | DT3, 6 words | 9.7 | - |
+
+| Matched run | Arm | Race FPS | Frame time p50 |
+| --- | --- | --- | --- |
+| 224704 | base | 43.5 | - |
+| 225209 | base | 42.9 | - |
+| 224936 | DT3, 6 words | 40.9 | - |
+| 225439 | DT3, 6 words | 39.9 | - |
+| 191807 | base | 39.7 | 23.94 ms |
+| 192610 | DT2 | 38.7 | 24.75 ms |
+
+The matched pair is DT2 run 192610 against base run 191807. DT2 with `n` = 2 costs
+0.81 ms more p50 than the base with `n` = 1. Part of that is the correct game speed
+(the base runs the race at 0.70x). [INFERENCE] The substep cost on the main thread
+is small.
+
+### 12.5 Known limits of the design
+
+The design documents these limits and does not fix them in DT4.
+
+- The Havok substep is `dt / n` with `n = ceil(dt * 59)`: 16.7 ms at 30 and 60 FPS,
+  11 to 12.5 ms at 40 to 45 FPS. It is not a fixed 60 Hz step. The user evaluates
+  glitches at 30 FPS.
+- The countdown is frame based (section 7 item 4): 180 frames, thus 4.5 s at 40 FPS.
+- The 1/30 s and 1/60 s constants (section 7 items 5 and 6) stay for each frame.
+- `Config::C2` (0x46E4B4) stays fixed. It has no caller in the ELF.
+
+Measured A/B of DT4: open.
