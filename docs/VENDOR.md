@@ -5063,10 +5063,10 @@ Measured result: none. The change is a declaration only.
 
 ## PPU lifter instruction patches (#341)
 
-Change to `tools/ppu_lifter.py` of the vendored tools. The fork commit
-`9f8c0e30` is on `feat/ppu-lifter-patches`, a branch of the fork from
-`combined` `bb7386a7`. The branch is pushed. `combined` does not have the
-commit.
+Change to `tools/ppu_lifter.py` of the vendored tools. The fork commits
+`9f8c0e30` and `caefb140` are on `feat/ppu-lifter-patches`, a branch of the
+fork from `combined` `bb7386a7`. The branch is pushed. `combined` does not
+have the commits.
 
 The game time is `frames x step`: the main game timer adds a fixed step for
 each frame. Issue #341 needs a change of four guest instruction words. The
@@ -5093,6 +5093,14 @@ that is not a list. Each patched statement gets the comment
 `patches: N instruction word(s) replaced from FILE`. Without `--patches`,
 the output of the lifter does not change.
 
+`caefb140` makes the `comment` attribute optional in `lift_function`. The
+fork tests `test_ppu_cs_epilogue_restore.py`, `test_ppu_vcmp_record_cr6.py`
+and `test_ppu_vmx_lanes.py` build instructions as `SimpleNamespace` objects
+without that attribute. The first form of the option read the attribute on
+each instruction and stopped these tests with `AttributeError` in the fork CI
+(Linux jobs of fork PR 26). The vendor copy of this repository holds the same
+4 lines.
+
 To reproduce the lift of the four words, follow
 [build setup](BUILDING.md#generate): `python scripts/project.py generate
 --stage ppu` with the debug ELF. The lifter prints
@@ -5104,12 +5112,14 @@ output directory, because generation refuses an existing tree.
 
 Checks:
 - `python tools/test_ppu_lifter_patches.py` in the fork worktree:
-  `PASS: --patches replaces two words, prints them, and rejects seven wrong lists`.
+  `PASS: --patches replaces two words, prints them, and rejects seven wrong lists`
+  and `PASS: lift_function takes instructions without a comment attribute`.
 - `python scripts/check_ppu_lifter_patches.py` runs in the `audit` job of
   `source-audit.yml`. The lifter replaces two words and rejects seven wrong
   lists. Both tables are valid. The check rejects 8 wrong fields: a wrong
   `expect` and a wrong `word` of each of the four debug entries. With
   `--elf <debug ELF>`, the four words of the ELF equal `expect`.
+  The check also lifts instructions that have no `comment` attribute.
 - Lift proof of the four entries (2026-12-07, debug ELF, production function
   list and import stubs): the lifter of this branch lifted `main` and
   `Config::Config` without the table and with the table. The control of each

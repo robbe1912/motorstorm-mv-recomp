@@ -3,6 +3,8 @@
 Part 1 runs the vendor lifter on 16 bytes of guest code. The patch list replaces
 two instruction words after a check of the original word. Seven wrong lists stop
 the lifter with a message that names `--patches`.
+Part 1 also lifts instructions that have no `comment` attribute, as three
+vendor tests do.
 Part 2 loads each table of `scripts/analysis/patches/` with the loader of the
 lifter. Capstone decodes each word. An entry that names its instructions
 proves that `expect` is `was` and that `word` is `now`; a wrong `expect` and a
@@ -11,8 +13,10 @@ also holds `expect` at each address of its table `<ELF stem>.json`. The game
 ELF is a private input, so CI runs without `--elf`.
 """
 import argparse
+import importlib.util
 import json
 from pathlib import Path
+from types import SimpleNamespace
 import subprocess
 import sys
 import tempfile
@@ -51,6 +55,24 @@ def lift(root, with_patches):
     if with_patches:
         command += ['--patches', str(root / 'patches.json')]
     return subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+
+def lift_without_comment():
+    """A caller that builds its instructions without `comment` is valid.
+
+    Three fork tests do this with `SimpleNamespace` objects. The first form
+    of the patch option stopped them with `AttributeError` in the fork CI.
+    """
+    spec = importlib.util.spec_from_file_location('ppu_lifter', LIFTER)
+    assert spec and spec.loader
+    lifter = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(lifter)
+    insns = [SimpleNamespace(addr=0x10000, mnemonic='li', operands='r6, 0', raw=0x38C00000),
+             SimpleNamespace(addr=0x10004, mnemonic='blr', operands='', raw=0x4E800020)]
+    func = lifter.PPULifter().lift_function(insns, 0x10000, 0x10008)
+    text = '\n'.join(func.body_lines)
+    assert 'ctx->gpr[6] = (int64_t)(int32_t)(0);' in text, text
+    assert '/* patch' not in text, text
 
 
 def check_lifter():
@@ -171,6 +193,7 @@ def main():
                         help='Also prove that this ELF holds expect at each address of its table <ELF stem>.json')
     args = parser.parse_args()
     check_lifter()
+    lift_without_comment()
     try:
         reports, rejected, compared = check_tables(args.elf)
     except Rejected as rejected_entry:
@@ -178,6 +201,7 @@ def main():
         return 1
     print('PASS: the lifter replaces two words and rejects seven wrong lists; '
           f'{rejected} wrong field(s) rejected; ' + ' | '.join(reports))
+    print('PASS: lift_function takes instructions without a comment attribute')
     if args.elf is not None:
         print(f'PASS: {compared} word(s) of {args.elf.name} equal expect at the table addresses')
     else:
