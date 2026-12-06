@@ -5037,3 +5037,26 @@ Captured frames: the 22 menu captures of a run of each arm are equal (mean
 absolute difference 0). The race captures differ as much between two runs of
 one tree (mean absolute difference 11.8 and 12.8 per channel) as between the
 two trees (11.9 and 12.8).
+
+## Inline hint on the lean fastmem accessors
+
+Game source commit: this branch. Not in the fork: `robbe1912/ps3recomp`
+has no `ppu_fastmem.h`.
+
+`vendor/ps3recomp/include/ps3emu/ppu_fastmem.h` defines the seven lean
+accessors (`ppu_fm_read8` to `ppu_fm_write64`) through the macros
+`PPU_FM_LEAN_READ` and `PPU_FM_LEAN_WRITE`. A translation unit that
+includes `ppu_recomp.h` and uses none of them got an unused-function
+warning from clang-cl. Part 4 of `scripts/check_havok_threads.py` compiles
+`src/motorstorm/havok_threads.cpp` with `/W4 /WX`, so the check failed
+with 7 errors. The two macros now declare the functions
+`static __inline`. The inline attribute of `PPU_FM_FAST` does not change.
+
+`python scripts/check_havok_threads.py` passes all 4 parts: 14 cases, 12
+launcher mutants, 19 registration mutants and 16 hook mutants; lifted body
+and real-header syntax pass in 8 trees.
+`python scripts/check_ppu_fastmem_diet.py` and
+`python scripts/check_ppu_fastmem3.py` pass. They reject 55 header mutants,
+27 loader mutants and 78 mutants.
+
+Measured result: none. The change is a declaration only.
