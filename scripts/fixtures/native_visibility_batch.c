@@ -1,4 +1,5 @@
 #include "visibility_batch.h"
+#include "spu_float.h"
 #include "spu_float_simd.h"
 #include <stdint.h>
 #include <stdio.h>
@@ -149,6 +150,135 @@ static void reject_occluder(void) {
     require(!memcmp(ls, original, sizeof(ls)), "occluder rejection is transactional");
 }
 
+extern unsigned long long vis_fast_used, vis_fast_declined;
+
+static uint32_t random_state;
+
+static uint32_t next_random(void) {
+    random_state = random_state * 1664525u + 1013904223u;
+    return random_state;
+}
+
+// One value in eight is a special value: both zeros, one and minus one,
+// both infinities, a NaN, denormals, 2^127 and 2^-127.
+static uint32_t random_float(void) {
+    static const uint32_t special[] = { 0, 0x80000000, 0x3f800000, 0xbf800000, 0x7f800000, 0xff800000,
+                                        0x7fc00000, 1, 0x80000001, 0x00800000, 0x7f000000, 0x4e800000,
+                                        0x0e800000 };
+    if (next_random() % 8 == 0) return special[next_random() % 13];
+    return (next_random() & 0x807fffffu) | ((next_random() % 253u + 1u) << 23);
+}
+
+extern uint32_t (*vis_test_mul)(uint32_t, uint32_t);
+extern uint32_t (*vis_test_add)(uint32_t, uint32_t);
+extern uint32_t (*vis_test_madd)(uint32_t, uint32_t, uint32_t, uint32_t);
+
+static void require_same(uint32_t scoped, uint32_t plain, uint32_t scalar, const char* name, uint32_t a,
+                         uint32_t b, uint32_t c, uint32_t negate_product) {
+    if (scoped == plain && plain == scalar) return;
+    fprintf(stderr, "FAIL: %s(0x%08x, 0x%08x, 0x%08x, 0x%08x): scoped 0x%08x, plain 0x%08x, scalar path 0x%08x\n",
+            name, a, b, c, negate_product, scoped, plain, scalar);
+    exit(1);
+}
+
+// Each wrapper three times: in a float scope, outside a scope, and as the
+// scalar path of the runtime. The three values must be the same bits.
+static void compare_operands(uint32_t a, uint32_t b, uint32_t c, uint32_t negate_product) {
+    const uint32_t plain_mul = vis_test_mul(a, b), plain_add = vis_test_add(a, b);
+    const uint32_t plain_madd = vis_test_madd(a, b, c, negate_product);
+    const uint64_t scope = spu_sf_simd_enter();
+    const uint32_t scoped_mul = vis_test_mul(a, b), scoped_add = vis_test_add(a, b);
+    const uint32_t scoped_madd = vis_test_madd(a, b, c, negate_product);
+    spu_sf_simd_leave(scope);
+    require_same(scoped_mul, plain_mul, spu_sf_mul(a, b), "mul", a, b, c, negate_product);
+    require_same(scoped_add, plain_add, spu_sf_add(a, b), "add", a, b, c, negate_product);
+    require_same(scoped_madd, plain_madd, spu_sf_madd(a, b, c, negate_product), "madd", a, b, c, negate_product);
+}
+
+static void op_differential(void) {
+    // Zeros, denormals, the smallest and the largest normal value, values
+    // next to 2^127, infinities, NaN, and common sizes.
+    static const uint32_t boundary[] = {
+        0x00000000, 0x80000000, 0x00000001, 0x80000001, 0x007fffff, 0x807fffff, 0x00800000, 0x80800000,
+        0x00800001, 0x3f800000, 0xbf800000, 0x3f000000, 0x40000000, 0x7effffff, 0xfeffffff, 0x7f000000,
+        0xff000000, 0x7f000001, 0x7f7fffff, 0xff7fffff, 0x7f7ffffe, 0x7f800000, 0xff800000, 0x7fc00000,
+        0xffc00000, 0x4effffff, 0x4f000000, 0x0effffff, 0x0f000000, 0x3a83126e, 0x42c80000, 0x4479c000,
+        0xc479c000, 0x4b18967f, 0x34000000, 0x4e6e0000 };
+    const unsigned n = sizeof(boundary) / sizeof(boundary[0]);
+    const unsigned long long used_before = vis_fast_used, declined_before = vis_fast_declined;
+    static const uint32_t negations[] = { 0, 0x80000000u };   // no sign bit, and the sign bit of the product
+    for (unsigned i = 0; i < n; ++i)
+        for (unsigned j = 0; j < n; ++j)
+            for (unsigned k = 0; k < n; ++k)
+                for (unsigned q = 0; q < 2; ++q)
+                    compare_operands(boundary[i], boundary[j], boundary[k], negations[q]);
+    const unsigned long long boundary_used = vis_fast_used - used_before;
+    enum { rounds = 2000000 };
+    random_state = 0x1234567u;
+    for (unsigned i = 0; i < rounds; ++i)
+        compare_operands(random_float(), random_float(), random_float(), (next_random() & 1u) * 0x80000000u);
+    require(boundary_used > 0 && vis_fast_declined > declined_before, "the fast form was used and declined");
+    printf("fast forms used %llu times, declined %llu times\n", vis_fast_used, vis_fast_declined);
+    puts("PASS boundary values and 2000000 random operands: scoped, plain and scalar path give the same bits");
+}
+
+// Float inputs only: the radii, the matrices, the planes and the limits.
+static void randomize(unsigned seed) {
+    static const unsigned regions[][2] = {
+        { 0x16940, 0x16a00 }, { 0x16a10, 0x16a14 },
+        { records, records + 4 }, { records + 20, records + 24 },
+        { records + 40, records + 44 }, { records + 60, records + 64 },
+        { matrices, matrices + 256 }, { spheres, spheres + 256 }, { boxes, boxes + 128 } };
+    random_state = seed;
+    for (unsigned r = 0; r < sizeof(regions) / sizeof(regions[0]); ++r)
+        for (unsigned address = regions[r][0]; address < regions[r][1]; address += 4)
+            write_word(address, random_float());
+    write_word(0x16910, next_random() % 2);
+    write_word(0x16920, next_random() % 2);
+    write_word(0x16930, next_random() % 2);
+    write_word(0x16a20, next_random() % 2);
+    write_word(0x168c0, next_random() % 3);
+}
+
+static int classify(int scoped) {
+    int result;
+    if (!scoped) return motorstorm_us_visibility_classify(ls, 4, 0, NULL, NULL);
+    const uint64_t scope = spu_sf_simd_enter();
+    result = motorstorm_us_visibility_classify(ls, 4, 0, NULL, NULL);
+    spu_sf_simd_leave(scope);
+    return result;
+}
+
+static void differential(void) {
+    const unsigned rounds = 400;
+    unsigned used = 0, declined = 0;
+    for (unsigned seed = 1; seed <= rounds; ++seed) {
+        configure();
+        randomize(seed);
+        const unsigned long long used_before_plain = vis_fast_used;
+        const int plain = classify(0);
+        require(vis_fast_used == used_before_plain, "a round outside a float scope used the fast form");
+        memcpy(original, ls, sizeof(ls));
+        configure();
+        randomize(seed);
+        const unsigned long long used_before = vis_fast_used, declined_before = vis_fast_declined;
+        const int fast = classify(1);
+        if (plain != fast || memcmp(ls, original, sizeof(ls)) != 0) {
+            unsigned address = 0;
+            while (address + 4 <= sizeof(ls) && read_word(ls, address) == read_word(original, address)) address += 4;
+            fprintf(stderr, "FAIL: seed %u, result %d against %d, first difference at 0x%x: 0x%08x against 0x%08x\n",
+                    seed, fast, plain, address, read_word(ls, address), read_word(original, address));
+            exit(1);
+        }
+        used += vis_fast_used > used_before;
+        declined += vis_fast_declined > declined_before;
+    }
+    require(used == rounds, "every scoped round used the fast form");
+    require(declined > 0, "a special value made the fast form decline");
+    printf("fast forms used %llu times, declined %llu times\n", vis_fast_used, vis_fast_declined);
+    puts("PASS 400 random batches: the scoped fast forms give the bits of the scalar path");
+}
+
 int main(void) {
     occluder_geometry(0);
     occluder_geometry(0x40000000);
@@ -158,6 +288,8 @@ int main(void) {
     occluder_geometry(0);
     occluder_geometry(0x40000000);
     spu_sf_simd_leave(scope);
+    op_differential();
+    differential();
 
     configure();
     reject(257);

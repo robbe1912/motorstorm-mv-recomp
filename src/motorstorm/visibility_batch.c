@@ -1,14 +1,29 @@
 #include "visibility_batch.h"
 #include "spu_helpers.h"
+#include "spu_float_simd.h"
 #include <string.h>
+
+#if defined(_MSC_VER) && !defined(__clang__)
+#define VIS_BSWAP32 _byteswap_ulong
+#else
+#define VIS_BSWAP32 __builtin_bswap32
+#endif
+
+#ifdef VISIBILITY_FLOAT_COUNTS
+unsigned long long vis_fast_used, vis_fast_declined;
+#define VIS_COUNT(used) ((void)((used) ? ++vis_fast_used : ++vis_fast_declined))
+#else
+#define VIS_COUNT(used) ((void)0)
+#endif
 
 // Debug US classification slice after the input DMA wait. The arithmetic
 // order retains the original thresholds and ordered output lists. The caller
 // owns DMA, interrupt handling, and entry to the original epilogue.
 
 static uint32_t ls_word(const uint8_t* ls, unsigned address) {
-    return (uint32_t)ls[address] << 24 | (uint32_t)ls[address + 1] << 16 |
-           (uint32_t)ls[address + 2] << 8 | ls[address + 3];
+    uint32_t big;
+    memcpy(&big, ls + address, sizeof(big));
+    return VIS_BSWAP32(big);
 }
 
 static void store_ls_word(uint8_t* ls, unsigned address, uint32_t word) {
@@ -16,15 +31,49 @@ static void store_ls_word(uint8_t* ls, unsigned address, uint32_t word) {
         ls[address + i] = (uint8_t)(word >> (24 - 8 * i));
 }
 
+/* SPU float operations of one value through the scoped SIMD forms of the
+   runtime. Lanes 1 to 3 repeat lane 0, so the fast form admits the vector
+   exactly when it admits lane 0, and it gives the bits of the scalar path.
+   Without a float scope, and for a value that the fast form declines, the
+   scalar path of the runtime computes the value. */
+static uint32_t vis_binary(uint32_t a, uint32_t b, int operation) {
+    const uint32_t av[4] = { a, a, a, a }, bv[4] = { b, b, b, b };
+    uint32_t out[4];
+    const int fast = spu_sf_fast_binary(out, av, bv, operation);
+    VIS_COUNT(fast == 1);
+    if (fast == 1) return out[0];
+    return operation == 2 ? spu_sf_mul(a, b) : spu_sf_add(a, b);
+}
+
+static uint32_t vis_mul(uint32_t a, uint32_t b) { return vis_binary(a, b, 2); }
+
+static uint32_t vis_add(uint32_t a, uint32_t b) { return vis_binary(a, b, 0); }
+
+static uint32_t vis_madd(uint32_t a, uint32_t b, uint32_t c, uint32_t negate_product) {
+    const uint32_t av[4] = { a, a, a, a }, bv[4] = { b, b, b, b }, cv[4] = { c, c, c, c };
+    const uint32_t mask = negate_product ? 0x80000000u : 0u;   // the sign bit of the product
+    uint32_t out[4];
+    const int fast = spu_sf_fast_fused(out, av, bv, cv, mask, 0);
+    VIS_COUNT(fast == 1);
+    if (fast == 1) return out[0];
+    return spu_sf_madd(a, b, c, mask);
+}
+
+#ifdef VISIBILITY_FLOAT_COUNTS
+uint32_t (*vis_test_mul)(uint32_t, uint32_t) = vis_mul;
+uint32_t (*vis_test_add)(uint32_t, uint32_t) = vis_add;
+uint32_t (*vis_test_madd)(uint32_t, uint32_t, uint32_t, uint32_t) = vis_madd;
+#endif
+
 static uint32_t scaled_radius(uint32_t radius, const uint32_t axis[3]) {
-    const uint32_t xy = spu_sf_madd(axis[1], axis[1], spu_sf_mul(axis[0], axis[0]), 0);
-    const uint32_t squared_length = spu_sf_madd(axis[2], axis[2], xy, 0);
+    const uint32_t xy = vis_madd(axis[1], axis[1], vis_mul(axis[0], axis[0]), 0);
+    const uint32_t squared_length = vis_madd(axis[2], axis[2], xy, 0);
     const u128 length_bits = spu_splat_u32(squared_length);
     const uint32_t reciprocal = spu_fi(length_bits, spu_frsqest(length_bits))._u32[0];
-    const uint32_t estimate = spu_sf_mul(reciprocal, squared_length);
-    const uint32_t correction = spu_sf_madd(reciprocal, estimate, 0x3f800001, 0x80000000);
-    const uint32_t scale = spu_sf_madd(correction, spu_sf_mul(estimate, 0x3f000000), estimate, 0);
-    return spu_sf_mul(radius, scale);
+    const uint32_t estimate = vis_mul(reciprocal, squared_length);
+    const uint32_t correction = vis_madd(reciprocal, estimate, 0x3f800001, 0x80000000);
+    const uint32_t scale = vis_madd(correction, vis_mul(estimate, 0x3f000000), estimate, 0);
+    return vis_mul(radius, scale);
 }
 
 typedef uint32_t VisibilityScalar;
@@ -58,7 +107,7 @@ enum {
 };
 
 static VisibilityScalar vis_fma(VisibilityScalar a, VisibilityScalar b, VisibilityScalar c) {
-    return spu_sf_madd(a, b, c, 0);
+    return vis_madd(a, b, c, 0);
 }
 
 static VisibilityScalar vis_negate(VisibilityScalar x) {
@@ -66,11 +115,11 @@ static VisibilityScalar vis_negate(VisibilityScalar x) {
 }
 
 static VisibilityScalar vis_sub(VisibilityScalar a, VisibilityScalar b) {
-    return spu_sf_add(a, vis_negate(b));
+    return vis_add(a, vis_negate(b));
 }
 
 static VisibilityScalar vis_residual(VisibilityScalar a, VisibilityScalar b, VisibilityScalar c) {
-    return spu_sf_madd(a, b, c, UINT32_C(0x80000000));
+    return vis_madd(a, b, c, UINT32_C(0x80000000));
 }
 
 static int vis_greater(VisibilityScalar a, VisibilityScalar b) {
@@ -92,12 +141,12 @@ static VisibilityMatrix vis_matrix(const uint8_t* data, unsigned offset) {
 
 static VisibilityScalar vis_dot(VisibilityVector a, VisibilityVector b) {
     const VisibilityScalar xy =
-        vis_fma(a._u32[1], b._u32[1], spu_sf_mul(a._u32[0], b._u32[0]));
+        vis_fma(a._u32[1], b._u32[1], vis_mul(a._u32[0], b._u32[0]));
     return vis_fma(a._u32[2], b._u32[2], xy);
 }
 
 static VisibilityScalar vis_distance(VisibilityVector plane, VisibilityVector center) {
-    return spu_sf_add(vis_dot(plane, center), plane._u32[3]);
+    return vis_add(vis_dot(plane, center), plane._u32[3]);
 }
 
 static VisibilityVector vis_transform(const VisibilityMatrix* matrix, VisibilityVector point) {
@@ -119,10 +168,10 @@ static VisibilityScalar vis_length(VisibilityVector axis) {
 static VisibilitySphere vis_sphere(const VisibilityMatrix* matrix, VisibilityVector sphere,
                                    VisibilityScalar object_radius) {
     const VisibilityScalar scale = vis_length(matrix->columns[2]);
-    const VisibilityScalar world_radius = spu_sf_mul(sphere._u32[3], scale);
+    const VisibilityScalar world_radius = vis_mul(sphere._u32[3], scale);
     sphere._u32[3] = pvs_unit;
     return (VisibilitySphere){vis_transform(matrix, sphere), world_radius,
-                              spu_sf_mul(object_radius, scale)};
+                              vis_mul(object_radius, scale)};
 }
 
 static unsigned vis_lod(const uint8_t* ls, VisibilitySphere sphere, unsigned kind) {
@@ -131,11 +180,11 @@ static unsigned vis_lod(const uint8_t* ls, VisibilitySphere sphere, unsigned kin
     const VisibilityScalar depth = vis_distance(vis_vector(ls, pvs_lod_plane), sphere.center);
     if (!vis_greater(depth, 0)) return 0x10000;
     const VisibilityScalar inverse = vis_inverse(depth);
-    const VisibilityScalar estimated = spu_sf_mul(sphere.object_radius, inverse);
+    const VisibilityScalar estimated = vis_mul(sphere.object_radius, inverse);
     const VisibilityScalar scaled = vis_fma(vis_residual(estimated, depth, sphere.object_radius),
                                               inverse, estimated);
-    const VisibilityScalar size = spu_sf_mul(
-        spu_sf_mul(scaled, ls_word(ls, pvs_projection_scale)), 0x44870000);
+    const VisibilityScalar size = vis_mul(
+        vis_mul(scaled, ls_word(ls, pvs_projection_scale)), 0x44870000);
     if (vis_greater(size, ls_word(ls, 0x165f0 + 4 * kind))) return 0x10000;
     return vis_greater(size, ls_word(ls, 0x165c0 + 4 * kind)) ? 0x20000 : 0x40000;
 }
@@ -162,8 +211,8 @@ static int vis_projected_size_reject(const uint8_t* ls, VisibilitySphere sphere,
     const VisibilityVector a = vis_project(&projection, center, vis_vector(ls, 0x164a0), sphere.world_radius);
     const VisibilityVector b = vis_project(&projection, center, vis_vector(ls, 0x16490), sphere.world_radius);
     const VisibilityVector diameter = spu_fs(a, b);
-    const VisibilityScalar limit = spu_sf_mul(weight, ls_word(ls, pvs_screen_weight));
-    return vis_greater(spu_sf_mul(limit, limit), vis_dot(diameter, diameter));
+    const VisibilityScalar limit = vis_mul(weight, ls_word(ls, pvs_screen_weight));
+    return vis_greater(vis_mul(limit, limit), vis_dot(diameter, diameter));
 }
 
 static int vis_size_reject(const uint8_t* ls, VisibilitySphere sphere, unsigned kind,
@@ -173,17 +222,17 @@ static int vis_size_reject(const uint8_t* ls, VisibilitySphere sphere, unsigned 
 
     *depth = vis_distance(vis_vector(ls, pvs_depth_plane), sphere.center);
     const VisibilityScalar inverse = vis_inverse(*depth);
-    const VisibilityScalar estimate = spu_sf_mul(pvs_unit, inverse);
+    const VisibilityScalar estimate = vis_mul(pvs_unit, inverse);
     const VisibilityScalar refined = vis_fma(vis_residual(estimate, *depth, pvs_unit), inverse, estimate);
-    const VisibilityScalar size = spu_sf_mul(
-        spu_sf_mul(spu_sf_mul(sphere.object_radius, refined), ls_word(ls, pvs_projection_scale)),
+    const VisibilityScalar size = vis_mul(
+        vis_mul(vis_mul(sphere.object_radius, refined), ls_word(ls, pvs_projection_scale)),
         0x44870000);
     const VisibilityScalar limit = ls_word(ls, 0x16500 + 4 * kind);
     if (vis_greater(*depth, 0)) {
-        const VisibilityScalar relative_radius = spu_sf_mul(sphere.world_radius, refined);
+        const VisibilityScalar relative_radius = vis_mul(sphere.world_radius, refined);
         *omit_secondary = vis_greater(limit, size) ||
                           vis_greater(ls_word(ls, pvs_secondary_limit), relative_radius);
-        return vis_greater(spu_sf_mul(weight, ls_word(ls, pvs_size_limit)), relative_radius);
+        return vis_greater(vis_mul(weight, ls_word(ls, pvs_size_limit)), relative_radius);
     }
     const int reject = !vis_greater(*depth, vis_negate(sphere.world_radius));
     *omit_secondary = reject || vis_greater(limit, vis_negate(size));
@@ -194,22 +243,22 @@ static int vis_frustum_sphere_reject(const uint8_t* ls, VisibilitySphere sphere)
     const VisibilityVector origin = vis_vector(ls, 0x16960), axis = vis_vector(ls, 0x16970);
     const VisibilityVector cone = vis_vector(ls, 0x16980);
     const VisibilityScalar radius = sphere.world_radius;
-    const VisibilityScalar cap = spu_sf_mul(radius, ls_word(ls, 0x16990));
+    const VisibilityScalar cap = vis_mul(radius, ls_word(ls, 0x16990));
     const VisibilityVector expanded_origin = spu_fnms(axis, spu_splat_u32(cap), origin);
     VisibilityVector offset = spu_fs(sphere.center, expanded_origin);
     VisibilityScalar projection = vis_dot(axis, offset);
-    const VisibilityScalar opening = spu_sf_mul(cone._u32[2], cone._u32[2]);
+    const VisibilityScalar opening = vis_mul(cone._u32[2], cone._u32[2]);
     if (!vis_greater(projection, 0) ||
-        vis_greater(spu_sf_mul(opening, vis_dot(offset, offset)), spu_sf_mul(projection, projection)))
+        vis_greater(vis_mul(opening, vis_dot(offset, offset)), vis_mul(projection, projection)))
         return 1;
 
     offset = spu_fs(sphere.center, origin);
     projection = vis_negate(vis_dot(axis, offset));
-    const VisibilityScalar back_opening = spu_sf_mul(cone._u32[3], cone._u32[3]);
+    const VisibilityScalar back_opening = vis_mul(cone._u32[3], cone._u32[3]);
     const VisibilityScalar distance_squared = vis_dot(offset, offset);
     if (vis_greater(projection, 0) &&
-        !vis_greater(spu_sf_mul(back_opening, distance_squared), spu_sf_mul(projection, projection)) &&
-        vis_greater(distance_squared, spu_sf_mul(radius, radius)))
+        !vis_greater(vis_mul(back_opening, distance_squared), vis_mul(projection, projection)) &&
+        vis_greater(distance_squared, vis_mul(radius, radius)))
         return 1;
 
     for (unsigned i = 0; i < 5; ++i) {
@@ -522,7 +571,7 @@ int motorstorm_us_visibility_occluder(uint8_t* ls, unsigned index,
         for (unsigned lane = 0; lane < 3; ++lane) {
             const unsigned y = (lane + 1) % 3, z = (lane + 2) % 3;
             cross._u32[lane] = vis_residual(a._u32[z], b._u32[y],
-                                           spu_sf_mul(a._u32[y], b._u32[z]));
+                                           vis_mul(a._u32[y], b._u32[z]));
         }
         cross = spu_fm(cross, spu_splat_u32(orientation));
         last_edge_normal = occluder_unit(cross);
