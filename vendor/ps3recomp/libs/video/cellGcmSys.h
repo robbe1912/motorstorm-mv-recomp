@@ -280,6 +280,12 @@ void cellGcmSetVBlankHandler(CellGcmVBlankHandler handler);
  * title-screen state machine from the VBlank handler. */
 void cellGcmTickVBlank(void);
 void cellGcmTickFlip(void);
+/* GCM_FLIP_AT_TAKE=1, frame clock thread: completes a frame that was taken
+ * for present inside one vblank period of the last completion once that
+ * period has passed. Returns 1 when it completed the flip. *wait_100ns
+ * receives the time left to that moment, or max_wait_100ns when no frame
+ * waits for the cap. */
+int cellGcm_flip_cap_expire(unsigned long long max_wait_100ns, unsigned long long* wait_100ns);
 
 /* NID: 0xF9BFCDA3 */
 void cellGcmSetSecondVHandler(CellGcmSecondVHandler handler);

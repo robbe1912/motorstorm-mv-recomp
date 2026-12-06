@@ -8,8 +8,13 @@ compiled as its own unit as in the other fast memory checks:
   nothing, as before;
 - prompt: a published completion is delivered by the waiting thread itself;
 - take: taking a frame for present completes the wait it belongs to, never
-  a newer one, never with nothing waiting, and not within one vblank period
-  of the last completion; direct and FIFO flip requests both qualify;
+  a newer one, never with nothing waiting; direct and FIFO flip requests both
+  qualify. A frame taken inside one vblank period of the last completion is
+  completed when that period has passed: the frame clock asks for the time
+  left and wakes for it, a beat waits for it too and completes the frame
+  after it, a newer wait is not held by it, a completed frame is not
+  completed twice, and the frame clock keeps its own cadence when no frame
+  waits; off and prompt, there is nothing to expire;
 - with either switch, the real FIFO walker holds at a flip with the next frame
   queued behind it until that frame is taken, and the frame is presented on
   its own (no merged frames); off, the get == put gate is unchanged;
@@ -17,9 +22,11 @@ compiled as its own unit as in the other fast memory checks:
   take, each flip's wait for its take starts at its own first beat, and a flip
   left untaken past the fallback is completed by the beat; off, beats complete
   it as before.
-Eighteen source mutants must build and fail on both platforms; Windows also
-rejects a removed publication doorbell. Real producer/waiter, generation and
-latency-reporting threads cover Win32 events and POSIX threading.
+Twenty-four source mutants must build and fail on both platforms; Windows also
+rejects a removed publication doorbell. The frame clock in src/main.cpp must
+ask the vendored code for its wait before each of its two waits. Real
+producer/waiter, generation and latency-reporting threads cover Win32 events
+and POSIX threading.
 No game input; no performance claim."""
 import datetime
 import json
@@ -38,7 +45,19 @@ MODES = {'off': {}, 'prompt': {'GCM_FLIP_PROMPT': '1'}, 'take': {'GCM_FLIP_AT_TA
 MUTANTS = {  # name: (original, replacement, mode that must fail)
     'waiter-does-not-pump': ('        if (prompt) { ppu_gcm_pump(); if (!gcm_flip_waiting(generation)) break; }\n', '', 'prompt'),
     'older-frame-completes': ('    if (s_flip_present_gen != s_flip_wait_gen) return 0;   /* an older frame */\n', '', 'take'),
-    'no-vblank-cap': ('    if (now - s_flip_last_complete_ns < min_interval_ns) return 0;   /* keep the vblank cap */\n', '', 'take'),
+    'no-vblank-cap': ('    if (now - s_flip_last_complete_ns < min_interval_ns) {   /* keep the vblank cap */\n'
+                      '        s_flip_cap_due_ns = s_flip_last_complete_ns + min_interval_ns;\n'
+                      '        atomic_store(&s_flip_cap_armed, 1);\n'
+                      '        return 0;\n'
+                      '    }\n', '', 'take'),
+    'cap-not-armed': ('        atomic_store(&s_flip_cap_armed, 1);\n        return 0;\n', '        return 0;\n', 'take'),
+    'beat-ignores-cap': ('        if (atomic_load(&s_flip_cap_armed) && now < s_flip_cap_due_ns) {', '        if (0) {', 'take'),
+    'expire-before-period': ('    } else if (now >= s_flip_cap_due_ns) {', '    } else if (1) {', 'take'),
+    'expire-keeps-cadence': ('        if (left_100ns < max_wait_100ns) *wait_100ns = left_100ns ? left_100ns : 1;\n', '', 'take'),
+    'new-wait-keeps-cap': ('    s_flip_completion_pending = 0;\n    atomic_store(&s_flip_cap_armed, 0);\n',
+                           '    s_flip_completion_pending = 0;\n', 'take'),
+    'publish-keeps-cap': ('    s_flip_last_complete_ns = now;\n    atomic_store(&s_flip_cap_armed, 0);\n',
+                          '    s_flip_last_complete_ns = now;\n', 'take'),
     'completes-without-wait': ('    if (s_flip_status != CELL_GCM_FLIP_STATUS_WAITING) return 0;\n    if (s_flip_present_gen', '    if (s_flip_present_gen', 'take'),
     'direct-flip-not-drained': ('        s_current_display_buffer_id = bufferId;\n        s_flip_drained_gen = s_flip_wait_gen;\n',
                                 '        s_current_display_buffer_id = bufferId;\n', 'take'),
@@ -48,7 +67,7 @@ MUTANTS = {  # name: (original, replacement, mode that must fail)
     'hold-without-switch': ('static int gcm_flip_hold_enabled(void) { return gcm_flip_prompt() || gcm_flip_at_take(); }',
                             'static int gcm_flip_hold_enabled(void) { return 1; }', 'off'),
     'stale-hold-kept': ('    if (s_flip_hold && !s_flip_pending) s_flip_hold = 0;   /* that flip was not accepted */\n', '', 'take'),
-    'beat-completes-untaken': ('        if (!gcm_flip_beat_waits_for_take(now)) {', '        if (1) {', 'take'),
+    'beat-completes-untaken': ('        } else if (!gcm_flip_beat_waits_for_take(now)) {', '        } else if (1) {', 'take'),
     'beat-defers-without-switch': ('    if (!gcm_flip_at_take() || !s_flip_pending) return 0;\n    if (!s_flip_beat_deferred_ns)',
                                    '    if (!s_flip_pending) return 0;\n    if (!s_flip_beat_deferred_ns)', 'off'),
     'no-beat-fallback': ('    return now - s_flip_beat_deferred_ns < GCM_FLIP_BEAT_FALLBACK_NS;\n', '    return 1;\n', 'take'),
@@ -117,6 +136,13 @@ def main():
     ok = True
     source = SOURCE.read_text(encoding='utf-8')
     exe, log = build(out, 'production', source)
+    frame_clock = (ROOT / 'src/main.cpp').read_text(encoding='utf-8')
+    for anchor in ('cellGcm_flip_cap_expire(10000ull, &wait_100ns);',
+                   'LARGE_INTEGER due; due.QuadPart = -(LONGLONG)wait_100ns;',
+                   'cellGcm_flip_cap_expire(20000ull, &wait_100ns);'):
+        if frame_clock.count(anchor) != 1:
+            print('FAIL frame clock: expected exactly one ' + anchor)
+            ok = False
     if not exe:
         print('BUILD FAILED\n' + log)
         return 1

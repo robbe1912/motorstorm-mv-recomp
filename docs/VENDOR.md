@@ -1503,11 +1503,31 @@ POSIX, using reserved virtual memory with authored control/ring contents. It
 covers four switch combinations, diagnostics off, FIFO holds, vblank bounds,
 beat fallback, a real producer and blocked Win32 waiter, replacement waits,
 128 cross-thread queued-generation replacements and concurrent diagnostic
-reporting. Eighteen compiled mutants must fail on both hosts. Windows adds a
-nineteenth control removing the publication doorbell. The queued-generation
+reporting. Twenty-four compiled mutants must fail on both hosts. Windows adds a
+twenty-fifth control removing the publication doorbell. The queued-generation
 regression fails on the original PR in take/both modes. No guest bytes or
 generated guest code are included. Corrected native gameplay, visuals and
 matched frame-time performance remain unverified.
+
+### Exact vblank cap for a taken frame
+
+With `GCM_FLIP_AT_TAKE=1`, a frame that the frame clock takes for present
+inside one vblank period of the last completion was completed by the next
+vblank beat. The beat grid added up to one period of phase wait. Now the take
+records the end of the period (`s_flip_cap_due_ns`) and arms a cap flag. The
+frame clock calls `cellGcm_flip_cap_expire` before each wait, waits no longer
+than the time left, and completes the flip when the period has passed. A beat
+leaves a capped frame to that moment. A new wait or a publication clears the
+cap. Off and prompt modes have nothing to expire.
+
+The sampler dump of one race run shows the main thread 16.2 % in the flip wait
+while the frame clock idles (`docs/research/NATIVE_JOB_TIMELINE.md`).
+
+`scripts/check_gcm_flip_prompt.py` covers the cap in take mode: a beat before
+the end of the period, the time left, a longer cadence, a completed frame, a
+beat after the period, a newer wait and the cadence without a capped frame.
+It rejects six more source mutants and requires the three call sites of the
+frame clock in `src/main.cpp`. Measured result: open. No run yet.
 
 ## Texture mip chains (#97)
 

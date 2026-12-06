@@ -328,10 +328,51 @@ int main(int argc, char** argv)
     CHECK(pending_flip() == take, "taking the frame completes the current flip");
     s_flip_status = CELL_GCM_FLIP_STATUS_DONE;
 
-    /* B2: completed less than one vblank period ago: the beat stays in charge. */
-    s_flip_last_complete_ns = get_timestamp_ns();
+    /* B2: completed less than one vblank period ago: the frame waits for the
+     * end of that period (GCM_FLIP_AT_TAKE). */
+    const u64 recent = get_timestamp_ns();
+    unsigned long long wait_100ns = 0;
+    s_flip_last_complete_ns = recent;
     cellGcmResetFlipStatus(); drained_and_taken();
     CHECK(!pending_flip(), "vblank cap kept");
+    if (take) {
+        /* ...a beat before the end of the period leaves it to the period. */
+        cellGcmTickFlip();
+        CHECK(!pending_flip(), "beat leaves a capped frame to the period");
+        /* ...so does the frame clock. A cadence is not shortened while more
+         * than that cadence is left; a longer one wakes for the end. */
+        CHECK(cellGcm_flip_cap_expire(10000ull, &wait_100ns) == 0 && wait_100ns == 10000ull && !pending_flip(),
+              "capped frame is not completed before the period has passed");
+        CHECK(cellGcm_flip_cap_expire(2000000ull, &wait_100ns) == 0 && wait_100ns > 0 && wait_100ns <= GCM_VBLANK_PERIOD_NS / 100,
+              "frame clock wakes for the end of the period");
+        CHECK(cellGcm_flip_cap_expire(1ull, &wait_100ns) == 0 && wait_100ns == 1,
+              "a cadence shorter than the time left keeps the cadence");
+        /* ...and is woken for it: one period after the last completion. */
+        while (cellGcm_flip_cap_expire(10000ull, &wait_100ns) == 0) Sleep(1);
+        CHECK(pending_flip() && s_flip_last_complete_ns - recent >= GCM_VBLANK_PERIOD_NS,
+              "capped frame completes one period after the last completion");
+        CHECK(cellGcm_flip_cap_expire(10000ull, &wait_100ns) == 0 && wait_100ns == 10000ull,
+              "a completed frame is not completed twice");
+        s_flip_status = CELL_GCM_FLIP_STATUS_DONE;
+        /* A beat after the end of the period completes it as well. */
+        s_flip_last_complete_ns = get_timestamp_ns();
+        cellGcmResetFlipStatus(); drained_and_taken();
+        CHECK(!pending_flip(), "vblank cap kept for the beat");
+        while (get_timestamp_ns() - s_flip_last_complete_ns < GCM_VBLANK_PERIOD_NS + 1000000ull) Sleep(1);
+        cellGcmTickFlip();
+        CHECK(pending_flip(), "beat completes the capped frame after the period");
+        s_flip_status = CELL_GCM_FLIP_STATUS_DONE;
+        /* A newer wait does not wait for the older frame's period. */
+        s_flip_last_complete_ns = get_timestamp_ns();
+        cellGcmResetFlipStatus(); drained_and_taken();
+        cellGcmResetFlipStatus();
+        cellGcmTickFlip();
+        CHECK(pending_flip(), "newer wait is not held by the older frame's cap");
+        s_flip_status = CELL_GCM_FLIP_STATUS_DONE;
+    }
+    s_flip_last_complete_ns = 0;
+    CHECK(cellGcm_flip_cap_expire(10000ull, &wait_100ns) == 0 && wait_100ns == 10000ull && !pending_flip(),
+          "no capped frame: the frame clock keeps its own cadence");
 
     /* B3: the guest opened a newer wait before the older frame was taken. */
     s_flip_last_complete_ns = 0;

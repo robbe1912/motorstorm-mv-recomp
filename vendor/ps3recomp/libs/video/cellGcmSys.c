@@ -178,12 +178,18 @@ static void flip_lat_edge(u64* edge, u64 now)
  * GCM_FLIP_AT_TAKE=1     the frame clock completes the flip as soon as it
  *                        takes the frame that carries it for present (all of
  *                        its commands drained), provided at least one vblank
- *                        period has passed since the last completion; the
- *                        59.94 Hz cap is kept, and the beat remains the
- *                        fallback. Completing after the present instead held
- *                        the title through every present, so one slow present
- *                        (225 ms in a traced race) became a ~340 ms frame;
- *                        the beat never waited for the present either.
+ *                        period has passed since the last completion. A frame
+ *                        taken sooner is completed when that period has
+ *                        passed (cellGcm_flip_cap_expire), so the 59.94 Hz
+ *                        cap is kept exactly: two completions are never
+ *                        closer than one period, and a frame is never held
+ *                        for the next vblank beat on top of the period. The
+ *                        beat completes the flip once the period has passed
+ *                        and remains the fallback. Completing after the
+ *                        present instead held the title through every
+ *                        present, so one slow present (225 ms in a traced
+ *                        race) became a ~340 ms frame; the beat never waited
+ *                        for the present either.
  *
  * Generations tie a present to the wait it completes: each new wait
  * (ResetFlipStatus, or a flip request that sets WAITING) opens a generation,
@@ -197,6 +203,9 @@ static u64 s_flip_wait_gen, s_flip_drained_gen, s_flip_present_gen;
 static u64 s_flip_pending_gen, s_flip_last_complete_ns;
 static int s_flip_completion_pending;
 void ppu_gcm_pump(void);
+/* The frame taken for present waits for the end of the vblank cap. */
+static _Atomic int s_flip_cap_armed;
+static u64 s_flip_cap_due_ns;
 static int gcm_flip_prompt(void) { return rsx_env_once("GCM_FLIP_PROMPT") != NULL; }
 static int gcm_flip_at_take(void) { return rsx_env_once("GCM_FLIP_AT_TAKE") != NULL; }
 /* Caller holds s_flip_lock through the corresponding status/frame publication. */
@@ -204,6 +213,7 @@ static void gcm_flip_wait_opened(void)
 {
     s_flip_wait_gen++;
     s_flip_completion_pending = 0;
+    atomic_store(&s_flip_cap_armed, 0);
     s_flip_status = CELL_GCM_FLIP_STATUS_WAITING;
 }
 static void gcm_flip_drained(void)
@@ -1006,6 +1016,7 @@ static void gcm_flip_publish(u64 now)
 {
     flip_lat_edge(&s_fl_tick, now);
     s_flip_last_complete_ns = now;
+    atomic_store(&s_flip_cap_armed, 0);
     gcm_flip_queue_locked();
     if (gcm_flip_prompt()) gcm_flip_ring_waiter();
 }
@@ -1042,7 +1053,9 @@ void cellGcmTickFlip(void)
     AcquireSRWLockExclusive(&s_flip_lock);
     if (s_flip_status == CELL_GCM_FLIP_STATUS_WAITING) {
         const u64 now = get_timestamp_ns();
-        if (!gcm_flip_beat_waits_for_take(now)) {
+        if (atomic_load(&s_flip_cap_armed) && now < s_flip_cap_due_ns) {
+            /* the taken frame is completed when its vblank cap has passed */
+        } else if (!gcm_flip_beat_waits_for_take(now)) {
             s_flip_beat_deferred_ns = 0;
             gcm_flip_publish(now);
         }
@@ -1052,7 +1065,9 @@ void cellGcmTickFlip(void)
 
 /* GCM_FLIP_AT_TAKE=1: cellGcm_take_flip_pending_synced calls this when the
  * frame clock has taken a frame for present. Returns 1 when it completed the
- * current flip. */
+ * current flip. A frame taken less than min_interval_ns after the last
+ * completion is completed by cellGcm_flip_cap_expire or the beat once that
+ * interval has passed. */
 #define GCM_VBLANK_PERIOD_NS 16683333ull   /* 59.94 Hz */
 static int gcm_flip_complete_taken_locked(u64 min_interval_ns)
 {
@@ -1060,7 +1075,11 @@ static int gcm_flip_complete_taken_locked(u64 min_interval_ns)
     if (s_flip_status != CELL_GCM_FLIP_STATUS_WAITING) return 0;
     if (s_flip_present_gen != s_flip_wait_gen) return 0;   /* an older frame */
     const u64 now = get_timestamp_ns();
-    if (now - s_flip_last_complete_ns < min_interval_ns) return 0;   /* keep the vblank cap */
+    if (now - s_flip_last_complete_ns < min_interval_ns) {   /* keep the vblank cap */
+        s_flip_cap_due_ns = s_flip_last_complete_ns + min_interval_ns;
+        atomic_store(&s_flip_cap_armed, 1);
+        return 0;
+    }
     gcm_flip_publish(now);
     return 1;
 }
@@ -1069,6 +1088,34 @@ static int gcm_flip_complete_taken(u64 min_interval_ns)
 {
     AcquireSRWLockExclusive(&s_flip_lock);
     int completed = gcm_flip_complete_taken_locked(min_interval_ns);
+    ReleaseSRWLockExclusive(&s_flip_lock);
+    return completed;
+}
+
+/* GCM_FLIP_AT_TAKE=1, frame clock thread, once per frame clock iteration: a
+ * frame taken for present inside one vblank period of the last completion is
+ * completed here once that period has passed. Returns 1 when it completed
+ * the flip. *wait_100ns receives the time left to that moment, or
+ * max_wait_100ns when no frame waits for the cap; the frame clock waits no
+ * longer than that. */
+int cellGcm_flip_cap_expire(unsigned long long max_wait_100ns, unsigned long long* wait_100ns)
+{
+    *wait_100ns = max_wait_100ns;
+    if (!atomic_load(&s_flip_cap_armed)) return 0;
+    AcquireSRWLockExclusive(&s_flip_lock);
+    int completed = 0;
+    const u64 now = get_timestamp_ns();
+    if (!atomic_load(&s_flip_cap_armed)) {
+        /* completed or replaced on the way here */
+    } else if (s_flip_status != CELL_GCM_FLIP_STATUS_WAITING) {
+        atomic_store(&s_flip_cap_armed, 0);   /* its waiter gave the wait up */
+    } else if (now >= s_flip_cap_due_ns) {
+        gcm_flip_publish(now);
+        completed = 1;
+    } else {
+        const u64 left_100ns = (s_flip_cap_due_ns - now + 99) / 100;
+        if (left_100ns < max_wait_100ns) *wait_100ns = left_100ns ? left_100ns : 1;
+    }
     ReleaseSRWLockExclusive(&s_flip_lock);
     return completed;
 }

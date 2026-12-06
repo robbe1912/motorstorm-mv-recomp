@@ -108,6 +108,7 @@ int      cellGcm_take_flip_pending_synced(void);
 void     cellGcm_flip_lat_present(int phase);
 void     cellGcm_flip_lat_iteration(unsigned long long ns);
 int      cellGcm_flip_lat_enabled(void);
+int      cellGcm_flip_cap_expire(unsigned long long max_wait_100ns, unsigned long long* wait_100ns);
 void     cellGcm_rsx_process_fifo(void);      /* drain get -> put */
 unsigned cellGcm_flip_request_count(void);
 /* A guest thread whose fence wait found the FIFO dry sets this; waiting on it
@@ -266,8 +267,12 @@ static DWORD WINAPI frame_clock(LPVOID)
     if (kick)    waits[n_waits++] = kick;
 
     for (;;) {
+        /* A frame taken inside one vblank period of the last completion is
+         * completed when that period has passed: wake for it. */
+        unsigned long long wait_100ns = 10000;   /* 1 ms, 100 ns units */
+        cellGcm_flip_cap_expire(10000ull, &wait_100ns);
         if (hrtimer) {
-            LARGE_INTEGER due; due.QuadPart = -10000;   /* 1 ms, 100 ns units */
+            LARGE_INTEGER due; due.QuadPart = -(LONGLONG)wait_100ns;
             SetWaitableTimer(hrtimer, &due, 0, NULL, NULL, FALSE);
             WaitForMultipleObjects(n_waits, waits, FALSE, 2);
         } else if (kick) {
@@ -308,6 +313,8 @@ static DWORD WINAPI frame_clock(LPVOID)
      * 17 ms whole-ms beats ~= 58.8 Hz (the smoke titles do not pace on it). */
     ULONGLONG next_tick = GetTickCount64();
     for (;;) {
+        unsigned long long wait_100ns = 0;
+        cellGcm_flip_cap_expire(20000ull, &wait_100ns);
         Sleep(2);
         ULONGLONG now = GetTickCount64();
         while ((long long)(now - next_tick) >= 0) {
