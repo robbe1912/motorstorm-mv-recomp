@@ -4733,4 +4733,11 @@ holds three callers with `worker_proc` first, a wait line holds
 `worker_proc`, and a line outside guest code holds an `ntdll.dll` entry.
 
 Measured result: none for frame time; the profiler is a diagnostic. The
-dump of the integration build with chains is pending.
+dump `20261205T234332` of the integration build (`PS3_SAMPLE=2`,
+`PS3_SAMPLE_CHAIN=24`, start of a race, 65,790 samples of the main thread
+in the last 60 s) ended with `copy_faults=0 walk_faults=0`. The dump run
+held 26.5 fps (p50 37.3 ms). The chain runs of the same replay without the
+sampler held 41 to 44 fps (p50 22 to 24 ms). The sampler with chains
+costs about 15 ms per frame here. Use its shares to rank waits, not as
+frame time. The report of the main thread found the `cellFsFstat` wait
+(17.2 % of the window, issue 413).
