@@ -2599,8 +2599,12 @@ static unsigned s_stage_good_n;
  * The first call that differs makes the burst the new content of the way
  * from that record on. The records before it are proved equal already. The
  * bytes are compared, never trusted: a changed byte at the same address is
- * hashed. The ways serve each context: a lane alternates between a few job
- * images and between its policy contexts.
+ * hashed. The ways serve each context: a lane alternates between the job
+ * images it stages. MS1 stages nine job images in one race. Four ways per
+ * set held less than the images of a lane, so a share of the loads found
+ * no way and hashed. A set now holds sixteen ways. A burst that matches no
+ * way takes the way that was used least recently. A lane then keeps the
+ * images that it loads most often.
  * The cursor of the burst in progress (way, record, mode) is one per set.
  * It names the context and the state the context must have at its next
  * call: the burst offset and the three hash fields. A call continues a memo
@@ -2622,7 +2626,7 @@ static unsigned s_stage_good_n;
  * 0x1DDC0. A burst that outgrows a way keeps the records before that point. */
 #define SPU_STAGE_MEMO_CAP   0x20000u
 #define SPU_STAGE_MEMO_RECS  64u       /* hash calls per way */
-#define SPU_STAGE_MEMO_WAYS  4u        /* images per set */
+#define SPU_STAGE_MEMO_WAYS  16u       /* images per set */
 #define SPU_STAGE_MEMO_POOL  16u       /* sets: hash calls that can run at the same time */
 /* One hash call of a memoized burst: bytes [off, off + n) of the burst and
  * the states after it. Bit 31 of hdr_len: the header key completed in this
@@ -2631,6 +2635,7 @@ typedef struct { uint32_t off, n, hdr_len; uint64_t fnv, hdr_fnv; } spu_stage_me
 typedef struct {
     uint32_t nrec;      /* records; they tile the bytes of the way from its start */
     uint32_t span;      /* the declared span the records were taken under */
+    uint64_t used;      /* the stamp of the last first call that took this way */
     spu_stage_memo_rec rec[SPU_STAGE_MEMO_RECS];
     uint8_t bytes[SPU_STAGE_MEMO_CAP];
 } spu_stage_memo;
@@ -2645,7 +2650,7 @@ typedef struct {
     uint32_t next;          /* records proved equal, or rewritten, so far */
     int recording;          /* 0: replay. 1: the burst rewrites the way from record
                              * `next`. 2: the burst outgrew the way. */
-    unsigned victim;        /* the next way for a burst that matches no way */
+    uint64_t used;            /* the use stamp of the last first call on this set */
     spu_stage_memo ways[SPU_STAGE_MEMO_WAYS];
 } spu_stage_memo_set;
 static spu_stage_memo_set s_stage_memo[SPU_STAGE_MEMO_POOL];
@@ -2722,7 +2727,8 @@ static int stage_memo_hash(spu_stage_memo_set* s, spu_context* ctx, const uint8_
         return stage_hash_plain(ctx, ls, size);   /* the burst began elsewhere */
     }
     if (!s->way) {
-        /* The way whose first record is this call, else the next way. */
+        /* The way whose first record is this call, else the way that was
+         * used least recently. */
         for (unsigned i = 0; i < SPU_STAGE_MEMO_WAYS && !s->way; ++i) {
             spu_stage_memo* w = &s->ways[i];
             if (w->nrec && w->span == ctx->stage_hdr_span && w->rec[0].n == size &&
@@ -2730,9 +2736,13 @@ static int stage_memo_hash(spu_stage_memo_set* s, spu_context* ctx, const uint8_
                 s->way = w;
         }
         if (!s->way) {
-            s->way = &s->ways[s->victim++ % SPU_STAGE_MEMO_WAYS];
+            s->way = &s->ways[0];
+            for (unsigned i = 1; i < SPU_STAGE_MEMO_WAYS; ++i)
+                if (s->ways[i].used < s->way->used)
+                    s->way = &s->ways[i];
             s->recording = 1;
         }
+        s->way->used = ++s->used;
         s->next = 0;
     }
     if (!s->recording) {

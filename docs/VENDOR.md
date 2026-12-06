@@ -5027,3 +5027,55 @@ and real-header syntax pass in 8 trees.
 27 loader mutants and 78 mutants.
 
 Measured result: none. The change is a declaration only.
+
+## Lane overhead diet on the SPURS lanes
+
+Game source commit: this branch. The change is in the vendor copy of this
+repository. It is not in the fork `robbe1912/ps3recomp`.
+
+The dense sampler dump of run `20261206T121652.097745Z` holds the last 60
+seconds of a race start. The six lane threads (tids 25652, 28384, 29076,
+30280, 30468 and 36616) hold 12,615 samples. The line tool is
+`python temp/research/hotlines.py <dump dir> 60 <exe> <function substring>
+<tids>`. Four costs are on the lanes:
+
+| Function | Share of the lane samples |
+| --- | ---: |
+| `stage_hash_bytes` | 3.6 % |
+| `mfc_do_transfer_mode` | 3.3 % |
+| `spu_native_owned_run_ok` | 3.5 % |
+| `spu_drain_call_scoped_body_impl` | 2.9 % |
+
+### Stage hash memo: sixteen ways and the least recently used way
+
+Files: `vendor/ps3recomp/runtime/spu/spu_channels.c`,
+`scripts/check_spu_overlay_note.py`.
+
+398 of the 451 samples of the hash path are in the hash loop. The log of the
+run shows nine staged job images (219, 210, 211, 213, 212, 215, 218, 217 and
+214). A set of the memo held 4 ways. A lane loads these images in turn, so a
+share of the loads found no way and hashed each byte. The estimate of #390
+(87 to 97 percent of the loads in the memo) was too high. A hit costs 4 to 9
+percent of a miss (#390, bench), so a share of 88 percent in the loop is an
+estimate of 25 to 30 percent of the loads. This is an estimate, not a count.
+
+A set now holds 16 ways (`SPU_STAGE_MEMO_WAYS`). A burst that matches no way
+takes the way with the oldest use stamp. It no longer takes the next way of a
+round-robin. The hash value does not change. The memo returns a recorded
+state only after `memcmp` finds the bytes equal. Each other load still hashes
+each byte in the same order. The static memory of the memo grows from about
+8.6 MB to about 34.6 MB. The pages of a way are touched only when a load
+takes the way.
+
+`python scripts/check_spu_overlay_note.py --mutants` passes. Step 4 now
+holds that the first image is still in the memo after a fifth image. A third
+host thread starts with empty ways: 16 images fill the 16 ways, and each
+image hashes one time. A seventeenth image takes the way of image 0. A
+reload of image 0 takes the way of image 1. A load of image 2 and a new image
+take the way of image 3. Three new mutants are rejected: a new burst always
+takes the first way, a way does not store its use stamp, and a set of 4
+ways. `python scripts/check_spu_dma_hash.py`,
+`python scripts/check_spu_jobmod_identity.py` and
+`python scripts/check_spu_stage_probe.py` pass.
+
+Measured result: none. No run yet.

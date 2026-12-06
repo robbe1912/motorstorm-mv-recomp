@@ -187,9 +187,10 @@ static void steps_memo(void) {
     mark(); load(L0, B, 0x4000, 0x17A00, 0x4000, 0x10010000u); hashed(0);
     mark(); load(L0, D, 0x4000, 0x1DDC0, 0x4000, 0x10020000u); hashed(0x1DDC0);
     mark(); load(L0, D, 0x4000, 0x1DDC0, 0x4000, 0x10020000u); hashed(0);
-    /* 4. Four ways hold four images. A fifth image replaces the first. */
+    /* 4. The ways hold more than four images. A fifth image is new, and
+     *    the first one is still there. */
     mark(); load(L0, C, 0x4000, A_STAGED, 0x4000, 0x10030000u); hashed(A_STAGED);
-    mark(); load(L0, A, 0x4000, A_STAGED, 0x4000, 0x10000000u); hashed(A_STAGED);
+    mark(); load(L0, A, 0x4000, A_STAGED, 0x4000, 0x10000000u); hashed(0);
     /* 5. The same address with one changed byte in the third transfer: the
      *    first two records hold, the rest is hashed. Then the first bytes
      *    again. */
@@ -299,6 +300,54 @@ static void other_thread(void) {
     mark(); load(M0, G2, 0x4000, 0x8000, 0x4000, 0x51000000u); hashed(0x8000);
     g_count = save; free(c->ls); free(c);
 }
+/* Capacity: a third host thread starts with empty ways. Each way holds one
+ * image. A new image takes the way that was used least recently. */
+static void capacity_thread(void) {
+#if SPU_STAGE_MEMO
+    enum { N = SPU_STAGE_MEMO_WAYS };
+#else
+    enum { N = 16 };
+#endif
+    enum { IMAGE = 0x900 };
+    static uint8_t img[N][0x40000], more[2][0x40000];    /* image() clears 0x40000 bytes */
+    const uint32_t ea = 0x72000000u;
+    spu_context* c = fresh(1); int save = g_count;
+    g_count = !g_view && g_header;
+    for (unsigned k = 0; k < N; ++k) image(img[k], IMAGE, 0x4000, 101 + k);
+    image(more[0], IMAGE, 0x4000, 201); image(more[1], IMAGE, 0x4000, 202);
+    /* Each image hashes at its first load and not at its repeat load. */
+    for (unsigned k = 0; k < N; ++k) {
+        mark(); load(c, img[k], 0x4000, IMAGE, 0x4000, ea + k * 0x10000u); hashed(IMAGE);
+        mark(); load(c, img[k], 0x4000, IMAGE, 0x4000, ea + k * 0x10000u); hashed(0);
+    }
+    /* The next image takes the way of image 0, the least recently used one.
+     * Image 0 loads again and takes the way of image 1. */
+    mark(); load(c, more[0], 0x4000, IMAGE, 0x4000, 0x73000000u); hashed(IMAGE);
+    mark(); load(c, img[0], 0x4000, IMAGE, 0x4000, ea); hashed(IMAGE);
+    /* A load of image 2 makes it the most recent one. The next new image
+     * takes the way of image 3, not of image 2. The reload of image 3 then
+     * takes the way of image 4. */
+    mark(); load(c, img[2], 0x4000, IMAGE, 0x4000, ea + 2u * 0x10000u); hashed(0);
+    mark(); load(c, more[1], 0x4000, IMAGE, 0x4000, 0x74000000u); hashed(IMAGE);
+    mark(); load(c, img[2], 0x4000, IMAGE, 0x4000, ea + 2u * 0x10000u); hashed(0);
+    mark(); load(c, img[3], 0x4000, IMAGE, 0x4000, ea + 3u * 0x10000u); hashed(IMAGE);
+    /* The other ways hold. */
+    for (unsigned k = 5; k < N; ++k) {
+        mark(); load(c, img[k], 0x4000, IMAGE, 0x4000, ea + k * 0x10000u); hashed(0);
+    }
+    mark(); load(c, more[0], 0x4000, IMAGE, 0x4000, 0x73000000u); hashed(0);
+    mark(); load(c, more[1], 0x4000, IMAGE, 0x4000, 0x74000000u); hashed(0);
+    mark(); load(c, img[0], 0x4000, IMAGE, 0x4000, ea); hashed(0);
+    /* Image 1 and image 4 lost their ways. */
+    mark(); load(c, img[4], 0x4000, IMAGE, 0x4000, ea + 4u * 0x10000u); hashed(IMAGE);
+    mark(); load(c, img[1], 0x4000, IMAGE, 0x4000, ea + 0x10000u); hashed(IMAGE);
+    g_count = save; free(c->ls); free(c);
+}
+#ifdef _WIN32
+static DWORD WINAPI capacity(void* p) { (void)p; capacity_thread(); return 0; }
+#else
+static void* capacity(void* p) { (void)p; capacity_thread(); return NULL; }
+#endif
 #ifdef _WIN32
 static DWORD WINAPI other(void* p) { (void)p; other_thread(); return 0; }
 #else
@@ -317,6 +366,13 @@ static void corpus(void) {
       CHECK(WaitForSingleObject(t, INFINITE) == WAIT_OBJECT_0); CHECK(CloseHandle(t)); }
 #else
     { pthread_t t; CHECK(pthread_create(&t, NULL, other, NULL) == 0); CHECK(pthread_join(t, NULL) == 0); }
+#endif
+    /* The ways of a new thread: the capacity and the replacement. */
+#ifdef _WIN32
+    { HANDLE t = CreateThread(NULL, 0, capacity, NULL, 0, NULL); CHECK(t);
+      CHECK(WaitForSingleObject(t, INFINITE) == WAIT_OBJECT_0); CHECK(CloseHandle(t)); }
+#else
+    { pthread_t t; CHECK(pthread_create(&t, NULL, capacity, NULL) == 0); CHECK(pthread_join(t, NULL) == 0); }
 #endif
     /* M0's burst began on the other thread. Its next transfer equals the
      * next transfer of A, but the bytes before it were not proved on this
@@ -463,6 +519,15 @@ MUTANTS = {
         '               ctx->stage_hdr_fnv != s->hdr_fnv || ctx->stage_hdr_len != s->hdr_len', '0')],
     # The set stays leased: each later call loses the cursor and hashes.
     'memo-lease-kept': [('__atomic_clear(&s->leased, __ATOMIC_RELEASE);', ';')],
+    # A burst that matches no way takes the first way each time.
+    'memo-least-recently-used-ignored': [(
+        '            for (unsigned i = 1; i < SPU_STAGE_MEMO_WAYS; ++i)\n'
+        '                if (s->ways[i].used < s->way->used)\n'
+        '                    s->way = &s->ways[i];\n', '')],
+    # The use of a way is not stamped: every way keeps the stamp 0.
+    'memo-way-use-not-stamped': [('        s->way->used = ++s->used;\n', '')],
+    # A set of four ways.
+    'memo-four-ways': [('#define SPU_STAGE_MEMO_WAYS  16u', '#define SPU_STAGE_MEMO_WAYS  4u ')],
 }
 MODES = ('1', '0')
 PARTS = ('registry', 'register_sig', 'dump', 'good', 'identity', 'reject', 'note_get')
