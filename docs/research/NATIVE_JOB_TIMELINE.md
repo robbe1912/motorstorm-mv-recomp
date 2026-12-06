@@ -1860,3 +1860,109 @@ the Debug build.
   gives it.
 
 Private runs: `temp/runs/20261205T043419.912566Z`.
+
+## Race frame budget with the lifted tree of the current lifter
+
+Private run `20261206T121652` (dense sampler, sample chains of 24 frames,
+last 60 s of the race start). Exe `647fb4f92f93`: game commit `194e9743`, PPU
+tree `ppu5-mainlift-20261204`, launcher arm `--native-policy-pass`. The chain
+of the same exe gives p50 20.19 ms (4 runs). A second run, `20261206T121949`,
+holds the interpreter pc histogram (`--spu-interp-pc-hist`). This commit has
+no lift of the race DSP module, so the audio thread still interprets it.
+
+### Host time per frame
+
+| Thread group | thread-ms per frame | Busy share of the window |
+| --- | --- | --- |
+| Six SPURS lanes | 66.7 | 39 to 51 % each |
+| Audio SPU thread | 16.5 | 70 % |
+| Frame clock (RSX) | 10.9 | 46 % |
+| Main thread (guest tid 1) | 10.5 | 45 % |
+| Four async SPU threads (Havok tasks) | 9.9 | 10 % each |
+| Two Havok PPU threads | 4.9 | 10 % each |
+| Second task set, one policy thread | 1.5 | 6 % |
+| Sum | 121 | 6.0 cores |
+
+The host has 6 cores and 12 threads. The frame time is bound by host time.
+
+### States of the main thread
+
+| State | Share | ms per frame | Busy lanes of 6 | Other busy threads |
+| --- | --- | --- | --- | --- |
+| Busy, server update | 23.0 % | 4.6 | 1.3 | frame clock 0.7 |
+| Busy, client update | 21.5 % | 4.3 | 2.5 | frame clock 0.7 |
+| Vehicle wait (`SpuVehicleHandler::Wait`) | 19.1 % | 3.9 | 5.2 | frame clock 0.8 |
+| SPURS wait under `PostEffectsInstance::FrameStart` | 13.1 % | 2.6 | 5.0 | frame clock 0.2 |
+| Havok wait (`waitForStepWorldFinished`) | 12.0 % | 2.4 | 0.3 | Havok 3.5, audio 1.8, frame clock 1.0 |
+| PVS wait (`PVSPPUThread::Wait`) | 4.1 % | 0.8 | 3.6 | none |
+| Wheel collision wait | 1.8 % | 0.4 | 1.8 | frame clock 0.9 |
+| Other wait | 5.1 % | 1.0 | 2.5 | frame clock 0.4 |
+| Busy, other | 0.4 % | 0.1 | 1.9 | frame clock 0.4 |
+
+The main thread waits 55 % of the frame (11.1 ms) and works 45 % (9.1 ms).
+Three waits total 7.3 ms with 3.6 to 5.2 lanes busy: the vehicle wait, the
+post-effects wait and the PVS wait. Lane throughput bounds these three.
+
+### Leaves of the main thread (share of its busy samples)
+
+| Share | Function |
+| --- | --- |
+| 4.3 % | `spu219_LS_21150`: the lifted entry that calls the native visibility slice |
+| 2.9 % | `func_000737F4` `CalcLocalTransformFromGlobal` |
+| 2.2 % | `func_00C1F8F8` `memcpy` |
+| 2.1 % | `func_000741D0` `DRIVER::GetVehicleToAINodeAvoidanceForce` |
+| 1.8 % | `func_00776750` `RenderCommandExecutor::Execute(RenderCommand)` |
+| 1.8 % | `func_006BFB38` `SceneObjectList::RigidBodyTransformsSet` |
+| 1.8 % | `func_00CAB2EC` `hkMoppLongRayVirtualMachine::queryRayOnTree` |
+| 1.7 % | `ps3_indirect_call_impl<0>` |
+| 1.7 % | `func_009A4D3C` `hkKeyFrameHierarchyUtility::applyKeyFrame` |
+| 1.1 % | `func_00C7C724` `FwMemcpy` |
+
+No leaf holds more than 4.3 % of the busy time of the main thread.
+
+### Lane time under the three waits with busy lanes
+
+| Group | Vehicle wait | Post-effects wait | PVS wait |
+| --- | --- | --- | --- |
+| Interpreter core (`spu_step`, `interp_run_until_impl`) | 26.5 % | 4.2 % | 3.0 % |
+| Particle kernel bodies (`pk_b_*`) | 16.9 % | 0 % | 0 % |
+| Vehicle kernel bodies (`vu_b_*`) | 5.6 % | 0 % | 0 % |
+| Visibility job (`jobmod e12270` bodies, `vis_*`, `visibility_classify`) | 0 % | 33 % | 34 % |
+| Exact float slow paths (`spu_sf_sum`, `spu__fm_fix`, `spu__fma_fix`, `spu__fnms_fix`, `spu_csflt`) | 10.1 % | 15.3 % | 12.9 % |
+| Dispatch (`spu_drain_call_scoped_body_impl`, `spu_native_owned_run_ok`, `spu_native_owned_can_run`, `spu_indirect_branch`, `spu_lifted_lookup`) | 5.5 % | 14.9 % | 17.2 % |
+| DMA (`mfc_do_transfer_mode`, `mfc_submit`, `mfc_for`) | 2.2 % | 8.2 % | 7.7 % |
+| `spu_ls_write128` | 0.3 % | 3.0 % | 3.6 % |
+| `stage_hash_bytes` | 3.1 % | 0.5 % | 0 % |
+| `memcpy` of the C runtime | 6.0 % | 0.5 % | 1.1 % |
+
+`spu_sf_sum` alone holds 14.5 % of the lane time under the post-effects wait
+and 12.2 % under the PVS wait. The native visibility slice calls the scalar
+float helpers.
+
+### Interpreter pc histogram of one lane
+
+8.7 million interpreted instructions per second in the last 60 s.
+
+| Local store pc | Share | Code |
+| --- | --- | --- |
+| `0x0A50` to `0x0AC0` | 33.8 % | Two loops of 828 iterations each, in the functions `0xA5C` and `0xAB0` of the policy module. They store or load quadwords in a stride of 16. |
+| `0x1A1C` to `0x1AB0` | 19.5 % | Policy routine: a search loop over quadwords, then a call of `0x2750` or a jump to `0x2C20` |
+| `0x2C14` to `0x2C90` | 24.5 % | Policy routine: reads a table at `0xDF0`, `0x11B0` and `0xEB0`, then jumps to the address in r6 |
+| `0x2750` to `0x27B8` | 19.5 % | Policy routine with byte masks |
+| `0x1D48` to `0x1DA0` | 5.3 % | Policy routine |
+
+All five are lifted entries of the policy unit (`spu_0002_policy_10135e00`).
+They stay interpreted in this run. The run has `--native-policy-pass` and no
+`--spu-pm-home-pass`. The run does not record the refusal reason of each.
+`0x2C14` and `0x16F8` of the audit above: `0x2C14` holds 24.5 % of the steps.
+`0x16F8` is not in the 34 hottest lines.
+
+### Reading
+
+1. The host time must fall. 121 thread-ms in a frame of 20.19 ms fill 6 cores.
+2. The three waits with busy lanes (7.3 ms) fall with the lane time per job:
+   the interpreter of the policy module, the scalar float helpers of the
+   native kernels, the dispatch and the DMA emulation.
+3. The Havok wait (2.4 ms) runs with 3.5 Havok threads busy: Havok SPU tasks
+   on the async SPU threads bound it.
+4. The own work of the main thread (9.1 ms) has no leaf above 4.3 %.
