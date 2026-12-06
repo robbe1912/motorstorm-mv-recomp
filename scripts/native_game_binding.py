@@ -53,12 +53,13 @@ MENU_LANGUAGE = Contract(PRODUCTION.elf_sha256,
 HAVOK_THREADS = Contract(PRODUCTION.elf_sha256,
     '9a263a15562ae116cbd6d9c252383733477e82c9811a7f8b7f27bc74622e443e',
     'func_00A01220', 'game_original_init_multithreading', 'motorstorm_havok_threads')
+# The lifted bodies of the tree build/generated/ppu5-mainlift-20261204.
 MEMCPY = Contract(PRODUCTION.elf_sha256,
     'f103e2525ff0bc09cb7580a02d3e2cd2525610deb81eacca5627a6eb74655f25',
     'func_00C1F8F8', 'game_original_memcpy', 'motorstorm_memcpy')
 # Second contract of the same option: the lifted FwMemcpy 0xC7C724.
 FW_MEMCPY = Contract(PRODUCTION.elf_sha256,
-    '7b53204655394356942e06b2d0d46090c6ec830685c2bf7a7eea2c1824073c3b',
+    '82a55632dbbb03ea053a49c2fca299f31cfa7f332712ff12a5ff568208a1e894',
     'func_00C7C724', 'game_original_fw_memcpy', 'motorstorm_fw_memcpy')
 # Direct lifted callers bypass registry-only observation.
 DEPTH_OBSERVER = Contract(PRODUCTION.elf_sha256,

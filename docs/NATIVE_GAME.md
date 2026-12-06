@@ -930,8 +930,10 @@ Build: `python scripts/project.py build --native-memory-copy` sets
 adds `src/motorstorm/memory_copy.cpp` to the target. The binding script
 renames `func_00C1F8F8` to `game_original_memcpy` and binds the entry
 `motorstorm_memcpy`. It renames `func_00C7C724` to `game_original_fw_memcpy`
-and binds the entry `motorstorm_fw_memcpy`. Build identity records the flag
-`memory_copy`. The launcher option is `--native-memory-copy {0,1}`; see
+and binds the entry `motorstorm_fw_memcpy`. The two contracts pin the lifted
+bodies of the tree `build/generated/ppu5-mainlift-20261204`. Build identity
+records the flag `memory_copy`. The launcher option is
+`--native-memory-copy {0,1}`; see
 [Native memory copy](OPERATIONS.md#native-memory-copy).
 
 Proof: a local private harness compared the lifted `memcpy` with the adapter
@@ -941,6 +943,9 @@ gave the bytes of a plain copy in 224 of 224 cases without overlap, with
 counts up to 8000. The rule of r3 held in 432 cases. An overlap with the
 destination below the source gave the bytes of `memmove` in 208 of 208 cases,
 with a distance of 1 to 80. Both harnesses are not in the repository.
+The second harness ran on the lift before 2026-12-04. The body of `FwMemcpy`
+in the lift of the production tree has the same 123 lines. Its 7 inline
+`vperm` expansions are `ppu_vx_perm` calls there.
 
 Check: `python scripts/check_native_memory_copy.py`. It audits each launcher
 line and each registration line of the two bindings and rejects a mutant of

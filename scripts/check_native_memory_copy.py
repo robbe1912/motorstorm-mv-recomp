@@ -7,7 +7,8 @@ Parts:
 3. The adapter with an authored model of each guest function, in the default
 build and in the build without PPU_FM4. Mutants change the adapter source.
 4. The identity of the two lifted bodies, and a syntax-only pass of the adapter
-with the real generated header. Both need a lifted tree.
+   with the real generated header. Both need a lifted tree. The binding refuses
+   a tree that holds another lift. One mutant proves the refusal.
 No game runs.
 
 Run: python scripts/check_native_memory_copy.py [--generated <lifted tree>/ppu]
@@ -15,6 +16,8 @@ Without --generated, the script uses each lifted tree below build/generated.
 """
 
 import argparse
+from dataclasses import replace
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -42,7 +45,11 @@ BODY_SHA256 = "f103e2525ff0bc09cb7580a02d3e2cd2525610deb81eacca5627a6eb74655f25"
 FW_SYMBOL = "func_00C7C724"
 FW_ORIGINAL = "game_original_fw_memcpy"
 FW_NATIVE = "motorstorm_fw_memcpy"
-FW_BODY_SHA256 = "7b53204655394356942e06b2d0d46090c6ec830685c2bf7a7eea2c1824073c3b"
+FW_BODY_SHA256 = "82a55632dbbb03ea053a49c2fca299f31cfa7f332712ff12a5ff568208a1e894"
+# The old lift of FwMemcpy. The binding refuses it.
+OLD_FW_BODY_SHA256 = "7b53204655394356942e06b2d0d46090c6ec830685c2bf7a7eea2c1824073c3b"
+# The tree that holds the two pinned bodies.
+PINNED_TREE = "ppu5-mainlift-20261204"
 VARIABLE = "MS_NATIVE_MEMORY_COPY"
 PROFILE_VARIABLE = "MS_NATIVE_MEMORY_COPY_PROFILE"
 MESSAGE = "MS_NATIVE_MEMORY_COPY must be 0 or 1"
@@ -488,15 +495,20 @@ def lifted_trees(argument):
 BINDINGS = ((binding.MEMCPY, SYMBOL, ORIGINAL, NATIVE),
             (binding.FW_MEMCPY, FW_SYMBOL, FW_ORIGINAL, FW_NATIVE))
 REFUSED = "Reference body identity changed; verify it before binding"
+# One mutant proves the refusal: the pin of FwMemcpy is the old lift. A tree
+# that holds the reference body of FwMemcpy is then refused.
+BODY_MUTANTS = (("pin of the old lift", {FW_SYMBOL: OLD_FW_BODY_SHA256}),)
 
 
-def audit_tree(tree):
+def audit_tree(tree, pins=()):
     """Each binding: one unit of the tree defines the function and its body has
     the reference identity. The binding renames it and appends the entry. A
     binding with another lift of the function maps to None: the binding refuses
-    that body. The result maps each lifted name to its unit."""
+    that body. `lifts` gets 'old' for the old lift of FwMemcpy and 'other' for
+    each other refused body. `pins` maps a lifted name to another body identity.
+    The result is (units, lifts). Each maps each lifted name."""
     found = {symbol: [] for _, symbol, _, _ in BINDINGS}
-    others = {symbol: 0 for _, symbol, _, _ in BINDINGS}
+    lifts = {symbol: "" for _, symbol, _, _ in BINDINGS}
     patterns = {symbol: re.compile(rb"\bvoid\s+" + symbol.encode()
                                    + rb"\s*\(\s*ppu_context\s*\*\s*ctx\s*\)\s*\{") for _, symbol, _, _ in BINDINGS}
     for path in sorted(tree.glob("*.c*")):
@@ -504,11 +516,14 @@ def audit_tree(tree):
         for contract, symbol, original, native in BINDINGS:
             if not patterns[symbol].search(source):
                 continue
+            pinned = replace(contract, body_sha256=pins[symbol]) if symbol in pins else contract
             try:
-                transformed = binding.transform(source, contract)
+                transformed = binding.transform(source, pinned)
             except ValueError as error:
                 assert str(error) == REFUSED, error
-                others[symbol] += 1
+                match, end = binding.definition(source, symbol)
+                body = source[match.start():end].replace(b"\r\n", b"\n")
+                lifts[symbol] = "old" if hashlib.sha256(body).hexdigest() == OLD_FW_BODY_SHA256 else "other"
                 continue
             assert transformed.count(f"void {original}(ppu_context* ctx) {{".encode()) == 1, path
             assert transformed.count(
@@ -516,13 +531,13 @@ def audit_tree(tree):
             found[symbol].append(path.name)
     units = {}
     for _, symbol, _, _ in BINDINGS:
-        if others[symbol]:
-            assert not found[symbol], f"{tree}: {others[symbol]} units of {symbol} hold another lift"
+        if lifts[symbol]:
+            assert not found[symbol], f"{tree}: {symbol} is refused in one unit and bound in another"
             units[symbol] = None
             continue
         assert len(found[symbol]) == 1, f"{tree}: {len(found[symbol])} units define {symbol}"
         units[symbol] = found[symbol][0]
-    return units
+    return units, lifts
 
 
 def main():
@@ -573,9 +588,23 @@ def main():
     trees = lifted_trees(argument)
     # A lifted tree holds the reference body of each binding, or another lift
     # that the binding refuses. A named tree must hold the reference body.
-    bodies = [audit_tree(tree) for tree in trees]
-    refused = sum(unit is None for units in bodies for unit in units.values())
+    audited = [audit_tree(tree) for tree in trees]
+    bodies = [units for units, _ in audited]
+    refused = [lift for _, lifts in audited for lift in lifts.values() if lift]
+    old = sum(lift == "old" for lift in refused)
     assert not argument or not refused, "the named tree holds another lift of a bound function"
+    complete = [tree for tree, units in zip(trees, bodies) if all(units.values())]
+    # The tree that holds the two pinned bodies must be complete when it is present.
+    assert (PINNED_TREE not in {tree.parent.name for tree in trees}
+            or any(tree.parent.name == PINNED_TREE for tree in complete)), (
+        f"{PINNED_TREE} does not hold the two pinned bodies")
+    # One mutant proves the refusal: the pin of the old lift refuses the tree.
+    body_mutants = []
+    for tree in complete[:1]:
+        for name, pins in BODY_MUTANTS:
+            units, lifts = audit_tree(tree, pins)
+            assert units[FW_SYMBOL] is None and lifts[FW_SYMBOL], f"mutant survived: {name}"
+            body_mutants.append(name)
     for tree in trees:
         for defines in ((), ("PPU_FM4=0",)):
             checked = subprocess.run(
@@ -587,12 +616,15 @@ def main():
         commands=commands,
         runs={name: [mode, values, code, message] for name, (mode, values, code, message) in RUNS.items()},
         launcher_mutants=launcher_mutants, registration_mutants=registration_mutants,
-        adapter_mutants=hook_mutants, lifted_units=[str(tree / unit) for units, tree in zip(bodies, trees)
-                                                   for unit in units.values() if unit]),
+        adapter_mutants=hook_mutants, body_mutants=body_mutants, old_lifts=old,
+        lifted_units=[str(tree / unit) for units, tree in zip(bodies, trees)
+                      for unit in units.values() if unit]),
         indent=2), encoding="utf-8")
     lifted = (f"lifted bodies and real-header syntax passes in {len(trees)} tree(s)"
               if trees else "no lifted tree: body identity and real-header syntax passes not run")
-    lifted += f"; the binding refuses another lift in {refused} case(s)" if refused else ""
+    if refused:
+        lifted += f"; the binding refuses another lift in {len(refused)} case(s), the old lift in {old}"
+    lifted += f"; {len(body_mutants)} body mutant rejected" if body_mutants else ""
     print(f"PASS native memory copy: {len(RUNS)} runs in {len(BUILDS)} builds, "
           f"{len(LAUNCHER_MUTANTS)} launcher mutants, {len(REGISTRATION_MUTANTS)} registration mutants, "
           f"{len(ADAPTER_MUTANTS)} adapter mutants, {len(LEGACY_ADAPTER_MUTANTS)} adapter mutants "
