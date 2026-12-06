@@ -1,0 +1,14 @@
+[
+  {
+    "name": "game timer: step mode 1, the frame time is measured",
+    "address": "0x13030",
+    "expect": "0x38C00000",
+    "word": "0x38C00001"
+  },
+  {
+    "name": "game timer: fixed step count 1",
+    "address": "0x13034",
+    "expect": "0x39000002",
+    "word": "0x39000001"
+  }
+]

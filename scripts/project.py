@@ -101,6 +101,7 @@ def main():
     b.add_argument('--havok-threads',action='store_true',help='Bind the opt-in Havok PPU worker count switch (default off: game count)')
     b.add_argument('--capture-jobs',action='store_true',help='Build bounded atomic, SPU execution, scheduler and verified queue-call capture')
     g=sub.add_parser('generate'); g.add_argument('--stage',choices=['ppu','spu'],required=True); g.add_argument('--jobs',type=int,default=8)
+    g.add_argument('--no-patches',action='store_true',help='PPU stage: lift the ELF words as they are. Default: apply scripts/analysis/patches/<ELF stem>.json when that table exists')
     sub.add_parser('check')
     args=ap.parse_args()
     if args.cmd=='build' and args.optimize_renderer and not args.optimize:
@@ -140,7 +141,11 @@ def main():
             run([sys.executable,TOOLS/'ppu_loader.py',c['elf'],'--output',meta])
             functions=meta/'named.functions.json'
             run([sys.executable,ROOT/'scripts/analysis/debug_elf_functions.py',c['elf'],'--out',functions])
-            run([sys.executable,TOOLS/'ppu_lifter.py',c['elf'],'--functions',functions,'--hle-stubs',meta/(c['elf'].stem+'.imports.json'),'--source-name','ppu_recomp.cpp','--cpp-nonlocal-jumps','--output',out,'--jobs',args.jobs])
+            # Guest instruction patches of this game, one table for each ELF build (docs/BUILDING.md).
+            patches=ROOT/'scripts/analysis/patches'/(c['elf'].stem+'.json')
+            patch_args=['--patches',patches] if patches.is_file() and not args.no_patches else []
+            if not patch_args: print(f'PPU patches: none for {c["elf"].name}')
+            run([sys.executable,TOOLS/'ppu_lifter.py',c['elf'],'--functions',functions,'--hle-stubs',meta/(c['elf'].stem+'.imports.json'),'--source-name','ppu_recomp.cpp','--cpp-nonlocal-jumps','--output',out,'--jobs',args.jobs]+patch_args)
         else:
             images=ROOT/'build/extracted/spu'; out=spu_tree
             if out.exists() and any(out.iterdir()): raise SystemExit('Existing SPU tree preserved. Move it to temp/ before regeneration.')

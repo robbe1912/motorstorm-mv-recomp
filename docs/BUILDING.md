@@ -65,6 +65,57 @@ python scripts/project.py generate --stage spu
 
 PPU: loader/import metadata, named executable .symtab bounds, preserved lifter with HLE imports and C++ nonlocal jumps. Stripped retail needs independently validated function metadata. SPU: embedded ELF extraction, symtab-named job/policy extraction (`scripts/spu/extract_ms1_named.py`, identity-checked against `scripts/spu/jobmod_meta.json`), build_spu_workloads and the job-module lift. Review unsupported-instruction diagnostics and registration; firmware codecs (9-13) and DSP captures (14, 15, 20, 21, 24) remain outside this stage.
 
+`generate --stage ppu` applies the instruction patches of this game before the
+lift. The table for an ELF is `scripts/analysis/patches/<ELF stem>.json`
+(`EBOOT_MSMVdbgUS.json` for the debug build, `EBOOT.json` for the retail
+build). Each entry holds the `address`, the word of the ELF (`expect`), the new
+`word` and a `name`. The lifter reads these four fields. It stops when the ELF
+holds a different word at the address, so a table cannot patch a wrong build.
+The lifted tree holds the comment `/* patch <name>: was 0x........ */` before
+each patched statement. `--no-patches` lifts the ELF words as they are.
+An entry can also name its instructions for the check: `was` is the
+instruction of `expect` and `now` is the instruction of `word`, in the text of
+capstone.
+
+The debug table holds six entries for the frame time step (#341). The main
+game timer uses a fixed step of 33,333 us for each frame in the game play
+states. The game time is then `frames x step`, not the wall clock time: at
+52 FPS it runs at 1.73x. A measured step alone failed. The physics then ran
+2 to 3 substeps for each frame, and the race ran at 10 to 13 FPS. Entries 1
+and 3 set a time mode to the measured frame time. Entry 2 sets the fixed step
+count of time mode A to 1. Entries 4 to 6 hold the physics at one substep for
+each frame.
+
+| # | Address | Site | Change | Purpose |
+| --- | --- | --- | --- | --- |
+| 1 | 0x131C0 | `func_000130C4` (`main`), time mode A | step mode 0 to 1 | Race timer: the frame time is measured |
+| 2 | 0x131C4 | `func_000130C4` (`main`), time mode A | fixed step count 2 to 1 | The value of the retail patch |
+| 3 | 0x46E064 | `func_0046DFE4` (`Config::Config`), time mode at `Config + 0x30` | step mode 0 to 1 | Menu and vehicle preview timer: the frame time is measured |
+| 4 | 0x4F0F50 | `func_004F0BF0` (`HavokUpdate`) | substep count factor 59 to 1 | One physics substep for each frame; the substep is the frame time |
+| 5 | 0x4F0D4C | `func_004F0BF0` (`HavokUpdate`), frame over 50.8 ms | substep count 3 to 1 | One substep after a long frame |
+| 6 | 0x4F0D50 | `func_004F0BF0` (`HavokUpdate`), frame over 50.8 ms | substep of 1/59 s to 50.8 ms | The simulation continues after a long frame |
+
+Limits of the six entries:
+
+- The physics step is the frame time. The console uses 16.7 ms. Stability at
+  25 to 33 ms steps is not tested. The user evaluates the vehicle behavior.
+- The countdown is frame based: 180 frames, thus 4.5 s at 40 FPS.
+- The 1/30 s and 1/60 s constants stay per frame.
+- The time mode at `Config + 0x08` (0x46E018) stays fixed. No run showed it as
+  the mode of the main timer.
+
+The retail table holds entries 1 and 2 at 0x13030 and 0x13034. Its words are
+the words of the RPCS3 community patch. The retail entries have no `was` and
+`now` fields. The retail table was not built or run here.
+
+`python scripts/check_ppu_lifter_patches.py` proves the lifter option and both
+tables without the game. It runs the lifter on 16 bytes of guest code and
+rejects seven wrong lists. Capstone decodes each word of each table. For an
+entry with `was` and `now`, a wrong `expect` and a wrong `word` stop the
+check. With `--elf ELF`, the check also proves that the ELF holds `expect`
+at each address of the table of that ELF. The fork commit of the lifter
+option is in [vendor provenance](VENDOR.md#ppu-lifter-instruction-patches-341).
+
 The PPU lifter admits each call target in an executable section of the ELF
 and takes the function names from the ELF symbol table. Two checks prove a
 lifted PPU tree. `python scripts/check_ppu_lift_coverage.py --tree DIR` finds
