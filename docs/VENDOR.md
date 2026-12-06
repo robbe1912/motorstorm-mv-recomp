@@ -5060,3 +5060,61 @@ and real-header syntax pass in 8 trees.
 27 loader mutants and 78 mutants.
 
 Measured result: none. The change is a declaration only.
+
+## PPU lifter instruction patches (#341)
+
+Change to `tools/ppu_lifter.py` of the vendored tools. The fork commit
+`9f8c0e30` is on `feat/ppu-lifter-patches`, a branch of the fork from
+`combined` `bb7386a7`. The branch is pushed. `combined` does not have the
+commit.
+
+The game time is `frames x step`: the main game timer adds a fixed step for
+each frame. Issue #341 needs a change of six guest instruction words. The
+lifter had no input for such a change, so a fix needed a hand edit of the
+lifted tree, and the next lift removed the edit. The six words are now a
+table of this repository. [Build setup](BUILDING.md#generate) states the
+entries and their limits. The lifter source holds no game bytes.
+
+`ppu_lifter.py` gets the option `--patches FILE`. The file holds a JSON list
+of `address`, `expect`, `word` and `name`. The lifter applies the list after
+the decode and before it finds the function bounds. An entry applies only
+when the ELF holds `expect` at `address`. A list for another build of the
+ELF stops the lift before it writes a file. The lifter also stops on an
+address outside the executable image, an address that is not 4-byte aligned,
+two entries for one address, a word over 32 bits, an empty list and a file
+that is not a list. Each patched statement gets the comment
+`/* patch <name>: was 0x........ */`. The lifter prints
+`patches: N instruction word(s) replaced from FILE`. Without `--patches`,
+the output of the lifter does not change.
+
+To reproduce the lift of the six words, follow
+[build setup](BUILDING.md#generate): `python scripts/project.py generate
+--stage ppu` with the debug ELF. The lifter prints
+`patches: 6 instruction word(s) replaced`. The patch comments are in the
+translation units of `main`, `Config::Config` and `HavokUpdate`.
+`python scripts/project.py generate --stage ppu --no-patches` lifts the ELF
+words as they are. That tree has no patch comment. Each lift needs its own
+output directory, because generation refuses an existing tree.
+
+Checks:
+- `python tools/test_ppu_lifter_patches.py` in the fork worktree:
+  `PASS: --patches replaces two words, prints them, and rejects seven wrong lists`.
+- `python scripts/check_ppu_lifter_patches.py` runs in the `audit` job of
+  `source-audit.yml`. The lifter replaces two words and rejects seven wrong
+  lists. Both tables are valid. The check rejects 12 wrong fields: a wrong
+  `expect` and a wrong `word` of each of the six debug entries. With
+  `--elf <debug ELF>`, the six words of the ELF equal `expect`.
+- Lift proof of the six entries (2026-12-06, debug ELF, production function
+  list and import stubs): the lifter of this commit lifted `main`,
+  `Config::Config` and `HavokUpdate` without the table and with the table.
+  The control of each function is equal to its text in the baseline tree
+  `ppu5-mainlift-20261204` (1777, 336 and 350 lines). The patched lift
+  differs in the six statements only. Each has its patch comment. The
+  source grows by the six comment lines. `HavokUpdate` is `func_004F0BF0`
+  in the lifted tree.
+
+Measured result: none for the option. A lift without `--patches` does not
+change. The frame time result of the six entries is open (#341).
+
+Limits: the proof covers three functions, not a full tree. The retail table
+was not lifted or run.
