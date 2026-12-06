@@ -1,13 +1,13 @@
-"""Check the native copy of the lifted memcpy (--native-memory-copy).
+"""Check the native copy of the lifted memcpy and of the lifted FwMemcpy
 
 Parts:
 1. Launcher lines. Each line must occur once and in order. Mutants change one line.
 2. Registration lines of the binding script, the CMake module, the build wrapper
    and the adapter. Mutants change one line.
-3. The adapter with an authored model of the guest function, in the default build
-   and in the build without PPU_FM4. Mutants change the adapter source.
-4. The identity of the lifted body, and a syntax-only pass of the adapter with
-   the real generated header. Both need a lifted tree.
+3. The adapter with an authored model of each guest function, in the default
+build and in the build without PPU_FM4. Mutants change the adapter source.
+4. The identity of the two lifted bodies, and a syntax-only pass of the adapter
+with the real generated header. Both need a lifted tree.
 No game runs.
 
 Run: python scripts/check_native_memory_copy.py [--generated <lifted tree>/ppu]
@@ -39,6 +39,10 @@ SYMBOL = "func_00C1F8F8"
 ORIGINAL = "game_original_memcpy"
 NATIVE = "motorstorm_memcpy"
 BODY_SHA256 = "f103e2525ff0bc09cb7580a02d3e2cd2525610deb81eacca5627a6eb74655f25"
+FW_SYMBOL = "func_00C7C724"
+FW_ORIGINAL = "game_original_fw_memcpy"
+FW_NATIVE = "motorstorm_fw_memcpy"
+FW_BODY_SHA256 = "7b53204655394356942e06b2d0d46090c6ec830685c2bf7a7eea2c1824073c3b"
 VARIABLE = "MS_NATIVE_MEMORY_COPY"
 PROFILE_VARIABLE = "MS_NATIVE_MEMORY_COPY_PROFILE"
 MESSAGE = "MS_NATIVE_MEMORY_COPY must be 0 or 1"
@@ -118,11 +122,16 @@ BUILD_RECORD = "or args.capture_jobs or memory_copy:"
 CONTRACT = ("MEMCPY = Contract(PRODUCTION.elf_sha256,\n"
             f"    '{BODY_SHA256}',\n"
             f"    '{SYMBOL}', '{ORIGINAL}', '{NATIVE}')")
-KNOWN = "MENU_VIDEO, MEMCPY, MENU_LANGUAGE, HAVOK_THREADS)"
+KNOWN = "MENU_VIDEO, MEMCPY, FW_MEMCPY, MENU_LANGUAGE, HAVOK_THREADS)"
 SCRIPT_OPTION = "parser.add_argument('--native-memory-copy', action='store_true')"
-SCRIPT_SELECT = "        selected.append(MEMCPY)"
+SCRIPT_SELECT = "        selected.extend((MEMCPY, FW_MEMCPY))"
 HOOK_ORIGINAL = f"void {ORIGINAL}(ppu_context*);"
 HOOK_ENTRY = f"void {NATIVE}(ppu_context* context) {{"
+FW_CONTRACT = ("FW_MEMCPY = Contract(PRODUCTION.elf_sha256,\n"
+               f"    '{FW_BODY_SHA256}',\n"
+               f"    '{FW_SYMBOL}', '{FW_ORIGINAL}', '{FW_NATIVE}')")
+HOOK_FW_ORIGINAL = f"void {FW_ORIGINAL}(ppu_context*);"
+HOOK_FW_ENTRY = f"void {FW_NATIVE}(ppu_context* context) {{"
 
 
 def audit_registration(cmake, build, script, hook):
@@ -142,12 +151,18 @@ def audit_registration(cmake, build, script, hook):
         ("binding select", script, SCRIPT_SELECT),
         ("adapter original", hook, HOOK_ORIGINAL),
         ("adapter entry", hook, HOOK_ENTRY),
+        ("fw binding contract", script, FW_CONTRACT),
+        ("adapter fw original", hook, HOOK_FW_ORIGINAL),
+        ("adapter fw entry", hook, HOOK_FW_ENTRY),
     ):
         assert text.count(line) == 1, f"{name} occurs {text.count(line)} times"
     assert cmake.count(CMAKE_SKIP) == 2, f"cmake early returns: {cmake.count(CMAKE_SKIP)}"
     contract = binding.MEMCPY
     assert (contract.elf_sha256, contract.body_sha256, contract.symbol, contract.original,
             contract.native) == (binding.PRODUCTION.elf_sha256, BODY_SHA256, SYMBOL, ORIGINAL, NATIVE)
+    fw = binding.FW_MEMCPY
+    assert (fw.elf_sha256, fw.body_sha256, fw.symbol, fw.original, fw.native) == (
+        binding.PRODUCTION.elf_sha256, FW_BODY_SHA256, FW_SYMBOL, FW_ORIGINAL, FW_NATIVE)
 
 
 def changed(text, replacements):
@@ -215,6 +230,18 @@ REGISTRATION_MUTANTS = (
     ("binding never selected", "script", (SCRIPT_SELECT, "")),
     ("adapter without original", "hook", (HOOK_ORIGINAL, "")),
     ("adapter with another entry", "hook", (HOOK_ENTRY, "void motorstorm_copy(ppu_context* context) {")),
+    ("fw binding of another function", "script",
+     (FW_CONTRACT, FW_CONTRACT.replace(FW_SYMBOL, "func_00C7C720"))),
+    ("fw binding of another body", "script", (FW_CONTRACT, FW_CONTRACT.replace(FW_BODY_SHA256, "0" * 64))),
+    ("fw binding with another original", "script",
+     (FW_CONTRACT, FW_CONTRACT.replace(FW_ORIGINAL, "game_original_fw_copy"))),
+    ("fw binding with another entry", "script",
+     (FW_CONTRACT, FW_CONTRACT.replace(FW_NATIVE, "motorstorm_fw_copy"))),
+    ("fw binding not known", "script", (KNOWN, KNOWN.replace("MEMCPY, FW_MEMCPY,", "MEMCPY,"))),
+    ("fw binding never selected", "script", (SCRIPT_SELECT, "        selected.append(MEMCPY)")),
+    ("fw adapter without original", "hook", (HOOK_FW_ORIGINAL, "")),
+    ("fw adapter with another entry", "hook",
+     (HOOK_FW_ENTRY, "void motorstorm_fw_copy(ppu_context* context) {")),
 )
 
 # 3. The adapter with the fixture.
@@ -253,9 +280,13 @@ ADAPTER_MUTANTS = {
     "read sync without the count": [("vm_cpu_read_sync(src, static_cast<std::uint32_t>(length));",
                                      "vm_cpu_read_sync(src, 0u);")],
     "read sync for zero bytes": [("        if (length) {", "        if (length + 1) {")],
-    "native copy not counted": [("        State::count(current.copies);\n", "")],
-    "fallback counted as native": [("    State::count(current.fallbacks);\n",
-                                    "    State::count(current.copies);\n")],
+    "native copy not counted": [
+        ("        State::count(current.copies);\n        return;\n    }\n"
+         "    State::count(current.fallbacks);\n    game_original_memcpy(context);",
+         "        return;\n    }\n    State::count(current.fallbacks);\n    game_original_memcpy(context);")],
+    "fallback counted as native": [
+        ("    State::count(current.fallbacks);\n    game_original_memcpy(context);",
+         "    State::count(current.copies);\n    game_original_memcpy(context);")],
     "original not called": [("    game_original_memcpy(context);", "    (void)context;")],
     "zero count falls back": [("        && (length == 0 || ((", "        && (((")],
     "copy without the switch": [("        enabled = !mode || std::strcmp(mode, \"0\");", "        enabled = true;")],
@@ -280,6 +311,66 @@ ADAPTER_MUTANTS = {
          "            static_cast<unsigned long long>(state().fallbacks.load()));",
          "            static_cast<unsigned long long>(state().fallbacks.load()),\n"
          "            static_cast<unsigned long long>(state().copies.load()));")],
+    # FwMemcpy: the rule of r3.
+    "fw result without the block round": [
+        ("context->gpr[3] = static_cast<std::uint32_t>(out + (count & ~15ull));",
+         "context->gpr[3] = static_cast<std::uint32_t>(out + count);")],
+    "fw result rounds up": [
+        ("context->gpr[3] = static_cast<std::uint32_t>(out + (count & ~15ull));",
+         "context->gpr[3] = static_cast<std::uint32_t>(out + ((count + 15ull) & ~15ull));")],
+    "fw result keeps the upper bits": [
+        ("context->gpr[3] = static_cast<std::uint32_t>(out + (count & ~15ull));",
+         "context->gpr[3] = static_cast<std::uint32_t>(out + (count & ~15ull)) | "
+         "(context->gpr[3] & 0xFFFFFFFF00000000ull);")],
+    "fw result is the source": [
+        ("context->gpr[3] = static_cast<std::uint32_t>(out + (count & ~15ull));",
+         "context->gpr[3] = static_cast<std::uint32_t>(in + (count & ~15ull));")],
+    # FwMemcpy: the count of zero.
+    "fw zero count changes the result": [
+        ("            context->gpr[3] = static_cast<std::uint32_t>(out + (count & ~15ull));\n        }\n",
+         "            context->gpr[3] = static_cast<std::uint32_t>(out + (count & ~15ull));\n        }\n"
+         "        if (!count) context->gpr[3] = out;\n")],
+    "fw zero count copies one byte": [
+        ("    const std::uint64_t count = context->gpr[5];", "    const std::uint64_t count = context->gpr[5] | 1ull;")],
+    "fw zero count falls back": [("        && (count == 0 || ((", "        && (((")],
+    "fw read sync for zero bytes": [("        if (count) {", "        if (count + 1) {")],
+    # FwMemcpy: the copy length and the read sync.
+    "fw copy length short by one": [
+        ("std::memmove(vm_base + out, vm_base + in, static_cast<size_t>(count));",
+         "std::memmove(vm_base + out, vm_base + in, static_cast<size_t>(count - 1));")],
+    "fw copy length long by one": [
+        ("std::memmove(vm_base + out, vm_base + in, static_cast<size_t>(count));",
+         "std::memmove(vm_base + out, vm_base + in, static_cast<size_t>(count + 1));")],
+    "fw no read sync": [("            vm_cpu_read_sync(in, static_cast<std::uint32_t>(count));\n", "")],
+    "fw read sync of the destination": [("vm_cpu_read_sync(in, static_cast<std::uint32_t>(count));",
+                                         "vm_cpu_read_sync(out, static_cast<std::uint32_t>(count));")],
+    "fw read sync without the count": [("vm_cpu_read_sync(in, static_cast<std::uint32_t>(count));",
+                                        "vm_cpu_read_sync(in, 0u);")],
+    # FwMemcpy: the admission rule.
+    "fw no destination wrap test": [
+        ("static_cast<std::uint64_t>(out) + count <= 0x100000000ull",
+         "static_cast<std::uint64_t>(out) + (count & 0xFFull) <= 0x100000000ull")],
+    "fw no source wrap test": [
+        ("static_cast<std::uint64_t>(in) + count <= 0x100000000ull",
+         "static_cast<std::uint64_t>(in) + (count & 0xFFull) <= 0x100000000ull")],
+    "fw source pages not tested": [
+        ("            && plain(in, static_cast<std::uint32_t>(count), false)\n",
+         "            && plain(in, 1u, false)\n")],
+    "fw destination pages not tested": [
+        ("            && plain(out, static_cast<std::uint32_t>(count), true)));\n",
+         "            && plain(out, 1u, true)));\n")],
+    "fw copy without the switch": [
+        ("    const bool native = current.enabled && count <= 0xFFFFFFFFull",
+         "    const bool native = count <= 0xFFFFFFFFull")],
+    # FwMemcpy: the counters and the fallback.
+    "fw native copy not counted": [
+        ("        State::count(current.copies);\n        return;\n    }\n"
+         "    State::count(current.fallbacks);\n    game_original_fw_memcpy(context);",
+         "        return;\n    }\n    State::count(current.fallbacks);\n    game_original_fw_memcpy(context);")],
+    "fw fallback counted as native": [
+        ("    State::count(current.fallbacks);\n    game_original_fw_memcpy(context);",
+         "    State::count(current.copies);\n    game_original_fw_memcpy(context);")],
+    "fw original not called": [("    game_original_fw_memcpy(context);", "    (void)context;")],
 }
 # The reserved store line exists only before PPU_FM4. The check builds these
 # mutants with PPU_FM4=0.
@@ -291,6 +382,8 @@ LEGACY_ADAPTER_MUTANTS = {
     "last line skipped": [
         ("            last = (static_cast<std::uint64_t>(ea) + n - 1) >> PPU_FM_COH_LINE_SHIFT; line <= last; ++line)",
          "            last = ea >> PPU_FM_COH_LINE_SHIFT; line <= last; ++line)")],
+    "fw store test off": [("            && plain(out, static_cast<std::uint32_t>(count), true)));\n",
+                          "            && plain(out, static_cast<std::uint32_t>(count), false)));\n")],
 }
 BUILDS = (
     # name: (adapter mutants, defines after the fixture define)
@@ -391,22 +484,45 @@ def lifted_trees(argument):
     return sorted(path.parent for path in (ROOT / "build/generated").glob("*/ppu/ppu_recomp.h"))
 
 
-def audit_body(tree):
-    """One unit of the tree defines the function. Its body has the reference identity.
-    The binding renames it and appends the entry."""
-    units = []
-    pattern = re.compile(rb"\bvoid\s+" + SYMBOL.encode() + rb"\s*\(\s*ppu_context\s*\*\s*ctx\s*\)\s*\{")
+# Each binding: the contract, the lifted name, the reference name and the entry.
+BINDINGS = ((binding.MEMCPY, SYMBOL, ORIGINAL, NATIVE),
+            (binding.FW_MEMCPY, FW_SYMBOL, FW_ORIGINAL, FW_NATIVE))
+REFUSED = "Reference body identity changed; verify it before binding"
+
+
+def audit_tree(tree):
+    """Each binding: one unit of the tree defines the function and its body has
+    the reference identity. The binding renames it and appends the entry. A
+    binding with another lift of the function maps to None: the binding refuses
+    that body. The result maps each lifted name to its unit."""
+    found = {symbol: [] for _, symbol, _, _ in BINDINGS}
+    others = {symbol: 0 for _, symbol, _, _ in BINDINGS}
+    patterns = {symbol: re.compile(rb"\bvoid\s+" + symbol.encode()
+                                   + rb"\s*\(\s*ppu_context\s*\*\s*ctx\s*\)\s*\{") for _, symbol, _, _ in BINDINGS}
     for path in sorted(tree.glob("*.c*")):
         source = path.read_bytes()
-        if not pattern.search(source):
+        for contract, symbol, original, native in BINDINGS:
+            if not patterns[symbol].search(source):
+                continue
+            try:
+                transformed = binding.transform(source, contract)
+            except ValueError as error:
+                assert str(error) == REFUSED, error
+                others[symbol] += 1
+                continue
+            assert transformed.count(f"void {original}(ppu_context* ctx) {{".encode()) == 1, path
+            assert transformed.count(
+                f"void {symbol}(ppu_context* ctx) {{ {native}(ctx); }}".encode()) == 1, path
+            found[symbol].append(path.name)
+    units = {}
+    for _, symbol, _, _ in BINDINGS:
+        if others[symbol]:
+            assert not found[symbol], f"{tree}: {others[symbol]} units of {symbol} hold another lift"
+            units[symbol] = None
             continue
-        transformed = binding.transform(source, binding.MEMCPY)
-        assert transformed.count(f"void {ORIGINAL}(ppu_context* ctx) {{".encode()) == 1, path
-        assert transformed.count(
-            f"void {SYMBOL}(ppu_context* ctx) {{ {NATIVE}(ctx); }}".encode()) == 1, path
-        units.append(path.name)
-    assert len(units) == 1, f"{tree}: {len(units)} units define {SYMBOL}"
-    return units[0]
+        assert len(found[symbol]) == 1, f"{tree}: {len(found[symbol])} units define {symbol}"
+        units[symbol] = found[symbol][0]
+    return units
 
 
 def main():
@@ -455,7 +571,11 @@ def main():
             hook_mutants.append(mutant_name)
 
     trees = lifted_trees(argument)
-    units = [audit_body(tree) for tree in trees]
+    # A lifted tree holds the reference body of each binding, or another lift
+    # that the binding refuses. A named tree must hold the reference body.
+    bodies = [audit_tree(tree) for tree in trees]
+    refused = sum(unit is None for units in bodies for unit in units.values())
+    assert not argument or not refused, "the named tree holds another lift of a bound function"
     for tree in trees:
         for defines in ((), ("PPU_FM4=0",)):
             checked = subprocess.run(
@@ -467,10 +587,12 @@ def main():
         commands=commands,
         runs={name: [mode, values, code, message] for name, (mode, values, code, message) in RUNS.items()},
         launcher_mutants=launcher_mutants, registration_mutants=registration_mutants,
-        adapter_mutants=hook_mutants, lifted_units=[str(tree / unit) for tree, unit in zip(trees, units)]),
+        adapter_mutants=hook_mutants, lifted_units=[str(tree / unit) for units, tree in zip(bodies, trees)
+                                                   for unit in units.values() if unit]),
         indent=2), encoding="utf-8")
-    lifted = (f"lifted body and real-header syntax passes in {len(trees)} tree(s)"
+    lifted = (f"lifted bodies and real-header syntax passes in {len(trees)} tree(s)"
               if trees else "no lifted tree: body identity and real-header syntax passes not run")
+    lifted += f"; the binding refuses another lift in {refused} case(s)" if refused else ""
     print(f"PASS native memory copy: {len(RUNS)} runs in {len(BUILDS)} builds, "
           f"{len(LAUNCHER_MUTANTS)} launcher mutants, {len(REGISTRATION_MUTANTS)} registration mutants, "
           f"{len(ADAPTER_MUTANTS)} adapter mutants, {len(LEGACY_ADAPTER_MUTANTS)} adapter mutants "

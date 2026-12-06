@@ -56,6 +56,10 @@ HAVOK_THREADS = Contract(PRODUCTION.elf_sha256,
 MEMCPY = Contract(PRODUCTION.elf_sha256,
     'f103e2525ff0bc09cb7580a02d3e2cd2525610deb81eacca5627a6eb74655f25',
     'func_00C1F8F8', 'game_original_memcpy', 'motorstorm_memcpy')
+# Second contract of the same option: the lifted FwMemcpy 0xC7C724.
+FW_MEMCPY = Contract(PRODUCTION.elf_sha256,
+    '7b53204655394356942e06b2d0d46090c6ec830685c2bf7a7eea2c1824073c3b',
+    'func_00C7C724', 'game_original_fw_memcpy', 'motorstorm_fw_memcpy')
 # Direct lifted callers bypass registry-only observation.
 DEPTH_OBSERVER = Contract(PRODUCTION.elf_sha256,
     'c1569b155b7ff33025877349e330a5a8c8b9c2adc0f62b946d2bcbd5408f6064',
@@ -258,7 +262,7 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
         raise ValueError('Unsupported original ELF identity for native game binding')
     known = tuple(known_contracts) if known_contracts is not None else (
         (PRODUCTION, JOB_WAIT, VISIBILITY, VISIBILITY_BATCH, PCM_CUBIC, PARTICLE_RANDOM, PARTICLE_RANDOM_INIT, PARTICLE_COLLISION, VEHICLE_UPDATE,
-         PARTICLE_KERNEL, PVS_JOB, DEPTH_OBSERVER, QUEUE_RESET, QUEUE_RESET_MULTI, QUEUE_INIT, QUEUE_ADD_JOB, MENU_VIDEO, MEMCPY, MENU_LANGUAGE, HAVOK_THREADS) if elf_sha == PRODUCTION.elf_sha256 else selected)
+         PARTICLE_KERNEL, PVS_JOB, DEPTH_OBSERVER, QUEUE_RESET, QUEUE_RESET_MULTI, QUEUE_INIT, QUEUE_ADD_JOB, MENU_VIDEO, MEMCPY, FW_MEMCPY, MENU_LANGUAGE, HAVOK_THREADS) if elf_sha == PRODUCTION.elf_sha256 else selected)
     # Older observer copies used the same verified body without byte tracing.
     # Admit only that exact legacy recipe when enabling/disabling this feature.
     known = tuple(dict.fromkeys((*known, *selected,
@@ -407,7 +411,7 @@ def main():
     if args.havok_threads:
         selected.append(HAVOK_THREADS)
     if args.native_memory_copy:
-        selected.append(MEMCPY)
+        selected.extend((MEMCPY, FW_MEMCPY))
     if args.depth_observer:
         selected.append(DEPTH_OBSERVER)
     if args.queue_call_observation:

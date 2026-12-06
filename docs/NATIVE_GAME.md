@@ -884,25 +884,36 @@ histogram exists.
 ## Native memory copy
 
 The lifted `memcpy` (`func_00C1F8F8`) costs 0.25 ms of each frame on the main
-thread. The opt-in binding `src/motorstorm/memory_copy.cpp` replaces it. The
-entry `motorstorm_memcpy` runs one host `memmove` for each call that it proves
-equal to the lifted function. Each other call goes to the renamed lifted
-function `game_original_memcpy`.
+thread. The lifted `FwMemcpy` (`func_00C7C724`) has an expected cost of 0.23
+ms of each frame on the main thread, from the profile of one race run. The
+opt-in binding `src/motorstorm/memory_copy.cpp` replaces the two functions.
+The entry `motorstorm_memcpy` runs one host `memmove` for each call that it
+proves equal to the lifted `memcpy`. The entry `motorstorm_fw_memcpy` does the
+same for `FwMemcpy`. Each other call goes to the renamed lifted function:
+`game_original_memcpy` or `game_original_fw_memcpy`.
 
 Admission rule. The count must fit in 32 bits. The source range and the
-destination range must not wrap the 32-bit space. The two ranges must not
-overlap. Each page of the two ranges must be a plain page: no route bit in
-`ppu_fm_kind`, no diagnostic route (`ppu_fm_slow`, `ppu_fm_spin_det`), inside
-`ppu_vm_size`, and outside the alias window `0x45000000..0x50000000`. Before
-PPU_FM4 the destination must not hold a reserved line of the store: a set bit
-of `g_spu_coh_bitmap` while `g_spu_coh_armed` is set. A count of zero is
-always native. The lifted function keeps each other call.
+destination range must not wrap the 32-bit space. Each page of the two ranges
+must be a plain page: no route bit in `ppu_fm_kind`, no diagnostic route
+(`ppu_fm_slow`, `ppu_fm_spin_det`), inside `ppu_vm_size`, and outside the
+alias window `0x45000000..0x50000000`. Before PPU_FM4 the destination must not
+hold a reserved line of the store: a set bit of `g_spu_coh_bitmap` while
+`g_spu_coh_armed` is set. A count of zero is always native. For `memcpy` the
+two ranges must also not overlap. The lifted function keeps each other call.
 
-The native copy calls `vm_cpu_read_sync` with the source and the count, copies
-the bytes and sets r3 to the destination with 32 bits. The lifted function
-returns the same value: a byte loop below 7 bytes, then loops in one of two
-directions. The admitted ranges do not overlap, so each direction gives the
-result of `memmove`.
+`memcpy`. The native copy calls `vm_cpu_read_sync` with the source and the
+count, copies the bytes and sets r3 to the destination with 32 bits. The
+lifted function returns the same value: a byte loop below 7 bytes, then loops
+in one of two directions. The admitted ranges do not overlap, so each
+direction gives the result of `memmove`.
+
+`FwMemcpy`. The native copy calls `vm_cpu_read_sync` with the source and the
+count, copies the bytes with `memmove` and sets r3 to the destination plus the
+count without its low 4 bits, with 32 bits. A count of zero writes no byte and
+keeps each bit of r3. Deviation: an overlap with the destination above the
+source is not bit-identical. There the result of the lifted function depends
+on the alignment of the destination and on the distance. With the destination
+below the source, the lifted function gives the bytes of `memmove`.
 
 Switches. The runtime mode is `MS_NATIVE_MEMORY_COPY`: unset or `1` uses the
 native copy, `0` keeps the lifted function. Each other value throws
@@ -918,24 +929,32 @@ Build: `python scripts/project.py build --native-memory-copy` sets
 `PORT_NATIVE_MEMORY_COPY=ON` only for the verified production ELF. The build
 adds `src/motorstorm/memory_copy.cpp` to the target. The binding script
 renames `func_00C1F8F8` to `game_original_memcpy` and binds the entry
-`motorstorm_memcpy`. Build identity records the flag `memory_copy`. The
-launcher option is `--native-memory-copy {0,1}`; see
+`motorstorm_memcpy`. It renames `func_00C7C724` to `game_original_fw_memcpy`
+and binds the entry `motorstorm_fw_memcpy`. Build identity records the flag
+`memory_copy`. The launcher option is `--native-memory-copy {0,1}`; see
 [Native memory copy](OPERATIONS.md#native-memory-copy).
 
-Proof: a local private harness compared the lifted function with the adapter
+Proof: a local private harness compared the lifted `memcpy` with the adapter
 on 12,410 cases, in two fast memory layouts and three page states. It found 0
-mismatches. The harness is not in the repository.
+mismatches. A second local private harness ran the lifted `FwMemcpy`. It
+gave the bytes of a plain copy in 224 of 224 cases without overlap, with
+counts up to 8000. The rule of r3 held in 432 cases. An overlap with the
+destination below the source gave the bytes of `memmove` in 208 of 208 cases,
+with a distance of 1 to 80. Both harnesses are not in the repository.
 
 Check: `python scripts/check_native_memory_copy.py`. It audits each launcher
-line and each registration line and rejects a mutant of each line. It compiles
-the adapter with an authored model of the guest function, in the default build
-and in the build with `PPU_FM4=0`. The model checks the bytes, r3, the read
-sync and the route of each case: 7 counts with each alignment of the source
-and of the destination; overlap in both orders; a range that wraps; a page
-with a route bit; each flag of the diagnostic route; a count above 32 bits;
-the bounds; the alias window; a reserved store line. The check rejects each
-mutant of a rule of the adapter. With a lifted tree below `build/generated`,
-it also verifies the identity of the lifted body and compiles the adapter with
-the real generated header.
+line and each registration line of the two bindings and rejects a mutant of
+each line. It compiles the adapter with an authored model of each guest
+function, in the default build and in the build with `PPU_FM4=0`. The model
+of `memcpy` checks the bytes, r3, the read sync and the route of each case: 7
+counts with each alignment of the source and of the destination; overlap in
+both orders; a range that wraps; a page with a route bit; each flag of the
+diagnostic route; a count above 32 bits; the bounds; the alias window; a
+reserved store line. The model of `FwMemcpy` checks the bytes, the bytes
+after the destination range and r3: 14 counts with each alignment of the
+source and of the destination, and an overlap with the destination below the
+source. The check rejects each mutant of a rule of the adapter. With a lifted
+tree below `build/generated`, it also verifies the identity of the two lifted
+bodies and compiles the adapter with the real generated header.
 
 Measured result: none. No run yet.

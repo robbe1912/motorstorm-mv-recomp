@@ -1,9 +1,10 @@
-// Authored model of the lifted memcpy 0xC1F8F8 and a small host world.
-// The file contains no guest code. scripts/check_native_memory_copy.py
-// compiles it with src/motorstorm/memory_copy.cpp.
+// Authored model of the lifted memcpy 0xC1F8F8, of the lifted FwMemcpy
+// 0xC7C724, and a small host world. The file contains no guest code.
+// scripts/check_native_memory_copy.py compiles it with
+// src/motorstorm/memory_copy.cpp.
 //
 // argv[1] selects the expected route of each case:
-//   native     a case with a plain range uses the native copy. The other
+//   native     a case with a plain range uses the native entry. The other
 //              cases call the model.
 //   reference  each case calls the model (MS_NATIVE_MEMORY_COPY=0).
 //   switch     one call inside a try block. The program prints the message
@@ -17,11 +18,12 @@
 #include <vector>
 
 void motorstorm_memcpy(ppu_context*);
+void motorstorm_fw_memcpy(ppu_context*);
 
 namespace {
 constexpr std::uint32_t window = 0x10000, window_end = 0x18000;  // the guest range the model maps
 constexpr std::uint32_t guard_end = 0x20000;                     // end of the bytes below vm_base
-std::uint8_t host[guard_end], shadow[guard_end];
+std::uint8_t host[guard_end], shadow[guard_end], pattern[window_end - window];
 std::uint8_t* world = host;  // the bytes of the model: host or shadow
 int calls;                   // calls of the model, one for each call of the lifted function
 int syncs;                   // calls of vm_cpu_read_sync
@@ -41,6 +43,16 @@ struct Case {
     std::uint32_t route_page = 0;  // a page that gets a route bit
     std::uint32_t reserved = 0;    // the address of a line that gets a reserved bit
     bool upper = false;            // r3 and r4 carry bits above bit 31
+};
+
+// One lifted function: the native entry, the model of the lifted function and
+// the table of its cases. The model copies on the shadow bytes. It returns the
+// value of r3 after the call. Its first argument is the value of r3 before.
+struct Function {
+    const char* name;
+    void (*entry)(ppu_context*);
+    std::uint64_t (*model)(std::uint64_t r3, std::uint32_t dst, std::uint32_t src, std::uint64_t count);
+    std::vector<Case> (*cases)();
 };
 }
 
@@ -82,20 +94,34 @@ void write(std::uint32_t address, std::uint8_t value) {
     else ++outside;
 }
 
-// The model of the lifted function. Each address has 32 bits and wraps.
+// The bytes a case copies: the count, or the window for a count above it.
+// The game does not make that call.
+std::uint64_t bytes_of(std::uint64_t count) { return count < window ? count : window; }
+
+// The model of the lifted memcpy 0xC1F8F8. Each address has 32 bits and wraps.
 // Below 7 bytes the function copies forward. From 7 bytes it copies backward
 // when the page of the source is below the page of the destination, and
 // forward in the other cases. It returns the destination in r3, with 32 bits.
-// A count above the window copies the window: the game does not make that
-// call.
-std::uint32_t model(std::uint32_t dst, std::uint32_t src, std::uint64_t count) {
+std::uint64_t model(std::uint64_t, std::uint32_t dst, std::uint32_t src, std::uint64_t count) {
     const bool backward = count >= 7 && (src >> 12) < (dst >> 12);
-    const std::uint64_t bytes = count < window ? count : window;
+    const std::uint64_t bytes = bytes_of(count);
     for (std::uint64_t i = 0; i < bytes; ++i) {
         const std::uint64_t index = backward ? count - 1 - i : i;
         write(static_cast<std::uint32_t>(dst + index), read(static_cast<std::uint32_t>(src + index)));
     }
     return dst;
+}
+
+// The model of the lifted FwMemcpy 0xC7C724. It copies the bytes forward,
+// like memcpy. For a count of zero it writes no byte and r3 keeps its input
+// value. For a count of 1 or more, r3 is the low 32 bits of dst + (count &
+// ~15). The table holds an overlap only with the destination below the
+// source. There the lifted function gives the bytes of memmove.
+std::uint64_t fw_model(std::uint64_t r3, std::uint32_t dst, std::uint32_t src, std::uint64_t count) {
+    const std::uint64_t bytes = bytes_of(count);
+    for (std::uint64_t i = 0; i < bytes; ++i)
+        write(static_cast<std::uint32_t>(dst + i), read(static_cast<std::uint32_t>(src + i)));
+    return count ? static_cast<std::uint32_t>(dst + (count & ~15ull)) : r3;
 }
 
 void mark(const Case& item) {
@@ -118,22 +144,16 @@ void unmark(const Case& item) {
     }
 }
 
-// A different byte at each address, equal in both worlds.
+// The window starts each case with the same bytes in both worlds: a different
+// byte at each address.
 void fill() {
-    std::uint32_t x = 0x12345678u;
-    for (std::uint32_t address = window; address < window_end; ++address) {
-        x = x * 1664525u + 1013904223u;
-        shadow[address] = host[address] = static_cast<std::uint8_t>(x >> 24);
-    }
+    std::memcpy(host + window, pattern, sizeof(pattern));
+    std::memcpy(shadow + window, pattern, sizeof(pattern));
 }
 
-std::vector<Case> table() {
-    std::vector<Case> cases = {
-        // Overlap in both orders, inside one page and across a page boundary.
-        {"overlap, destination above the source", 0x11018, 0x11010, 16},
-        {"overlap, destination below the source", 0x11018, 0x11020, 16},
-        {"overlap, destination one page above the source", 0x12000, 0x11FF0, 32},
-        {"overlap, destination one page below the source", 0x11FF0, 0x12000, 32},
+// The cases of the route state. Each one holds for the two functions.
+std::vector<Case> route_cases() {
+    return {
         // A range that wraps the 32-bit space.
         {"destination wraps", 0xFFFFFFF8, 0x11000, 16},
         {"source wraps", 0x11000, 0xFFFFFFF8, 16},
@@ -181,6 +201,18 @@ std::vector<Case> table() {
         {"zero count at the last address", 0xFFFFFFFF, 0x11000, 0, true},
         {"zero count inside the alias window", 0x46000000, 0x11000, 0, true},
     };
+}
+
+std::vector<Case> memcpy_cases() {
+    std::vector<Case> cases = {
+        // Overlap in both orders, inside one page and across a page boundary.
+        {"overlap, destination above the source", 0x11018, 0x11010, 16},
+        {"overlap, destination below the source", 0x11018, 0x11020, 16},
+        {"overlap, destination one page above the source", 0x12000, 0x11FF0, 32},
+        {"overlap, destination one page below the source", 0x11FF0, 0x12000, 32},
+    };
+    const std::vector<Case> shared = route_cases();
+    cases.insert(cases.end(), shared.begin(), shared.end());
     // Each count with each alignment of the source and of the destination,
     // with the source below the destination and with the source above it.
     const std::uint64_t counts[] = {0, 1, 6, 7, 16, 100, 4097};
@@ -196,16 +228,54 @@ std::vector<Case> table() {
     return cases;
 }
 
+const std::uint64_t fw_counts[] = {0, 1, 15, 16, 17, 31, 32, 33, 63, 64, 65, 79, 255, 256};
+
+std::vector<Case> fw_cases() {
+    std::vector<Case> cases = {
+        // A count of zero keeps each bit of r3.
+        {"zero count with bits above 32", 0x14000, 0x11000, 0, true, 0, 0, 0, 0, 0, 0, true},
+    };
+    const std::vector<Case> shared = route_cases();
+    cases.insert(cases.end(), shared.begin(), shared.end());
+    // Each count with each alignment of the source and of the destination.
+    for (std::uint64_t count : fw_counts)
+        for (std::uint32_t a = 0; a < 16; ++a)
+            for (std::uint32_t b = 0; b < 16; ++b)
+                cases.push_back({std::to_string(count) + " bytes, source +" + std::to_string(a) +
+                                 ", destination +" + std::to_string(b),
+                                 0x14000 + b, 0x11000 + a, count, true});
+    // An overlap with the destination below the source. There the lifted
+    // function gives the bytes of memmove. The distance is 1 to 80.
+    const std::uint32_t distances[] = {1, 2, 3, 5, 7, 8, 9, 15, 16, 17, 24, 31, 32, 33, 47, 63, 64, 65, 80};
+    for (std::uint64_t count : fw_counts)
+        for (std::uint32_t distance : distances)
+            for (std::uint32_t a = 0; a < 16; ++a)
+                if (count > distance)
+                    cases.push_back({std::to_string(count) + " bytes, source " + std::to_string(distance) +
+                                     " bytes above the destination, destination +" + std::to_string(a),
+                                     0x11000 + a, 0x11000 + a + distance, count, true});
+    // The same address for the source and for the destination writes each
+    // byte back.
+    for (std::uint64_t count : fw_counts)
+        cases.push_back({"same source and destination, " + std::to_string(count) + " bytes",
+                         0x11000 + static_cast<std::uint32_t>(count % 16),
+                         0x11000 + static_cast<std::uint32_t>(count % 16), count, true});
+    return cases;
+}
+
+const Function FUNCTIONS[] = {{"memcpy", motorstorm_memcpy, model, memcpy_cases},
+                              {"FwMemcpy", motorstorm_fw_memcpy, fw_model, fw_cases}};
+
 // Runs one case. The model on the shadow bytes is the reference. Returns true
 // when the route, the bytes, r3, the read sync and the accesses agree.
-bool run(const Case& item, bool native) {
+bool run(const Case& item, bool native, const Function& function) {
     const std::uint64_t tag = item.upper ? 0x5678ull << 32 : 0;
     fill();
     mark(item);
     calls = syncs = outside = 0;
     sync_allowed = native && item.count != 0;
     world = shadow;
-    const std::uint32_t expected_r3 = model(item.dst, item.src, item.count);
+    const std::uint64_t expected_r3 = function.model(item.dst | tag, item.dst, item.src, item.count);
     const int expected_outside = outside;
     outside = 0;
     world = host;
@@ -215,10 +285,10 @@ bool run(const Case& item, bool native) {
     context.gpr[5] = item.count;
     bool threw = false;
     try {
-        motorstorm_memcpy(&context);
+        function.entry(&context);
     } catch (const std::exception& error) {
         threw = true;
-        std::printf("FAIL %s: %s\n", item.name.c_str(), error.what());
+        std::printf("FAIL %s %s: %s\n", function.name, item.name.c_str(), error.what());
     }
     const bool bytes = std::memcmp(host + window, shadow + window, window_end - window) == 0;
     const bool route = calls == (native ? 0 : 1);
@@ -229,9 +299,11 @@ bool run(const Case& item, bool native) {
     unmark(item);
     if (threw) return false;
     if (!(bytes && route && sync && result && accesses)) {
-        std::printf("FAIL %s: calls=%d syncs=%d sync=%08x+%u r3=%016llx bytes=%s outside=%d\n",
-                    item.name.c_str(), calls, syncs, sync_address, sync_bytes,
-                    static_cast<unsigned long long>(context.gpr[3]), bytes ? "same" : "different", outside);
+        std::printf("FAIL %s %s: calls=%d syncs=%d sync=%08x+%u r3=%016llx expected=%016llx "
+                    "bytes=%s outside=%d\n",
+                    function.name, item.name.c_str(), calls, syncs, sync_address, sync_bytes,
+                    static_cast<unsigned long long>(context.gpr[3]),
+                    static_cast<unsigned long long>(expected_r3), bytes ? "same" : "different", outside);
         return false;
     }
     return true;
@@ -241,8 +313,15 @@ bool run(const Case& item, bool native) {
 // Stand-in for the lifted memcpy 0xC1F8F8.
 void game_original_memcpy(ppu_context* context) {
     ++calls;
-    context->gpr[3] = model(static_cast<std::uint32_t>(context->gpr[3]),
+    context->gpr[3] = model(context->gpr[3], static_cast<std::uint32_t>(context->gpr[3]),
                             static_cast<std::uint32_t>(context->gpr[4]), context->gpr[5]);
+}
+
+// Stand-in for the lifted FwMemcpy 0xC7C724.
+void game_original_fw_memcpy(ppu_context* context) {
+    ++calls;
+    context->gpr[3] = fw_model(context->gpr[3], static_cast<std::uint32_t>(context->gpr[3]),
+                               static_cast<std::uint32_t>(context->gpr[4]), context->gpr[5]);
 }
 
 int main(int argc, char** argv) {
@@ -272,14 +351,16 @@ int main(int argc, char** argv) {
         x = x * 1664525u + 1013904223u;
         shadow[address] = host[address] = static_cast<std::uint8_t>(x >> 24);
     }
+    std::memcpy(pattern, host + window, sizeof(pattern));
     int natives = 0, references = 0, eligible = 0, failures = 0;
-    for (const Case& item : table()) {
-        const bool native = mode == "native" && item.native;
-        natives += native;
-        references += !native;
-        eligible += item.native;
-        failures += !run(item, native);
-    }
+    for (const Function& function : FUNCTIONS)
+        for (const Case& item : function.cases()) {
+            const bool native = mode == "native" && item.native;
+            natives += native;
+            references += !native;
+            eligible += item.native;
+            failures += !run(item, native, function);
+        }
     const bool guard = std::memcmp(host, shadow, window) == 0 &&
         std::memcmp(host + window_end, shadow + window_end, guard_end - window_end) == 0;
     if (!guard) {

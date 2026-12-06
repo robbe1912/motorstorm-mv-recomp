@@ -169,17 +169,17 @@ does not change the worker count. The count changes only when the launcher sets
 `python scripts/check_havok_threads.py` checks the registration, the hook and
 the identity of the lifted body.
 
-The native copy of the lifted `memcpy` is opt-in: `python scripts/project.py
-build --native-memory-copy`. This defaults off. It sets
-`PORT_NATIVE_MEMORY_COPY=ON` only for the verified production ELF. The build
-binds the lifted function `func_00C1F8F8` (`0xC1F8F8`) to
-`src/motorstorm/memory_copy.cpp` through the existing native binding. Build
-identity records the flag `memory_copy` and the binding manifest. The build
-does not change the route of a call. The route changes only when the launcher
-sets `MS_NATIVE_MEMORY_COPY`; see
+The native copy of the lifted `memcpy` and of the lifted `FwMemcpy` is opt-in:
+`python scripts/project.py build --native-memory-copy`. This defaults off. It
+sets `PORT_NATIVE_MEMORY_COPY=ON` only for the verified production ELF. The
+build binds the lifted functions `func_00C1F8F8` (`0xC1F8F8`) and
+`func_00C7C724` (`0xC7C724`) to `src/motorstorm/memory_copy.cpp` through the
+existing native binding. Build identity records the flag `memory_copy` and
+the binding manifest. The build does not change the route of a call. The route
+changes only when the launcher sets `MS_NATIVE_MEMORY_COPY`; see
 [Native memory copy](OPERATIONS.md#native-memory-copy).
 `python scripts/check_native_memory_copy.py` checks the registration, the
-adapter and the identity of the lifted body.
+adapter and the identity of the two lifted bodies.
 
 `--optimize-runtime` (with `--optimize`; CMake `PORT_OPTIMIZE_RUNTIME`, default off)
 applies O2, plus `/Ob2` on clang-cl, to the whole `ps3recomp_runtime` library:

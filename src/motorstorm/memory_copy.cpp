@@ -11,6 +11,7 @@
 #include <stdexcept>
 
 void game_original_memcpy(ppu_context*);
+void game_original_fw_memcpy(ppu_context*);
 
 namespace {
 struct State;
@@ -93,4 +94,37 @@ void motorstorm_memcpy(ppu_context* context) {
     }
     State::count(current.fallbacks);
     game_original_memcpy(context);
+}
+
+/* Guest FwMemcpy(dst = r3, src = r4, n = r5) 0xC7C724. The lifted function
+ * copies the bytes like memcpy. For n = 0 it writes no byte and r3 keeps its
+ * input value. For n of 1 or more, r3 is the low 32 bits of dst + (n & ~15)
+ * after the call. The lifted function also reads 16 bytes at dst at entry and
+ * up to 15 bytes past src + n. A read changes no memory, so the native entry
+ * does not repeat them. The native entry has the admission rule of
+ * motorstorm_memcpy without the test for overlap. An overlap with dst above
+ * src is not bit-identical: the result of the lifted function depends on the
+ * alignment of dst and on the distance. With the destination below the
+ * source, memmove gives the bytes of the lifted function. */
+void motorstorm_fw_memcpy(ppu_context* context) {
+    State& current = state();
+    const std::uint64_t count = context->gpr[5];
+    const std::uint32_t out = static_cast<std::uint32_t>(context->gpr[3]);
+    const std::uint32_t in = static_cast<std::uint32_t>(context->gpr[4]);
+    const bool native = current.enabled && count <= 0xFFFFFFFFull
+        && (count == 0 || ((static_cast<std::uint64_t>(out) + count <= 0x100000000ull
+            && static_cast<std::uint64_t>(in) + count <= 0x100000000ull)
+            && plain(in, static_cast<std::uint32_t>(count), false)
+            && plain(out, static_cast<std::uint32_t>(count), true)));
+    if (native) {
+        if (count) {
+            vm_cpu_read_sync(in, static_cast<std::uint32_t>(count));
+            std::memmove(vm_base + out, vm_base + in, static_cast<size_t>(count));
+            context->gpr[3] = static_cast<std::uint32_t>(out + (count & ~15ull));
+        }
+        State::count(current.copies);
+        return;
+    }
+    State::count(current.fallbacks);
+    game_original_fw_memcpy(context);
 }

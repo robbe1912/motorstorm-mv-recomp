@@ -352,8 +352,10 @@ lines, the registration, the hook and the lifted body.
 ### Native memory copy
 
 The lifted `memcpy` (`func_00C1F8F8`) costs 0.25 ms of each frame on the main
-thread. An opt-in native copy replaces each call that it proves equal to the
-lifted function. The lifted function keeps each other call.
+thread. The lifted `FwMemcpy` (`func_00C7C724`) has an expected cost of 0.23
+ms of each frame on the main thread, from the profile of one race run. An
+opt-in native copy replaces each call that it proves equal to the lifted
+function. The lifted function keeps each other call.
 
 Build with `python scripts/project.py build --native-memory-copy`. This binds
 the lifted function to `src/motorstorm/memory_copy.cpp`. Then start with
@@ -373,7 +375,7 @@ with the profile off. The admission rule is in
 [Native memory copy](NATIVE_GAME.md#native-memory-copy).
 
 `python scripts/check_native_memory_copy.py` checks the launcher lines, the
-registration, the adapter and the lifted body.
+registration, the adapter and the two lifted bodies.
 
 ## Capture discipline
 
