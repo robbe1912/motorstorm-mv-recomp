@@ -5264,3 +5264,33 @@ on slot 61.
 
 Measured result: none on the frame time. The option is off in the game runs.
 `check_spu_execution_observer.py` holds the slot counts with the timing on.
+
+## Wave 3 lane stack
+
+Game source commit: this branch. Not in the fork.
+
+Reason: one chain measures the lane changes of Wave 3 together against `main`
+(`1e409147`). The branch holds the commits below in this order. Each commit
+keeps its own entry above.
+
+1. `6fdd54cf` perf(spu): add kernel-home pass for policy lanes (PR 404,
+   cherry-pick of `39664c878b`).
+2. `9bd2462d` run: add --spu-pm-home-pass for the chain (PR 404, cherry-pick
+   of `57500281d2`).
+3. `2df98997` perf(spu): count job steps in the launch hook (PR 411,
+   cherry-pick of `4b240419`). The conflict in
+   `scripts/check_spu_admission_fold.py` is resolved: the check keeps the
+   mutants of PR 404 and the mutants of PR 411.
+4. `f1b32dd1` perf(spu): hold 16 stage memo ways per set (PR 411,
+   cherry-pick of `55c3073d`).
+5. `654a67b1` perf(spu): inline the dispatch timing switch (PR 411,
+   cherry-pick of `6e07b185`).
+6. `2939a5ca` fix(spu): time dispatches into the probed slot (PR 411,
+   cherry-pick of `de1a990f`).
+7. `e1ea4248` docs: measured results of the SPU dispatch diet (PR 411,
+   cherry-pick of `8014778d`).
+8. `f4f69cff` perf(spu): float scope over the top-level run (cherry-pick of
+   `1685ea40`). The scope in `spu_run_with_halt` opens before the `setjmp`
+   switch and closes after it.
+
+Measured result: pending.
