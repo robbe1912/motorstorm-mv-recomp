@@ -5137,4 +5137,40 @@ pack of these fields is a candidate for a later change. This change leaves
 the function as it is. `python scripts/check_spu_gate_diet.py` and
 `python scripts/check_spu_admission_fold.py --mutants` pass unchanged.
 
+### Drain loop: a cached word for the lane timing option
+
+Files: `vendor/ps3recomp/runtime/spu/spu_drain.c`,
+`scripts/check_spu_execution_observer.py`,
+`scripts/check_spu_lane_time_gate.py` (new),
+`scripts/fixtures/spu_lane_time_gate.c` (new) and
+`.github/workflows/source-audit.yml`.
+
+53 of the 365 samples of `spu_drain_call_scoped_body_impl` are in
+`lt_enabled`. The function read a thread-local variable on the path of each
+drain dispatch. It read `SPU_INTERP_STATS` one time for each thread.
+
+The result of the option is now in one static word, `s_lt_on`. The value 0
+means that no call read the option. The value 1 means off. The value 2 means
+on. Only `lt_enabled` reads the option. It stores the word when the word is
+0.
+
+| Path | Test |
+| --- | --- |
+| Dispatch site of the drain body (`LT_DISPATCH`) | One load of the word. The value 1 calls the lifted function. Each other value goes through `lt_dispatch`. |
+| Fast return of `spu_drain_call` (`lt_off`) | One load of the word. The value 0 reads the option on that call. |
+| Timed entry and interrupt path | `lt_enabled()`. |
+
+The behavior is the same, with one difference. The option is read one time
+for the process, not one time for each thread. The option does not change
+at run time.
+
+`python scripts/check_spu_lane_time_gate.py --mutants` is a new check. It
+audits the production file. It compiles the production texts of the word,
+of `lt_enabled`, of `lt_off` and of the macro with a fixture. The fixture
+counts the calls of `getenv`. 12 mutants are rejected: 5 by the audit and 7
+by the fixture. The workflow runs the check.
+`python scripts/check_spu_execution_observer.py --mutants --syntax`,
+`python scripts/check_spu_interp_dispatch.py` and
+`python scripts/check_spu_call_boundaries.py` pass.
+
 Measured result: none. No run yet.

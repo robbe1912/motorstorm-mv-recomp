@@ -508,7 +508,10 @@ extern void (*spu_lifted_lookup(const spu_context* ctx, uint32_t lsa))(spu_conte
 #include <intrin.h>
 enum { LT_SLOTS = 64, LT_TOP = 12, LT_DB = 5 };
 typedef struct { uint32_t image, pc, n; double ms; } LtSlot;
-static SPU_THREAD_LOCAL int           lt_on = -1;
+/* The option SPU_INTERP_STATS is read one time for the process. The word is
+ * 0 until then. Then it holds the option value plus one: 1 is off, 2 is on.
+ * The hot paths read it with one load and no TLS indirection. */
+static int s_lt_on;
 static SPU_THREAD_LOCAL double        lt_hz;          /* TSC ticks per second */
 static SPU_THREAD_LOCAL int64_t       lt_tsc0;        /* TSC at the epoch of the thread */
 static SPU_THREAD_LOCAL ULONGLONG     lt_cycles;      /* thread cycles at the window start */
@@ -524,8 +527,22 @@ static SPU_THREAD_LOCAL LtSlot        lt_slot[LT_SLOTS];
 
 static int lt_enabled(void)
 {
-    if (lt_on < 0) { const char* e = getenv("SPU_INTERP_STATS"); lt_on = e && atoi(e) != 0; }
-    return lt_on;
+    int word = spu_owned_word_load(&s_lt_on);
+    if (!word) {
+        const char* e = getenv("SPU_INTERP_STATS");
+        word = (e && atoi(e) != 0) + 1;
+        spu_owned_word_store(&s_lt_on, word);
+    }
+    return word - 1;
+}
+
+/* 1 when the lane timing is off. The steady case is one load of the word.
+ * A word of 0 means that no call read the option yet. That call reads it,
+ * so the fast return of spu_drain_call takes the same path as before. */
+static inline int lt_off(void)
+{
+    int word = spu_owned_word_load(&s_lt_on);
+    return __builtin_expect(word == 1, 1) ? 1 : word ? 0 : !lt_enabled();
 }
 
 static void lt_init(void)
@@ -626,8 +643,14 @@ static void lt_dispatch(spu_context* ctx, void (*fn)(spu_context*))
     /* A report runs only when no timed frame is active. */
     if (!lt_depth && !lt_bodies && b >= lt_due) lt_report();
 }
+/* The dispatch site of the drain body. The off case is one predicted branch
+ * on the word, then the call of fn. The first dispatch of a process reads
+ * the option inside lt_dispatch. */
+#define LT_DISPATCH(ctx, fn) do { \
+    if (__builtin_expect(spu_owned_word_load(&s_lt_on) == 1, 1)) (fn)(ctx); \
+    else lt_dispatch(ctx, fn); } while (0)
 #else
-#define lt_dispatch(ctx, fn) (fn)(ctx)
+#define LT_DISPATCH(ctx, fn) (fn)(ctx)
 void spu_lt_unwind(void) {}
 #endif
 
@@ -875,7 +898,7 @@ static void spu_drain_call_scoped_body_impl(spu_context* ctx, uint32_t return_pc
                     }
                     if (setjmp(f.env) == 0) {
 #ifdef _WIN32
-                        if (lt_on > 0) {
+                        if (lt_enabled()) {
                             lt_snap_depth = lt_depth; lt_snap_bodies = lt_bodies;
                             lt_snap_child = lt_child_ms; lt_snap_disp = lt_disp_ms; lt_snap_t = lt_now();
                         }
@@ -888,7 +911,7 @@ static void spu_drain_call_scoped_body_impl(spu_context* ctx, uint32_t return_pc
                     } else {
                         /* iret fired deeper: registers restored, pc = srr0 */
 #ifdef _WIN32
-                        if (lt_on > 0) {
+                        if (lt_enabled()) {
                             /* The abandoned frames count as one dispatch of this body. */
                             lt_depth = lt_snap_depth; lt_bodies = lt_snap_bodies;
                             lt_child_ms = lt_snap_child;
@@ -909,7 +932,7 @@ static void spu_drain_call_scoped_body_impl(spu_context* ctx, uint32_t return_pc
                 }
             }
             PS3_SPU_DISPATCH(ctx, fn);
-            lt_dispatch(ctx, fn);
+            LT_DISPATCH(ctx, fn);
         }
         if ((ctx->pc & SPU_LS_MASK) == (return_pc & SPU_LS_MASK)) {
             SPU_DRAIN_POP_IRQ();
@@ -989,7 +1012,7 @@ void spu_drain_call(spu_context* ctx, uint32_t return_pc) {
             (ctx->pc & SPU_LS_MASK) == (return_pc & SPU_LS_MASK) &&
             (!g_spu_trampoline_fn || g_spu_trampoline_fn == spu_indirect_branch)
 #ifdef _WIN32
-            && !lt_enabled()
+            && lt_off()
 #endif
             , 1)) {
         g_spu_trampoline_fn = 0;

@@ -96,6 +96,8 @@ jobs:
         run: python scripts/check_spu_pm_services.py
       - name: Folded SPU admission checks against the per-call decisions
         run: python scripts/check_spu_admission_fold.py --mutants
+      - name: Cached word of the SPU lane timing option
+        run: python scripts/check_spu_lane_time_gate.py --mutants
       - name: Native SPURS policy pass gate
         run: python scripts/check_spu_native_policy_pass.py --mutants
       - name: Native SPURS policy kernel-home pass
@@ -565,6 +567,8 @@ jobs:
         run: python scripts/check_spu_pm_services.py
       - name: Folded SPU admission checks against the per-call decisions
         run: python scripts/check_spu_admission_fold.py --mutants
+      - name: Cached word of the SPU lane timing option
+        run: python scripts/check_spu_lane_time_gate.py --mutants
       - name: Native SPURS policy pass gate
         run: python scripts/check_spu_native_policy_pass.py --mutants
       - name: Native SPURS policy kernel-home pass
