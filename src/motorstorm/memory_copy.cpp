@@ -32,9 +32,13 @@ struct State {
         std::atexit(report);
         std::fprintf(stderr, "[native-memory-copy] enabled=%d profile=%d\n", enabled ? 1 : 0, profile ? 1 : 0);
     }
+    /* With the profile on, the report line comes at the first counted call of a
+     * counter and after each 4194304 counted calls of it. A bounded run ends
+     * with a terminate, so the line at exit alone does not show the counts. */
+    static constexpr std::uint64_t report_period = 1ull << 22;
     static void count(std::atomic<std::uint64_t>& counter) {
         if (!state().profile) return;
-        counter.fetch_add(1, std::memory_order_relaxed);
+        if ((counter.fetch_add(1, std::memory_order_relaxed) & (report_period - 1)) == 0) report();
     }
     static void report() {
         std::fprintf(stderr, "[native-memory-copy] native=%llu reference=%llu\n",

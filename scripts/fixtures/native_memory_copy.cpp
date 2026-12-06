@@ -9,6 +9,8 @@
 //   reference  each case calls the model (MS_NATIVE_MEMORY_COPY=0).
 //   switch     one call inside a try block. The program prints the message
 //              of the exception.
+//   period     4194306 native copies of 0 bytes. With the profile on, the
+//              count writes two report lines and the exit one more.
 #include "native_memory_copy_api.h"
 #include <cstdio>
 #include <cstring>
@@ -341,8 +343,15 @@ int main(int argc, char** argv) {
         std::printf("message=none calls=%d\n", calls);
         return 0;
     }
+    if (mode == "period") {
+        ppu_context context{};
+        context.gpr[3] = 0x14000;
+        context.gpr[4] = 0x11000;
+        for (std::uint64_t i = 0; i < 4194306; ++i) motorstorm_memcpy(&context);
+        return 0;
+    }
     if (mode != "native" && mode != "reference") {
-        std::printf("usage: %s native|reference|switch\n", argv[0]);
+        std::printf("usage: %s native|reference|switch|period\n", argv[0]);
         return 2;
     }
     // The guard regions keep the first pattern. No case may write there.

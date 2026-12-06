@@ -311,6 +311,13 @@ ADAPTER_MUTANTS = {
         ('        std::fprintf(stderr, "[native-memory-copy] enabled=%d profile=%d\\n", '
          'enabled ? 1 : 0, profile ? 1 : 0);\n', "")],
     "no exit line": [("        std::atexit(report);\n", "")],
+    # The report line of the count. A bounded run ends with a terminate.
+    "no report line in the count": [
+        ("        if ((counter.fetch_add(1, std::memory_order_relaxed) & (report_period - 1)) == 0) report();",
+         "        counter.fetch_add(1, std::memory_order_relaxed);")],
+    "report line for each call": [
+        ("& (report_period - 1)) == 0) report();", "& 0) == 0) report();")],
+    "report period 2^20": [("report_period = 1ull << 22;", "report_period = 1ull << 20;")],
     "exit line on stdout": [('std::fprintf(stderr, "[native-memory-copy] native=%llu reference=%llu\\n"',
                              'std::fprintf(stdout, "[native-memory-copy] native=%llu reference=%llu\\n"')],
     "exit line swaps the counts": [
@@ -400,6 +407,8 @@ BUILDS = (
 
 HEADER_LINE = "[native-memory-copy] enabled=%d profile=%d\n"
 EXIT_LINE = "[native-memory-copy] native=%d reference=%d\n"
+PERIOD = 1 << 22  # counted calls of one counter between two lines of the count
+PERIOD_LINE = re.compile(r"^\[native-memory-copy\] native=(\d+) reference=(\d+)\n$")
 RUNS = {
     # name: (fixture mode, environment, exit code of the fixture, message of the exception)
     "switch unset": ("native", {}, 0, None),
@@ -408,6 +417,7 @@ RUNS = {
     "profile with the switch on": ("native", {VARIABLE: "1", PROFILE_VARIABLE: "1"}, 0, None),
     "profile with the switch off": ("reference", {VARIABLE: "0", PROFILE_VARIABLE: "1"}, 0, None),
     "profile text 0": ("native", {VARIABLE: "1", PROFILE_VARIABLE: "0"}, 0, None),
+    "report period": ("period", {VARIABLE: "1", PROFILE_VARIABLE: "1"}, 0, None),
     # Negative controls. The fixture must report each wrong route.
     "switch off rejects the native mode": ("native", {VARIABLE: "0"}, 1, None),
     "switch on rejects the reference mode": ("reference", {VARIABLE: "1"}, 1, None),
@@ -427,6 +437,11 @@ def wrong(mode, values, code, message, run):
     if mode == "switch":
         expected = f"message={message}\n"
         return "" if (run.stdout, run.stderr) == (expected, "") else f"{run.stdout!r} {run.stderr!r}"
+    if mode == "period":
+        # 4194306 counted calls: one line at the first, one at count PERIOD + 1, one at exit.
+        expected = HEADER_LINE % (1, 1)
+        expected += "".join(EXIT_LINE % (count, 0) for count in (1, PERIOD + 1, PERIOD + 2))
+        return "" if (run.stdout, run.stderr) == ("", expected) else f"{run.stdout!r} {run.stderr!r}"
     summary = re.search(r"^native=(\d+) reference=(\d+) eligible=(\d+) failed=(\d+)\n$", run.stdout, re.M)
     if not summary:
         return f"no summary line: {run.stdout[-200:]!r}"
@@ -438,8 +453,29 @@ def wrong(mode, values, code, message, run):
     enabled = int(values.get(VARIABLE, "1") != "0")
     profile = int(values.get(PROFILE_VARIABLE, "0") == "1")
     expected = HEADER_LINE % (enabled, profile)
-    expected += EXIT_LINE % ((native, reference) if profile else (0, 0))
-    return "" if run.stderr == expected else f"stderr {run.stderr!r}, expected {expected!r}"
+    if not profile:
+        expected += EXIT_LINE % (0, 0)
+        return "" if run.stderr == expected else f"stderr {run.stderr!r}, expected {expected!r}"
+    # With the profile on, a counter writes its line at its first counted call. The
+    # cases stay below the period, so no later line comes from the count. The line
+    # at exit holds the final counts.
+    counts = [PERIOD_LINE.match(line) for line in run.stderr.splitlines(True)[1:]]
+    if not counts or any(item is None for item in counts):
+        return f"lines of the count {run.stderr!r}"
+    counts = [(int(item.group(1)), int(item.group(2))) for item in counts]
+    if counts[-1] != (native, reference):
+        return f"last line {counts[-1]}, expected {(native, reference)}"
+    lines = counts[:-1]
+    # One line for the first native copy and one line for the first call of the lifted
+    # function, in the order of the cases. Each line holds both counts at that call.
+    orders = []
+    if native:
+        orders += [[(1, 0), (n, 1)] for n in range(1, native + 1)] if reference else [[(1, 0)]]
+    if reference:
+        orders += [[(0, 1), (1, r)] for r in range(1, reference + 1)] if native else [[(0, 1)]]
+    if lines not in orders and not (not lines and not orders):
+        return f"lines in the count {lines!r}, expected {orders[0]!r} or {orders[-1]!r}"
+    return ""
 
 
 def failing_cases(exe, environment):
