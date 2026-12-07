@@ -82,7 +82,17 @@ game timer uses a fixed step of 33,333 us for each frame in the game play
 states. The game time is then `frames x step`, not the wall clock time: at
 52 FPS it runs at 1.73x. Entries 1, 3 and 4 set a time mode to the measured
 frame time. Entry 2 sets the fixed step count of time mode A to 1. The
-measured frame time result of the four entries is open (#341).
+frame time.
+
+Measured result (2026-12-07): 4 alternating pairs at the race start, last 60 s
+of each run, against the build without the table. Race p50 difference of the
+pairs: +1.09, +0.98, +1.58 and +1.73 ms (mean +1.35 ms). With the table the
+game clock follows the frame time: one write-watch run shows a `Timer::Step`
+delta of 80 to 166 ms at 11.7 FPS. At equal game time the logged work counters
+of the two arms agree within 5 %. The base windows hold less of the pack near
+the player than the windows with the table, because the base game runs 1.5x
+faster. A cost of the measured timer path itself is not shown and not excluded
+(#341, #430).
 
 The main timer gets its time mode from three time modes of the game:
 
