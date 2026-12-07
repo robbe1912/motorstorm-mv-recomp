@@ -1,0 +1,371 @@
+# Frame budget of the riding scene
+
+Private run `20261207T182656` (dense sampler, sample chains of at most 24 frames, R2 held, the last
+60 s of the race after the start). Exe sha `647fb4f92f93`: game commit `194e9743` plus the sampler,
+launcher arm `--native-policy-pass`. This page spends one riding frame of that window in host time:
+what the main thread waits for, what holds the lanes, and which sizes a change could move. No lever
+here is a measured gain. Each size is time in this window on the main thread. The standing-scene
+budget of the same exe is in [the race frame budget](NATIVE_JOB_TIMELINE.md#race-frame-budget-with-the-lifted-tree-of-the-current-lifter).
+
+Build lineage. Commit `194e9743` already holds the native policy pass: `scripts/run.py` of that
+commit carries `--native-policy-pass`, and both policy-pass commits (`#403` Wave 3 integration, `#404`
+kernel-home pass for policy lanes) are its ancestors. The build `a924743b6cc3` of the later
+policy-pass measurements ([Operations](../OPERATIONS.md), [Vendor](../VENDOR.md)) is an executable sha
+of the private work log, not a git object, so git cannot order it against `194e9743`. [INFERENCE] Newer
+`main` holds newer lane code (the visibility float forms of #418 and the Wave 3 lane stack of #439),
+so the policy-interpreter lane times of this dump are an upper bound for newer builds.
+
+## Method and clocks
+
+1. The sampler ticks all threads every 2 ms (measured spacing: p10 1.94, p50 2.07, p90 3.64 ms).
+   Each sample holds the host pc, the `kind` and a chain of at most 24 frames from a stack scan.
+2. A thread is busy when no wait function is in its first 3 chain frames. One exception closes a gap:
+   an idle thread-pool worker parks at `TpCallbackMayRunLong+0x1a0e`.
+3. A tick weighs half the gap to its neighbour on each side.
+4. `frames.csv` time is the sampler time minus 539 ms. The first present is at process time 0.539 s.
+   With that offset 100 of 100 `rsx/frame_NN` captures fall 0 to 10 ms before a `frames.csv` row.
+5. `frames.csv` stops at 168.010 s, 0.92 s before the dump. The analysis window is csv
+   [109010, 168010) ms: 1604 frames, 59.0 s, 36.78 ms per frame, 27.19 frames per second.
+   Frame time: p10 30.38, p50 34.76, p90 47.78, p99 57.65 ms.
+6. The sampler names a host pc by extent. Static code after the last lifted body of SPU image 219 gets
+   the name `spu219_LS_21150`: float helpers, the visibility helpers and the job wait, not vehicle
+   code. Lane classes therefore use the program database symbol of the host pc.
+
+The scripts of the private work log produce every table. One extracts the last 60 s of the dump
+(25383 ticks, 53 threads per tick), one lists the host pc of each sample, two resolve those pcs
+through the ELF name table and the program database, one caches the window, one finds the clock
+offset, and the rest classify thread roles, main-thread states, waits by lane occupancy, phases,
+lane work, and the caller tree of the main thread. The script `lines.py` of the private work log
+pulls the samples of one marker out of the run log; the same step gives the surface-read chain of
+section 2.4. Table outputs stay with the run in the private work log.
+
+## 1. Thread classes
+
+The standing column is [the race frame budget](NATIVE_JOB_TIMELINE.md#race-frame-budget-with-the-lifted-tree-of-the-current-lifter)
+(run `20261206T121652`, sample count basis). "Riding" and "Wreck" are the pools of section 3.
+
+| Thread class | Threads | Whole window ms/frame (busy %) | Riding ms/frame (busy %) | Wreck ms/frame (busy %) | Standing scene ms/frame |
+|---|---|---|---|---|---|
+| Guest main thread (guest tid 1) | 1 | 16.32 (44.4) | 17.20 (43.8) | 14.62 (45.6) | 10.5 (45) |
+| Six SPURS lanes | 6 | 102.72 (46.5) | 111.19 (47.2) | 86.73 (45.1) | 66.7 (39 to 51) |
+| Four Havok SPU threads (image 2) | 4 | 16.87 (11.5) | 15.31 (9.7) | 19.79 (15.4) | 9.9 (10) |
+| Frame clock thread (RSX and D3D12) | 1 | 16.46 (44.8) | 18.80 (47.9) | 12.01 (37.5) | 10.9 (46) |
+| SPU audio thread (image 1) | 1 | 27.18 (73.9) | 28.72 (73.1) | 24.24 (75.7) | 16.5 (70) |
+| Two Havok PPU threads | 2 | 8.39 (12.4 and 10.3) | 7.51 (10.4 and 8.7) | 10.01 (17.0 and 14.2) | 4.9 (10) |
+| Audio PPU thread (`ppu:Multistream`) | 1 | 0.17 (0.4) | 0.16 | 0.18 | not listed |
+| Other PPU threads (aithread, avStream, FS) | 7 | 0.48 | 0.45 | 0.55 | not listed |
+| Second task set, one policy thread | 1 | 2.17 (5.9) | 2.50 (6.4) | 1.56 (4.9) | 1.5 (6) |
+| `spurs_kernel` threads | 2 | 0.08 | 0.07 | 0.10 | not listed |
+| Host threads (`audio_mix`) | 1 | 0.02 | 0.03 | 0.01 | not listed |
+| Threads without a role (driver threads, thread pool) | 27 | 0.01 | 0.01 | 0.01 | not listed |
+| Sum | 53 | 190.86 = 5.19 cores | 201.95 = 5.14 cores | 169.79 = 5.30 cores | 121 = 6.0 cores |
+
+Comparison with the standing scene:
+
+- The busy share of each class is the same (main 44 % against 45 %, frame clock 48 % against 46 %,
+  audio SPU 73 % against 70 %). The frame is 1.94 times longer (39.28 against 20.19 ms).
+- Per frame the lanes hold 67 % more time (66.7 to 111.2 ms), the audio SPU thread 74 % more, the
+  frame clock thread 72 % more, the Havok SPU threads 55 % more and the main thread 64 % more.
+- The host time per second is 5.14 cores in the riding phases and 5.19 cores in the whole window
+  (6 physical cores, 12 logical processors).
+- The main thread waits 22.08 of 39.28 ms per riding frame (56 %). In the standing scene it waits
+  11.1 of 20.19 ms (55 %).
+
+## 2. Main thread
+
+### 2.1 States of the riding pool (1044 frames, 39.28 ms per frame)
+
+| State | ms/frame | % of main | Episodes per frame | Mean ms | p50 ms | p90 ms | Busy lanes of 6 |
+|---|---|---|---|---|---|---|---|
+| Busy (lifted guest code and runtime) | 17.20 | 43.8 | 2.68 | 6.43 | 6.40 | 10.40 | 1.90 |
+| `WaitForMultipleObjects`, vehicle job | 6.51 | 16.6 | 1.35 | 4.81 | 4.14 | 8.14 | 5.27 |
+| `WaitForMultipleObjects`, PVS job | 6.20 | 15.8 | 0.85 | 7.28 | 5.06 | 17.62 | 2.95 |
+| `SleepConditionVariableCS`, Havok step | 4.32 | 11.0 | 0.98 | 4.39 | 4.11 | 6.16 | 0.23 |
+| `WaitForSingleObjectEx`, CPU surface read | 3.61 | 9.2 | 0.79 | 4.56 | 3.93 | 7.96 | 5.20 |
+| `sys_semaphore_wait`, AI thread | 0.52 | 1.3 | 0.22 | 2.4 | | | 4.06 |
+| `RtlDelayExecution` in `rsx_deform_sample` | 0.47 | 1.2 | 0.19 | 2.4 | | | 2.61 |
+| `sys_lwmutex_lock` (`cellMSStreamSet…`, `cellMSCoreSet…`) | 0.21 | 0.5 | 0.10 | 2.2 | | | 0.07 |
+| `WaitForSingleObjectEx`, CPU surface snapshot | 0.17 | 0.4 | 0.01 | 21.6 | | | 0.38 |
+| `cellGcmSetWaitFlip`, pad, transform job, other | 0.07 | 0.2 | | | | | |
+| Sum of waits | 22.08 | 56.2 | | | | | |
+
+A riding frame is a serial chain on the main thread: work, vehicle wait, work, Havok wait, PVS wait,
+surface read. The whole window has the same shape: busy 16.32, vehicle 5.76, PVS 4.91, Havok 4.82,
+surface 3.23 ms per frame.
+
+### 2.2 `WaitForMultipleObjects`: what it waits for
+
+Both owners go through the native marker wait (`src/motorstorm/job_wait_adapter.cpp`: 100 µs timer
+steps or the marker wake event; `[native-job-wait] completed=136192 polls=2120156
+cooperations=406906 wakes=378661 fallbacks=0` for the whole run).
+
+| Wait | Chain of the main thread | Job | ms/frame |
+|---|---|---|---|
+| Vehicle job | `GameVehicleSystem::StepVehicles` < `VehicleSystemBase::WaitForCompletionSPU` < `SpuVehicleHandler::Wait` < native marker wait < `WaitForMultipleObjects` | SPURS job list, image 219 (`spuvehicle`) | 6.51 |
+| PVS job | `viewRenderWorld` < `View::Render` < `RenderList::Render` < `RenderCommandExecutor::Execute` < `PVSPPUThread::Wait` < native marker wait < `WaitForMultipleObjects` | SPURS job list, image 210 (`spupvs`) | 6.20 |
+| Transform job (wreck state only) | `MotorStorm::Update` < `ModuleManager::EvaluateWorldTransforms` < `SceneObjectListGroup::Evaluate` < `XFormPPUThread::ProcessAll` | job list | 0.02 (1.11 in wreck) |
+| Pad | `cellPadGetInfo` < `pad_poll_backend` | host device | 0.02 |
+
+No sample waits for the particle job. The particle job fills the lanes during the two waits above.
+
+Vehicle wait, split by lanes that run the vehicle image:
+
+| Lanes in image 219 | Share of the wait | ms/frame | What the lanes do |
+|---|---|---|---|
+| 0 | 58 % | 3.79 | 5 or 6 lanes busy in 84 % of these ticks. Their time per frame: policy interpreter 7.46 lane-ms, particle kernel 4.36, particle float helpers 1.70, policy dispatch and DMA 3.05 |
+| 1 | 14 % | 0.94 | native vehicle kernel 62 % of the lane time |
+| 2 to 3 | 12 % | 0.88 | native vehicle kernel 75 to 86 % |
+| 4 to 5 | 13 % | 0.90 | native vehicle kernel 88 % of 4.04 lane-ms |
+
+So 3.79 of the 6.51 ms are queue time: the main thread waits, all lanes are busy with other work, and
+no lane runs the vehicle job. The other 2.72 ms are run time of the native vehicle kernel
+(`motorstorm_vehicle_update_entry`, `vu_b_*`).
+
+PVS wait, split the same way:
+
+| Lanes in image 210 | ms/frame (riding) | ms/frame (phase D) | Time of the PVS lane(s) |
+|---|---|---|---|
+| 1 | 2.70 | 13.78 | exact float helpers 56 to 60 %, visibility adapter 37 %, lifted job code 1 to 3 % |
+| 4 to 5 | 2.84 | 2.38 | lifted job code 30 to 33 %, float helpers 17 to 20 %, DMA 15 to 16 %, visibility adapter 13 to 15 %, dispatch 14 % |
+| 2 to 3 | 0.62 | 0.80 | mixed |
+
+The one-lane part is one serial unit: `img210 LS 044F8` calls `img210 LS 0AFE0`, which calls static
+code through the drain (`spu_drain_call`); the pc is then in the visibility adapter or in an exact
+float helper. The chain is in 1047 of the 1280 one-lane samples.
+
+### 2.3 `SleepConditionVariableCS`: the Havok step
+
+Chain: `MotorStorm::Update` < `HavokUpdate` < `HavokSystem::Update` <
+`hkMultithreadingUtil::waitForStepWorldFinished` < `hkSemaphore::acquire` < `sys_cond_wait` <
+`SleepConditionVariableCS`. It is not a surface wait. During the wait 3.52 of 4 Havok SPU threads and
+1.74 of 2 Havok PPU threads are busy; 0.23 lanes.
+
+Busy time of the four Havok SPU threads in the riding pool: 15.31 ms per frame (3.83 per thread).
+
+| Unit | ms/frame | % of Havok SPU time |
+|---|---|---|
+| `hkSemaphoreBusyWait::acquire()` (LS 0AAE8, spin wait) | 2.00 | 13.0 |
+| `spu_ls_write128` (local store stores of the lifted code) | 1.51 | 9.9 |
+| `mfc_do_transfer_mode` | 0.74 | 4.8 |
+| `spu_drain_call_scoped_body_impl` | 0.57 | 3.7 |
+| `spu_wrch_channel`, `spu_wrch`, `mfc_submit` | 1.23 | 8.0 |
+| `spu_ipm_put_snap_mode` (in-place merge PUT) | 0.49 | 3.2 |
+| `hkSolveConstraints` (LS 141E8, 13F10, 12D00) | 0.69 | 4.5 |
+| Families: lifted task code 6.12 (40 %); local store, DMA, channels, merge PUT, memory copy 5.56 (36 %); dispatch, drain, float helpers 2.36 (15 %); task start, stack check, locks 1.27 (8 %) | | |
+
+### 2.4 CPU surface read: who asks and what the frame clock thread does
+
+The step above the run log covers 2106 of 2114 samples.
+
+- Chain: `ApplicationProcessing` < `Client::Update` < `ModuleManager::Update` <
+  `MotorStormRender::Render` < `viewRenderWorld` < `PostEffectsInstance::FrameStart` <
+  `func_00842E74` < `cpu_surface_request` (`rsx_cpu_surface.inc:789`) < `WaitForSingleObjectEx`.
+- `func_00842E74` is a lifted function with a body. It reads a page marked by `vm_read_sync` and so
+  calls the handler `cpu_surface_request`. The ELF names it `~basic_istringstream`, which does not
+  fit. The guest function is known by address only.
+- [INFERENCE] The surface is the 64x64 exposure target `02A30480`: [Operations](../OPERATIONS.md)
+  says the main thread reads it once per race frame 10 to 20 ms after the renderer records the draws.
+  The dump does not name the address (`RSX_CPU_SURFACE_PROFILE` is off).
+- The depth observer is a different path and is small: `WheelCollisionCallback` <
+  `motorstorm_native_deformation_depth` < `vm_read_snapshot` < `cpu_surface_snapshot_request` 0.17 ms
+  per frame, plus 0.47 ms in `rsx_deform_sample`.
+
+Frame clock thread during the surface read (3.61 ms per frame):
+
+| Frame clock state | ms/frame | % of the surface read |
+|---|---|---|
+| `cpu_surface_fence_wait` in `cpu_surface_copy` < `cpu_surface_read` | 1.88 | 52.1 |
+| `wait_for_gpu` in `record_batch_retire` < `cpu_surface_flush_recorded` | 0.93 | 25.8 |
+| `cpu_surface_flush_recorded` (work) | 0.50 | 13.9 |
+| `cpu_surface_read` (work) | 0.16 | 4.3 |
+| Other | 0.14 | 3.9 |
+
+The frame clock thread waits for the GPU in 78 % of the time. The copy is behind the draws of the
+frame.
+
+Frame clock thread in the riding pool: busy 18.80 (47.9 %), idle 15.67 (39.9 %), `wait_for_gpu` 2.91,
+`surface_fence_wait` 1.91 ms per frame. Largest work items: `gcm_rsx_process_fifo_unlocked` 2.52,
+`d3d12_draw_indexed` 2.00, `cpu_surface_flush_recorded` 1.70, `rsx_process_method` 1.53,
+`ensure_draw_record_capacity` 1.39, `cellGcm_rsx_process_fifo` 1.20.
+
+## 3. Riding phases against wreck phases
+
+The game clock is not in the dump. The split uses markers on the main thread and a state signature:
+
+- Markers: `AIRaceGod::UnkillFromDeathCam` and `AIRACEMANAGER::KillDriver` at csv 122.6 s;
+  `VehicleComponent::DoDeathExplosion` and `AIRACEMANAGER::DeathCollision` at 143.95 s;
+  `DRIVER::ResetToTrack` and `VehicleComponent::onMsgResetToPos` at 148.1 s.
+- Signature of the wreck state: 15 to 21 samples per second in the transform wait
+  (`XFormPPUThread::ProcessAll`; 0 to 2 when riding), 204 to 297 busy Havok SPU samples per second
+  (100 to 190 when riding), at most 18 lane samples per second in the vehicle image (40 to 118 when
+  riding).
+- W1 has the signature from csv 106.0 s on and starts before the analysis window.
+
+| Phase | csv seconds | State | Frames | ms per frame | Main busy | Vehicle wait | Havok wait | PVS wait | Transform wait | Other waits | Six lanes ms/frame |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| W1 | 109.01 to 122.60 | wreck (death cam) | 425 | 31.98 | 14.73 | 4.11 | 5.95 | 2.44 | 1.15 | 3.60 | 86.4 |
+| B | 122.75 to 139.75 | riding | 435 | 39.08 | 18.41 | 6.37 | 4.32 | 5.17 | 0.02 | 4.79 | 112.3 |
+| C1 | 139.75 to 143.95 | riding | 125 | 33.60 | 15.42 | 6.81 | 4.30 | 1.94 | 0.02 | 5.11 | 100.5 |
+| W2 | 143.95 to 148.20 | wreck (explosion, respawn) | 132 | 32.20 | 14.25 | 5.10 | 5.04 | 2.55 | 0.99 | 4.26 | 87.7 |
+| C2 | 148.20 to 153.80 | riding | 163 | 34.34 | 16.14 | 6.65 | 4.03 | 3.10 | 0.03 | 4.39 | 104.2 |
+| D | 153.80 to 162.30 | riding, heavy | 164 | 51.83 | 17.56 | 6.43 | 4.46 | 17.02 | 0.00 | 6.36 | 125.9 |
+| E | 162.30 to 168.01 | riding | 157 | 36.38 | 15.99 | 6.60 | 4.50 | 4.35 | 0.01 | 4.93 | 108.4 |
+
+"Other waits" holds the surface read (3.63 ms per frame in phase B, 5.06 in phase D), the AI thread
+wait, the lwmutex locks and the deformation delay.
+
+Budget of a riding second (phases B, C1, C2, D, E: 41.0 s, 1044 frames, 25.46 frames per second,
+39.28 ms per frame):
+
+| Thread class | ms per frame | Cores of a riding second |
+|---|---|---|
+| Six SPURS lanes | 111.19 | 2.83 |
+| SPU audio thread | 28.72 | 0.73 |
+| Frame clock thread | 18.80 | 0.48 |
+| Guest main thread | 17.20 | 0.44 |
+| Four Havok SPU threads | 15.31 | 0.39 |
+| Two Havok PPU threads | 7.51 | 0.19 |
+| Second task set | 2.50 | 0.06 |
+| All other threads | 0.56 | 0.01 |
+| Sum | 201.95 | 5.14 |
+
+Wreck frames are shorter than riding frames (32.0 against 39.3 ms): the PVS wait falls to 2.5 ms, the
+vehicle image almost leaves the lanes (1.3 against 7.4 ms per frame) and the Havok work grows
+(Havok wait 5.0 to 6.0 ms, Havok SPU threads 19.8 ms per frame).
+
+## 4. SPURS lanes
+
+Six lanes, riding pool: 111.19 ms per frame (14.7 to 18.3 per lane; 47.2 % busy).
+
+| Job image | ms/frame | % |
+|---|---|---|
+| Policy module (image 3, interpreted) | 39.2 | 35.3 |
+| 210 `spupvs` (PVS and visibility) | 41.8 | 37.6 |
+| 213 `spuparticlesystem` | 15.2 | 13.7 |
+| 219 `spuvehicle` | 7.4 | 6.7 |
+| 212 `spuvertexbuffer` | 5.1 | 4.6 |
+| 211 `spuconstraints` | 1.8 | 1.6 |
+| 215 `spugroundrush` | 0.7 | 0.6 |
+| 214 `spuxform` | 0.0 | 0.0 |
+
+| Code class (program database symbol of the host pc) | Riding ms/frame | % | Wreck ms/frame | Whole window ms/frame |
+|---|---|---|---|---|
+| DMA, channels, local store, staging, memory copy | 24.0 | 21.6 | 22.1 | 23.3 |
+| Policy module interpreter (`spu_step`, `interp_run_until_impl`) | 22.4 | 20.1 | 22.1 | 22.3 |
+| Lifted job code | 14.6 | 13.1 | 11.9 | 13.7 |
+| Exact float helpers (`spu_sf_*`, `spu__fma_fix`, …) | 14.3 | 12.9 | 7.2 | 11.8 |
+| Dispatch, gate and drain | 10.6 | 9.5 | 9.2 | 10.1 |
+| Native kernel: particle | 9.4 | 8.5 | 8.1 | 8.9 |
+| Native kernel: visibility | 8.5 | 7.6 | 4.1 | 6.9 |
+| Native kernel: vehicle | 5.6 | 5.0 | 0.6 | 3.9 |
+| Policy module, lifted | 1.3 | 1.2 | 1.0 | 1.2 |
+| Other | 0.5 | 0.4 | | 0.5 |
+
+Top units by inclusive time, whole window. Lifted SPU functions have no symbol names: a unit is the
+image and the LS address of the lifted body.
+
+| Unit | ms/frame | % of lane time |
+|---|---|---|
+| 210 LS 04238 (PVS job entry) | 35.4 | 34.4 |
+| 210 LS 044F8 (calls the visibility unit 0AFE0) | 18.9 | 18.4 |
+| 210 LS 04420 (parallel PVS batch) | 16.4 | 16.0 |
+| 213 LS 16CA8 (particle job) | 14.2 | 13.8 |
+| 213 LS 16A58 (particle job) | 14.1 | 13.7 |
+| `motorstorm_particle_kernel_entry` | 12.9 | 12.6 |
+| 213 LS 154D8 (particle job) | 11.7 | 11.4 |
+| 210 LS 0AFE0 (visibility unit with float helpers) | 7.0 | 6.8 |
+| 212 LS 04238 (vertex buffer job) | 5.0 | 4.9 |
+| 219 LS 208B0 (vehicle job) | 4.6 | 4.5 |
+| Next: 219 LS 20C70 4.4, `motorstorm_vehicle_update_entry` 4.3, 210 LS 097E8 3.8, 210 LS 0AEE8 3.1 | | |
+
+Largest self-time symbols of the lanes: `spu_step` 10.5 %, `interp_run_until_impl` 8.8 %,
+`spu_sf_sum` 6.7 %, `pk_b_00A87C` 6.2 %, `VCRUNTIME140` memory functions 4.8 %, `stage_hash_bytes`
+4.1 %, `mfc_do_transfer_mode` 2.9 %, `spu_drain_call_scoped_body_impl` 2.8 %.
+
+## 5. Levers, ranked by main-thread time per riding frame
+
+### 5.1 Job waits: 17.03 ms per frame
+
+- Vehicle job 6.51: 3.79 queue time, 2.72 run time. `--spurs-wait-priority` is on and acts
+  (`[SPURS_WAIT_PRIORITY] waits=207725 boosted_jobs=102040` for the run), but it gives a lane only
+  when a lane is free. In 84 % of the queue ticks 5 or 6 lanes are busy.
+- PVS job 6.20: one serial unit 2.70 (13.78 in phase D), parallel batch 2.84.
+- Havok step 4.32: the step is a serial chain over four lifted tasks; the spin wait of one task for
+  the others is 13 % of the Havok SPU time.
+
+### 5.2 CPU surface readback: 3.61 ms per frame (+0.17 snapshot, +0.47 deformation delay)
+
+See section 2.4. The frame clock thread waits for the GPU in 78 % of the time.
+
+### 5.3 Lifted code on the main thread: 17.20 ms per frame
+
+Self time by family: lifted PPU bodies 14.56; `ntdll` memory functions 1.33; PPU runtime, HLE and
+RSX runtime 0.43; native game code 0.38; other 0.32.
+
+| Inclusive caller (ms/frame) | Children (ms/frame) | Leaves (self ms/frame) |
+|---|---|---|
+| `Server::Update` 8.84 | `MotorStorm::Update` 7.83 | |
+| `CharacterSystem::Update` 1.86 | `Character::Update` 1.86, `ApplyRagdoll` 1.12, `DoRagdollFeedback` 1.01 | `hkKeyFrameHierarchyUtility::applyKeyFrame` 0.29 |
+| `HavokUpdate` 1.86 | `StepVehicles` 1.57, `applyActionPhase4` 0.85, `WaitForCompletionSPU` 0.29 (busy part) | |
+| `AIRACEMANAGER::Update` 1.51 | `DRIVER::Update` 1.39, `GetAvoidanceForces` 1.10 | `CalcLocalTransformFromGlobal` 0.47, `DRIVER::GetVehicleToAINodeAvoidanceForce` 0.44 |
+| `EvaluateWorldTransforms` 1.44 | `SceneObjectListGroup::Evaluate` 1.04 | `memcpy` 1.33 in the scene evaluate adapter, `motorstorm_scene_evaluate` 0.32 |
+| `SyncWorldTransforms` 0.43 | | `SceneObjectList::RigidBodyTransformsSet` 0.25 |
+| `PS3JoystickDevice::Poll` 0.28, `ParticleEffects::Update` and `End` 0.50, `AIHelperSystems::update` 0.29 | | |
+| `Client::Update` 8.21 | `MotorStormRender::Render` 7.54 | |
+| `viewRenderWorld` 5.10 | `View::Execute` 2.60, `VehicleMud::Render` 0.73, `ShadowMapModule::GenShadowMap` 0.67, `PostEffectsInstance::Apply` 0.26 | |
+| `RenderCommandExecutor::Execute(RenderCommand)` 2.60 | `Technique::Start` 2.14, `RenderSystemATG::DrawIndexed` 1.85 | `Execute(RenderCommand)` 0.34, `FwMemcpy` 0.21 |
+| `worldUpdate` 2.00 | `CharacterSystem::PrepareForRender` 0.52, `ComputeVisibleSets` 0.42, `trailMaker::AddTrailMark` 0.42, `VehicleAudioSystem::UpdateVehicle` 0.23 | `VertexBuffer::LockInternal` 0.37 (with `memcpy` 0.38), `hkQsTransform::get4x4ColumnMajor` 0.24 |
+| `audioUpdate` 0.60 | `AudioMixerRack::Render` 0.22 | `ps3_indirect_call_impl<0>` under `AudioMixerSubBus::Render` 0.26 |
+
+The scene evaluate adapter `motorstorm_scene_evaluate` (`src/motorstorm/scene_hierarchy.cpp`) is bound
+to `func_006BEAE0`. `SceneObjectListGroup::Evaluate` calls it 24 times per frame (4 passes over 6
+lists). The word copy loop of the adapter copies 4 bytes per `std::memcpy` with a byte swap.
+
+### 5.4 Lane work that limits a wait
+
+- Vehicle wait: the queue part is held by the policy interpreter (7.46 lane-ms per frame) and the
+  particle job (6.5 lane-ms per frame). The run part is the native vehicle kernel.
+- PVS wait: the serial unit is 56 to 60 % exact float helpers and 37 % visibility adapter
+  (`motorstorm_us_visibility_classify`, `vis_dot`).
+- Havok wait: `hkSemaphoreBusyWait::acquire` 2.00 and `spu_ls_write128` 1.51 ms per frame.
+- The policy interpreter is 22.4 ms per frame of lane time in the riding pool and runs in each wait.
+
+### 5.5 Final table
+
+| Lever | ms per frame (riding) | owner | bounded change | risk |
+|---|---|---|---|---|
+| 1. Vehicle job waits in the queue | 3.79 of the 6.51 wait (main-thread limit) | SPURS admission: `vendor/ps3recomp/libs/spurs/cellSpurs.c`, `spurs_wait_priority.h`, `src/motorstorm/job_wait_adapter.cpp` | Hold one lane for the job list of a marker wait while `wait_priority_owner` is set (particle workload on at most 5 lanes) | Particle work moves to the frame end; lanes are at 2.83 of 3 cores; a later wait can get longer. The dump cannot decide this. |
+| 2. Serial PVS unit on one lane | 2.70 (13.78 in phase D) of the 6.20 wait | PVS image: `build/generated/spu-tree-hk3/spu/jobmod_056ac0eea1a6_e12270` (LS 044F8, 0AFE0, 097E8, 0AEE8); `src/motorstorm/visibility_batch.c` | Host float operations instead of the exact float helper calls on this path, or the native PVS kernel (`--native-pvs`) | Visibility can classify differently (objects pop); the helper calls come from lifted code. |
+| 3. Scene evaluate copies on the main thread | 1.65 of 17.20 busy | `src/motorstorm/scene_hierarchy.cpp` | Word-wise byte-swapped copy without a 4-byte `memcpy` per word | Low: same bytes; the adapter is compared with the original. |
+| 4. Havok step | 4.32 wait | Havok task image (lifted, `spu_0001_at_00F06000`) | Native port of the semaphore wait and the local store store path of the task image | The step is a serial chain over 4 tasks: the slowest task must get shorter. More PPU workers gave no gain and a stop ([Operations](../OPERATIONS.md)). |
+| 5. CPU surface readback | 3.61 (+0.17 snapshot) | `vendor/ps3recomp/libs/video/rsx_cpu_surface.inc` (`cpu_surface_request`), `rsx_d3d12_backend.c` (`cpu_surface_flush_recorded`, `wait_for_gpu`), `scripts/run.py` | Read the copy of the previous frame when the current copy is not ready, or put the draws before the read into their own command list | Exposure lags one frame; a command list split changes the state tracking of the backend. |
+| 6. Render command path of the main thread | 2.60 of 17.20 busy | Lifted renderer guest code (`RenderCommandExecutor::Execute`, `Technique::Start`, `DrawIndexed`) | Native binding of the command list executor | Large surface; each draw changes guest state. |
+| 7. Vehicle job run time | 2.72 of the 6.51 wait | `src/motorstorm/vehicle_update.c` (native kernel, 18 exact float helper calls) | Host float operations for the helper calls of the kernel | Vehicle dynamics can differ (fallbacks and mismatches are 0 today). |
+| 8. Policy interpreter on the lanes | 22.4 lane-ms per frame; it holds the lanes in the vehicle queue part | `vendor/ps3recomp/runtime/spu/spu_interp.c`, policy module lift `spu_0002_policy_10135e00` | Lift the hot policy paths that dispatch jobs | `SPU_PM_INTERP=1` is required by the owned job bridge ([Vendor](../VENDOR.md)). |
+
+Items 3, 6 and 7 cut busy time, not wait time. Only items 1, 2, 4 and 5 shorten a wait of the main
+thread.
+
+### 5.6 What the data cannot decide
+
+- Which surface `PostEffectsInstance::FrameStart` reads (three surfaces are prefetched).
+- Whether a shorter vehicle queue moves the time to the PVS wait or to the frame end.
+- Why the serial PVS unit runs on one lane (job design or lane start order), and why it takes 13.8 ms
+  per frame in phase D and 2.7 ms in the other riding phases.
+- The guest function under `func_00842E74`.
+- The cost of the sampler itself: this run has the dense sampler on, and no run of this scene exists
+  without it. The no-sampler p50 of this exe is 20.19 ms in the standing scene, which is a different
+  scene.
+- Per-frame job counts: the counters in `native.err` have no timestamps and include the menus.
+
+## 6. Limits of the dump
+
+- One run, one track section (the first 60 s of the race after the start), two wreck states inside the
+  window. W1 starts before the window (csv 106.0 s by signature).
+- Phase D (8.5 s, 51.8 ms frames) has no death marker. Its signature is "riding".
+- The chains come from a stack scan of at most 24 frames, not from an unwind. Stale return addresses
+  occur (for example 2 of 62 transform-wait samples in the riding phases).
+- Ticks are 2.07 ms apart at the median and 3.64 ms at p90. Episodes below 2 ms are under-sampled.
+- `frames.csv` ends 0.92 s before the dump.
+- Lifted SPU functions have no names. Units are image and LS address.
+- The sampler thread is not in the dump as a role; its own time is not counted.
