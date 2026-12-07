@@ -1048,6 +1048,41 @@ takes the override), and compiles `cellSpurs.c` syntax-only.
 Measured result: see `--spurs-lanes` in [OPERATIONS.md](OPERATIONS.md):
 +1.56 fps +/- 0.40 SE at the start of a race, 8 races per arm.
 
+## SPURS lane hold (#327)
+
+Fork branch `perf/spurs-lane-hold` on `combined` `0016614b`: `def89780` (code,
+test and doc), open as robbe1912/ps3recomp#33. This commit carries the
+code into `vendor/ps3recomp`: the header `libs/spurs/spurs_lane_hold.h` is
+equal to the fork file, and `cellSpurs.c` holds the same added lines. The
+check `scripts/check_spurs_lane_hold.py`, its fixture, the launcher lines of
+`--spurs-lane-hold`, their three tests and this section are in this commit.
+Default off.
+
+`SPURS_LANE_HOLD=1` needs `SPURS_WAIT_PRIORITY=1`. The wait priority gives
+the waited workload a lane only when a lane is free. With the lane hold, a
+free lane takes another workload only while the other workloads hold fewer
+than `lanes - 1` lanes of the instance. One lane stays free for the workload
+of the marker wait. No job and no poll of another workload starts on it. The
+rule holds a lane only for a workload that can run on that lane, and it is
+off for an instance with one lane. The rule keeps no state and ends when the
+owner of the wait returns zero. A running job is never preempted. The
+coordinator prints `[SPURS_LANE_HOLD] holds=N blocked_jobs=M` at most one
+line per second. `spurs_wait_priority.h` does not change.
+
+Checks: `python tools/test_spurs_lane_hold.py --mutants --syntax` in the fork
+runs the real scheduler with manufactured policy modules in seven cases,
+with the rule on and off and in both coordinator modes, and rejects 15
+mutants. With `PS3_SPURS_LANE_HOLD=0` the object of `cellSpurs.c` equals the
+object of the revision before the rule (Linux gcc and clang in Docker,
+Windows clang-cl).
+`python scripts/check_spurs_lane_hold.py` here audits the vendor wiring and
+rejects 16 header, 9 source and 7 launcher mutants, and compiles
+`cellSpurs.c` syntax-only.
+With `--base <cellSpurs.c of main>` it also compares the object with the
+rule compiled out.
+
+Measured result: none. No frame time was measured.
+
 ## Compact VP vertex layout (#339)
 
 Local to this vendor copy; there is no `combined` counterpart. The D3D12 VP

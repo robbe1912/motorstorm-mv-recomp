@@ -828,6 +828,22 @@ One run counts 114,616 waits and 96,657 boosted jobs (run `20261124T101255`).
 Game-free coverage:
 [check_spurs_wait_priority.py](../scripts/check_spurs_wait_priority.py).
 
+`--spurs-lane-hold 0|1` (default `0`) selects `SPURS_LANE_HOLD=1` and
+requires `--spurs-wait-priority 1`. With the switch on, a free lane runs
+another workload only while the other workloads hold fewer than `lanes - 1`
+lanes. One lane stays free for the workload of the waited job list for the
+whole marker wait, so that workload starts when the game publishes its jobs.
+No job and no poll of another workload starts on the free lane. The particle
+work runs on at most five lanes in that time. It can move to the end of the
+frame, so a later wait can get longer. The rule holds a lane only for a
+workload that can run on that lane, and it is off for an instance with one
+lane. A running job is never preempted: when all lanes are busy, the rule
+starts at the next job that ends. With the switch on, the coordinator prints
+`[SPURS_LANE_HOLD] holds=N blocked_jobs=M` at most one line per second.
+Without the option the launcher clears an inherited value. The launch record
+names the key. Measured result: none. No run yet. Game-free coverage:
+[check_spurs_lane_hold.py](../scripts/check_spurs_lane_hold.py).
+
 `--spurs-marker-wake 0|1|2` (default `0`) selects `SPURS_MARKER_WAKE=1` or `2`.
 A marker wait of the game reads the counters of its job list 64 times, then
 sleeps 100 us in a high-resolution timer. On the build machine Windows wakes

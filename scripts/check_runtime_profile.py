@@ -473,6 +473,23 @@ class ExecutionProfileTests(unittest.TestCase):
     def test_spurs_wait_priority_enabled(self):
         self.check_spurs_wait_priority('1')
 
+    def check_spurs_lane_hold(self, mode, wait_priority='1'):
+        with patch.dict(os.environ, {'SPURS_LANE_HOLD': '1'}):
+            record, env = self.launch('--spurs-lane-hold', mode, '--spurs-wait-priority', wait_priority)
+        expected = '1' if mode == '1' else None
+        self.assertEqual(env.get('SPURS_LANE_HOLD'), expected)
+        self.assertEqual(record['environment'].get('SPURS_LANE_HOLD'), expected)
+
+    def test_spurs_lane_hold_default_clears_inherited_switch(self):
+        self.check_spurs_lane_hold('0')
+
+    def test_spurs_lane_hold_enabled(self):
+        self.check_spurs_lane_hold('1')
+
+    def test_spurs_lane_hold_requires_wait_priority(self):
+        with self.assertRaisesRegex(SystemExit, 'SPURS lane hold requires --spurs-wait-priority 1'):
+            self.launch('--spurs-lane-hold', '1')
+
     def check_spurs_marker_wake(self, mode):
         with patch.dict(os.environ, {'SPURS_MARKER_WAKE': '1'}):
             record, env = self.launch('--spurs-marker-wake', mode)
