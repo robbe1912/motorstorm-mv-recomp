@@ -4,6 +4,7 @@ switches that have one value for a job.
 
 1. Audits the production sources: spu_native_owned_run_ok and the two hop hooks read
    no switch on a call. The stop list and spu_task_launch_check keep their per-call tests.
+   spu_task_launch_check makes the stack-reset scan only while an entry is registered.
    Each launch option is read from the environment one time.
 2. Compiles scripts/fixtures/spu_admission_fold.c with the production headers and with
    the production spu_task_launch_check (the text of spu_drain.c that holds it). For on,
@@ -107,6 +108,11 @@ MUTANTS = {
     'resolver-stack-reset-always-skipped': [(CHANNELS, 'if (!(g_spu_admission & SPU_ADM_NO_STACK_RESET)) spu_check_stack_reset(ctx, fn);',
                                             'if (0) spu_check_stack_reset(ctx, fn);')],
     'job-start-take-removed': [(CHANNELS, '    (void)spu_admission();\n', '')],
+    # The scan of the launch check runs only while a stack-reset entry is registered.
+    'launch-stack-reset-always-skipped': [(DRAIN, 'if (!(g_spu_admission & SPU_ADM_NO_STACK_RESET)) spu_check_stack_reset(ctx, (void (*)(spu_context*))fn);',
+                                          'if (0) spu_check_stack_reset(ctx, (void (*)(spu_context*))fn);')],
+    'launch-stack-reset-always-called': [(DRAIN, 'if (!(g_spu_admission & SPU_ADM_NO_STACK_RESET)) spu_check_stack_reset(ctx, (void (*)(spu_context*))fn);',
+                                         '{ spu_check_stack_reset(ctx, (void (*)(spu_context*))fn); }')],
 }
 
 
@@ -181,7 +187,10 @@ def audit(sources):
     if body is None:
         bad.append(DRAIN + ': spu_task_launch_check not found')
     else:
-        bad += [DRAIN + ': spu_task_launch_check lost ' + s for s in ('spu_launch_flags()', 'ctx->steps++') if s not in body]
+        bad += [DRAIN + ': spu_task_launch_check lost ' + s
+                for s in ('spu_launch_flags()', 'ctx->steps++',
+                          'if (!(g_spu_admission & SPU_ADM_NO_STACK_RESET)) spu_check_stack_reset(ctx, (void (*)(spu_context*))fn);')
+                if s not in body]
         if 'getenv(' in body:
             bad.append(DRAIN + ': spu_task_launch_check reads the environment on a call')
     bad += [DRAIN + ': getenv("%s") is read %d times' % (name, sources[DRAIN].count('getenv("%s")' % name))
@@ -310,24 +319,23 @@ def main():
                 print(f'mutant {name}: PATCH TEXT NOT UNIQUE: {str(error)[:200]}')
                 ok = False
                 continue
+            # The audit and the fixture both run on each mutant: the audit names the
+            # text, the fixture holds the behavior.
             named = audit(changed)
-            if named:
-                report['mutants'][name] = dict(killed=True, by='audit', problems=named)
-                print(f'mutant {name}: rejected by the audit: {named[0]}')
-                continue
             exe, code, log = build(stage(out, 'mutant-' + name, changed))
             if code:
-                report['mutants'][name] = dict(killed=False, by='build', log=log[-1500:])
+                report['mutants'][name] = dict(killed=False, by='build', problems=named, log=log[-1500:])
                 print(f'mutant {name}: BUILD FAILED')
                 print('\n'.join(x for x in log.splitlines() if 'error' in x.lower())[-800:])
                 ok = False
                 continue
             runs = [run(exe, mode) for mode in ('env', 'fold')]
             killed = any(rec['returncode'] != 0 for rec in runs)
-            report['mutants'][name] = dict(killed=killed, by='fixture' if killed else None, runs=runs)
-            print(f'mutant {name}: ' + ('rejected by the fixture' if killed else 'SURVIVED') +
+            by = [word for word, hit in (('audit', named), ('fixture', killed)) if hit]
+            report['mutants'][name] = dict(killed=bool(by), by=' and '.join(by) or None, problems=named, runs=runs)
+            print(f'mutant {name}: ' + ('rejected by the ' + ' and the '.join(by) if by else 'SURVIVED') +
                   ' ' + ' | '.join(line for rec in runs for line in rec['fail']))
-            ok &= killed
+            ok &= bool(by)
     report['status'] = 'PASS' if ok else 'FAIL'
     (out / 'result.json').write_text(json.dumps(report, indent=2), encoding='utf-8')
     print(report['status'] + ' spu_admission_fold ' + str(out))

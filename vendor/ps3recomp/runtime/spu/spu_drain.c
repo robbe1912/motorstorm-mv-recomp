@@ -123,7 +123,9 @@ void spu_task_launch_check(spu_context* ctx, void* fn)
             s_ring[s_ri++ & 63] = (uint32_t)ctx->pc & SPU_LS_MASK;
     }
     extern void spu_check_stack_reset(spu_context*, void (*)(spu_context*));
-    spu_check_stack_reset(ctx, (void (*)(spu_context*))fn);
+    /* The word holds SPU_ADM_NO_STACK_RESET while no entry is registered: the
+     * scan has nothing to test. The word is 0 until the next take: the scan runs. */
+    if (!(g_spu_admission & SPU_ADM_NO_STACK_RESET)) spu_check_stack_reset(ctx, (void (*)(spu_context*))fn);
     /* A SPURS job returning to LS 0 is finished -- its crt tail-jumps to the
      * resident job manager, and with the job loaded at 0 that lands on its own
      * entry. Planting a return address in r0 catches the jobs that get there

@@ -12,6 +12,8 @@
  *    SPU_ADM_LAUNCH_JOB_STEPS the launch hook makes the call only at the step
  *    where the LS-0 job end can hold;
  *  - the word holds no switch that the runtime did not read.
+ *  - spu_task_launch_check makes the stack-reset scan only while an entry is
+ *    registered (the admission word holds SPU_ADM_NO_STACK_RESET then);
  * Mode "env": the launch options and the lockstep switch read the environment
  * one time and publish their word.
  * Mode "fold": the checks above.
@@ -235,17 +237,20 @@ static void check_hop_launch(void) {
                         a->image_id = b->image_id = images[i];
                         a->steps = b->steps = steps ? 5u : 0u;
                         t_recent_n = 0; g_pm_flow_n = 0;
-                        unsigned halts = halt_calls, calls = launch_calls;
+                        unsigned halts = halt_calls, calls = launch_calls, stacks = stack_calls;
                         g_pm_flow_ctx = flow ? a : 0;
                         spu_task_launch_check(a, 0);         /* the retained call */
+                        const unsigned ref_stack = stack_calls - stacks;
                         const uint32_t ref_steps = a->steps, ref_ring = t_recent_n, ref_flow = g_pm_flow_n;
                         const unsigned ref_halts = halt_calls - halts;
                         const uint32_t ref_pc = t_recent_n ? t_recent[(t_recent_n - 1) & 31] : 0;
                         const uint32_t ref_flow_pc = g_pm_flow_n ? g_pm_flow_buf[g_pm_flow_n - 1] : 0;
+                        /* the scan runs on each call while an entry is registered */
+                        CHECK(ref_stack == ((g_spu_admission & SPU_ADM_NO_STACK_RESET) ? 0u : 1u));
                         CHECK(launch_calls - calls == 1);
 
                         t_recent_n = 0; g_pm_flow_n = 0;
-                        halts = halt_calls; calls = launch_calls;
+                        halts = halt_calls; calls = launch_calls; stacks = stack_calls;
                         g_pm_flow_ctx = flow ? b : 0;
                         spu_hop_launch(b, 0);                /* the folded hop */
                         /* the effect of the call */
@@ -262,6 +267,8 @@ static void check_hop_launch(void) {
                         const unsigned steps_only = !policy && !flow && (g_spu_admission & SPU_ADM_LAUNCH_JOB_STEPS);
                         const unsigned end = steps && !p && i != 0;
                         CHECK(launch_calls - calls == ((quiet && !flow) ? 0u : steps_only ? (end ? 1u : 0u) : 1u));
+                        /* a call that is made keeps the scan */
+                        CHECK(stack_calls - stacks == ((quiet && !flow) ? 0u : ref_stack));
                     }
     g_pm_flow_ctx = 0;
     free(ls_a); free(ls_b); free(a); free(b);
@@ -384,6 +391,15 @@ static int check_env(void) {
     CHECK((admission & (SPU_ADM_LAUNCH_QUIET_POLICY | SPU_ADM_LAUNCH_QUIET_JOB | SPU_ADM_LAUNCH_JOB_STEPS |
                         SPU_ADM_GATE)) == 0);
     CHECK((admission & SPU_ADM_UNRESOLVED) != 0);
+    /* A stack-reset entry is registered after the take: the word loses
+     * SPU_ADM_NO_STACK_RESET, and the launch check makes the scan again. */
+    g_spu_stack_reset_n = 1; spu_admission_retake();
+    CHECK((spu_admission() & SPU_ADM_NO_STACK_RESET) == 0);
+    b = make_context();
+    const unsigned scans = stack_calls;
+    spu_task_launch_check(b, 0);
+    CHECK(stack_calls - scans == 1);
+    free(b->ls); free(b);
     puts("PASS the launch options and the lockstep switch are read one time and published");
     return 0;
 }
