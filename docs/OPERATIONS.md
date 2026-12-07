@@ -338,8 +338,23 @@ executable then holds both arms of an A/B test.
 - Race countdown. The countdown runs on measured time. Its target is 3.00 s
   at each frame rate. Before, it compared a frame counter with 180. That gave
   6.00 s at 30 FPS and 4.50 s at 40 FPS.
-- UI step. Five 1/60 s words of the TOC hold the frame time of the host for
-  each frame. The ticker, the widget clock and the back-button fade read them.
+- UI step. Five 1/60 s words of the TOC hold the UI step for each frame. The
+  ticker, the widget clock and the back-button fade read them. The wrapper
+  writes `(1/60) x min(frame, 0.05084746) / baseline` to each word before the
+  original runs. `frame` is the time between two calls of the host clock.
+  `baseline` is the fixed step of the time mode of the main game timer T1, in
+  seconds (`Timer + 0x18` holds the `TimeMode`, `TimeMode + 0x00` the step in
+  microseconds). The step is 16,666 us with a fixed step count of 1 (the race)
+  and 33,333 us with a count of 2 (the vehicle preview) and in the 30 Hz mode
+  of `ProgressUpdate`. The clamp is that of `HavokUpdate` (0x4F0C50).
+  - At the frame time of the console state the word is the guest constant
+    `0x3C888889`.
+  - At another frame time a reader adds the word for each frame of `frame`
+    seconds. That is `(1/60) / baseline` for each wall second, the rate of
+    the console at that baseline.
+  - The host clock stays the time source. `SetGamePause` (0x38DD88) pauses
+    T1. A step from the delta of T1 is 0 in the pause menu, and the ticker
+    stops.
 
 The A/B measurement is pending. This section states no gain. The lines
 `[dt5] countdown start` and `[dt5] countdown end` in the run log hold the
@@ -353,7 +368,14 @@ rate of the game clock against the wall clock without the PPU write watch. The
 log also runs with `MS_FRAME_TIME=0`. It reads guest memory and writes none.
 
 `python scripts/check_frame_time.py` checks the countdown, the five words, the
-base arm and the T1 log. Mutants of each rule must fail.
+UI step rule with forced frame times at both baselines, the base arm and the
+T1 log. Mutants of each rule must fail. `python scripts/check_frame_time.py
+--elf <debug ELF>` also decodes the eleven sites of the 1/30 s and 1/60 s
+constants and proves that each of the five words has its site as the only
+instruction that reaches it with the TOC as base register.
+
+The game holds six more sites with a 1/30 s constant. They are not time
+accumulators and stay on the guest constant. `docs/BUILDING.md` lists them.
 
 ### Havok worker threads
 

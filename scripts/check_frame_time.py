@@ -1,15 +1,294 @@
-"""Check the DT5 frame-time natives with authored calls and a fake guest memory."""
+"""Check the frame-time natives with authored calls and a fake guest memory.
 
+The wrapper of ApplicationProcessing stores five 1/60 s words of the TOC. Their
+value is 0x3C888889 * frame / baseline. frame is the host time between two
+calls, stopped at the clamp of HavokUpdate. baseline is the fixed step of the
+TimeMode of the main timer T1. Each mutant of the script must fail one case.
+With --elf ELF, the script also reads the game ELF. It decodes the eleven
+instructions that load a 1/30 s or a 1/60 s constant, and it proves that only
+the five ticker sites reach the five ticker words through the TOC register.
+The game ELF is a private input, so CI runs without --elf.
+"""
+import argparse
+import array
+import bisect
+from collections import defaultdict
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
+import struct
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 
+# The five ticker words, and the TOC of the main ELF. The ELF check derives the
+# words again from the sites.
+TICKER_WORDS = (0xE8A248, 0xE8D144, 0xE8D13C, 0xE88010, 0xE88348)
+TOC = 0xE8A6C0
+OTHER_TOC = 0xE9A128
+# Instruction address, part of the symbol name, word of the TOC, guest constant.
+# The last five sites read 1/60 s. The first six read 1/30 s.
+SITES = (
+    (0x26DAC0, "16MotorStormRender23EvaluateWorldTransforms", 0xE87558, 0x3D088889),
+    (0x6DCA50, "24WheelCommandListCallback14RenderPreamble", 0xE8F2B8, 0x3D088889),
+    (0x6DD464, "24WheelCommandListCallback15DefaultCallback", 0xE8F2B8, 0x3D088889),
+    (0x6DDAA4, "24WheelCommandListCallback17UnblendedCallback", 0xE8F2B8, 0x3D088889),
+    (0x6DE0E8, "24WheelCommandListCallback15BlendedCallback", 0xE8F2B8, 0x3D088889),
+    (0x6DE730, "24WheelCommandListCallback34UnblendedRenderCommandListCallback", 0xE8F2B8, 0x3D088889),
+    (0x3EB098, "3evo6Ticker6update", 0xE8A248, 0x3C888889),
+    (0x57C9C8, "3evo9GuiWidget10updateTime", 0xE8D144, 0x3C888889),
+    (0x57C460, "3evo7GuiBack7process", 0xE8D13C, 0x3C888889),
+    (0x2CAA70, "3dlc9GuiWidget10updateTime", 0xE88010, 0x3C888889),
+    (0x2E46C8, "3dlc7GuiBack7process", 0xE88348, 0x3C888889),
+)
+# opcode: mnemonic of the D-form loads and stores, and of the two forms that
+# make an address from the TOC register.
+D_FORM = {32: "lwz", 33: "lwzu", 34: "lbz", 35: "lbzu", 36: "stw", 37: "stwu", 38: "stb", 39: "stbu",
+          40: "lhz", 41: "lhzu", 42: "lha", 44: "sth", 45: "sthu", 48: "lfs", 49: "lfsu", 50: "lfd",
+          51: "lfdu", 52: "stfs", 53: "stfsu", 54: "stfd", 55: "stfdu", 14: "addi", 12: "addic", 15: "addis"}
+DOUBLE = {50, 54}  # lfd, stfd: 8 bytes
+DS_FORM = {44: "lwa", 58: "ld", 62: "std"}  # displacement = field * 4; ld and std read 8 bytes
+# opcode 56, 57, 60 and 61 are the paired-single loads and stores of the PPU.
+# The displacement is not read here, so each one is an access without a displacement.
+PSQ = {56, 57, 60, 61}
+NO_INDEX = {597, 725}  # lswi and stswi hold a byte count in the field of the index register
+LOAD_STORE = ("l", "st", "dcb", "icbi", "eciw", "ecow")
+ADDRESS_WINDOW = 0x40  # offsets that code adds to an address from addi rD, r2, d
+
+
+class Elf:
+    """The sections, the function symbols, the descriptors and the words of a big-endian ELF64 file."""
+
+    def __init__(self, path):
+        assert array.array("I").itemsize == 4, "the words need a 32 bit unsigned array"
+        self.data = d = Path(path).read_bytes()
+        assert d[:6] == b"\x7fELF\x02\x02", f"{path} is not an ELF64 file in big-endian byte order"
+        phoff, shoff = struct.unpack_from(">QQ", d, 32)
+        phentsize, phnum, shentsize, shnum, shstrndx = struct.unpack_from(">HHHHH", d, 54)
+        self.headers = [struct.unpack_from(">IIQQQQIIQQ", d, shoff + i * shentsize) for i in range(shnum)]
+        header = self.headers[shstrndx]
+        self.names = d[header[4]:header[4] + header[5]]
+        self.loads = []
+        for i in range(phnum):
+            segment = struct.unpack_from(">IIQQQQQQ", d, phoff + i * phentsize)
+            if segment[0] == 1:  # PT_LOAD
+                self.loads.append(segment)
+
+    def section(self, name):
+        for header in self.headers:
+            start = header[0]
+            if self.names[start:self.names.index(b"\0", start)].decode() == name:
+                return header
+        raise AssertionError(f"{name} is not a section of the ELF")
+
+    def read(self, address, size):
+        for segment in self.loads:
+            start = segment[3]
+            if start <= address and address + size <= start + segment[5]:
+                offset = segment[2] + address - start
+                return self.data[offset:offset + size]
+        raise AssertionError(f"0x{address:06X} is outside the file segments of the ELF")
+
+    def word(self, address):
+        return struct.unpack(">I", self.read(address, 4))[0]
+
+    def words(self, header):
+        words = array.array("I")
+        words.frombytes(self.read(header[3], header[5] & ~3))
+        words.byteswap()
+        return words
+
+    def functions(self):
+        """The starts of the function symbols with a size, and their names."""
+        table = self.section(".symtab")
+        strings = self.headers[table[6]]
+        text = self.data[strings[4]:strings[4] + strings[5]]
+        starts, names = [], {}
+        for name, info, _, index, value, size in struct.iter_unpack(">IBBHQQ", self.data[table[4]:table[4] + table[5]]):
+            if index and info & 0xF == 2 and size:
+                starts.append(value)
+                names[value] = text[name:text.index(b"\0", name)].decode("latin-1")
+        return sorted(set(starts)), names
+
+    def descriptors(self):
+        """entry address -> TOC, from the descriptors of .opd: two words, entry and TOC."""
+        section = self.section(".opd")
+        return dict(struct.iter_unpack(">II", self.read(section[3], section[5] & ~7)))
+
+
+def reaches(hit, displacement):
+    """Does a load or a store with the TOC as base register touch the word at the displacement?"""
+    _, mnemonic, field, width = hit
+    if mnemonic == "addis":
+        # addis rD, r2, 0 gives the TOC address. Any other value lies more than 32 KiB away.
+        return field == 0
+    return field == displacement or (width == 8 and field == displacement - 4)
+
+
+def formed(elf, starts, hit, displacement):
+    """addi rD, r2, d makes an address. Does a load or a store of the rest of the
+    function through rD touch the word? The scan stops at the next function."""
+    address, _, field, _ = hit
+    target = elf.word(address) >> 21 & 0x1F
+    following = bisect.bisect_right(starts, address)
+    end = min(starts[following], address + 0x4000) if following < len(starts) else address + 0x4000
+    if target == 0:  # r0 is no base register in the D form: an indexed access is possible
+        return True
+    for other in range(address + 4, end, 4):
+        word = elf.word(other)
+        opcode = word >> 26
+        if word >> 16 & 0x1F != target:
+            continue
+        if opcode in D_FORM and opcode not in (12, 14, 15):
+            offset = word & 0xFFFF
+            offset = offset - 0x10000 if offset >= 0x8000 else offset
+        elif opcode in DS_FORM:
+            offset = word & 0xFFFC
+        else:
+            continue
+        wide = opcode in DOUBLE or opcode in DS_FORM and opcode != 44
+        if field + offset == displacement or (wide and field + offset == displacement - 4):
+            return True
+    return False
+
+
+def check_sites(path):
+    """Decode the eleven sites and prove the readers of the five ticker words. Returns the words."""
+    import capstone
+
+    decode = capstone.Cs(capstone.CS_ARCH_PPC, capstone.CS_MODE_64 | capstone.CS_MODE_BIG_ENDIAN)
+    elf = Elf(path)
+    assert set(elf.descriptors().values()) == {TOC, OTHER_TOC}, "the descriptors hold other TOC values"
+    starts, names = elf.functions()
+
+    def owner(address):
+        return starts[bisect.bisect_right(starts, address) - 1] if starts[0] <= address else None
+
+    def decode_site(address, symbol, word, constant):
+        """One site is one lfs through r2, and its word holds the constant."""
+        instruction = next(decode.disasm(elf.read(address, 4), address), None)
+        assert instruction is not None, f"0x{address:06X} does not decode"
+        match = re.fullmatch(r"f\d+, (-?(?:0x[0-9a-f]+|\d+))\(r2\)", instruction.op_str)
+        assert instruction.mnemonic == "lfs" and match, (
+            f"0x{address:06X} is not lfs through r2: {instruction.mnemonic} {instruction.op_str}")
+        assert TOC + int(match[1], 0) == word, (
+            f"0x{address:06X} reads 0x{TOC + int(match[1], 0):06X}, not 0x{word:06X}")
+        assert elf.word(word) == constant, (
+            f"0x{word:06X} holds 0x{elf.word(word):08X}, not 0x{constant:08X}")
+        assert symbol in names[owner(address)], f"0x{address:06X} is not in a symbol with {symbol}"
+
+    # 1. Each site of the table.
+    for site in SITES:
+        decode_site(*site)
+    print(f"PASS: 11 sites of {Path(path).name} are lfs through r2 and read their constant")
+
+    # 2. Each instruction of the executable sections with r2 as a base register.
+    hits, unknown, callers = [], [], defaultdict(set)
+    for header in elf.headers:
+        if not header[2] & 4:  # SHF_EXECINSTR
+            continue
+        for index, word in enumerate(elf.words(header)):
+            address, opcode = header[3] + 4 * index, word >> 26
+            base = word >> 16 & 0x1F  # RA: the base register of the D, DS and W forms
+            field = word & 0xFFFF
+            if opcode in D_FORM and base == 2:
+                displacement = field - 0x10000 if field >= 0x8000 else field
+                hits.append((address, D_FORM[opcode], displacement, 8 if opcode in DOUBLE else 4))
+            elif opcode in DS_FORM and base == 2:
+                hits.append((address, DS_FORM[opcode], word & 0xFFFC, 4 if opcode == 44 else 8))
+            elif opcode in PSQ and base == 2:
+                unknown.append(address)
+            elif opcode == 31 and (base == 2 or (word >> 11 & 0x1F == 2 and word >> 1 & 0x3FF not in NO_INDEX)):
+                instruction = next(decode.disasm(word.to_bytes(4, "big"), address), None)
+                if instruction and instruction.mnemonic.startswith(LOAD_STORE):
+                    unknown.append(address)
+            elif opcode in (16, 18):
+                li = word & 0x3FFFFFC
+                callers[owner(address + (li - 0x4000000 if li >= 0x2000000 else li))].add(owner(address))
+    # An indexed access reaches any word: its address is not in the instruction.
+    assert not unknown, f"an indexed or a paired load or store uses r2: {[f'0x{a:06X}' for a in unknown]}"
+
+    # The TOC of a function is the TOC of its descriptor, else the TOC of its callers.
+    tocs = dict(elf.descriptors())
+    changed = True
+    while changed:
+        changed = False
+        for function, sources in callers.items():
+            known = {tocs.get(source) for source in sources}
+            if function not in tocs and len(known) == 1 and None not in known:
+                tocs[function] = known.pop()
+                changed = True
+
+    def readers_of(word):
+        """The instructions that reach the word, for each TOC of the ELF. A function without a
+        TOC counts for both: the import stubs hold no such instruction."""
+        readers = []
+        for base in (TOC, OTHER_TOC):
+            for hit in hits:
+                function = owner(hit[0])
+                if function in tocs and tocs[function] != base:
+                    continue
+                displacement = word - base
+                if hit[1] in ("addi", "addic"):
+                    reached = (0 <= displacement - hit[2] <= ADDRESS_WINDOW
+                               and formed(elf, starts, hit, displacement))
+                else:
+                    reached = reaches(hit, displacement)
+                if reached:
+                    readers.append(hit[0])
+        return sorted(readers)
+
+    # 3. Each word has the sites of the table as its only readers.
+    expected = defaultdict(list)
+    for address, _, word, _ in SITES:
+        expected[word].append(address)
+    assert set(expected) == {site[2] for site in SITES}, "two sites share a word in the table"
+    for word, sites in expected.items():
+        readers = readers_of(word)
+        assert readers == sorted(sites), (
+            f"0x{word:06X}: the readers are {[f'0x{a:06X}' for a in readers]}, "
+            f"the sites are {[f'0x{a:06X}' for a in sorted(sites)]}")
+    print(f"PASS: each of the seven words has its sites as the only readers; {len(hits)} r2 instructions, "
+          f"{len(tocs)} functions with a TOC")
+
+    # 4. No patch table changes a site: each site stays on its lfs.
+    site_addresses = {site[0] for site in SITES}
+    tables = sorted((ROOT / "scripts/analysis/patches").glob("*.json"))
+    assert tables, "scripts/analysis/patches holds no table"
+    for table in tables:
+        for entry in json.loads(table.read_text(encoding="utf-8")):
+            assert int(str(entry["address"]), 0) not in site_addresses, f"{table.name} patches a site"
+    print(f"PASS: the {len(tables)} patch tables hold none of the 11 sites")
+
+    # 5. Three wrong tables must fail.
+    last = SITES[10]
+    wrong = [(last[0], last[1], last[2] + 4, last[3], "a wrong word"),
+             (last[0], last[1], last[2], 0x3D088889, "a wrong constant"),
+             (last[0], "3evo6Ticker6update", last[2], last[3], "a wrong symbol")]
+    for address, symbol, word, constant, message in wrong:
+        try:
+            decode_site(address, symbol, word, constant)
+        except AssertionError:
+            continue
+        raise AssertionError(f"{message} of a site passed")
+    without_last = [site[0] for site in SITES if site[2] == last[2] and site[0] != last[0]]
+    assert readers_of(last[2]) != without_last, "a site that is missing from the table passed"
+    print("PASS: a wrong word, a wrong constant, a wrong symbol and a missing site are rejected")
+    return [site[2] for site in SITES[6:]]
+
 
 def main():
+    parser = argparse.ArgumentParser(description="Check the frame-time natives and their five ticker words.")
+    parser.add_argument("--elf", type=Path,
+                        help="Also decode the eleven sites of this ELF and prove the readers of the ticker words")
+    args = parser.parse_args()
+    words = list(TICKER_WORDS)
+    if args.elf is not None:
+        words = check_sites(args.elf)
+    else:
+        print("ELF sites: not compared. Pass --elf ELF for the eleven sites and the readers of the words.")
     out = ROOT / "build/self-tests/frame-time"
     out.mkdir(parents=True, exist_ok=True)
     (out / "ppu_recomp.h").write_text(
@@ -82,6 +361,7 @@ def main():
                 ("t1-log", dict(on, MS_FRAME_TIME_LOG="1")),
                 ("t1-log-original", dict(base, MS_FRAME_TIME_LOG="1")),
                 ("t1-no-log", on),
+                ("scale", on),
             ),
         ),
     }
@@ -104,6 +384,8 @@ def main():
             if mode.startswith("t1-"):
                 # The T1 modes hold the stderr of the native in a file.
                 arguments.append(str(out / f"{label}-{mode}.stderr"))
+            if mode == "scale":
+                arguments += [f"{word:X}" for word in words]
             started = subprocess.run(
                 arguments, env=environment, text=True, capture_output=True
             )
@@ -178,9 +460,39 @@ def main():
             "static thread_local bool lastValid = true;",
         ),
         "double-frame-time": (
+            "fake-clock",
+            "static_cast<double>(frameUs) * 1e-6",
+            "static_cast<double>(frameUs) * 2e-6",
+        ),
+        "no-word-write": (
             "clock",
-            "std::chrono::duration<float>(now - last).count()",
-            "std::chrono::duration<float>(now - last).count() * 2.0f",
+            "for (const auto word : kFrameTimeWords) vm_write32(word, bits);",
+            "for (const auto word : kFrameTimeWords) (void)word;",
+        ),
+        "other-word": (
+            "fake-clock",
+            "0xE88010u, 0xE88348u};",
+            "0xE88010u, 0xE8834Cu};",
+        ),
+        "other-guest-step": (
+            "fake-clock",
+            "constexpr std::uint32_t kTickerStepBits = 0x3C888889u;",
+            "constexpr std::uint32_t kTickerStepBits = 0x3C88888Au;",
+        ),
+        "other-frame-clamp": (
+            "fake-clock",
+            "constexpr std::uint32_t kFrameClampBits = 0x3D50456Cu;",
+            "constexpr std::uint32_t kFrameClampBits = 0x7F7FFFFFu;",
+        ),
+        "fixed-baseline": (
+            "fake-clock",
+            "static_cast<std::int64_t>(vm_read64(mode + kTimeModeStep))",
+            "static_cast<std::int64_t>(vm_read64(mode + kTimeModeStep) * 0 + 16666)",
+        ),
+        "timer-step-as-mode": (
+            "fake-clock",
+            "constexpr std::uint32_t kTimerMode = 0x18u;",
+            "constexpr std::uint32_t kTimerMode = 0x10u;",
         ),
         "t1-log-total-field": (
             "fake-clock",
@@ -232,8 +544,12 @@ def main():
         },
     )
     (out / "result.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+    scale = next(case for case in results if case["mode"] == "scale")
+    for line in scale["stdout"].splitlines():
+        if line.startswith("scale "):
+            print(line)
     print(
-        "PASS native frame time: countdown, frame-time words, base arm, "
+        "PASS native frame time: countdown, ticker words by the mode step, base arm, "
         f"T1 rate log and {len(rejected)} mutants"
     )
 

@@ -81,8 +81,8 @@ The debug table holds four entries for the frame time step (#341). The main
 game timer uses a fixed step of 33,333 us for each frame in the game play
 states. The game time is then `frames x step`, not the wall clock time: at
 52 FPS it runs at 1.73x. Entries 1, 3 and 4 set a time mode to the measured
-frame time. Entry 2 sets the fixed step count of time mode A to 1. The
-frame time.
+frame time. Entry 2 sets the fixed step count of time mode A to 1. The fixed
+step of that mode is then 16,666 us.
 
 Measured result (2026-12-07): 4 alternating pairs at the race start, last 60 s
 of each run, against the build without the table. Race p50 difference of the
@@ -125,7 +125,24 @@ step of the console.
 Limits of the four entries:
 
 - The countdown is frame based: 180 frames, thus 4.5 s at 40 FPS.
-- The 1/30 s and 1/60 s constants stay per frame.
+- The six 1/30 s sites stay on the guest constant. They are not time
+  accumulators, so a value that follows the frame time is wrong:
+  - 0x26DAC0 (`MotorStormRender::EvaluateWorldTransforms`) computes the size
+    of one spray plume: `a x 0.01 + a x b / 30`, stored to
+    `SprayInstance + 0x94`.
+  - 0x6DCA50, 0x6DD464, 0x6DDAA4, 0x6DE0E8 and 0x6DE730 (the wheel command
+    list callbacks) compute a blur angle, `spring constant x blur scale / 30`,
+    for a vector `sincos`.
+- The five 1/60 s sites (0x3EB098, 0x57C9C8, 0x57C460, 0x2CAA70 and
+  0x2E46C8) are time accumulators. The table does not change them. The
+  opt-in frame time build writes their five TOC words for each frame
+  ("Native frame time" in `docs/OPERATIONS.md`).
+
+`TimeMode::updateValues` (0x672CC8) stores the step of a time mode as
+`fixed step count x 1,000,000 / refresh rate`, independent of the step mode.
+The step is 16,666 us for one step of 60 Hz and 33,333 us for two steps and
+for the 30 Hz mode of `ProgressUpdate`. It is the frame time of the console
+state. The frame time build uses it as the baseline of the five 1/60 s words.
 
 The retail table `EBOOT.json` holds the same four entries. A static analysis
 mapped the debug sites to the retail ELF by instruction words. The

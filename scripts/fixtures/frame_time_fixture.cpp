@@ -6,6 +6,7 @@
 #include <cstring>
 #include <exception>
 #include <map>
+#include <set>
 #include <string>
 
 void motorstorm_countdown_time(ppu_context *);
@@ -30,6 +31,15 @@ static const std::uint64_t globalVars = 0x0FEFFC28;
 static const std::uint64_t mainTimerTotal = globalVars + 0x50 + 0x08;
 static const std::uint64_t mainTimerStep = globalVars + 0x50 + 0x10;
 static bool stepMainTimer; // The fake ApplicationProcessing steps T1 like 0x112DC.
+// The TimeMode of T1: GlobalVars + 0x68 holds its address and TimeMode + 0x00
+// the fixed step in microseconds (TimeMode::updateValues 0x672CC8).
+static const std::uint64_t mainTimerMode = globalVars + 0x50 + 0x18;
+static const std::uint64_t mode = 0x0FEFFD00;
+static const std::uint64_t modeStep = mode + 0x00;
+// Step that the fake ApplicationProcessing stores in T1: 0 for a paused timer.
+static std::uint64_t t1StepUs = 16667;
+// Addresses of the stores of the native under test.
+static std::set<std::uint64_t> written;
 
 template <unsigned Size> static std::uint64_t load(std::uint64_t address) {
     std::uint64_t value = 0;
@@ -46,6 +56,7 @@ std::uint32_t vm_read32(std::uint64_t address) { return static_cast<std::uint32_
 std::uint64_t vm_read64(std::uint64_t address) { return load<8>(address); }
 void vm_write32(std::uint64_t address, std::uint32_t value) {
     ++writes;
+    written.insert(address);
     store<4>(address, value);
 }
 
@@ -87,7 +98,7 @@ void game_original_game_flow_update(ppu_context *) {
 void game_original_application_processing(ppu_context *) {
     ++appCalls;
     if (stepMainTimer) { // Timer::Step 0x673704: the step of the call, then total += step.
-        store<8>(mainTimerStep, 16667);
+        store<8>(mainTimerStep, t1StepUs);
         store<8>(mainTimerTotal, load<8>(mainTimerTotal) + load<8>(mainTimerStep));
     }
 }
@@ -118,6 +129,13 @@ static void resetCountdown(std::uint32_t frameTime) {
     store<4>(counter, 0);
     store<4>(secsWord, 3);
     store<4>(ticksWord, 0);
+}
+// The pointers of the frame function and the fixed step of the mode of T1.
+static void resetFrame(std::uint32_t baselineUs) {
+    store<4>(globalVarsPointerSlot, globalVarsPointer);
+    store<4>(globalVarsPointer, globalVars);
+    store<4>(mainTimerMode, mode);
+    store<8>(modeStep, baselineUs);
 }
 // Busy wait on the same clock that the native reads, without a thread library.
 static void waitMilliseconds(double milliseconds) {
@@ -217,6 +235,7 @@ static float decode(std::uint64_t word) {
 }
 
 static void checkFrameTime() {
+    resetFrame(16666); // One fixed step at 60 Hz.
     const auto first = std::chrono::steady_clock::now();
     callApplication();
     check(appCalls == 1 && writes == 0, "the first call of a thread stores nothing");
@@ -227,11 +246,12 @@ static void checkFrameTime() {
     check(appCalls == 2 && writes == 5, "one store for each of the five 1/60 s words");
     for (const auto word : frameWords)
         check(load<4>(word) == load<4>(frameWords[0]), "the five words hold one value");
-    // The stored interval lies inside the measured time of the two calls and
-    // holds the full wait.
+    // The word is the frame time of the host times frame / baseline. At this
+    // baseline the factor is 1.00006 for a frame of 50 ms. The stored value
+    // lies inside the measured time of the two calls with that factor.
     const float seconds = decode(frameWords[0]);
     const double outer = std::chrono::duration<double>(last - first).count();
-    check(seconds >= 0.049f && static_cast<double>(seconds) <= outer + 1e-6,
+    check(seconds >= 0.049f && static_cast<double>(seconds) <= outer * 1.0001,
           "the words decode to the frame time of the host");
     // The next call holds the interval since the last call, not since the first.
     callApplication();
@@ -261,8 +281,7 @@ static std::string captureText(const char *path) {
 // MS_FRAME_TIME_LOG=1 with the fake clock: one call for each 16667 us. The first
 // line comes after the first full second, the second one second later.
 static void checkT1Log(bool words, bool logged, const char *capture) {
-    store<4>(globalVarsPointerSlot, globalVarsPointer);
-    store<4>(globalVarsPointer, globalVars);
+    resetFrame(16667);
     stepMainTimer = true;
     const auto call = [] {
         fakeTime += std::chrono::microseconds(16667);
@@ -290,13 +309,55 @@ static void checkT1Log(bool words, bool logged, const char *capture) {
     if (words) {
         // The log adds no write and does not change the time of the words.
         check(writes == 121 * 5, "the log adds no write");
-        const float step = std::chrono::duration<float>(std::chrono::microseconds(16667)).count();
-        std::uint32_t bits = 0;
-        std::memcpy(&bits, &step, sizeof(bits));
-        check(load<4>(frameWords[0]) == bits, "the log does not change the time of the words");
+        check(load<4>(frameWords[0]) == 0x3C888889u, "the log does not change the value of the words");
     } else {
         check(writes == 0, "MS_FRAME_TIME=0: the wrapper logs and writes no word");
     }
+}
+
+struct Scale {
+    std::uint32_t frameUs, baselineUs;
+    std::uint32_t bits; // The word that the five readers load.
+};
+
+// 0x3C888889 * frame / baseline: the three forced frames at the two fixed steps
+// of the game, a frame that equals the baseline (the guest constant), and a
+// frame over the clamp of HavokUpdate (0x3D50456C).
+static const Scale scales[] = {
+    {33333u, 16666u, 0x3D088995u}, {22222u, 16666u, 0x3CB60CC6u}, {16667u, 16666u, 0x3C888AA2u},
+    {33333u, 33333u, 0x3C888889u}, {22222u, 33333u, 0x3C360B61u}, {16667u, 33333u, 0x3C088995u},
+    {16667u, 16667u, 0x3C888889u}, {22222u, 22222u, 0x3C888889u},
+    {100000u, 16666u, 0x3D50478Fu}, {100000u, 33333u, 0x3CD045F5u},
+};
+
+// The five words that the script reads from the ELF are the words of the fixture.
+static void checkScale(char **argv) {
+    for (unsigned i = 0; i < 5; ++i)
+        check(std::strtoull(argv[2 + i], nullptr, 16) == frameWords[i],
+              "the five words of the ELF are the words of the fixture");
+    stepMainTimer = true;
+    for (const auto &scale : scales) {
+        resetFrame(scale.baselineUs);
+        t1StepUs = scale.frameUs;
+        callApplication();
+        fakeTime += std::chrono::microseconds(scale.frameUs);
+        callApplication();
+        for (const auto word : frameWords)
+            check(load<4>(word) == scale.bits, "the word is 0x3C888889 * frame / baseline");
+        std::printf("scale frame_us=%u baseline_us=%u word=0x%08X\n", scale.frameUs,
+                    scale.baselineUs, static_cast<unsigned>(load<4>(frameWords[0])));
+    }
+    check(written == std::set<std::uint64_t>(std::begin(frameWords), std::end(frameWords)),
+          "the wrapper stores the five words and no other address");
+    // A paused T1 has the step 0 (Timer::Step 0x673744). The words hold the
+    // step of the host: the ticker of the pause menu keeps its speed.
+    resetFrame(16667);
+    t1StepUs = 0;
+    callApplication();
+    fakeTime += std::chrono::microseconds(16667);
+    callApplication();
+    check(load<8>(mainTimerStep) == 0 && load<4>(frameWords[0]) == 0x3C888889u,
+          "a paused T1 does not stop the words");
 }
 
 static void checkOriginal() {
@@ -312,15 +373,18 @@ static void checkOriginal() {
 }
 
 static int runFixture(int argc, char **argv) {
+    const bool scale = !std::strcmp(argv[1], "scale");
     const bool t1 = !std::strcmp(argv[1], "t1-log") || !std::strcmp(argv[1], "t1-log-original") ||
                     !std::strcmp(argv[1], "t1-no-log");
-    check(argc == (t1 ? 3 : 2), "fixture arguments");
+    check(argc == (t1 ? 3 : scale ? 7 : 2), "fixture arguments");
     if (!std::strcmp(argv[1], "countdown"))
         checkCountdown();
     else if (!std::strcmp(argv[1], "transitions"))
         checkTransitions();
     else if (!std::strcmp(argv[1], "frame-time"))
         checkFrameTime();
+    else if (!std::strcmp(argv[1], "scale"))
+        checkScale(argv);
     else if (!std::strcmp(argv[1], "original"))
         checkOriginal();
     else if (!std::strcmp(argv[1], "t1-log"))

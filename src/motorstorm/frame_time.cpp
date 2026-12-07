@@ -1,6 +1,8 @@
 // DT5 of issue #341: the race countdown and the 1/60 s UI step follow measured time.
+// DT6 scales the UI step by the fixed step of the time mode of the main timer.
 // Guest addresses are those of the debug ELF with TOC 0xE8A6C0.
 #include "ppu_recomp.h"
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -103,9 +105,24 @@ void logMainTimer() {
 
 // The 1/60 s words of evo::Ticker::update (0x3EB098), evo::GuiWidget::updateTime
 // (0x57C9C8), evo::GuiBack::process (0x57C460), dlc::GuiWidget::updateTime
-// (0x2CAA70) and dlc::GuiBack::process (0x2E46C8).
+// (0x2CAA70) and dlc::GuiBack::process (0x2E46C8). No other instruction with
+// the TOC as base register reaches one of the five words.
 constexpr std::uint32_t kFrameTimeWords[] = {0xE8A248u, 0xE8D144u, 0xE8D13Cu,
                                              0xE88010u, 0xE88348u};
+// The five readers add the word to a clock, or subtract speed * word, for each
+// call. Their step for each second is word / baseline. The word
+// kTickerStepBits * frame / baseline gives the step of the console in each
+// state, where baseline is the fixed frame time of that state.
+constexpr std::uint32_t kTickerStepBits = 0x3C888889u; // the five words of the ELF
+// Timer + 0x18 holds the TimeMode of a timer. TimeMode::updateValues 0x672CC8
+// stores the fixed step in TimeMode + 0x00, in microseconds: fixed step count
+// x 1,000,000 / refresh rate. The value does not depend on the step mode. It
+// is 16,666 us at one step of 60 Hz, 33,333 us at two steps (the vehicle
+// preview) and in the frames of ProgressUpdate (refresh 30).
+constexpr std::uint32_t kTimerMode = 0x18u;
+constexpr std::uint32_t kTimeModeStep = 0x00u;
+// HavokUpdate 0x4F0C50 stops its frame time at this value (GOT 0xE8C0D0).
+constexpr std::uint32_t kFrameClampBits = 0x3D50456Cu;
 static_assert(sizeof(float) == sizeof(std::uint32_t), "float32 holds the guest step");
 }
 
@@ -158,12 +175,27 @@ void motorstorm_frame_time(ppu_context* context) {
     }
     // One step for each call of the frame function on this thread. The first call
     // of a thread has no earlier time and stores nothing. The host clock is used
-    // because SetGamePause 0x38DD88 pauses the game timer T1.
+    // because SetGamePause 0x38DD88 pauses the game timer T1: a step from the
+    // delta of T1 is 0 in the pause menu, and the ticker stops.
     static thread_local std::chrono::steady_clock::time_point last{};
     static thread_local bool lastValid = false;
     const auto now = hostTime();
     if (lastValid) {
-        const float seconds = std::chrono::duration<float>(now - last).count();
+        // Microseconds in double, then one rounding to float: the form of
+        // Time::GetSeconds 0x67173C. A frame that equals the baseline gives
+        // equal floats, so the word is the guest constant.
+        const auto frameUs =
+            std::chrono::duration_cast<std::chrono::microseconds>(now - last).count();
+        float clamp = 0.0f, step = 0.0f;
+        std::memcpy(&clamp, &kFrameClampBits, sizeof(clamp));
+        std::memcpy(&step, &kTickerStepBits, sizeof(step));
+        const float frame =
+            std::min(static_cast<float>(static_cast<double>(frameUs) * 1e-6), clamp);
+        const auto mode = vm_read32(vm_read32(vm_read32(kGlobalVarsPointerSlot)) + kMainTimer +
+                                    kTimerMode);
+        const auto baselineUs = static_cast<std::int64_t>(vm_read64(mode + kTimeModeStep));
+        const float baseline = static_cast<float>(static_cast<double>(baselineUs) * 1e-6);
+        const float seconds = step * (frame / baseline);
         std::uint32_t bits = 0;
         std::memcpy(&bits, &seconds, sizeof(bits));
         for (const auto word : kFrameTimeWords) vm_write32(word, bits);
