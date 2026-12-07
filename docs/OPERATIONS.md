@@ -1319,6 +1319,32 @@ when it uses none, absent when the host has no GPU counter.
 The default `--target-profile none` applies no limit and records `target: null`.
 A budget that cannot be applied stops the game at once. No process stays behind.
 
+### Stops of the hard cap
+
+The defaults apply three limits to the game process. Affinity binds it to 4
+physical cores with their SMT siblings. The CPU hard cap allows 8 host threads
+divided by `--target-cpu-scale` (default 2.0), which is 33 % of 12 logical
+processors, so 3.96 host threads. The commit limit is 8 GiB.
+
+In the race the game asks for 5.03 to 5.17 host threads, so the demand is above
+the cap. When a job reaches its hard cap, Windows stops all its threads until the
+end of the scheduling interval. The interval measured 593.7 ms. One stall per
+interval lasts 140 to 148 ms, which is 23 % to 25 % of the interval.
+
+The last 60 seconds of the two runs of 2026-12-07 give 29.96 FPS, p50 24.8 ms and
+p99 183 ms. Each frame above 50 ms in that window is a cap stall: 102 frames in
+one run, 101 in the other. Without the stall frames the same window gives p50
+24.8 ms, p99 32 to 35 ms and max 39 to 46 ms. The open item that the front page
+already records, "The long tail stays open", is these stops. The memory limit
+does not bind: the game reaches 2.14 GiB of the 8 GiB limit.
+
+A cap below the demand stops the job for (1 - cap / demand) of each interval. Use
+a cap only to model a budget of N host threads, and state that number with the
+result. `--target-profile deck --target-cores 4 --target-memory-gib 8 --target-cpu-scale 1.0`
+gives a cap of 8.04 host threads, so the affinity alone limits the game. That
+models the 4 cores with SMT of a Steam Deck. It does not include the slower clock
+of the Deck.
+
 ## Bounded job timeline capture
 
 Issue #219 uses the opt-in capture build and an independently observed replay
