@@ -144,6 +144,29 @@ The step is 16,666 us for one step of 60 Hz and 33,333 us for two steps and
 for the 30 Hz mode of `ProgressUpdate`. It is the frame time of the console
 state. The frame time build uses it as the baseline of the five 1/60 s words.
 
+The frame time natives ("Native frame time" in `docs/OPERATIONS.md`) set the
+three step words of entries 1, 3 and 4 at run time. Before each call of
+`ApplicationProcessing` (0x11238) the wrapper sets the step mode of the time
+mode that T1 holds to 1. A PPU tree of any date then runs the race and the menus
+at the true game speed. The table stays in the generate step: a new tree gets
+the retail words when the game builds the time modes. The cost numbers above are
+the cost of the measured game time, so they apply to the natives in the same
+way. Limits that stay:
+
+- `HavokUpdate` keeps its rule of `ceil(frame time x 59)` substeps for each
+  frame, at most 16.95 ms for one substep.
+- The six 1/30 s render and wheel constants stay on the guest constant: the
+  size of one spray plume (0x26DAC0) and the wheel blur angle (0x6DCA50,
+  0x6DD464, 0x6DDAA4, 0x6DE0E8 and 0x6DE730).
+- The natives do not set entry 2, the fixed step count of time mode A.
+  `VehicleMenuState::ExitAction` (0x55C6B8) sets it to 1 at the start of the
+  race, so the race has one step of 16,666 us with the table and with the
+  natives.
+- `ProgressUpdate` (0x11450) steps T1 at 0x1152C before it calls
+  `ApplicationProcessing`. With the natives and a tree without the table, that
+  one step keeps the fixed step of the mode. The callers of `ProgressUpdate`
+  load levels and resources.
+
 The retail table `EBOOT.json` holds the same four entries. A static analysis
 mapped the debug sites to the retail ELF by instruction words. The
 `TimeMode::TimeMode` constructor is 0x6730BC in the debug ELF and 0x605E08 in

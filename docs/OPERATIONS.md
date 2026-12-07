@@ -331,10 +331,19 @@ to the guest code. The rule for such code is one tracked folder:
 `src/motorstorm/`, the folder of the menu boot native. The file is
 `src/motorstorm/frame_time.cpp`.
 
-`MS_FRAME_TIME=1` is the default of that build. It enables the two changes.
+`MS_FRAME_TIME=1` is the default of that build. It enables the three changes.
 `MS_FRAME_TIME=0` calls only the original function in each wrapper. One
 executable then holds both arms of an A/B test.
 
+- Measured game step. Before the original runs, the wrapper sets the step mode
+  of the time mode of T1 to 1. `Timer + 0x18` holds the `TimeMode` and
+  `TimeMode + 0x1C` holds the step mode, 32 bit. `Timer::Step` (0x673704) then
+  gives T1 the time between two calls, not the fixed step of the mode. This is
+  DT4 of issue #341 at run time: a PPU tree that was generated before the DT4
+  table ([PR #429](https://github.com/robbe1912/motorstorm-mv-recomp/pull/429))
+  runs at the true game speed. The wrapper stores the step mode word only when
+  it is not 1. It reads no word of the mode when `g_pGlobalVars` is 0 or when
+  T1 holds no time mode. It does not change the fixed step count of the mode.
 - Race countdown. The countdown runs on measured time. Its target is 3.00 s
   at each frame rate. Before, it compared a frame counter with 180. That gave
   6.00 s at 30 FPS and 4.50 s at 40 FPS.
@@ -367,10 +376,10 @@ game timer T1 in the same time. `N` is the number of calls. The line gives the
 rate of the game clock against the wall clock without the PPU write watch. The
 log also runs with `MS_FRAME_TIME=0`. It reads guest memory and writes none.
 
-`python scripts/check_frame_time.py` checks the countdown, the five words, the
-UI step rule with forced frame times at both baselines, the base arm and the
-T1 log. Mutants of each rule must fail. `python scripts/check_frame_time.py
---elf <debug ELF>` also decodes the eleven sites of the 1/30 s and 1/60 s
+`python scripts/check_frame_time.py` checks the step mode of T1, the countdown,
+the five words, the UI step rule with forced frame times at both baselines, the
+base arm and the T1 log. Mutants of each rule must fail. The command with
+`--elf <debug ELF>` also decodes the eleven sites of the 1/30 s and 1/60 s
 constants and proves that each of the five words has its site as the only
 instruction that reaches it with the TOC as base register.
 

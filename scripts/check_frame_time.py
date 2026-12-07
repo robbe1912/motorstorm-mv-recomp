@@ -1,9 +1,10 @@
 """Check the frame-time natives with authored calls and a fake guest memory.
 
-The wrapper of ApplicationProcessing stores five 1/60 s words of the TOC. Their
-value is 0x3C888889 * frame / baseline. frame is the host time between two
-calls, stopped at the clamp of HavokUpdate. baseline is the fixed step of the
-TimeMode of the main timer T1. Each mutant of the script must fail one case.
+The wrapper of ApplicationProcessing sets the step mode of the TimeMode of the
+main timer T1 to 1 before the original runs. It stores five 1/60 s words of the
+TOC. Their value is 0x3C888889 * frame / baseline. frame is the host time
+between two calls, stopped at the clamp of HavokUpdate. baseline is the fixed
+step of the TimeMode. Each mutant of the script must fail one case.
 With --elf ELF, the script also reads the game ELF. It decodes the eleven
 instructions that load a 1/30 s or a 1/60 s constant, and it proves that only
 the five ticker sites reach the five ticker words through the TOC register.
@@ -352,6 +353,7 @@ def main():
                 ("countdown", on),
                 ("transitions", on),
                 ("frame-time", on),
+                ("step", on),
                 ("original", base),
             ),
         ),
@@ -494,6 +496,39 @@ def main():
             "constexpr std::uint32_t kTimerMode = 0x18u;",
             "constexpr std::uint32_t kTimerMode = 0x10u;",
         ),
+        "step-mode-after-original": (
+            "clock",
+            "    forceMeasuredStep(mode);\n"
+            "    game_original_application_processing(context);\n",
+            "    game_original_application_processing(context);\n"
+            "    forceMeasuredStep(mode);\n",
+        ),
+        "step-mode-fixed-step-count": (
+            "clock",
+            "        vm_write32(mode + kTimeModeStepMode, kStepModeMeasured);\n",
+            "        vm_write32(mode + kTimeModeStepMode, kStepModeMeasured), "
+            "vm_write32(mode + 0x18u, 1u);\n",
+        ),
+        "step-mode-other-field": (
+            "clock",
+            "constexpr std::uint32_t kTimeModeStepMode = 0x1Cu;",
+            "constexpr std::uint32_t kTimeModeStepMode = 0x18u;",
+        ),
+        "step-mode-always-stores": (
+            "clock",
+            "    if (vm_read32(mode + kTimeModeStepMode) != kStepModeMeasured)\n",
+            "    if (vm_read32(mode + kTimeModeStepMode) != 2 * kStepModeMeasured)\n",
+        ),
+        "step-mode-no-mode-guard": (
+            "clock",
+            "    if (!mode) {",
+            "    if (false) {",
+        ),
+        "step-mode-no-globals-guard": (
+            "clock",
+            "return globals ? vm_read32(globals + kMainTimer + kTimerMode) : 0u;",
+            "return vm_read32(globals + kMainTimer + kTimerMode);",
+        ),
         "t1-log-total-field": (
             "fake-clock",
             "constexpr std::uint32_t kTimerStep = 0x10u;",
@@ -507,10 +542,12 @@ def main():
         "t1-log-read-before-original": (
             "fake-clock",
             "    lastValid = true;\n"
+            "    forceMeasuredStep(mode);\n"
             "    game_original_application_processing(context);\n"
             "    if (log)\n"
             "        logMainTimer();",
             "    lastValid = true;\n"
+            "    forceMeasuredStep(mode);\n"
             "    if (log)\n"
             "        logMainTimer();\n"
             "    game_original_application_processing(context);",
@@ -549,8 +586,8 @@ def main():
         if line.startswith("scale "):
             print(line)
     print(
-        "PASS native frame time: countdown, ticker words by the mode step, base arm, "
-        f"T1 rate log and {len(rejected)} mutants"
+        "PASS native frame time: step mode of T1, countdown, ticker words by the mode "
+        f"step, base arm, T1 rate log and {len(rejected)} mutants"
     )
 
 

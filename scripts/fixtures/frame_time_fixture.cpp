@@ -14,8 +14,9 @@ void motorstorm_frame_time(ppu_context *);
 
 // Sparse guest memory: one byte per address. A byte that was never written is 0.
 static std::map<std::uint64_t, std::uint8_t> memory;
-// Writes of the native under test. Stores of the fake guest code are not counted.
-static unsigned writes, flowCalls, appCalls;
+// Writes and reads of the native under test. Stores and loads of the fake
+// guest code are not counted.
+static unsigned writes, reads, flowCalls, appCalls;
 // Frame time of the fake guest timer and the state that its handler selects.
 static std::uint32_t frameUs, nextState;
 // Timer total after the call that selects state 13: the start of the countdown.
@@ -31,12 +32,17 @@ static const std::uint64_t globalVars = 0x0FEFFC28;
 static const std::uint64_t mainTimerTotal = globalVars + 0x50 + 0x08;
 static const std::uint64_t mainTimerStep = globalVars + 0x50 + 0x10;
 static bool stepMainTimer; // The fake ApplicationProcessing steps T1 like 0x112DC.
-// The TimeMode of T1: GlobalVars + 0x68 holds its address and TimeMode + 0x00
-// the fixed step in microseconds (TimeMode::updateValues 0x672CC8).
+// The TimeMode of T1: GlobalVars + 0x68 holds its address. The TimeMode is
+// 0x28 bytes: +0x00 the fixed step in microseconds (TimeMode::updateValues
+// 0x672CC8), +0x10 the refresh rate, +0x14 the float time rate, +0x18 the
+// fixed step count, +0x1C the 32 bit step mode (TimeMode::TimeMode 0x673134).
 static const std::uint64_t mainTimerMode = globalVars + 0x50 + 0x18;
 static const std::uint64_t mode = 0x0FEFFD00;
 static const std::uint64_t modeStep = mode + 0x00;
-// Step that the fake ApplicationProcessing stores in T1: 0 for a paused timer.
+static const std::uint64_t modeStepCount = mode + 0x18;
+static const std::uint64_t modeStepMode = mode + 0x1C;
+// The measured frame time: the step of the fake Timer::Step in a step mode that
+// is not 0. 0 is a paused timer.
 static std::uint64_t t1StepUs = 16667;
 // Addresses of the stores of the native under test.
 static std::set<std::uint64_t> written;
@@ -52,8 +58,8 @@ template <unsigned Size> static void store(std::uint64_t address, std::uint64_t 
         memory[address + i] = static_cast<std::uint8_t>(value >> (8 * i));
 }
 
-std::uint32_t vm_read32(std::uint64_t address) { return static_cast<std::uint32_t>(load<4>(address)); }
-std::uint64_t vm_read64(std::uint64_t address) { return load<8>(address); }
+std::uint32_t vm_read32(std::uint64_t address) { ++reads; return static_cast<std::uint32_t>(load<4>(address)); }
+std::uint64_t vm_read64(std::uint64_t address) { ++reads; return load<8>(address); }
 void vm_write32(std::uint64_t address, std::uint32_t value) {
     ++writes;
     written.insert(address);
@@ -97,9 +103,16 @@ void game_original_game_flow_update(ppu_context *) {
 }
 void game_original_application_processing(ppu_context *) {
     ++appCalls;
-    if (stepMainTimer) { // Timer::Step 0x673704: the step of the call, then total += step.
-        store<8>(mainTimerStep, t1StepUs);
-        store<8>(mainTimerTotal, load<8>(mainTimerTotal) + load<8>(mainTimerStep));
+    // ApplicationProcessing 0x11274 to 0x112DC: g_pGlobalVars through its TOC
+    // slot, a null test, then Timer::Step on T1. Timer::Step reads the step
+    // mode at 0x673768: 0 gives the fixed step of the mode, another value
+    // gives the measured time.
+    const std::uint64_t vars = load<4>(globalVarsPointer);
+    const std::uint64_t currentMode = vars ? load<4>(mainTimerMode) : 0;
+    if (stepMainTimer && currentMode) {
+        const std::uint64_t step = load<4>(currentMode + 0x1C) ? t1StepUs : load<8>(currentMode);
+        store<8>(mainTimerStep, step);
+        store<8>(mainTimerTotal, load<8>(mainTimerTotal) + step);
     }
 }
 std::chrono::steady_clock::time_point motorstorm_frame_time_fixture_now() { return fakeTime; }
@@ -130,12 +143,18 @@ static void resetCountdown(std::uint32_t frameTime) {
     store<4>(secsWord, 3);
     store<4>(ticksWord, 0);
 }
-// The pointers of the frame function and the fixed step of the mode of T1.
+// The pointers of the frame function and the TimeMode of T1: refresh 60, time
+// rate 1, fixed step count 1 and step mode 1, the words of a tree with the DT4
+// table.
 static void resetFrame(std::uint32_t baselineUs) {
     store<4>(globalVarsPointerSlot, globalVarsPointer);
     store<4>(globalVarsPointer, globalVars);
     store<4>(mainTimerMode, mode);
     store<8>(modeStep, baselineUs);
+    store<4>(mode + 0x10, 60);
+    store<4>(mode + 0x14, 0x3F800000);
+    store<4>(modeStepCount, 1);
+    store<4>(modeStepMode, 1);
 }
 // Busy wait on the same clock that the native reads, without a thread library.
 static void waitMilliseconds(double milliseconds) {
@@ -360,6 +379,65 @@ static void checkScale(char **argv) {
           "a paused T1 does not stop the words");
 }
 
+// DT4 at run time. The wrapper sets the step mode of the time mode of T1 to 1
+// before the original steps T1. Time mode A of main (0x131C0) has step mode 0
+// and a fixed step count of 2 in a tree without the DT4 table.
+static void checkStepMode() {
+    resetFrame(33333);
+    store<4>(modeStepCount, 2);
+    store<4>(modeStepMode, 0);
+    stepMainTimer = true;
+    t1StepUs = 25000;
+    reads = writes = 0;
+    callApplication();
+    check(appCalls == 1, "one call reaches the original");
+    check(load<4>(modeStepMode) == 1, "one call sets the step mode of T1 to 1");
+    check(load<8>(mainTimerStep) == 25000,
+          "T1 steps with the measured time in the call that sets the step mode");
+    check(load<8>(modeStep) == 33333 && load<4>(mode + 0x10) == 60 &&
+              load<4>(mode + 0x14) == 0x3F800000u && load<4>(modeStepCount) == 2,
+          "the step, the refresh rate, the time rate and the fixed step count keep "
+          "their values");
+    check(writes == 1 && written == std::set<std::uint64_t>{modeStepMode},
+          "the first call of a thread stores the step mode word and no other word");
+    std::set<std::uint64_t> expected(std::begin(frameWords), std::end(frameWords));
+    expected.insert(modeStepMode);
+    callApplication();
+    check(writes == 6 && written == expected,
+          "the second call stores the five words and the step mode once");
+    // A mode with step mode 1, the word of a tree with the DT4 table: the mode
+    // gets no store.
+    resetFrame(16666);
+    reads = writes = 0;
+    written.clear();
+    callApplication();
+    check(load<8>(modeStep) == 16666 && load<4>(modeStepCount) == 1 &&
+              load<8>(mainTimerStep) == 25000,
+          "a mode with step mode 1 keeps its step and its fixed step count");
+    check(writes == 5 &&
+              written == std::set<std::uint64_t>(std::begin(frameWords), std::end(frameWords)),
+          "a mode with step mode 1 gets no store");
+    // g_pGlobalVars is 0: the wrapper reads its slot and its pointer, then no
+    // word through the null pointer. The original skips T1 too (0x11280).
+    resetFrame(16666);
+    store<4>(globalVarsPointer, 0);
+    store<8>(mainTimerTotal, 0);
+    reads = writes = 0;
+    callApplication();
+    check(appCalls == 4 && writes == 0 && reads == 2,
+          "g_pGlobalVars 0: no read and no store through the null pointer");
+    check(load<8>(mainTimerTotal) == 0, "g_pGlobalVars 0: the original does not step T1");
+    // T1 holds no time mode.
+    resetFrame(16666);
+    store<4>(mainTimerMode, 0);
+    store<8>(mainTimerTotal, 0);
+    reads = writes = 0;
+    callApplication();
+    check(appCalls == 5 && writes == 0 && reads == 3,
+          "mode pointer 0: no read and no store through the null pointer");
+    check(load<8>(mainTimerTotal) == 0, "mode pointer 0: the original does not step T1");
+}
+
 static void checkOriginal() {
     resetCountdown(33333);
     callFlow();
@@ -370,6 +448,20 @@ static void checkOriginal() {
     waitMilliseconds(5.0);
     callApplication();
     check(writes == 0 && appCalls == 2, "MS_FRAME_TIME=0: the frame-time wrapper writes nothing");
+    // The base arm leaves a fixed step mode as it is.
+    resetFrame(33333);
+    store<4>(modeStepCount, 2);
+    store<4>(modeStepMode, 0);
+    stepMainTimer = true;
+    t1StepUs = 25000;
+    reads = writes = 0;
+    callApplication();
+    callApplication();
+    check(appCalls == 4 && writes == 0 && reads == 0,
+          "MS_FRAME_TIME=0: the wrapper reads and writes no word of the time mode of T1");
+    check(load<4>(modeStepMode) == 0 && load<4>(modeStepCount) == 2,
+          "MS_FRAME_TIME=0: the step mode of T1 stays 0");
+    check(load<8>(mainTimerStep) == 33333, "MS_FRAME_TIME=0: T1 keeps the fixed step");
 }
 
 static int runFixture(int argc, char **argv) {
@@ -385,6 +477,8 @@ static int runFixture(int argc, char **argv) {
         checkFrameTime();
     else if (!std::strcmp(argv[1], "scale"))
         checkScale(argv);
+    else if (!std::strcmp(argv[1], "step"))
+        checkStepMode();
     else if (!std::strcmp(argv[1], "original"))
         checkOriginal();
     else if (!std::strcmp(argv[1], "t1-log"))

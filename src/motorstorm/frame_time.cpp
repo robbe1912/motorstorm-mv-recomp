@@ -1,4 +1,5 @@
-// DT5 of issue #341: the race countdown and the 1/60 s UI step follow measured time.
+// DT4 of issue #341 at run time: the main game timer steps with the measured time.
+// DT5: the race countdown and the 1/60 s UI step follow measured time.
 // DT6 scales the UI step by the fixed step of the time mode of the main timer.
 // Guest addresses are those of the debug ELF with TOC 0xE8A6C0.
 #include "ppu_recomp.h"
@@ -121,9 +122,34 @@ constexpr std::uint32_t kTickerStepBits = 0x3C888889u; // the five words of the 
 // preview) and in the frames of ProgressUpdate (refresh 30).
 constexpr std::uint32_t kTimerMode = 0x18u;
 constexpr std::uint32_t kTimeModeStep = 0x00u;
+
+// TimeMode + 0x1C holds the step mode, 32 bit. The constructor TimeMode::TimeMode
+// 0x673134 stores it with stw. Timer::Step reads it with lwz at 0x673768. Step
+// mode 0 gives the fixed step of the mode for each call. Another value gives time
+// rate x (system time - system time of the last call). The DT4 table (#429) sets
+// step mode 1 in the three fixed modes that T1 gets. A PPU tree that was
+// generated before that table has step mode 0 there.
+constexpr std::uint32_t kTimeModeStepMode = 0x1Cu;
+constexpr std::uint32_t kStepModeMeasured = 1u;
+
 // HavokUpdate 0x4F0C50 stops its frame time at this value (GOT 0xE8C0D0).
 constexpr std::uint32_t kFrameClampBits = 0x3D50456Cu;
 static_assert(sizeof(float) == sizeof(std::uint32_t), "float32 holds the guest step");
+
+// The time mode of T1, or 0: g_pGlobalVars is 0, or T1 holds no mode. The frame
+// function tests g_pGlobalVars in the same way (0x1127C).
+std::uint32_t mainTimerMode() {
+    const auto globals = vm_read32(vm_read32(kGlobalVarsPointerSlot));
+    return globals ? vm_read32(globals + kMainTimer + kTimerMode) : 0u;
+}
+
+// DT4 at run time, before the original steps T1 at 0x112DC: one store when the
+// step mode of the mode is not 1. The fixed step count (TimeMode + 0x18) keeps
+// its value.
+void forceMeasuredStep(std::uint32_t mode) {
+    if (vm_read32(mode + kTimeModeStepMode) != kStepModeMeasured)
+        vm_write32(mode + kTimeModeStepMode, kStepModeMeasured);
+}
 }
 
 void motorstorm_countdown_time(ppu_context* context) {
@@ -173,10 +199,19 @@ void motorstorm_frame_time(ppu_context* context) {
             logMainTimer();
         return;
     }
+    // The time mode of T1, or 0 when the game holds no GlobalVars or T1 holds
+    // no mode. The original tests the pointer too: the wrapper stores nothing.
+    const auto mode = mainTimerMode();
+    if (!mode) {
+        game_original_application_processing(context);
+        if (log)
+            logMainTimer();
+        return;
+    }
     // One step for each call of the frame function on this thread. The first call
-    // of a thread has no earlier time and stores nothing. The host clock is used
-    // because SetGamePause 0x38DD88 pauses the game timer T1: a step from the
-    // delta of T1 is 0 in the pause menu, and the ticker stops.
+    // of a thread has no earlier time, so it stores no ticker word. The host
+    // clock is used because SetGamePause 0x38DD88 pauses the game timer T1: a
+    // step from the delta of T1 is 0 in the pause menu, and the ticker stops.
     static thread_local std::chrono::steady_clock::time_point last{};
     static thread_local bool lastValid = false;
     const auto now = hostTime();
@@ -191,8 +226,6 @@ void motorstorm_frame_time(ppu_context* context) {
         std::memcpy(&step, &kTickerStepBits, sizeof(step));
         const float frame =
             std::min(static_cast<float>(static_cast<double>(frameUs) * 1e-6), clamp);
-        const auto mode = vm_read32(vm_read32(vm_read32(kGlobalVarsPointerSlot)) + kMainTimer +
-                                    kTimerMode);
         const auto baselineUs = static_cast<std::int64_t>(vm_read64(mode + kTimeModeStep));
         const float baseline = static_cast<float>(static_cast<double>(baselineUs) * 1e-6);
         const float seconds = step * (frame / baseline);
@@ -202,6 +235,7 @@ void motorstorm_frame_time(ppu_context* context) {
     }
     last = now;
     lastValid = true;
+    forceMeasuredStep(mode);
     game_original_application_processing(context);
     if (log)
         logMainTimer();
