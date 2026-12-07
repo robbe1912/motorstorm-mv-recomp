@@ -20,6 +20,8 @@ jobs:
         run: python scripts/check_ppu_lifter_patches.py
       - name: Native menu boot policy
         run: python scripts/check_menu_boot.py
+      - name: Native frame time countdown and UI step
+        run: python scripts/check_frame_time.py
       - name: Explicit native resource budgets
         run: python scripts/check_native_resource_guard.py
       - name: Native mode admission
@@ -438,6 +440,8 @@ jobs:
         run: python scripts/check_menu_replay.py
       - name: Native menu boot policy
         run: python scripts/check_menu_boot.py
+      - name: Native frame time countdown and UI step
+        run: python scripts/check_frame_time.py
       - name: Explicit native resource budgets
         run: python scripts/check_native_resource_guard.py
       - name: Native mode admission
