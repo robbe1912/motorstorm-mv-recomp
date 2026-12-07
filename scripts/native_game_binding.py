@@ -61,6 +61,13 @@ MEMCPY = Contract(PRODUCTION.elf_sha256,
 FW_MEMCPY = Contract(PRODUCTION.elf_sha256,
     '82a55632dbbb03ea053a49c2fca299f31cfa7f332712ff12a5ff568208a1e894',
     'func_00C7C724', 'game_original_fw_memcpy', 'motorstorm_fw_memcpy')
+# DT5 of issue #341: the countdown and the 1/60 s UI step use measured time.
+FRAME_COUNTDOWN = Contract(PRODUCTION.elf_sha256,
+    'e2454e8f4b4b2b7f9ff00474193212f87895a363c44a423ffa2581ecb3111bd9',
+    'func_00390BD4', 'game_original_game_flow_update', 'motorstorm_countdown_time')
+FRAME_TIME = Contract(PRODUCTION.elf_sha256,
+    '566e49a0ddc80d11dc9b6e1517e456a8d4b2855a9535469a33aa61c2b57e0833',
+    'func_00011238', 'game_original_application_processing', 'motorstorm_frame_time')
 # Direct lifted callers bypass registry-only observation.
 DEPTH_OBSERVER = Contract(PRODUCTION.elf_sha256,
     'c1569b155b7ff33025877349e330a5a8c8b9c2adc0f62b946d2bcbd5408f6064',
@@ -263,7 +270,7 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
         raise ValueError('Unsupported original ELF identity for native game binding')
     known = tuple(known_contracts) if known_contracts is not None else (
         (PRODUCTION, JOB_WAIT, VISIBILITY, VISIBILITY_BATCH, PCM_CUBIC, PARTICLE_RANDOM, PARTICLE_RANDOM_INIT, PARTICLE_COLLISION, VEHICLE_UPDATE,
-         PARTICLE_KERNEL, PVS_JOB, DEPTH_OBSERVER, QUEUE_RESET, QUEUE_RESET_MULTI, QUEUE_INIT, QUEUE_ADD_JOB, MENU_VIDEO, MEMCPY, FW_MEMCPY, MENU_LANGUAGE, HAVOK_THREADS) if elf_sha == PRODUCTION.elf_sha256 else selected)
+         PARTICLE_KERNEL, PVS_JOB, DEPTH_OBSERVER, QUEUE_RESET, QUEUE_RESET_MULTI, QUEUE_INIT, QUEUE_ADD_JOB, FRAME_COUNTDOWN, FRAME_TIME, MENU_VIDEO, MEMCPY, FW_MEMCPY, MENU_LANGUAGE, HAVOK_THREADS) if elf_sha == PRODUCTION.elf_sha256 else selected)
     # Older observer copies used the same verified body without byte tracing.
     # Admit only that exact legacy recipe when enabling/disabling this feature.
     known = tuple(dict.fromkeys((*known, *selected,
@@ -389,6 +396,8 @@ def main():
     parser.add_argument('--pcm-cubic', action='store_true')
     parser.add_argument('--depth-observer', action='store_true')
     parser.add_argument('--menu-boot', action='store_true')
+    parser.add_argument('--frame-time', action='store_true',
+                        help='Bind the measured race countdown and UI step of DT5')
     parser.add_argument('--havok-threads', action='store_true')
     parser.add_argument('--native-memory-copy', action='store_true')
     parser.add_argument('--queue-call-observation', action='store_true',
@@ -409,6 +418,8 @@ def main():
     selected = ([] if args.without_world_transforms else [PRODUCTION]) + ([JOB_WAIT] if args.job_wait else []) + ([VISIBILITY] if args.visibility else []) + ([PCM_CUBIC] if args.pcm_cubic else []) + ([VISIBILITY_BATCH] if args.visibility_batch else [])
     if args.menu_boot:
         selected.extend((MENU_VIDEO, MENU_LANGUAGE))
+    if args.frame_time:
+        selected.extend((FRAME_COUNTDOWN, FRAME_TIME))
     if args.havok_threads:
         selected.append(HAVOK_THREADS)
     if args.native_memory_copy:
