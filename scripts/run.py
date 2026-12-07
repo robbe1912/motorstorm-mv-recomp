@@ -93,6 +93,7 @@ def main():
     ap.add_argument('--eager-surface',type=lambda value:int(value,16),action='append',default=[],metavar='OFFSET',help='Add an RSX surface offset (hex) to the eager list; repeatable, needs --eager-surface-submit 1, 3 extra offsets at most')
     ap.add_argument('--cpu-surface-fast',choices=('0','1'),default='0',help='Serve current-generation CPU surface reads on the calling thread (default 0); 1 enables the fast path')
     ap.add_argument('--cpu-surface-snapshot-fast',choices=('0','1'),default='0',help='Serve a snapshot CPU read on the calling thread when no recorded draw targets its range and its surfaces are current (default 0: wait for the renderer FIFO boundary)')
+    ap.add_argument('--cpu-surface-stale',metavar='OFFSETS',help='RSX surface offsets (hex, comma separated, up to 4) whose CPU read returns the last completed copy while the renderer reads the current frame behind it; pass the exposure target 02A30480 (default: every read waits for the current frame)')
     ap.add_argument('--spurs-kernel-notify',choices=('0','1'),default='0',help='Wake the SPURS coordinator when the game publishes job demand, instead of its periodic poll (default 0)')
     ap.add_argument('--spurs-wait-priority',choices=('0','1'),default='0',help='Give a free SPU lane first to the workload of the job list that a marker wait of the game needs (default 0)')
     ap.add_argument('--spurs-marker-wake',choices=('0','1','2'),default='0',help='End a marker wait of the game when a job list commits, in place of its 100 us timer step: 1 at each commit of a line of the waited job list, 2 only when the commit completes the waited marker (default 0)')
@@ -253,6 +254,10 @@ def main():
             raise SystemExit('Execution PC filter requires a matching filter-enabled capture build; no process launched')
     if args.profile_job_waits and not supports_job_wait_profile(admitted['build_identity']):
         raise SystemExit('Job wait profiling requires a selected native-job-wait build with profiling capability; no process launched')
+    stale=[item for item in args.cpu_surface_stale.split(',')] if args.cpu_surface_stale else []
+    if (any(not 1<=len(item)<=8 or any(c not in '0123456789abcdefABCDEF' for c in item) for item in stale) or len(stale)>4 or
+            len({item.lower() for item in stale})!=len(stale) or any(int(item,16) in (0x01A80500,0x00A80500) for item in stale)):
+        raise SystemExit('--cpu-surface-stale takes up to 4 distinct RSX offsets of 1-8 hex digits, comma separated, and keeps the deformation surfaces 01A80500 and 00A80500 coherent: pass the exposure target 02A30480; no process launched')
     # User-approved storage policy, before any native process or PAD replay.
     # Referenced/failed/evidence runs and the supplied profile are protected.
     from prune_runs import automatic
@@ -356,6 +361,7 @@ def main():
     if args.eager_surface_submit=='1':env['RSX_CPU_SURFACE_EAGER']=','.join('%08X'%off for off in eager)
     if args.cpu_surface_fast=='1':env['RSX_CPU_SURFACE_FAST']='1'
     if args.cpu_surface_snapshot_fast=='1':env['RSX_CPU_SURFACE_SNAPSHOT_FAST']='1'
+    if stale:env['RSX_CPU_SURFACE_STALE']=','.join('%08X'%int(item,16) for item in stale)
     env.pop('SPURS_KERNEL_NOTIFY',None)
     if args.spurs_kernel_notify=='1':env['SPURS_KERNEL_NOTIFY']='1'
     env.pop('SPURS_WAIT_PRIORITY',None)

@@ -469,9 +469,11 @@ static struct {
 } s_d3d;
 uint8_t *vm_base;
 static const char *fixture_prefetch_env;
+static const char *fixture_stale_env; /* RSX_CPU_SURFACE_STALE of a fixture that sets it */
 static const char *fixture_getenv(const char *name) {
   return !strcmp(name, "RSX_CPU_SURFACE_PREFETCH") ? fixture_prefetch_env
-                                                   : NULL;
+         : !strcmp(name, "RSX_CPU_SURFACE_STALE") ? fixture_stale_env
+                                                  : NULL;
 }
 #define getenv fixture_getenv
 #include "rsx_cpu_surface_profile.h"

@@ -453,6 +453,34 @@ class ExecutionProfileTests(unittest.TestCase):
     def test_cpu_surface_snapshot_fast_enabled(self):
         self.check_cpu_surface_snapshot_fast('1')
 
+    def check_cpu_surface_stale(self, options, expected):
+        with patch.dict(os.environ, {'RSX_CPU_SURFACE_STALE': 'inherited'}):
+            record, env = self.launch(*options)
+        self.assertEqual(env.get('RSX_CPU_SURFACE_STALE'), expected)
+        self.assertEqual(record['environment'].get('RSX_CPU_SURFACE_STALE'), expected)
+
+    def test_cpu_surface_stale_default_clears_inherited_list(self):
+        self.check_cpu_surface_stale((), None)
+
+    def test_cpu_surface_stale_enabled_lists_the_exposure_target(self):
+        self.check_cpu_surface_stale(('--cpu-surface-stale', '02A30480'), '02A30480')
+
+    def test_cpu_surface_stale_prints_each_offset_with_eight_digits(self):
+        self.check_cpu_surface_stale(('--cpu-surface-stale', '2a30480,1F'), '02A30480,0000001F')
+
+    def test_cpu_surface_stale_empty_list_sets_nothing(self):
+        self.check_cpu_surface_stale(('--cpu-surface-stale', ''), None)
+
+    def test_cpu_surface_stale_rejects_malformed_lists(self):
+        for text in ('0x2A30480', '2A3048G', ' 1F', '1F,,2F', ',1F', '1F,', '1F,1f', '1,2,3,4,5', '123456789'):
+            with self.subTest(text=text):
+                self.rejected('--cpu-surface-stale takes', '--cpu-surface-stale', text)
+
+    def test_cpu_surface_stale_keeps_the_deformation_surfaces_coherent(self):
+        for text in ('01A80500', '00A80500', '02A30480,1a80500'):
+            with self.subTest(text=text):
+                self.rejected('--cpu-surface-stale takes', '--cpu-surface-stale', text)
+
     def check_spurs_kernel_notify(self, mode):
         with patch.dict(os.environ, {'SPURS_KERNEL_NOTIFY': '1'}):
             record, env = self.launch('--spurs-kernel-notify', mode)

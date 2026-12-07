@@ -747,6 +747,23 @@ path. Measured in a race: it serves 95 percent of the requests and does not
 cut the frame time (#326). Game-free coverage:
 [check_cpu_surface_snapshot_fast.py](../scripts/check_cpu_surface_snapshot_fast.py).
 
+`--cpu-surface-stale OFFSETS` (comma-separated hex offsets, at most 4,
+default empty) sets `RSX_CPU_SURFACE_STALE`. A listed surface may be read one
+frame old. A read of a listed surface that holds a completed copy returns at
+once on the calling thread with that copy. The renderer lands the copy of the
+current frame at its next submitted batch and does not wait for the GPU. The
+first read of a surface, a read during a layout change, a snapshot request and
+each surface that is not on the list keep the coherent read. In MotorStorm
+races list only the 64x64 HDR exposure target (`02A30480`). Its only reader is
+`PostEffectsInstance::FrameStart`, which feeds one center half into a low-pass
+filter and does not write the surface. Keep `01A80500` and `00A80500` off the
+list: the deformation queries of issue 302 depend on the order of their writes
+and reads, and the launcher refuses them. The option moves the exposure
+feedback of a race by one frame; no frame time was measured with it.
+`RSX_CPU_SURFACE_PROFILE=1` also prints `[CPUSURFACE_STALE]` kept, landed and
+served counts. The launcher records the list. Game-free coverage:
+[check_cpu_surface_stale.py](../scripts/check_cpu_surface_stale.py).
+
 `--profile-cpu-surfaces` prints one `[CPUSURFACE_PROFILE]` line per request:
 address, bytes, match and copy counts, and the times in QPC ticks (queue,
 service, copy fence, packing). With `--cpu-surface-snapshot-fast 1` it also

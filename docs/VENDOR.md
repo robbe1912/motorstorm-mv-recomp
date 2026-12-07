@@ -5483,3 +5483,33 @@ Limits: the list is an option of a run. The image ID of a job is the image
 number of `spu_begin_image`, not an address. The proof covers the hop hooks
 and the launch check with fakes. It does not cover a job that runs past LS 0
 with the list set.
+
+## Stale reads of the exposure target
+
+Fork branch `perf/cpu-surface-stale` on `combined`, commit `c783bad020`
+([draft runtime PR #32](https://github.com/robbe1912/ps3recomp/pull/32)).
+`rsx_cpu_surface.inc` gains `RSX_CPU_SURFACE_STALE`, a list of up to four RSX
+surface offsets (none by default) that shares the prefetch entries. A read of
+a listed surface that holds a completed copy keeps that copy and notes the
+surface. The prefetch refresh lands a completed copy that is newer than the
+guest copy and has its layout, and never waits for the GPU. Snapshots and the
+retire copy stay coherent.
+
+This game tree is a port. `vendor/ps3recomp/libs/video/rsx_cpu_surface.inc`
+and `rsx_d3d12_backend.c` equal no commit of the fork, because the surface
+work of fork PRs 8 and 9 is still open. The fork holds the renderer side: the
+stale list, `cpu_surface_stale_keep` in `cpu_surface_read`,
+`cpu_surface_stale_land` in the prefetch refresh and the exit counts. Lines
+that exist in the game tree only: the views publish `held` and `stale`
+(`cpu_surface_view_update`, `cpu_surface_view_slot`), the probe core
+`cpu_surface_view_probe_held` reads the range and the copy state of one
+version of a view, and `cpu_surface_stale_request` serves the read on the
+calling thread before the queue of `cpu_surface_request`. The land ends with
+`cpu_surface_view_update` and does not call `gpu_scale_drained_all`. Launcher:
+`run.py --cpu-surface-stale 02A30480`.
+
+Fork test: `tools/test_cpu_surface_stale.py` covers the renderer side (10
+mutants). Game check: `check_cpu_surface_stale.py` covers both sides in the
+game file (22 compiled mutants and 9 wiring mutants). No frame time was
+measured. The riding budget of 2026-12-07 names up to 3.61 ms of main-thread
+wait in `cpu_surface_request` per riding frame for this lever.

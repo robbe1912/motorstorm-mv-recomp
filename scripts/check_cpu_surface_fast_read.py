@@ -62,9 +62,19 @@ def wiring(source, region, request, init, backend):
     assert region.count(PENDING_RECHECK) == 1, (
         "a client reads the recorded targets only between two steps of their sequence number"
     )
-    for name in ("cpu_surface_copy", "cpu_surface_prefetch_take"):
+    # A copy is packed by cpu_surface_copy or by cpu_surface_prefetch_pack. Each
+    # caller of the pack publishes the surface after the pack returned.
+    body = function(region, "cpu_surface_copy")
+    assert body.index("rsx_surface_readback_rows(") < body.index("cpu_surface_view_update(r);"), (
+        "cpu_surface_copy publishes a copy after it packed the bytes"
+    )
+    body = function(region, "cpu_surface_prefetch_pack")
+    assert body.index("rsx_surface_readback_rows(") < body.index("r->cpu_generation=generation;"), (
+        "cpu_surface_prefetch_pack holds the generation after it packed the bytes"
+    )
+    for name in ("cpu_surface_prefetch_take", "cpu_surface_stale_land"):
         body = function(region, name)
-        assert body.index("rsx_surface_readback_rows(") < body.index("cpu_surface_view_update(r);"), (
+        assert body.index("cpu_surface_prefetch_pack(") < body.index("cpu_surface_view_update(r);"), (
             name + " publishes a copy after it packed the bytes"
         )
     for hook in ("cpu_surface_bind(", "cpu_surface_written(", "cpu_surface_retire("):
