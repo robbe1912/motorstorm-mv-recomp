@@ -5060,3 +5060,32 @@ and real-header syntax pass in 8 trees.
 27 loader mutants and 78 mutants.
 
 Measured result: none. The change is a declaration only.
+
+## Emulated vblank period by variable (issue #341)
+
+Change to `vendor/ps3recomp/libs/video/cellGcmSys.c`. Fork branch
+`perf/vblank-period-env`, fork commit `23b81083`, draft PR
+[#27](https://github.com/robbe1912/ps3recomp/pull/27). The branch is based on
+fork branch `codex/frame60-vendor-sync` (`4630c6bd`), the lineage that holds
+`GCM_VBLANK_PERIOD_NS`, `GCM_FLIP_PROMPT` and `GCM_FLIP_AT_TAKE`. Fork
+`combined` has no vblank period constant and no prompt-flip code, so `combined`
+cannot host the change and the pull request also carries the vendor sync.
+
+`GCM_VBLANK_PERIOD_NS=<ns>` sets the emulated vblank period, the minimum
+interval the frame clock keeps between flip completions taken for present:
+`33366667` holds a run at 30 FPS, `25000000` at 40 FPS. The variable is read one
+time at the first take (`getenv`, `strtoull`) and cached. The accepted range is
+8000000 to 100000000 ns, inclusive; an absent variable, a value outside that
+range, or a value with a tail keeps the previous constant, 16683333 ns
+(59.94 Hz). An accepted override prints
+`[gcm] vblank period <value> ns (GCM_VBLANK_PERIOD_NS)` once. With the variable
+absent, every value the runtime used before is unchanged.
+
+Check: `python scripts/check_gcm_vblank_period.py` reads the vendored source and
+asserts the default, both bounds, the one read, the whole-string parse, the one
+call site of `gcm_flip_complete_taken`, and the log line. It rejects six
+mutants: wrong default, missing lower bound, macro still used, missing log line,
+`getenv` at every call, and a tail accepted. The fork carries the same rules and
+the same mutants in `tools/test_gcm_vblank_period.py`.
+
+Measured result: none.

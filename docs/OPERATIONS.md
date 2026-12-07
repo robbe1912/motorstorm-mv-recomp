@@ -178,6 +178,20 @@ both GCM completion switches and preserves the refresh limit. Use
 `--profile-flip` to log latency in groups of 64 waits. The launcher records
 each explicit selection. Both options default to off.
 
+To hold a run at a lower frame rate, set `GCM_VBLANK_PERIOD_NS` to the emulated
+vblank period in nanoseconds: `33366667` for 30 FPS, `25000000` for 40 FPS. A
+value outside 8000000 to 100000000, or a value with a tail, is ignored and the
+59.94 Hz default stands. The runtime reads it once, at the first frame taken for
+presentation, and prints `[gcm] vblank period <value> ns
+(GCM_VBLANK_PERIOD_NS)`. The period is the minimum interval between the flip
+completions the renderer takes, so the variable only acts together with the take:
+set it with `--prompt-flip`. The launcher clears every inherited `GCM_*` name and
+has no option for this variable, so a capped run needs a launcher option that
+sets and records `GCM_VBLANK_PERIOD_NS`, or a direct launch of the executable
+with `GCM_FLIP_PROMPT=1 GCM_FLIP_AT_TAKE=1 GCM_VBLANK_PERIOD_NS=<ns>`.
+
+Measured result: none.
+
 CPU surface dependency diagnostics use `scripts/run.py --profile-cpu-surfaces`.
 This explicitly enables and records the existing `RSX_CPU_SURFACE_PROFILE=1`
 backend diagnostics after inherited RSX settings are cleared. Each completed

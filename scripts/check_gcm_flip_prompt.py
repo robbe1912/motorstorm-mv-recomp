@@ -42,7 +42,7 @@ MUTANTS = {  # name: (original, replacement, mode that must fail)
     'completes-without-wait': ('    if (s_flip_status != CELL_GCM_FLIP_STATUS_WAITING) return 0;\n    if (s_flip_present_gen', '    if (s_flip_present_gen', 'take'),
     'direct-flip-not-drained': ('        s_current_display_buffer_id = bufferId;\n        s_flip_drained_gen = s_flip_wait_gen;\n',
                                 '        s_current_display_buffer_id = bufferId;\n', 'take'),
-    'take-does-not-complete': ('    gcm_flip_complete_taken(GCM_VBLANK_PERIOD_NS);\n', '', 'take'),
+    'take-does-not-complete': ('    gcm_flip_complete_taken(gcm_vblank_period_ns());\n', '', 'take'),
     'drain-ignores-hold': ('    if (s_flip_hold && s_flip_pending && gcm_flip_hold_enabled()) return;\n', '', 'prompt'),
     'present-needs-caught-up': ('if (get != put && !(gcm_flip_hold_enabled() && s_flip_hold)) return 0;', 'if (get != put) return 0;', 'take'),
     'hold-without-switch': ('static int gcm_flip_hold_enabled(void) { return gcm_flip_prompt() || gcm_flip_at_take(); }',
