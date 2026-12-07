@@ -28,11 +28,15 @@ static uint8_t g_guest[GUEST_SIZE];
 struct ppu_context { uint64_t gpr[32]; uint64_t lr; uint64_t thread_id; };
 
 /* Guest memory: big-endian, as the vm_read32 and vm_write32 of the runtime
- * see it. */
+ * see it. One word is one access of 4 bytes, as in the runtime (a memcpy of
+ * 4 bytes and a byte swap). sys_lwmutex_lock reads the owner word outside
+ * the lock. Byte by byte, a reader can see the high bytes of the new owner
+ * and the old low byte: that reads as the id of another guest thread, and
+ * the eight-thread case failed 2 to 10 runs of 80 on one CPU. */
 static uint32_t be32(uint32_t a)
 {
-    return (uint32_t)g_guest[a] << 24 | (uint32_t)g_guest[a + 1] << 16 |
-           (uint32_t)g_guest[a + 2] << 8 | (uint32_t)g_guest[a + 3];
+    uint32_t v; memcpy(&v, g_guest + a, 4);
+    return _byteswap_ulong(v);
 }
 
 static uint64_t be64(uint32_t a) { return ((uint64_t)be32(a) << 32) | be32(a + 4); }
@@ -42,8 +46,7 @@ static uint64_t vm_read64(uint32_t a) { return be64(a); }
 
 static void vm_write32(uint32_t a, uint32_t v)
 {
-    g_guest[a] = (uint8_t)(v >> 24); g_guest[a + 1] = (uint8_t)(v >> 16);
-    g_guest[a + 2] = (uint8_t)(v >> 8); g_guest[a + 3] = (uint8_t)v;
+    v = _byteswap_ulong(v); memcpy(g_guest + a, &v, 4);
 }
 
 /* Trace helpers and profile counters of the runtime: off and zero. */
