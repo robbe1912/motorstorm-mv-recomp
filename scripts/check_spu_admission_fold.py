@@ -5,7 +5,9 @@ switches that have one value for a job.
 1. Audits the production sources: spu_native_owned_run_ok and the two hop hooks read
    no switch on a call. The stop list and spu_task_launch_check keep their per-call tests.
    spu_task_launch_check makes the stack-reset scan only while an entry is registered.
-   Each launch option is read from the environment one time.
+   Each launch option is read from the environment one time. SPU_LAUNCH_QUIET_IMAGES is
+   read one time: the list is written before its flag is published, and the hop tests the
+   list for a job context only.
 2. Compiles scripts/fixtures/spu_admission_fold.c with the production headers and with
    the production spu_task_launch_check (the text of spu_drain.c that holds it). For on,
    off and mixed switches the fixture holds:
@@ -14,12 +16,16 @@ switches that have one value for a job.
    - spu_hop_lockstep and spu_hop_launch have the effect of the calls that they replace,
      and make no call when the word permits the skip; with SPU_ADM_LAUNCH_JOB_STEPS the
      launch hook makes the call only at the step where the LS-0 job end can hold;
-   - the word holds no switch that the runtime did not read.
-3. --mutants builds one mutant of the production text for each rule. A mutant is rejected
-   when the audit names it, or when the build succeeds and the fixture then fails:
-   a switch read on each call, a folded check that ignores one switch, a check of
-   mutable state that the word holds in its place, a word taken before a switch was read,
-   a publication that does not take the word again.
+   - the word holds no switch that the runtime did not read;
+   - a job image of SPU_LAUNCH_QUIET_IMAGES skips the LS-0 job end while no trace option
+     is on and no entry is registered. Mode "env-quiet" holds that the list is read one
+     time. An image ID outside 0 to 255 stops the process.
+3. --mutants builds one mutant of the production text for each rule. The audit and the
+   fixture both run on each mutant. A mutant is rejected when the audit names it or when
+   the fixture fails: a switch read on each call, a folded check that ignores one switch,
+   a check of mutable state that the word holds in its place, a word taken before a
+   switch was read, a publication that does not take the word again, the skip for every
+   image, the launch check on a listed image, a list read on each call.
 No game input; no performance claim.
 """
 import argparse
@@ -48,7 +54,17 @@ CHANNELS = 'runtime/spu/spu_channels.c'
 FILES = [GATE, HOP, DRAIN, LOCK, CHANNELS]
 FIXTURE = root / 'scripts/fixtures/spu_admission_fold.c'
 ENV_MODE = {'SPU_EXITTRACE': '7', 'SPU_NO_LS0_END': '1', 'SPU_STEPTRACE': '3', 'SPU_JOBDRAIN': '1'}
-LAUNCH_OPTIONS = ['SPU_EXITTRACE', 'SPU_NO_LS0_END', 'SPU_STEPTRACE', 'SPU_STEPTRACE_FROM', 'SPU_JOBDRAIN']
+LAUNCH_OPTIONS = ['SPU_EXITTRACE', 'SPU_NO_LS0_END', 'SPU_STEPTRACE', 'SPU_STEPTRACE_FROM', 'SPU_JOBDRAIN',
+                  'SPU_LAUNCH_QUIET_IMAGES']
+INVALID_LIST = 'invalid SPU_LAUNCH_QUIET_IMAGES'
+# mode -> (argument of the fixture, environment of the run, text that stops the process)
+MODES = {
+    'env': ('env', ENV_MODE, None), 'fold': ('fold', {}, None),
+    'env-quiet': ('env-quiet', {'SPU_LAUNCH_QUIET_IMAGES': '7'}, None),
+    'env-quiet-above': ('env-quiet', {'SPU_LAUNCH_QUIET_IMAGES': '300'}, INVALID_LIST),
+    'env-quiet-negative': ('env-quiet', {'SPU_LAUNCH_QUIET_IMAGES': '-1'}, INVALID_LIST),
+    'env-quiet-text': ('env-quiet', {'SPU_LAUNCH_QUIET_IMAGES': '7 x'}, INVALID_LIST),
+}
 # The reads of a switch that the folded gate and the hop hooks must not make.
 SWITCH_READS = ['g_spu_ls_watch_n', 'g_spu_ls_probe', 'g_spu_smc_watch', 'g_spu_pm_svc_on', 'spu_owned_observed(',
                 'getenv(', 'g_yz_lockstep_on', 'g_spu_launch_options', 'g_spu_stack_reset_n', 'spu_admission_read(']
@@ -84,7 +100,7 @@ MUTANTS = {
     'interrupt-registers-not-per-call': [(GATE, '        ((ctx->irq_frame || ctx->irq_saved) && !spu_pm_home_pass(ctx)) ||\n', '')],
     'pending-interrupt-not-per-call': [(GATE, '        (ctx->int_enable && (ctx->event_status & ctx->event_mask)) ||\n', '')],
     'policy-fixed-for-job': [(HOP, '(ctx->policy_mode ? SPU_ADM_LAUNCH_QUIET_POLICY', '(1 ? SPU_ADM_LAUNCH_QUIET_POLICY')],
-    'flow-record-not-per-hop': [(HOP, '        g_pm_flow_ctx != (void*)ctx) {\n', '        1) {\n')],
+    'flow-record-not-per-hop': [(HOP, '    if (__builtin_expect(quiet && g_pm_flow_ctx != (void*)ctx, 1)) {\n', '    if (__builtin_expect(quiet && 1, 1)) {\n')],
     'steps-not-counted': [(HOP, '        if (!(admission & SPU_ADM_NO_LS0_END)) ++ctx->steps;\n', '')],
     'job-steps-end-skipped': [(HOP, '        if (__builtin_expect(ctx->steps && !((uint32_t)ctx->pc & SPU_LS_MASK) && ctx->image_id > 0, 0))\n            spu_task_launch_check(ctx, fn);\n',
                                '        if (0)\n            spu_task_launch_check(ctx, fn);\n')],
@@ -113,6 +129,33 @@ MUTANTS = {
                                           'if (0) spu_check_stack_reset(ctx, (void (*)(spu_context*))fn);')],
     'launch-stack-reset-always-called': [(DRAIN, 'if (!(g_spu_admission & SPU_ADM_NO_STACK_RESET)) spu_check_stack_reset(ctx, (void (*)(spu_context*))fn);',
                                          '{ spu_check_stack_reset(ctx, (void (*)(spu_context*))fn); }')],
+    # SPU_LAUNCH_QUIET_IMAGES: the skip is for the named job images only.
+    'quiet-image-skip-for-every-image': [(HOP, '        quiet = spu_launch_image_quiet(ctx->image_id);\n', '        quiet = 1;\n')],
+    'quiet-image-check-still-runs': [(HOP, '        quiet = spu_launch_image_quiet(ctx->image_id);\n', '        quiet = 0;\n')],
+    'quiet-image-other-image-read': [(HOP, 'quiet = spu_launch_image_quiet(ctx->image_id);', 'quiet = spu_launch_image_quiet(7);')],
+    'quiet-image-list-read-per-call': [(HOP, '    const int admission = g_spu_admission;\n',
+                                        '    const int admission = g_spu_admission | (getenv("SPU_LAUNCH_QUIET_IMAGES") ? 0 : 0);\n')],
+    'quiet-image-reader-read-per-call': [(GATE, '        if (!(trace | stack) && (launch & SPU_LAUNCH_QUIET_IMAGES)) admission |= SPU_ADM_LAUNCH_QUIET_IMAGE;\n',
+                                          '        if (!(trace | stack) && getenv("SPU_LAUNCH_QUIET_IMAGES")) admission |= SPU_ADM_LAUNCH_QUIET_IMAGE;\n')],
+    'quiet-image-trace-ignored': [(GATE, 'if (!(trace | stack) && (launch & SPU_LAUNCH_QUIET_IMAGES)) admission',
+                                  'if ((launch & SPU_LAUNCH_QUIET_IMAGES)) admission')],
+    'quiet-image-stack-entry-ignored': [(GATE, 'if (!(trace | stack) && (launch & SPU_LAUNCH_QUIET_IMAGES)) admission',
+                                        'if (!(trace) && (launch & SPU_LAUNCH_QUIET_IMAGES)) admission')],
+    'quiet-image-list-applied-to-policy': [(HOP, 'admission & SPU_ADM_LAUNCH_QUIET_IMAGE) && !ctx->policy_mode, 0))',
+                                            'admission & SPU_ADM_LAUNCH_QUIET_IMAGE), 0))')],
+    'quiet-image-bit-ignored': [(HOP, 'g_spu_launch_quiet[id >> 6]) >> (id & 63)) & 1u);', 'g_spu_launch_quiet[id >> 6]) >> 0) & 1u);')],
+    'quiet-image-word-ignored': [(HOP, 'g_spu_launch_quiet[id >> 6]', 'g_spu_launch_quiet[0]')],
+    'quiet-image-range-not-checked': [(HOP, 'return id < SPU_LAUNCH_QUIET_MAX &&', 'return id < 16 * SPU_LAUNCH_QUIET_MAX &&')],
+    'quiet-image-parser-accepts-high-id': [(DRAIN, 'if (end == list || id < 0 || id >= SPU_LAUNCH_QUIET_MAX) {', 'if (end == list || id < 0) {')],
+    'quiet-image-parser-accepts-negative': [(DRAIN, 'if (end == list || id < 0 || id >= SPU_LAUNCH_QUIET_MAX) {', 'if (end == list || id >= SPU_LAUNCH_QUIET_MAX) {')],
+    'quiet-image-parser-accepts-text': [(DRAIN, 'if (end == list || id < 0 || id >= SPU_LAUNCH_QUIET_MAX) {', 'if (id < 0 || id >= SPU_LAUNCH_QUIET_MAX) {')],
+    'quiet-image-list-not-read': [(DRAIN, '    if (spu_launch_quiet_read(getenv("SPU_LAUNCH_QUIET_IMAGES"))) flags |= SPU_LAUNCH_QUIET_IMAGES;\n', '')],
+    'quiet-image-list-read-after-publish': [(DRAIN, '    if (spu_launch_quiet_read(getenv("SPU_LAUNCH_QUIET_IMAGES"))) flags |= SPU_LAUNCH_QUIET_IMAGES;\n', ''),
+                                           (DRAIN, '#endif\n    /* The admission word takes these options',
+                                            '#endif\n    if (spu_launch_quiet_read(getenv("SPU_LAUNCH_QUIET_IMAGES"))) flags |= SPU_LAUNCH_QUIET_IMAGES;\n'
+                                            '    /* The admission word takes these options')],
+    'quiet-image-empty-list-sets-flag': [(DRAIN, 'spu_launch_quiet_store(&g_spu_launch_quiet[i], bits[i]);\n    return any;\n',
+                                          'spu_launch_quiet_store(&g_spu_launch_quiet[i], bits[i]);\n    return 1;\n')],
 }
 
 
@@ -143,7 +186,7 @@ def hop_launch_body(text):
 def launch_skip(text):
     """The blocks of spu_hop_launch that skip the call."""
     body = hop_launch_body(text)
-    start = body.index('    if (__builtin_expect(admission & (ctx->policy_mode ? SPU_ADM_LAUNCH_QUIET_POLICY\n')
+    start = body.index('    int quiet = admission & (ctx->policy_mode ? SPU_ADM_LAUNCH_QUIET_POLICY')
     return body[start:body.rindex('    spu_task_launch_check(ctx, fn);\n')]
 
 def job_steps_skip(text):
@@ -170,12 +213,18 @@ def audit(sources):
         bad.append(GATE + ': spu_native_owned_run_ok not found')
     else:
         bad += [GATE + ': spu_native_owned_run_ok reads ' + s + ' on a call' for s in SWITCH_READS if s in body]
-    for name in ('spu_hop_lockstep', 'spu_hop_launch'):
+    for name in ('spu_hop_lockstep', 'spu_hop_launch', 'spu_launch_image_quiet'):
         body = function_body(sources[HOP], name)
         if body is None:
             bad.append(HOP + ': ' + name + ' not found')
             continue
         bad += [HOP + ': ' + name + ' holds ' + s for s in ('getenv(', 'spu_admission(', 'spu_admission_read(', 'spu_native_owned_') if s in body]
+    body = function_body(sources[HOP], 'spu_launch_image_quiet')
+    if body is None:
+        bad.append(HOP + ': spu_launch_image_quiet not found')
+    else:
+        bad += [HOP + ': spu_launch_image_quiet lost ' + s
+                for s in ('id < SPU_LAUNCH_QUIET_MAX', 'g_spu_launch_quiet[id >> 6]) >> (id & 63)') if s not in body]
     body = function_body(sources[GATE], 'spu_native_owned_stop_reason')
     if body is None:
         bad.append(GATE + ': spu_native_owned_stop_reason not found')
@@ -207,6 +256,8 @@ def audit(sources):
         bad.append(GATE + ': spu_admission_read not found')
     else:
         bad += [GATE + ': spu_admission_read reads a switch ' + s for s in ('getenv(', 'spu_native_owned_policy(', 'spu_native_owned_can_run(', 'spu_native_owned_run_ok(', 'spu_native_owned_enabled(', 'spu_ls_gate_init(') if s in body]
+        if 'if (!(trace | stack) && (launch & SPU_LAUNCH_QUIET_IMAGES)) admission |= SPU_ADM_LAUNCH_QUIET_IMAGE;' not in body:
+            bad.append(GATE + ': spu_admission_read lost the bit of the image list')
     for name, source, write in (('spu_launch_flags_init', DRAIN, 'g_spu_launch_options, flags'),
                                 ('ls_arm_now', LOCK, 'g_yz_lockstep_on = on;'),
                                 ('spu_register_stack_reset_entry', CHANNELS, 's_stack_reset[g_spu_stack_reset_n++].image_id'),
@@ -218,6 +269,21 @@ def audit(sources):
             bad.append(source + ': ' + name + ' writes a switch and does not take the admission word again')
         elif name != 'spu_pm_services_register' and body.index('spu_admission_retake();') < body.index(write):
             bad.append(source + ': ' + name + ' takes the admission word again before its last write')
+    body = function_body(sources[DRAIN], 'spu_launch_flags_init')
+    if body and 'spu_launch_quiet_read(' in body and body.index('spu_launch_quiet_read(') > body.index('g_spu_launch_options, flags'):
+        bad.append(DRAIN + ': spu_launch_flags_init publishes the options before the list is read')
+    if body is not None and 'if (spu_launch_quiet_read(getenv("SPU_LAUNCH_QUIET_IMAGES"))) flags |= SPU_LAUNCH_QUIET_IMAGES;' not in body:
+        bad.append(DRAIN + ': spu_launch_flags_init lost the read of SPU_LAUNCH_QUIET_IMAGES')
+    body = function_body(sources[DRAIN], 'spu_launch_quiet_read')
+    if body is None:
+        bad.append(DRAIN + ': spu_launch_quiet_read not found')
+    else:
+        bad += [DRAIN + ': spu_launch_quiet_read lost ' + s
+                for s in ('if (end == list || id < 0 || id >= SPU_LAUNCH_QUIET_MAX) {', 'invalid SPU_LAUNCH_QUIET_IMAGES', 'abort();',
+                          'spu_launch_quiet_store(&g_spu_launch_quiet[i], bits[i]);')
+                if s not in body]
+    if sources[HOP].count('SPU_GATE uint64_t g_spu_launch_quiet[SPU_LAUNCH_QUIET_MAX / 64] = {0, 0, 0, 0};') != 1:
+        bad.append(HOP + ': the list of SPU_LAUNCH_QUIET_IMAGES is not one merged definition')
     body = function_body(sources[DRAIN], 'spu_drain_call_scoped_body_impl')
     if body is not None:
         bad += [DRAIN + ': spu_drain_call_scoped_body_impl lost ' + s
@@ -267,13 +333,23 @@ def build(d):
 
 
 def run(exe, mode):
+    """One mode of the fixture. A mode with a stop text passes when the process stops
+    with that text on stderr and a nonzero exit."""
+    argument, switches, stop = MODES[mode]
     env = {k: v for k, v in os.environ.items() if not k.startswith('SPU_')}
-    if mode == 'env':
-        env.update(ENV_MODE)
-    result = subprocess.run([str(exe), mode], capture_output=True, text=True, timeout=300, env=env)
+    env.update(switches)
+    try:
+        result = subprocess.run([str(exe), argument], capture_output=True, text=True, timeout=30, env=env)
+    except subprocess.TimeoutExpired:
+        return dict(mode=mode, returncode='timeout', passed=False, text=[], stop=[], fail=['FAIL ' + mode + ': timeout'])
     lines = (result.stdout + result.stderr).splitlines()
-    return dict(mode=mode, returncode=result.returncode, fail=[line for line in lines if line.startswith('FAIL')][:2],
-                passed=[line for line in lines if line.startswith('PASS')][:1])
+    if stop:
+        passed = result.returncode != 0 and stop in result.stderr
+        return dict(mode=mode, returncode=result.returncode, passed=passed, text=[], stop=[line for line in lines if stop in line][:1],
+                    fail=[] if passed else ['FAIL ' + mode + ': the process did not stop'])
+    return dict(mode=mode, returncode=result.returncode, passed=result.returncode == 0,
+                text=[line for line in lines if line.startswith('PASS')][:1], stop=[],
+                fail=[line for line in lines if line.startswith('FAIL')][:2])
 
 
 def main():
@@ -299,11 +375,12 @@ def main():
         print('production: BUILD FAILED\n' + '\n'.join(x for x in log.splitlines() if 'error' in x.lower())[-1500:])
         ok = False
     else:
-        for mode in ('env', 'fold'):
+        for mode in MODES:
             rec = run(exe, mode)
             report['production'][mode] = rec
-            print('production ' + mode + ': ' + (' '.join(rec['passed']) if rec['returncode'] == 0 else 'FAIL ' + ' | '.join(rec['fail'])))
-            ok &= rec['returncode'] == 0
+            print('production ' + mode + ': ' + ((' '.join(rec['text']) or ' '.join(rec['stop'])) if rec['passed']
+                                                  else 'FAIL ' + ' | '.join(rec['fail'])))
+            ok &= rec['passed']
     if args.mutants:
         report['mutants'] = {}
         for name, patches in MUTANTS.items():
@@ -329,8 +406,8 @@ def main():
                 print('\n'.join(x for x in log.splitlines() if 'error' in x.lower())[-800:])
                 ok = False
                 continue
-            runs = [run(exe, mode) for mode in ('env', 'fold')]
-            killed = any(rec['returncode'] != 0 for rec in runs)
+            runs = [run(exe, mode) for mode in MODES]
+            killed = any(not rec['passed'] for rec in runs)
             by = [word for word, hit in (('audit', named), ('fixture', killed)) if hit]
             report['mutants'][name] = dict(killed=bool(by), by=' and '.join(by) or None, problems=named, runs=runs)
             print(f'mutant {name}: ' + ('rejected by the ' + ' and the '.join(by) if by else 'SURVIVED') +

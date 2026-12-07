@@ -14,8 +14,13 @@
  *  - the word holds no switch that the runtime did not read.
  *  - spu_task_launch_check makes the stack-reset scan only while an entry is
  *    registered (the admission word holds SPU_ADM_NO_STACK_RESET then);
+ *  - a job image of SPU_LAUNCH_QUIET_IMAGES skips the LS-0 job end of the
+ *    launch check while no trace option is on and no entry is registered;
  * Mode "env": the launch options and the lockstep switch read the environment
  * one time and publish their word.
+ * Mode "env-quiet": SPU_LAUNCH_QUIET_IMAGES=7 and no other option. The list is
+ * read one time. The named job image skips the LS-0 job end, and the other
+ * images keep it. A value that is not an image ID 0 to 255 stops the process.
  * Mode "fold": the checks above.
  * Exit 0 with PASS. A difference prints FAIL and exits 1. */
 #include "spu_native_owned.h"
@@ -77,12 +82,29 @@ static unsigned long long s_quantum;   /* the production value comes from SPU_LO
 #undef spu_task_launch_check
 void spu_task_launch_check(spu_context* ctx, void* fn) { ++launch_calls; real_spu_task_launch_check(ctx, fn); }
 
-/* The switch set under test. `probes`: 0 none, 1 watch list, 2 low read, 3 smc watch. */
+/* The switch set under test. `probes`: 0 none, 1 watch list, 2 low read, 3 smc watch.
+ * `quiet_images`: the text of SPU_LAUNCH_QUIET_IMAGES (0 or "": no list). */
 typedef struct {
     int lockstep, exittrace, no_ls0_end, steptrace, jobdrain, stack;
     int probes, observed, image, svc, dump;
+    const char* quiet_images;
 } switches;
 static switches S;
+
+/* The model of the list: 1 when the text names the image id. */
+static int model_listed(int id) {
+    const char* e = S.quiet_images;
+    while (e && *e) {
+        while (*e == ',' || *e == ' ') e++;
+        if (!*e) break;
+        char* end;
+        const long value = strtol(e, &end, 0);
+        if (end == e) break;
+        if ((int)value == id) return 1;
+        e = end;
+    }
+    return 0;
+}
 
 /* The word that the switch set permits: the model of the reader. Each part
  * holds only a switch that was read. An unread switch keeps no bit. The
@@ -99,6 +121,7 @@ static unsigned model_word(void) {
         if (!(trace || S.jobdrain)) w |= SPU_ADM_LAUNCH_QUIET_POLICY;
         if (!(trace || S.stack) && S.no_ls0_end) w |= SPU_ADM_LAUNCH_QUIET_JOB;
         if (!(trace || S.stack)) w |= SPU_ADM_LAUNCH_JOB_STEPS;
+        if (!(trace || S.stack) && S.quiet_images && *S.quiet_images) w |= SPU_ADM_LAUNCH_QUIET_IMAGE;
     }
     if (gate_reads == 7) {
         w |= SPU_ADM_GATE;
@@ -121,6 +144,7 @@ static void reset(void) {
     g_spu_job_dump = 0;
     g_spu_pm_svc_on = S.svc;                 /* a registration before the job */
     g_spu_stack_reset_n = S.stack;           /* a registration before the job */
+    for (unsigned i = 0; i < SPU_LAUNCH_QUIET_MAX / 64; ++i) spu_launch_quiet_store(&g_spu_launch_quiet[i], 0);
     spu_owned_word_store(&g_spu_native_owned_observed, 0);
     spu_owned_word_store(&g_spu_native_owned_image, 0);
     reader_value[k_observed] = S.observed; reader_value[k_image] = S.image;
@@ -130,12 +154,17 @@ static void reset(void) {
 }
 /* The reads of the runtime, one per switch group. spu_launch_flags_init and
  * ls_arm_now publish their word and call spu_admission_retake(). This fixture
- * writes the words, then makes the same call. */
+ * writes the words, then makes the same call. The list goes through the
+ * production reader. */
 static void read_launch(void) {
+    /* The reader of the list runs before the options are published, as in
+     * spu_launch_flags_init. */
+    const int any = spu_launch_quiet_read(S.quiet_images);
     g_spu_launch_options = SPU_LAUNCH_INIT | (S.exittrace ? SPU_LAUNCH_EXITTRACE : 0) |
                            (S.no_ls0_end ? SPU_LAUNCH_NO_LS0_END : 0) |
                            (S.steptrace ? SPU_LAUNCH_STEPTRACE : 0) |
-                           (S.jobdrain ? SPU_LAUNCH_JOBDRAIN : 0);
+                           (S.jobdrain ? SPU_LAUNCH_JOBDRAIN : 0) |
+                           (any ? SPU_LAUNCH_QUIET_IMAGES : 0);
     launch_read = 1;
     spu_admission_retake();
 }
@@ -222,12 +251,12 @@ static void check_hop_lockstep(void) {
  * equal contexts. `quiet` is the bit that permits the hook to skip the call. */
 static void check_hop_launch(void) {
     static const uint32_t pcs[] = {0, 0x1234};
-    static const int images[] = {0, 2, 7};
+    static const int images[] = {0, 2, 7, 9};
     spu_context* a = make_context(), *b = make_context();
     uint8_t* ls_a = a->ls, *ls_b = b->ls;
     for (unsigned policy = 0; policy < 2; ++policy)
         for (unsigned p = 0; p < 2; ++p)
-            for (unsigned i = 0; i < 3; ++i)
+            for (unsigned i = 0; i < 4; ++i)
                 for (unsigned steps = 0; steps < 2; ++steps)
                     for (unsigned flow = 0; flow < 2; ++flow) {
                         memset(a, 0, sizeof *a); memset(b, 0, sizeof *b);
@@ -249,26 +278,46 @@ static void check_hop_launch(void) {
                         CHECK(ref_stack == ((g_spu_admission & SPU_ADM_NO_STACK_RESET) ? 0u : 1u));
                         CHECK(launch_calls - calls == 1);
 
+                        /* the word permits the skip for the context kind, or for a job
+                         * image that SPU_LAUNCH_QUIET_IMAGES names (the model of the list) */
+                        const unsigned quiet = g_spu_admission &
+                            (policy ? SPU_ADM_LAUNCH_QUIET_POLICY
+                                    : (SPU_ADM_LAUNCH_QUIET_JOB |
+                                       (model_listed(images[i]) ? SPU_ADM_LAUNCH_QUIET_IMAGE : 0)));
+                        const int skip = quiet && !flow;      /* the word permits the hop to skip the call */
+                        const unsigned steps_only = !policy && !flow && (g_spu_admission & SPU_ADM_LAUNCH_JOB_STEPS);
+                        const unsigned end = steps && !p && i != 0;
                         t_recent_n = 0; g_pm_flow_n = 0;
                         halts = halt_calls; calls = launch_calls; stacks = stack_calls;
                         g_pm_flow_ctx = flow ? b : 0;
                         spu_hop_launch(b, 0);                /* the folded hop */
-                        /* the effect of the call */
-                        CHECK(b->steps == ref_steps && t_recent_n == ref_ring && g_pm_flow_n == ref_flow);
-                        CHECK(halt_calls - halts == ref_halts);
-                        if (t_recent_n) CHECK(t_recent[(t_recent_n - 1) & 31] == ref_pc);
-                        if (g_pm_flow_n) CHECK(g_pm_flow_buf[g_pm_flow_n - 1] == ref_flow_pc);
-                        /* the call is made, and only when the word does not permit the skip.
-                         * SPU_ADM_LAUNCH_JOB_STEPS: the hook holds the step count and the LS-0
-                         * job end. The call is made at the step where that end can hold:
-                         * a counted step, pc 0 and an image. */
-                        const unsigned quiet = g_spu_admission &
-                            (policy ? SPU_ADM_LAUNCH_QUIET_POLICY : SPU_ADM_LAUNCH_QUIET_JOB);
-                        const unsigned steps_only = !policy && !flow && (g_spu_admission & SPU_ADM_LAUNCH_JOB_STEPS);
-                        const unsigned end = steps && !p && i != 0;
-                        CHECK(launch_calls - calls == ((quiet && !flow) ? 0u : steps_only ? (end ? 1u : 0u) : 1u));
+                        /* the call is made only when the word does not permit the skip.
+                         * quiet: the context kind or a job image named by
+                         * SPU_LAUNCH_QUIET_IMAGES. SPU_ADM_LAUNCH_JOB_STEPS: the hook holds
+                         * the step count and the LS-0 job end. The call is made at the step
+                         * where that end can hold: a counted step, pc 0 and an image. */
+                        const int made = !(skip || (steps_only && !end));
+                        CHECK(launch_calls - calls == (made ? 1u : 0u));
                         /* a call that is made keeps the scan */
-                        CHECK(stack_calls - stacks == ((quiet && !flow) ? 0u : ref_stack));
+                        CHECK(stack_calls - stacks == (made ? ref_stack : 0u));
+                        if (made) {
+                            /* the effect of the call: the step count, the exit trace ring,
+                             * the flow record and the LS-0 job end */
+                            CHECK(b->steps == ref_steps && t_recent_n == ref_ring && g_pm_flow_n == ref_flow);
+                            CHECK(halt_calls - halts == ref_halts);
+                            if (t_recent_n) CHECK(t_recent[(t_recent_n - 1) & 31] == ref_pc);
+                            if (g_pm_flow_n) CHECK(g_pm_flow_buf[g_pm_flow_n - 1] == ref_flow_pc);
+                        } else {
+                            /* The effect of the hop without the call: the step is counted
+                             * unless SPU_NO_LS0_END is set. Nothing else changes. The call
+                             * has that effect, and ends a job image at LS 0 after its first
+                             * step unless SPU_NO_LS0_END is set. */
+                            CHECK(b->steps == (steps ? 5u : 0u) + ((g_spu_admission & SPU_ADM_NO_LS0_END) ? 0u : 1u));
+                            CHECK(t_recent_n == 0 && g_pm_flow_n == 0 && halt_calls - halts == 0);
+                            CHECK(ref_steps == b->steps && ref_ring == 0 && ref_flow == 0);
+                            CHECK(ref_halts == (!policy && pcs[p] == 0 && steps && images[i] > 0 &&
+                                                !(g_spu_admission & SPU_ADM_NO_LS0_END) ? 1u : 0u));
+                        }
                     }
     g_pm_flow_ctx = 0;
     free(ls_a); free(ls_b); free(a); free(b);
@@ -341,20 +390,47 @@ static void check_gate_switches(void) {
 }
 
 /* 6. Each combination of the hop switches: lockstep, exit trace, LS-0 end,
- * step trace, job drain and a stack-reset entry. */
+ * step trace, job drain, a stack-reset entry and a list (none, one image, two
+ * images). */
 static void check_hop_switches(void) {
-    for (unsigned bits = 0; bits < 64; ++bits) {
-        const switches s = {(int)(bits & 1), (int)((bits >> 1) & 1), (int)((bits >> 2) & 1),
-                            (int)((bits >> 3) & 1), (int)((bits >> 4) & 1), (int)((bits >> 5) & 1), 0, 0, 0, 0, 0};
-        S = s;
-        reset(); read_launch(); read_lockstep();
-        (void)spu_admission();                     /* the hooks read the word: take it first */
-        check_hop_lockstep(); check_hop_launch();
-        CHECK(spu_admission() == MODEL() && g_spu_admission == model_word());
-        read_dump(); read_probes(); read_owned();
-        check_hop_lockstep(); check_hop_launch(); check_gate();
-        CHECK(spu_admission() == model_word() && g_spu_admission == model_word());
-    }
+    static const char* const lists[] = {0, "7", "2,9"};
+    for (unsigned l = 0; l < 3; ++l)
+        for (unsigned bits = 0; bits < 64; ++bits) {
+            const switches s = {(int)(bits & 1), (int)((bits >> 1) & 1), (int)((bits >> 2) & 1),
+                                (int)((bits >> 3) & 1), (int)((bits >> 4) & 1), (int)((bits >> 5) & 1), 0, 0, 0, 0, 0,
+                                lists[l]};
+            S = s;
+            reset(); read_launch(); read_lockstep();
+            (void)spu_admission();                     /* the hooks read the word: take it first */
+            check_hop_lockstep(); check_hop_launch();
+            CHECK(spu_admission() == MODEL() && g_spu_admission == model_word());
+            read_dump(); read_probes(); read_owned();
+            check_hop_lockstep(); check_hop_launch(); check_gate();
+            CHECK(spu_admission() == model_word() && g_spu_admission == model_word());
+        }
+}
+
+/* 7. The list: the production reader and the production lookup against the
+ * model of the fixture, on each image id inside and around the range. The
+ * flag SPU_LAUNCH_QUIET_IMAGES follows the list. The word holds
+ * SPU_ADM_LAUNCH_QUIET_IMAGE only while no trace option is on and no
+ * stack-reset entry is registered. */
+static void check_quiet_list(const char* list, int stack, int trace) {
+    const switches s = {0, trace, 0, 0, 0, stack, 0, 0, 0, 0, 0, list};
+    S = s;
+    reset(); read_launch();
+    (void)spu_admission();
+    const int any = list && *list;
+    CHECK(((g_spu_launch_options & SPU_LAUNCH_QUIET_IMAGES) != 0) == any);
+    CHECK(((g_spu_admission & SPU_ADM_LAUNCH_QUIET_IMAGE) != 0) == (any && !(stack || trace)));
+    for (int id = -1; id < SPU_LAUNCH_QUIET_MAX + 2; ++id)
+        CHECK(spu_launch_image_quiet(id) == (id >= 0 && id < SPU_LAUNCH_QUIET_MAX ? model_listed(id) : 0));
+    check_hop_launch();
+}
+static void check_quiet_lists(void) {
+    static const char* const lists[] = {"", "7", "2,7", " 0 , 9 ", "255,3,3", "128", "70,0", "0x41"};
+    for (unsigned i = 0; i < sizeof lists / sizeof lists[0]; ++i)
+        for (unsigned k = 0; k < 3; ++k) check_quiet_list(lists[i], k == 1, k == 2);
 }
 
 /* Mode "env": the launch options and the lockstep switch read the
@@ -375,21 +451,21 @@ static int check_env(void) {
     const int flags = spu_launch_flags();
     CHECK(flags == (SPU_LAUNCH_INIT | SPU_LAUNCH_EXITTRACE | SPU_LAUNCH_NO_LS0_END |
                     SPU_LAUNCH_STEPTRACE | SPU_LAUNCH_JOBDRAIN));
-    CHECK(getenv_calls == 5);
+    CHECK(getenv_calls == 6);
     CHECK(s_et == 7 && s_t == 3 && s_from == -1 && s_on == 1);
     for (unsigned i = 0; i < 1000; ++i) CHECK(spu_launch_flags() == flags);
-    CHECK(getenv_calls == 5 && g_spu_launch_options == flags);
+    CHECK(getenv_calls == 6 && g_spu_launch_options == flags);
     /* The publication of the launch options took the word again. */
     CHECK((spu_admission() & (SPU_ADM_NO_LS0_END | SPU_ADM_NO_LOCKSTEP)) == SPU_ADM_NO_LS0_END);
     ls_arm_now();                                /* the first yz_lockstep_enabled */
-    CHECK(getenv_calls == 6 && g_yz_lockstep_on == 0);
+    CHECK(getenv_calls == 7 && g_yz_lockstep_on == 0);
     /* The publication of the lockstep switch took the word again. */
     const unsigned admission = spu_admission();
     CHECK((admission & (SPU_ADM_NO_LOCKSTEP | SPU_ADM_NO_STACK_RESET | SPU_ADM_NO_LS0_END)) ==
           (SPU_ADM_NO_LOCKSTEP | SPU_ADM_NO_STACK_RESET | SPU_ADM_NO_LS0_END));
     /* A trace option keeps the launch call of each hop. */
     CHECK((admission & (SPU_ADM_LAUNCH_QUIET_POLICY | SPU_ADM_LAUNCH_QUIET_JOB | SPU_ADM_LAUNCH_JOB_STEPS |
-                        SPU_ADM_GATE)) == 0);
+                        SPU_ADM_LAUNCH_QUIET_IMAGE | SPU_ADM_GATE)) == 0);
     CHECK((admission & SPU_ADM_UNRESOLVED) != 0);
     /* A stack-reset entry is registered after the take: the word loses
      * SPU_ADM_NO_STACK_RESET, and the launch check makes the scan again. */
@@ -404,18 +480,70 @@ static int check_env(void) {
     return 0;
 }
 
-/* off: every switch is off. on: every switch is on. Then three mixed sets. */
+/* Mode "env-quiet": the runner sets SPU_LAUNCH_QUIET_IMAGES=7 and no other
+ * option. The list is read one time, with the launch options. After the word
+ * is taken, a hop of the named job image counts its step and makes no call:
+ * the LS-0 job end is not tested. An image outside the list keeps the call.
+ * The same mode with a value that is not an image ID 0 to 255 stops the
+ * process with a message. */
+static int check_env_quiet(void) {
+    CHECK(g_spu_launch_options == 0 && g_yz_lockstep_on == -1 && getenv_calls == 0);
+    spu_context* c = make_context();
+    c->image_id = 7; c->pc = 0; c->steps = 5;          /* a job image of the list, at LS 0 */
+    unsigned halts = halt_calls, calls = launch_calls;
+    spu_hop_launch(c, 0);                              /* the first use: the launch options are read */
+    /* The word was not taken: the hop makes the call, and the call ends the job. */
+    CHECK(launch_calls - calls == 1 && halt_calls - halts == 1 && c->steps == 6);
+    /* The five launch options and the list. */
+    CHECK(getenv_calls == 6);
+    CHECK(spu_launch_flags() == (SPU_LAUNCH_INIT | SPU_LAUNCH_QUIET_IMAGES));
+    CHECK(spu_launch_image_quiet(7) && !spu_launch_image_quiet(9));
+    for (unsigned i = 0; i < 1000; ++i) CHECK(spu_launch_flags() == (SPU_LAUNCH_INIT | SPU_LAUNCH_QUIET_IMAGES));
+    CHECK(getenv_calls == 6);
+    ls_arm_now();                                      /* the first yz_lockstep_enabled */
+    CHECK(getenv_calls == 7 && g_yz_lockstep_on == 0);
+    /* The word permits the skip for the named job image. */
+    const unsigned admission = spu_admission();
+    CHECK((admission & (SPU_ADM_NO_LOCKSTEP | SPU_ADM_NO_STACK_RESET | SPU_ADM_LAUNCH_QUIET_POLICY |
+                        SPU_ADM_LAUNCH_QUIET_IMAGE)) ==
+          (SPU_ADM_NO_LOCKSTEP | SPU_ADM_NO_STACK_RESET | SPU_ADM_LAUNCH_QUIET_POLICY | SPU_ADM_LAUNCH_QUIET_IMAGE));
+    CHECK((admission & (SPU_ADM_LAUNCH_QUIET_JOB | SPU_ADM_NO_LS0_END)) == 0);
+    c->steps = 5; halts = halt_calls; calls = launch_calls;
+    for (unsigned i = 0; i < 1000; ++i) spu_hop_launch(c, 0);
+    CHECK(launch_calls - calls == 0 && halt_calls - halts == 0 && c->steps == 1005);
+    /* An image outside the list keeps the call and the LS-0 job end. */
+    c->image_id = 9; c->steps = 5; halts = halt_calls; calls = launch_calls;
+    spu_hop_launch(c, 0);
+    CHECK(launch_calls - calls == 1 && halt_calls - halts == 1 && c->steps == 6);
+    /* The flow record of the policy module keeps the call on the named image. */
+    c->image_id = 7; c->steps = 5; halts = halt_calls; calls = launch_calls;
+    g_pm_flow_ctx = c;
+    spu_hop_launch(c, 0);
+    g_pm_flow_ctx = 0;
+    CHECK(launch_calls - calls == 1 && halt_calls - halts == 1 && c->steps == 6);
+    /* No hop reads the environment. */
+    CHECK(getenv_calls == 7);
+    free(c->ls); free(c);
+    puts("PASS SPU_LAUNCH_QUIET_IMAGES is read one time and the named job image skips the LS-0 job end");
+    return 0;
+}
+
+/* off: every switch is off. on: every switch is on. Then three mixed sets and
+ * two sets with a list. */
 static const switches SETS[] = {
     {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
     {1, 1, 1, 1, 1, 1, 3, 1, 1, 1, 1},
     {1, 0, 1, 0, 1, 0, 2, 1, 0, 1, 0},
     {0, 1, 0, 1, 0, 1, 1, 0, 1, 0, 1},
     {1, 1, 0, 0, 1, 0, 0, 1, 1, 0, 0},
+    {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, "7"},
+    {1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, "9,2"},
 };
 
 int main(int argc, char** argv) {
     CHECK(argc == 2);
     if (!strcmp(argv[1], "env")) return check_env();
+    if (!strcmp(argv[1], "env-quiet")) return check_env_quiet();
     CHECK(!strcmp(argv[1], "fold"));
     /* A fresh process. */
     CHECK(g_spu_admission == 0 && g_yz_lockstep_on == -1 && g_spu_launch_options == 0);
@@ -423,9 +551,10 @@ int main(int argc, char** argv) {
     CHECK(g_spu_ls_gate == -1 && g_spu_stack_reset_n == 0 && g_spu_pm_svc_on == 0);
     CHECK(reader_calls[0] == 0 && reader_calls[1] == 0 && reader_calls[2] == 0);
     check_gate_switches();
+    check_quiet_lists();
     check_hop_switches();
     for (unsigned set = 0; set < sizeof SETS / sizeof SETS[0]; ++set)
         for (unsigned p = 0; p < 6; ++p) { S = SETS[set]; walk(p, 0); walk(p, 1); }
-    puts("PASS admission fold: gate and hop decisions equal the per-call decisions for on, off and mixed switches");
+    puts("PASS admission fold: gate and hop decisions equal the per-call decisions for on, off and mixed switches, with the list");
     return 0;
 }

@@ -182,6 +182,8 @@ static inline int spu_native_owned_stop_reason(const spu_context* ctx, uint32_t 
  *    spu_task_launch_check that can act for a policy context or a job context;
  *  - SPU_ADM_LAUNCH_JOB_STEPS: a job context has only the step count and the
  *    LS-0 job end (no trace option, no stack-reset entry);
+ *  - SPU_ADM_LAUNCH_QUIET_IMAGE: SPU_LAUNCH_QUIET_IMAGES names one image or
+ *    more, and no trace option and no stack-reset entry can act;
  *  - SPU_ADM_PROBE: the job dump is on (the probe keeps its per-call test);
  *  - SPU_ADM_STOP: the three probes, the watch list or an observation option;
  *  - SPU_ADM_IMAGE, SPU_ADM_SVC: the owner image limit, the native services.
@@ -202,6 +204,7 @@ static inline __attribute__((noinline, cold)) unsigned spu_admission_read(void)
         if (!(trace | (launch & SPU_LAUNCH_JOBDRAIN))) admission |= SPU_ADM_LAUNCH_QUIET_POLICY;
         if (!(trace | stack) && (launch & SPU_LAUNCH_NO_LS0_END)) admission |= SPU_ADM_LAUNCH_QUIET_JOB;
         if (!(trace | stack)) admission |= SPU_ADM_LAUNCH_JOB_STEPS;
+        if (!(trace | stack) && (launch & SPU_LAUNCH_QUIET_IMAGES)) admission |= SPU_ADM_LAUNCH_QUIET_IMAGE;
     }
     if (g_spu_job_dump && g_spu_ls_watch_n >= 0 && g_spu_ls_probe >= 0 && g_spu_smc_watch >= 0 &&
         spu_owned_word_load(&g_spu_native_owned_observed) && spu_owned_word_load(&g_spu_native_owned_image)) {
