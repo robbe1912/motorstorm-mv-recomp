@@ -125,7 +125,7 @@ BUILD_REQUEST = ("memory_copy = args.native_memory_copy and "
                  "hashlib.sha256(c['elf'].read_bytes()).hexdigest() == PRODUCTION.elf_sha256")
 BUILD_DEFINE = "f'-DPORT_NATIVE_MEMORY_COPY={\"ON\" if memory_copy else \"OFF\"}',"
 BUILD_FLAG = "identity['memory_copy']=memory_copy"
-BUILD_RECORD = "or args.capture_jobs or memory_copy:"
+BUILD_RECORD = "or args.capture_jobs or memory_copy or frame_time:"
 CONTRACT = ("MEMCPY = Contract(PRODUCTION.elf_sha256,\n"
             f"    '{BODY_SHA256}',\n"
             f"    '{SYMBOL}', '{ORIGINAL}', '{NATIVE}')")
@@ -206,21 +206,23 @@ CHAIN_BIND = ("NOT PORT_NATIVE_WORLD_TRANSFORMS"
               " AND NOT PORT_NATIVE_PARTICLE_KERNEL AND NOT PORT_NATIVE_PVS"
               " AND NOT PORT_DEFORMATION_DEPTH_OBSERVER AND NOT PORT_QUEUE_CALL_OBSERVATION"
               " AND NOT PORT_NATIVE_MENU_BOOT AND NOT PORT_HAVOK_THREADS"
-              " AND NOT PORT_NATIVE_VISIBILITY_BATCH AND NOT PORT_NATIVE_MEMORY_COPY)")
+              " AND NOT PORT_NATIVE_VISIBILITY_BATCH AND NOT PORT_NATIVE_MEMORY_COPY"
+              " AND NOT PORT_NATIVE_FRAME_TIME)")
 CHAIN_CONFIGURE = ("NOT PORT_NATIVE_WORLD_TRANSFORMS"
                    " AND NOT PORT_NATIVE_COMPRESSOR_BLOCK AND NOT PORT_NATIVE_JOB_WAIT"
                    " AND NOT PORT_NATIVE_VISIBILITY AND NOT PORT_NATIVE_PARTICLE_THRESHOLDS"
                    " AND NOT PORT_NATIVE_PCM_CUBIC AND NOT PORT_NATIVE_VEHICLE_UPDATE"
                    " AND NOT PORT_NATIVE_PARTICLE_KERNEL AND NOT PORT_NATIVE_PVS"
                    " AND NOT PORT_DEFORMATION_DEPTH_OBSERVER AND NOT PORT_QUEUE_CALL_OBSERVATION"
-                   " AND NOT PORT_NATIVE_MENU_BOOT AND NOT PORT_HAVOK_THREADS AND NOT PORT_NATIVE_MEMORY_COPY)")
+                   " AND NOT PORT_NATIVE_MENU_BOOT AND NOT PORT_HAVOK_THREADS AND NOT PORT_NATIVE_MEMORY_COPY"
+                   " AND NOT PORT_NATIVE_FRAME_TIME)")
 
 REGISTRATION_MUTANTS = (
     ("cmake option default on", "cmake", (CMAKE_OPTION, CMAKE_OPTION.replace(" OFF)", " ON)"))),
     ("cmake bind step skips the option", "cmake",
-     (CHAIN_BIND, CHAIN_BIND[:-len(CMAKE_SKIP)])),
+     (CHAIN_BIND, CHAIN_BIND.replace(CMAKE_SKIP, ""))),
     ("cmake configure step skips the option", "cmake",
-     (CHAIN_CONFIGURE, CHAIN_CONFIGURE[:-len(CMAKE_SKIP)])),
+     (CHAIN_CONFIGURE, CHAIN_CONFIGURE.replace(CMAKE_SKIP, ""))),
     ("cmake without binding option", "cmake", (CMAKE_BINDING_OPTION, "")),
     ("cmake without source", "cmake", (CMAKE_SOURCE, "")),
     ("build without option", "build", (BUILD_OPTION, "b.add_argument('--native-copy',action='store_true'")),
