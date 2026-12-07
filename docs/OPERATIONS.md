@@ -541,6 +541,13 @@ Compare it with the switch off in one chain. Confirm that the race boots and
 runs through the same replay gates. The `[pm-pass]` log line of each module
 load states whether the pass is on.
 
+Measured result (2026-12-07): one alternating chain, 4 runs per arm, build
+`a924743b6cc3`, race start, last 60 s of each run. With the switch:
+51.63 ± 0.27 FPS, p50 19.17 ms. Without: 46.15 ± 0.26 FPS, p50 21.53 ms.
+Paired p50 delta -2.36 ms (standard deviation 0.21 ms over 4 pairs, t -21.98).
+Each run reached the race through the same replay gates. A frame of the race
+with the switch on shows the same scene as without it.
+
 Use `--native-owned-jobs --native-owned-image 210` to isolate compiled
 admission to the verified debug-US PVS image. The selected executable must
 record the image selector capability. Use a build without job capture, and
