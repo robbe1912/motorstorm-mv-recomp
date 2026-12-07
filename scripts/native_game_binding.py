@@ -61,7 +61,8 @@ MEMCPY = Contract(PRODUCTION.elf_sha256,
 FW_MEMCPY = Contract(PRODUCTION.elf_sha256,
     '82a55632dbbb03ea053a49c2fca299f31cfa7f332712ff12a5ff568208a1e894',
     'func_00C7C724', 'game_original_fw_memcpy', 'motorstorm_fw_memcpy')
-# DT5 of issue #341: the countdown and the 1/60 s UI step use measured time.
+# DT4 and DT5 of issue #341: the main game timer, the countdown and the 1/60 s UI
+# step use measured time.
 FRAME_COUNTDOWN = Contract(PRODUCTION.elf_sha256,
     'e2454e8f4b4b2b7f9ff00474193212f87895a363c44a423ffa2581ecb3111bd9',
     'func_00390BD4', 'game_original_game_flow_update', 'motorstorm_countdown_time')
@@ -397,7 +398,7 @@ def main():
     parser.add_argument('--depth-observer', action='store_true')
     parser.add_argument('--menu-boot', action='store_true')
     parser.add_argument('--frame-time', action='store_true',
-                        help='Bind the measured race countdown and UI step of DT5')
+                        help='Bind the measured game step, race countdown and UI step')
     parser.add_argument('--havok-threads', action='store_true')
     parser.add_argument('--native-memory-copy', action='store_true')
     parser.add_argument('--queue-call-observation', action='store_true',

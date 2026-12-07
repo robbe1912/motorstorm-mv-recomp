@@ -135,7 +135,7 @@ Limits of the four entries:
     for a vector `sincos`.
 - The five 1/60 s sites (0x3EB098, 0x57C9C8, 0x57C460, 0x2CAA70 and
   0x2E46C8) are time accumulators. The table does not change them. The
-  opt-in frame time build writes their five TOC words for each frame
+  frame time natives (on by default) write their five TOC words for each frame
   ("Native frame time" in `docs/OPERATIONS.md`).
 
 `TimeMode::updateValues` (0x672CC8) stores the step of a time mode as
@@ -304,6 +304,17 @@ changes only when the launcher sets `MS_NATIVE_MEMORY_COPY`; see
 [Native memory copy](OPERATIONS.md#native-memory-copy).
 `python scripts/check_native_memory_copy.py` checks the registration, the
 adapter and the identity of the two lifted bodies.
+
+The frame time natives are on by default: `python scripts/project.py build
+--no-frame-time` builds the base arm without them, for a comparison build. The
+build sets `PORT_NATIVE_FRAME_TIME=ON` only for the verified production ELF.
+The CMake option defaults to OFF, as the other native binding options do. Only
+the build script turns it on, because the check of the ELF identity is in the
+build script. Build identity records the flag `frame_time`. `MS_FRAME_TIME=0`
+is the base arm of the default build in one executable. See
+[Native frame time](OPERATIONS.md#native-frame-time).
+`python scripts/check_frame_time.py` checks the step mode of the main game
+timer, the countdown, the five words and the T1 log.
 
 `--optimize-runtime` (with `--optimize`; CMake `PORT_OPTIMIZE_RUNTIME`, default off)
 applies O2, plus `/Ob2` on clang-cl, to the whole `ps3recomp_runtime` library:

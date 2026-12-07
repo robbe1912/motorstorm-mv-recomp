@@ -17,7 +17,7 @@ option(PORT_NATIVE_MENU_BOOT "Bind verified direct-menu startup policy" OFF)
 option(PORT_QUEUE_CALL_OBSERVATION "Observe verified queue lifecycle calls" OFF)
 option(PORT_HAVOK_THREADS "Bind the opt-in Havok PPU worker count switch" OFF)
 option(PORT_NATIVE_MEMORY_COPY "Bind the native copy of the lifted memcpy" OFF)
-option(PORT_NATIVE_FRAME_TIME "Bind the opt-in measured countdown and UI step" OFF)
+option(PORT_NATIVE_FRAME_TIME "Bind the measured game step, race countdown and UI step" OFF)
 set(PORT_TARGET_ELF "" CACHE FILEPATH "Original ELF for verified native game binding")
 
 function(motorstorm_bind_world_transforms)

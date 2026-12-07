@@ -319,10 +319,11 @@ This verifies replay beyond the ordering boundary, not bike or race correctness.
 
 ### Native frame time
 
-Issue #341 step DT5 is opt-in: `python scripts/project.py build --frame-time`.
-This defaults off. It sets `PORT_NATIVE_FRAME_TIME=ON` only for the verified
-production ELF. The build binds two lifted functions through the existing
-native binding: `GAMEFLOWMANAGER::onMsgUpdate` (`0x390BD4`) and
+Steps DT4 and DT5 of issue #341 are on by default: `python scripts/project.py
+build` binds the frame time natives. `--no-frame-time` builds the base arm
+without them. The build sets `PORT_NATIVE_FRAME_TIME=ON` only for the verified
+production ELF. It binds two lifted functions through the existing native
+binding: `GAMEFLOWMANAGER::onMsgUpdate` (`0x390BD4`) and
 `ApplicationProcessing` (`0x11238`). Build identity records the flag
 `frame_time` and the binding manifest.
 
