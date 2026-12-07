@@ -11,6 +11,11 @@
 void game_original_game_flow_update(ppu_context*);
 void game_original_application_processing(ppu_context*);
 
+#ifdef MOTORSTORM_FRAME_TIME_FIXTURE
+// scripts/check_frame_time.py compiles this file with the clock of its fixture.
+std::chrono::steady_clock::time_point motorstorm_frame_time_fixture_now();
+#endif
+
 namespace {
 // MS_FRAME_TIME=0 selects the base arm of the A/B test: each wrapper calls only
 // the original. An unset value or 1 enables the wrappers.
@@ -22,6 +27,27 @@ bool enabled() {
         return !mode || std::strcmp(mode, "0") != 0;
     }();
     return value;
+}
+
+// MS_FRAME_TIME_LOG=1 prints the rate of the main game timer T1 against the
+// wall clock once per second. An unset value or 0 prints nothing. The log
+// reads guest memory and writes none. It also runs with MS_FRAME_TIME=0.
+bool logging() {
+    static const bool value = [] {
+        const char* mode = std::getenv("MS_FRAME_TIME_LOG");
+        if (mode && std::strcmp(mode, "0") && std::strcmp(mode, "1"))
+            throw std::runtime_error("MS_FRAME_TIME_LOG must be 0 or 1");
+        return mode && std::strcmp(mode, "0") != 0;
+    }();
+    return value;
+}
+
+std::chrono::steady_clock::time_point hostTime() {
+#ifdef MOTORSTORM_FRAME_TIME_FIXTURE
+    return motorstorm_frame_time_fixture_now();
+#else
+    return std::chrono::steady_clock::now();
+#endif
 }
 
 // GAMEFLOWMANAGER fields (onMsgUpdate 0x390BD4). State 12 stores the frame
@@ -42,6 +68,39 @@ std::int64_t countdownFrames = 0;
 std::chrono::steady_clock::time_point countdownStartHost{};
 bool countdownActive = false;
 
+// The main game timer T1. ApplicationProcessing 0x11238 reads g_pGlobalVars
+// through its TOC slot (0x11274) and steps GlobalVars + 0x50 (0x112D4).
+// Timer::Step 0x673704 stores the step of the call in Timer + 0x10: 64 bit,
+// microseconds (0x67380C).
+constexpr std::uint64_t kGlobalVarsPointerSlot = 0xE829CCu; // TOC 0xE8A6C0 - 0x7CF4
+constexpr std::uint32_t kMainTimer = 0x50u;
+constexpr std::uint32_t kTimerStep = 0x10u;
+
+// One line for each second of the thread that calls the frame function: wall
+// microseconds, the sum of the T1 steps and the number of calls. The first
+// line comes after the first full second.
+void logMainTimer() {
+    static thread_local std::chrono::steady_clock::time_point lineStart{};
+    static thread_local std::int64_t t1Us = 0;
+    static thread_local std::int64_t calls = 0;
+    const auto globals = vm_read32(vm_read32(kGlobalVarsPointerSlot));
+    t1Us += static_cast<std::int64_t>(vm_read64(globals + kMainTimer + kTimerStep));
+    ++calls;
+    const auto now = hostTime();
+    if (calls == 1)
+        lineStart = now;
+    if (now - lineStart < std::chrono::seconds(1))
+        return;
+    const auto wall =
+        std::chrono::duration_cast<std::chrono::microseconds>(now - lineStart).count();
+    std::fprintf(stderr, "[dt5] t1 wall_us=%lld t1_us=%lld frames=%lld\n",
+                 static_cast<long long>(wall), static_cast<long long>(t1Us),
+                 static_cast<long long>(calls));
+    lineStart = now;
+    t1Us = 0;
+    calls = 0;
+}
+
 // The 1/60 s words of evo::Ticker::update (0x3EB098), evo::GuiWidget::updateTime
 // (0x57C9C8), evo::GuiBack::process (0x57C460), dlc::GuiWidget::updateTime
 // (0x2CAA70) and dlc::GuiBack::process (0x2E46C8).
@@ -61,7 +120,7 @@ void motorstorm_countdown_time(ppu_context* context) {
     const auto after = vm_read32(self + kState);
     if (before == kStateLoad && after == kStateCountdown) {
         countdownStartUs = static_cast<std::int64_t>(vm_read64(self + kTimerTotal));
-        countdownStartHost = std::chrono::steady_clock::now();
+        countdownStartHost = hostTime();
         countdownFrames = 0;
         countdownActive = true;
         std::fprintf(stderr, "[dt5] countdown start gfm=0x%08X ticks=%d\n", self,
@@ -71,7 +130,7 @@ void motorstorm_countdown_time(ppu_context* context) {
     if (after != kStateCountdown) {
         countdownActive = false;
         const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-            std::chrono::steady_clock::now() - countdownStartHost).count();
+            hostTime() - countdownStartHost).count();
         std::fprintf(stderr, "[dt5] countdown end frames=%lld us=%lld wall_ms=%lld\n",
                      static_cast<long long>(countdownFrames),
                      static_cast<long long>(static_cast<std::int64_t>(vm_read64(self + kTimerTotal)) - countdownStartUs),
@@ -90,8 +149,11 @@ void motorstorm_countdown_time(ppu_context* context) {
 }
 
 void motorstorm_frame_time(ppu_context* context) {
+    const bool log = logging();
     if (!enabled()) {
         game_original_application_processing(context);
+        if (log)
+            logMainTimer();
         return;
     }
     // One step for each call of the frame function on this thread. The first call
@@ -99,7 +161,7 @@ void motorstorm_frame_time(ppu_context* context) {
     // because SetGamePause 0x38DD88 pauses the game timer T1.
     static thread_local std::chrono::steady_clock::time_point last{};
     static thread_local bool lastValid = false;
-    const auto now = std::chrono::steady_clock::now();
+    const auto now = hostTime();
     if (lastValid) {
         const float seconds = std::chrono::duration<float>(now - last).count();
         std::uint32_t bits = 0;
@@ -109,4 +171,6 @@ void motorstorm_frame_time(ppu_context* context) {
     last = now;
     lastValid = true;
     game_original_application_processing(context);
+    if (log)
+        logMainTimer();
 }

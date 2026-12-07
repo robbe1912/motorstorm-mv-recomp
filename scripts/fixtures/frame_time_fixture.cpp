@@ -1,10 +1,12 @@
 #include "ppu_recomp.h"
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <exception>
 #include <map>
+#include <string>
 
 void motorstorm_countdown_time(ppu_context *);
 void motorstorm_frame_time(ppu_context *);
@@ -17,6 +19,17 @@ static unsigned writes, flowCalls, appCalls;
 static std::uint32_t frameUs, nextState;
 // Timer total after the call that selects state 13: the start of the countdown.
 static std::uint64_t guestStartUs;
+// Clock of the fixture build of the native (MOTORSTORM_FRAME_TIME_FIXTURE).
+static std::chrono::steady_clock::time_point fakeTime =
+    std::chrono::steady_clock::time_point{} + std::chrono::seconds(5);
+// The main timer T1: g_pGlobalVars through its TOC slot, GlobalVars on the
+// stack of main, and the total and the step of the Timer.
+static const std::uint64_t globalVarsPointerSlot = 0xE829CC;
+static const std::uint64_t globalVarsPointer = 0x10138E40;
+static const std::uint64_t globalVars = 0x0FEFFC28;
+static const std::uint64_t mainTimerTotal = globalVars + 0x50 + 0x08;
+static const std::uint64_t mainTimerStep = globalVars + 0x50 + 0x10;
+static bool stepMainTimer; // The fake ApplicationProcessing steps T1 like 0x112DC.
 
 template <unsigned Size> static std::uint64_t load(std::uint64_t address) {
     std::uint64_t value = 0;
@@ -46,9 +59,10 @@ static const std::uint64_t secsWord = 0x10064124;
 static const std::uint64_t ticksWord = 0x1013A634;
 static const std::uint64_t frameWords[] = {0xE8A248, 0xE8D144, 0xE8D13C, 0xE88010, 0xE88348};
 
+// Failures go to stdout: the t1-log modes hold the stderr of the native in a file.
 static void check(bool condition, const char *message) {
     if (!condition) {
-        std::fprintf(stderr, "FAIL %s\n", message);
+        std::fprintf(stdout, "FAIL %s\n", message);
         std::exit(1);
     }
 }
@@ -70,7 +84,14 @@ void game_original_game_flow_update(ppu_context *) {
     if (loading)
         guestStartUs = load<8>(timerTotal);
 }
-void game_original_application_processing(ppu_context *) { ++appCalls; }
+void game_original_application_processing(ppu_context *) {
+    ++appCalls;
+    if (stepMainTimer) { // Timer::Step 0x673704: the step of the call, then total += step.
+        store<8>(mainTimerStep, 16667);
+        store<8>(mainTimerTotal, load<8>(mainTimerTotal) + load<8>(mainTimerStep));
+    }
+}
+std::chrono::steady_clock::time_point motorstorm_frame_time_fixture_now() { return fakeTime; }
 
 static void callFlow() {
     ppu_context context{};
@@ -125,7 +146,7 @@ static const Rate rates[] = {
 
 static void checkRate(bool condition, const Rate &rate, const char *what) {
     if (!condition) {
-        std::fprintf(stderr, "FAIL %s: %s\n", rate.name, what);
+        std::fprintf(stdout, "FAIL %s: %s\n", rate.name, what);
         std::exit(1);
     }
 }
@@ -223,6 +244,61 @@ static void checkFrameTime() {
     check(span >= 0.099 || third < seconds, "a call without a wait stores a short interval");
 }
 
+// The native prints the T1 line to stderr. The capture file holds that stderr.
+static std::string captureText(const char *path) {
+    std::string text;
+    if (std::FILE *file = std::fopen(path, "rb")) {
+        char buffer[256];
+        while (const auto size = std::fread(buffer, 1, sizeof(buffer), file))
+            text.append(buffer, size);
+        std::fclose(file);
+    }
+    // Windows writes each new line as two bytes.
+    text.erase(std::remove(text.begin(), text.end(), '\r'), text.end());
+    return text;
+}
+
+// MS_FRAME_TIME_LOG=1 with the fake clock: one call for each 16667 us. The first
+// line comes after the first full second, the second one second later.
+static void checkT1Log(bool words, bool logged, const char *capture) {
+    store<4>(globalVarsPointerSlot, globalVarsPointer);
+    store<4>(globalVarsPointer, globalVars);
+    stepMainTimer = true;
+    const auto call = [] {
+        fakeTime += std::chrono::microseconds(16667);
+        callApplication();
+        std::fflush(stderr);
+    };
+    if (!std::freopen(capture, "w", stderr))
+        std::exit(3);
+    // 60 wall steps of 16667 us and 61 calls with one T1 step each.
+    const std::string line = "[dt5] t1 wall_us=" + std::to_string(60 * 16667) + " t1_us=" +
+                             std::to_string(61 * 16667) + " frames=61\n";
+    for (unsigned n = 1; n <= 60; ++n)
+        call();
+    check(captureText(capture).empty(), "no line before the first full second");
+    call();
+    if (logged)
+        check(captureText(capture) == line, "the first line: 61 calls and 61 x 16667 us");
+    for (unsigned n = 62; n <= 122; ++n)
+        call();
+    if (logged)
+        check(captureText(capture) == line + line, "the second line counts its second only");
+    else
+        check(captureText(capture).empty(), "MS_FRAME_TIME_LOG absent: no line");
+    check(appCalls == 122, "each call reaches the original");
+    if (words) {
+        // The log adds no write and does not change the time of the words.
+        check(writes == 121 * 5, "the log adds no write");
+        const float step = std::chrono::duration<float>(std::chrono::microseconds(16667)).count();
+        std::uint32_t bits = 0;
+        std::memcpy(&bits, &step, sizeof(bits));
+        check(load<4>(frameWords[0]) == bits, "the log does not change the time of the words");
+    } else {
+        check(writes == 0, "MS_FRAME_TIME=0: the wrapper logs and writes no word");
+    }
+}
+
 static void checkOriginal() {
     resetCountdown(33333);
     callFlow();
@@ -236,7 +312,9 @@ static void checkOriginal() {
 }
 
 static int runFixture(int argc, char **argv) {
-    check(argc == 2, "fixture mode");
+    const bool t1 = !std::strcmp(argv[1], "t1-log") || !std::strcmp(argv[1], "t1-log-original") ||
+                    !std::strcmp(argv[1], "t1-no-log");
+    check(argc == (t1 ? 3 : 2), "fixture arguments");
     if (!std::strcmp(argv[1], "countdown"))
         checkCountdown();
     else if (!std::strcmp(argv[1], "transitions"))
@@ -245,6 +323,12 @@ static int runFixture(int argc, char **argv) {
         checkFrameTime();
     else if (!std::strcmp(argv[1], "original"))
         checkOriginal();
+    else if (!std::strcmp(argv[1], "t1-log"))
+        checkT1Log(true, true, argv[2]);
+    else if (!std::strcmp(argv[1], "t1-log-original"))
+        checkT1Log(false, true, argv[2]);
+    else if (!std::strcmp(argv[1], "t1-no-log"))
+        checkT1Log(true, false, argv[2]);
     else
         check(false, "fixture mode");
     std::puts("PASS native frame time");
@@ -255,7 +339,7 @@ int main(int argc, char **argv) {
     try {
         return runFixture(argc, argv);
     } catch (const std::exception &error) {
-        std::fprintf(stderr, "%s\n", error.what());
+        std::fprintf(stdout, "%s\n", error.what());
         return 2;
     }
 }

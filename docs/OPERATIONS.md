@@ -335,8 +335,17 @@ executable then holds both arms of an A/B test.
 
 The A/B measurement is pending. This section states no gain. The lines
 `[dt5] countdown start` and `[dt5] countdown end` in the run log hold the
-measured countdown. `python scripts/check_frame_time.py` checks the countdown,
-the five words, the base arm and seven mutants.
+measured countdown.
+
+`MS_FRAME_TIME_LOG=1` prints one line for each second on the thread of
+`ApplicationProcessing`: `[dt5] t1 wall_us=<W> t1_us=<S> frames=<N>`. `W` is the
+wall time of the second in microseconds. `S` is the sum of the steps of the main
+game timer T1 in the same time. `N` is the number of calls. The line gives the
+rate of the game clock against the wall clock without the PPU write watch. The
+log also runs with `MS_FRAME_TIME=0`. It reads guest memory and writes none.
+
+`python scripts/check_frame_time.py` checks the countdown, the five words, the
+base arm and the T1 log. Mutants of each rule must fail.
 
 ### Havok worker threads
 
