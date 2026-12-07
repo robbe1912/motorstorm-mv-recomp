@@ -44,6 +44,8 @@ uint64_t spu_sf_simd_enter(void) {
     return 0;
 #endif
 }
+/* Production code no longer calls it after PR 439.
+ * scripts/check_spu_float.py uses it for one mutant. */
 uint64_t spu_sf_simd_mark(void) {
 #if SPU_SF_X86_SIMD
     return ((uint64_t)(unsigned)g_spu_sf_simd_scope<<32)|_mm_getcsr();

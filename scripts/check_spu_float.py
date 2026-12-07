@@ -52,23 +52,23 @@ def main():
    (private/part).write_text(text,encoding='utf8')
   m=run([build(name,ROOT/'scripts/fixtures/robbe_float_simd.c',extra_include=private,simd=private/'spu_float_simd.c')],expected=1)
   failed=sorted({x[5:] for x in m.stderr.splitlines() if x.startswith('FAIL ')});assert wrong in failed,(name,failed);rejected[name]=dict(result=m.stdout.strip(),failed=failed)
- # Halt and stack-reset landings of the real spu_run_with_halt. "kept" forces
- # SPU mode at both landings, as a longjmp that keeps the MXCSR leaves it (the
- # Windows x64 one restores it), so each restore is tested on every platform.
+ # The float scope of the real spu_run_with_halt: one scope over the entry,
+ # the trampoline chain of SPU_DRAIN, the halt and the stack-reset landings,
+ # the resumed code and a nested run. The caller's controls return with the
+ # run. Each mutant edits a private source copy. The table names the check
+ # that rejects it:
+ #   landing               no edit             all cases pass
+ #   landing-no-top-enter  enter -> mark       halt: the entry has no held scope
+ #   landing-no-top-leave  leave removed       halt: SPU controls and scope stay set
  units=['spu_drain.c','spu_lockstep.c','spu_coherency.c','spu_workload.c','spurs_policy.c','spurs_job.c','spu_tsp_weak.c','spu_vm_pagemap.c','spurs_policy_blob_weak.c','spu_interp.c','spu_float_simd.c','spu_task_lifecycle.c']
  runtime=[*[spu/n for n in units],sdk/'runtime/platform/win32_compat.c',sdk/'runtime/memory/guest_read_sync.c',sdk/'runtime/diag/loadtime_trace.c',sdk/'runtime/platform/thread_name.c']
  channels=(spu/'spu_channels.c').read_text(encoding='utf8')
- force='_mm_setcsr(_mm_getcsr() | SPU_SF_CSR_SPU);\n';restore='        spu_sf_simd_leave(sf_mark);\n'
- halt='    case 1:\n';reset='    case 2: {\n'
- halt_at=halt+restore;reset_at=reset+restore;kept_halt=(halt_at,halt+force+restore);kept_reset=(reset_at,reset+force+restore)
- enter='const uint64_t sf_scope = spu_sf_simd_enter();';leave='spu_sf_simd_leave(sf_scope);'
- landings={};cases=['halt','reset','reset-halt','reset-reset','nested']
- for name,edits,wrong in [('landing',[],None),('landing-kept',[kept_halt,kept_reset],None),
-                          ('landing-no-halt-restore',[(halt_at,halt)],'halt'),
-                          ('landing-kept-no-halt-restore',[(halt_at,halt+force),kept_reset],'halt'),
-                          ('landing-kept-no-reset-restore',[kept_halt,(reset_at,reset+force)],'reset'),
-                          ('landing-no-reset-enter',[(enter,'const uint64_t sf_scope = sf_mark;')],'reset'),
-                          ('landing-no-reset-leave',[(leave,'(void)sf_scope;')],'reset')]:
+ top_enter='const uint64_t sf_top = spu_sf_simd_enter();';top_leave='    spu_sf_simd_leave(sf_top);\n'
+ no_held_scope='FAIL landing spu_sf_in_held_spu_mode()';controls_set='FAIL landing CONTROL(csr)==CONTROL(HOST_CSR)'
+ landings={};cases=['halt','reset','reset-halt','reset-reset','drain','drain-halt','nested']
+ for name,edits,wrong,check in [('landing',[],None,None),
+                          ('landing-no-top-enter',[(top_enter,'const uint64_t sf_top = spu_sf_simd_mark();')],'halt',no_held_scope),
+                          ('landing-no-top-leave',[(top_leave,'    (void)sf_top;\n')],'halt',controls_set)]:
   target=out/(name+'-build');target.mkdir();text=channels
   for old,new in edits:assert text.count(old)==1,(name,old);text=text.replace(old,new)
   private=target/'spu_channels.c';private.write_text(text,encoding='utf8');exe=target/('test.exe' if os.name=='nt' else 'test')
@@ -78,7 +78,7 @@ def main():
   landings[name]={}
   for case in ([wrong] if wrong else cases):
    m=run([exe,case],expected=1 if wrong else 0)
-   lines=[x for x in (m.stderr if wrong else m.stdout).splitlines() if x.startswith('FAIL landing' if wrong else 'PASS '+case)]
+   lines=[x for x in (m.stderr if wrong else m.stdout).splitlines() if x.startswith(check if wrong else 'PASS '+case)]
    assert lines,(name,case,m.stdout,m.stderr);landings[name][case]=lines[-1]
  result=dict(landings=landings,passed=True,exact_rational_lanes_per_mode=len(expected),modes=['scalar','scoped SIMD'],historical_ieee_multiply_mismatches=bad,scope_result=r.stdout.strip(),rejected_mutants=rejected,game_launched=False,FPSCR_exception_flags_tested=False,source_sha256={str(x.relative_to(ROOT)):hashlib.sha256(x.read_bytes()).hexdigest() for x in [p for p in [spu/'spu_channels.c',ROOT/'scripts/fixtures/spu_float_landing.c',spu/'spu_helpers.h',spu/'spu_float.h',spu/'spu_float_simd.c',spu/'spu_float_simd.h']]})
  (out/'result.json').write_text(json.dumps(result,indent=2)+'\n',encoding='utf8');print(json.dumps(result,indent=2));print('Evidence:',out)

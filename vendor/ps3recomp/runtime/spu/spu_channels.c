@@ -657,22 +657,22 @@ int spu_run_with_halt(void (*entry)(spu_context*), spu_context* ctx)
     const uint32_t stats_mark = spu_interp_stats_mark();
     /* The entry, an interpreter pass and the trampoline chain of SPU_DRAIN
      * run outside spu_drain_call, where the float helpers had no scope and
-     * took the scalar path. Hold one scope over the whole top-level run. The
-     * two jumps below restore the mark taken inside it; the run leaves the
-     * scope after the switch. */
+     * took the scalar path. Hold one scope over the whole top-level run. A
+     * jump skips the leave of an inner scope and lands inside this one. The
+     * scope state does not change. The MXCSR at the landing is the held one:
+     * the jump keeps it, or the platform returns it to the value at the
+     * setjmp, which this scope set. The landings and the resumed code of a
+     * stack reset need no restore. The run leaves the scope after the
+     * switch. */
     const uint64_t sf_top = spu_sf_simd_enter();
-    /* Both jumps below leave float scopes without running their leave. */
-    const uint64_t sf_mark = spu_sf_simd_mark();
     switch (setjmp(s_spu_halt_env)) {
     case 1:
-        spu_sf_simd_leave(sf_mark);
         spu_interp_stats_unwind(stats_mark);
         spu_lt_unwind();
         halted = 1;
         g_spu_trampoline_fn = 0;
         break;
     case 2: {
-        spu_sf_simd_leave(sf_mark);
         spu_interp_stats_unwind(stats_mark);
         spu_lt_unwind();
         /* A one-way guest stack reset invalidates every lifted host caller.
@@ -680,12 +680,8 @@ int spu_run_with_halt(void (*entry)(spu_context*), spu_context* ctx)
         ctx->host_depth = 0;
         ctx->drain_ret_pc = 0;
         g_spu_trampoline_fn = 0;
-        /* The abandoned callers' scope covered this code; hold one again. A
-         * further jump out of it lands above and restores sf_mark. */
-        const uint64_t sf_scope = spu_sf_simd_enter();
         spu_indirect_branch(ctx);
         SPU_DRAIN(ctx);
-        spu_sf_simd_leave(sf_scope);
         break;
     }
     default:
