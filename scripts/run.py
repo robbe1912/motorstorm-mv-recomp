@@ -108,6 +108,7 @@ def main():
     ap.add_argument('--cpu-surface-prompt',choices=('default','0','1'),default='default',help='Prompt disjoint CPU surface reads; default preserves backend policy, 0 uses batch-end service')
     ap.add_argument('--cpu-surface-flush',choices=('default','0','1'),default='default',help='Submit recorded writes needed by queued CPU reads at the next draw boundary or idle pump')
     ap.add_argument('--prompt-flip',action='store_true',help='Deliver the drained frame completion at take and wake its guest waiter at the original refresh limit')
+    ap.add_argument('--vblank-period-ns',type=int,default=0,help='Emulated vblank period in nanoseconds, 8000000..100000000; 0 keeps the build default. Needs a build with GCM_VBLANK_PERIOD_NS support. The period caps the frame rate in prompt-flip mode')
     ap.add_argument('--profile-flip',action='store_true',help='Record flip wait, vblank and guest delivery latency in groups of 64 waits')
     ap.add_argument('--drain-overlap',choices=('default','0','1'),default='default',help='Overlap recording with a submitted capacity batch; default preserves backend policy')
     ap.add_argument('--texture-retention',choices=('0','1'),default='0',help='Explicit reference or bounded persistent DX12 texture cache')
@@ -157,6 +158,7 @@ def main():
             any(pc < 0 or pc > 0x3fffc or pc % 4 for pc in args.job_capture_execution_pc)):
         raise SystemExit('Execution PC selection requires --capture-jobs and up to 32 aligned SPU PCs in 0..0x3fffc')
     if not 0<=args.texture_cache_mib<=4096: ap.error("Texture cache target must be 0..4096 MiB")
+    if args.vblank_period_ns and not 8000000<=args.vblank_period_ns<=100000000: ap.error('--vblank-period-ns is 0 or 8000000..100000000')
     if args.job_capture_seconds is not None and (
             not args.capture_jobs or not args.menu_replay or
             not math.isfinite(args.job_capture_seconds) or not .05 <= args.job_capture_seconds <= 5):
@@ -287,6 +289,7 @@ def main():
     # Clear inherited diagnostics before applying the documented booting configuration.
     for key in list(env):
         if key.startswith(('SPU_','FLOW_','RSX_','GCM_','PAD_','FPS_','PM_','CAP_HAVOK','CAP_BIKE','LOADTIME_','AUDIO_','TEX_')) or key in ('FLIP_LAT','FP_PICK','SCREEN_AS_TEX','RD_WWSJOB_SHIM','VDEC_TRACE','FS_READ_ALL','SEMTID','SEM_WAITDBG','PS3_FSLOG','MS_JOB_CAPTURE_DIR','MS_JOB_CAPTURE_EXECUTION_PCS','MS_BOOT_MENU','MS_NATIVE_JOB_WAIT','MS_NATIVE_JOB_WAIT_PROFILE'):env.pop(key)
+    if args.vblank_period_ns:env['GCM_VBLANK_PERIOD_NS']=str(args.vblank_period_ns)
     env.update(PATH=str(c['ffmpeg']/'bin')+os.pathsep+env.get('PATH',''),PS3_VFS_ROOT=str(c['disc']),PS3_HDD0_ROOT=str(c['userdata']),PS3_SAVEDATA_ROOT=str(c['userdata']/'home/00000001/savedata'),AUDIO_MUTE='1',SCREEN_AS_TEX='0',PAD_FILE=str(out/'pad.txt'),FPS_STATS='1',FPS_STATS_CSV=str(out/'frames.csv'),RECOMP_TITLE='MotorStorm MV native')
     env.update(admitted['execution_environment'])
     env['MS_BOOT_MENU'] = '1' if menu_boot else '0'
@@ -466,7 +469,7 @@ def main():
     record['vsync']=args.vsync
     record['native_compressor_block']=args.native_compressor_block
     record['replay_observe_seconds']=args.replay_observe_seconds
-    record['environment'].update({k:v for k,v in env.items() if k in ('FLIP_LAT','GCM_FLIP_PROMPT','GCM_FLIP_AT_TAKE','PERF','D3D12_DBG','RSX_VSYNC','RSX_TEXTURE_RETENTION','RSX_TEXTURE_CACHE_MIB','RSX_TEX_MIPS','RSX_CPU_SURFACE_PROFILE','MS_DEPTH_OBSERVER') or k.startswith(('MS_NATIVE_','PS3RECOMP_VM_WRITE_WATCH','RSX_VC_'))})
+    record['environment'].update({k:v for k,v in env.items() if k in ('FLIP_LAT','GCM_FLIP_PROMPT','GCM_FLIP_AT_TAKE','GCM_VBLANK_PERIOD_NS','PERF','D3D12_DBG','RSX_VSYNC','RSX_TEXTURE_RETENTION','RSX_TEXTURE_CACHE_MIB','RSX_TEX_MIPS','RSX_CPU_SURFACE_PROFILE','MS_DEPTH_OBSERVER') or k.startswith(('MS_NATIVE_','PS3RECOMP_VM_WRITE_WATCH','RSX_VC_'))})
     record['environment'].update({k:env[k] for k in ('SPU_TASK_LIFECYCLE_TRACE','SPU_TASK_LIFECYCLE_IMAGE','SPU_INPLACE_MERGE','SPU_INPLACE_MERGE_IMAGES') if k in env})
     (out/'launch.json').write_text(json.dumps(record,indent=2)); print('Owned native PID',p.pid,'output',out,flush=True)
     window_ready=False

@@ -186,9 +186,11 @@ presentation, and prints `[gcm] vblank period <value> ns
 (GCM_VBLANK_PERIOD_NS)`. The period is the minimum interval between the flip
 completions the renderer takes, so the variable only acts together with the take:
 set it with `--prompt-flip`. The launcher clears every inherited `GCM_*` name and
-has no option for this variable, so a capped run needs a launcher option that
-sets and records `GCM_VBLANK_PERIOD_NS`, or a direct launch of the executable
-with `GCM_FLIP_PROMPT=1 GCM_FLIP_AT_TAKE=1 GCM_VBLANK_PERIOD_NS=<ns>`.
+sets and records `GCM_VBLANK_PERIOD_NS` only for `--vblank-period-ns`: use
+`--prompt-flip --vblank-period-ns 33366667` for 30 FPS and
+`--prompt-flip --vblank-period-ns 25000000` for 40 FPS. A direct launch of the
+executable with `GCM_FLIP_PROMPT=1 GCM_FLIP_AT_TAKE=1 GCM_VBLANK_PERIOD_NS=<ns>`
+is equivalent.
 
 Measured result: none.
 

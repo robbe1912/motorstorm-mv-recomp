@@ -303,6 +303,36 @@ class ExecutionProfileTests(unittest.TestCase):
     def test_flip_wait_and_diagnostics(self):
         self.check_flip_selection(prompt=True, profile=True)
 
+    def test_vblank_period_default_clears_inherited_key(self):
+        with patch.dict(os.environ, {'GCM_VBLANK_PERIOD_NS': '1'}):
+            record, env = self.launch()
+        self.assertNotIn('GCM_VBLANK_PERIOD_NS', env)
+        self.assertNotIn('GCM_VBLANK_PERIOD_NS', record['environment'])
+
+    def test_vblank_period_sets_and_records_the_period(self):
+        with patch.dict(os.environ, {'GCM_VBLANK_PERIOD_NS': '1'}):
+            record, env = self.launch('--prompt-flip', '--vblank-period-ns', '33366667')
+        self.assertEqual(env['GCM_VBLANK_PERIOD_NS'], '33366667')
+        self.assertEqual(record['environment']['GCM_VBLANK_PERIOD_NS'], '33366667')
+
+    def test_vblank_period_rejects_values_below_the_range(self):
+        with redirect_stderr(io.StringIO()) as errors:
+            with self.assertRaises(SystemExit) as caught:
+                self.launch('--vblank-period-ns', '7')
+        self.assertEqual(caught.exception.code, 2)
+        self.assertIn('--vblank-period-ns is 0 or 8000000..100000000', errors.getvalue())
+        self.assertEqual(self.calls, [])
+        self.assertFalse((self.root / 'temp/runs').exists())
+
+    def test_vblank_period_rejects_values_above_the_range(self):
+        with redirect_stderr(io.StringIO()) as errors:
+            with self.assertRaises(SystemExit) as caught:
+                self.launch('--vblank-period-ns', '100000001')
+        self.assertEqual(caught.exception.code, 2)
+        self.assertIn('--vblank-period-ns is 0 or 8000000..100000000', errors.getvalue())
+        self.assertEqual(self.calls, [])
+        self.assertFalse((self.root / 'temp/runs').exists())
+
     def check_surface_prompt_selection(self, mode):
         with patch.dict(os.environ, {'RSX_CPU_SURFACE_PROMPT': 'inherited'}):
             record, env = self.launch('--cpu-surface-prompt', mode)
