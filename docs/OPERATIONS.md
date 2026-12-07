@@ -309,6 +309,35 @@ The latest completed frame was 159 when the owned run stopped explicitly at
 capture of this clipping candidate; no freshness/ownership threshold changed.
 This verifies replay beyond the ordering boundary, not bike or race correctness.
 
+### Native frame time
+
+Issue #341 step DT5 is opt-in: `python scripts/project.py build --frame-time`.
+This defaults off. It sets `PORT_NATIVE_FRAME_TIME=ON` only for the verified
+production ELF. The build binds two lifted functions through the existing
+native binding: `GAMEFLOWMANAGER::onMsgUpdate` (`0x390BD4`) and
+`ApplicationProcessing` (`0x11238`). Build identity records the flag
+`frame_time` and the binding manifest.
+
+The two wrappers are handwritten replacement code. They are not bit-identical
+to the guest code. The rule for such code is one tracked folder:
+`src/motorstorm/`, the folder of the menu boot native. The file is
+`src/motorstorm/frame_time.cpp`.
+
+`MS_FRAME_TIME=1` is the default of that build. It enables the two changes.
+`MS_FRAME_TIME=0` calls only the original function in each wrapper. One
+executable then holds both arms of an A/B test.
+
+- Race countdown. The countdown runs on measured time. Its target is 3.00 s
+  at each frame rate. Before, it compared a frame counter with 180. That gave
+  6.00 s at 30 FPS and 4.50 s at 40 FPS.
+- UI step. Five 1/60 s words of the TOC hold the frame time of the host for
+  each frame. The ticker, the widget clock and the back-button fade read them.
+
+The A/B measurement is pending. This section states no gain. The lines
+`[dt5] countdown start` and `[dt5] countdown end` in the run log hold the
+measured countdown. `python scripts/check_frame_time.py` checks the countdown,
+the five words, the base arm and seven mutants.
+
 ### Havok worker threads
 
 The game starts two PPU threads for the Havok step. Each thread name is
