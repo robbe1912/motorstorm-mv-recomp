@@ -1,3 +1,9 @@
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
 #include "native_scene_api.h"
 #include <algorithm>
 #include <cstdio>
@@ -41,6 +47,58 @@ int main(int argc,char**){try{
  check(!motorstorm::game::world_transform_features(6,required,32,6),"Missing CPUID leaf rejected");
  check(!motorstorm::game::world_transform_features(7,required,0,6),"Missing AVX2 rejected");
  check(motorstorm::game::supports_native_world_transforms(),"Host supports native fixture");
+
+ // Byte-swapping copy: every whole-word length to 4096, every source and destination alignment.
+ // The reference loop is the earlier adapter code: one 4-byte memcpy, one swap, one 4-byte memcpy per word.
+ // Each buffer uses two mapped pages and ends at a third page that the process cannot read or write.
+ // A read past the source or a store past the target then stops the process with a fault exit code.
+ {
+ constexpr std::size_t limit=4096;
+ #ifdef _WIN32
+ SYSTEM_INFO info;GetSystemInfo(&info);const std::size_t page=info.dwPageSize;
+ auto reserve=[&](){return static_cast<unsigned char*>(VirtualAlloc(nullptr,3*page,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE));};
+ auto protect=[&](unsigned char* p){DWORD old=0;return VirtualProtect(p+2*page,page,PAGE_NOACCESS,&old)!=0;};
+ auto release=[&](unsigned char* p){VirtualFree(p,0,MEM_RELEASE);};
+ #else
+ const std::size_t page=std::size_t(sysconf(_SC_PAGESIZE));
+ auto reserve=[&](){void* p=mmap(nullptr,3*page,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);return p==MAP_FAILED?nullptr:static_cast<unsigned char*>(p);};
+ auto protect=[&](unsigned char* p){return mprotect(p+2*page,page,PROT_NONE)==0;};
+ auto release=[&](unsigned char* p){munmap(p,3*page);};
+ #endif
+ check(page>=limit,"Fixture page size");
+ unsigned char* source_page=reserve();unsigned char* target_page=reserve();
+ check(source_page&&target_page,"Fixture page allocation");
+ check(protect(source_page)&&protect(target_page),"Fixture page protection");
+ std::vector<unsigned char> expected(limit),actual(limit);
+ std::uint64_t random=0x9E3779B97F4A7C15ull;
+ auto next=[&](){random^=random<<13;random^=random>>7;random^=random<<17;return random;};
+ std::size_t cases=0;
+ for(std::size_t bytes=0;bytes<=limit;bytes+=4)for(unsigned sa=0;sa<4;++sa)for(unsigned da=0;da<4;++da) {
+  // Align the start as requested and keep the end at the protected page.
+  auto place=[&](unsigned char* base,std::size_t size,unsigned alignment){
+   const std::size_t pad=(std::size_t(base+2*page)-size-alignment)%4;
+   return base+2*page-size-pad;
+  };
+  unsigned char* from=place(source_page,bytes,sa);unsigned char* to=place(target_page,bytes,da);
+  check(std::size_t(from)%4==sa&&std::size_t(to)%4==da,"Fixture alignment");
+  for(std::size_t i=0;i<bytes;++i) {
+   const unsigned kind=unsigned(next()&3);   // 0: random, 1: high bit set, 2: all ones, 3: zero
+   from[i]=kind==3?0:kind==2?0xff:kind==1?unsigned(next())|0x80:unsigned(next());
+  }
+  std::fill(to,to+bytes,0x5A);
+  for(std::size_t i=0;i<bytes;i+=4) {
+   std::uint32_t word;std::memcpy(&word,from+i,4);
+   word=(word>>24)|((word>>8)&0xff00)|((word<<8)&0xff0000)|(word<<24);
+   std::memcpy(expected.data()+i,&word,4);
+  }
+  motorstorm_scene_fixture_swap_copy(from,to,bytes);
+  std::memcpy(actual.data(),to,bytes);
+  check(std::memcmp(actual.data(),expected.data(),bytes)==0,"Swap copy bytes differ from the reference loop");
+  ++cases;
+ }
+ release(source_page);release(target_page);
+ std::printf("PASS swap copy: %zu whole-word length and alignment cases equal the reference loop\n",cases);
+ }
  ppu_context ctx;prepare(ctx);auto saved=bytes;
  if(argc>1){invoke(ctx);check(calls==1&&bytes==saved,"Disabled native path retains original");std::puts("PASS original reference mode");return 0;}
  matrix(0x5000,3,5,7);matrix(0x5040,14,18,24);bytes[0x2028]=0;auto expected=bytes;bytes=saved;vm_base=bytes.data();

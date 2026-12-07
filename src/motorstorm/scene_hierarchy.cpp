@@ -13,6 +13,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <stdexcept>
+#if defined(_MSC_VER)
+#include <intrin.h>
+#endif
 #include <vector>
 
 void game_original_scene_list_evaluate(ppu_context*);
@@ -39,6 +42,28 @@ void range(std::uint64_t address,std::size_t bytes) {
 }
 std::uint32_t swap32(std::uint32_t x) {
     return (x>>24)|((x>>8)&0xff00)|((x<<8)&0xff0000)|(x<<24);
+}
+std::uint32_t bswap32(std::uint32_t x) {
+#if defined(_MSC_VER)
+    return _byteswap_ulong(x);
+#else
+    return __builtin_bswap32(x);
+#endif
+}
+// Byte-swapping copy of whole words from a host buffer into guest memory.
+// Source and destination are different memories (host vector, guest VM), so
+// they cannot overlap. Words are stored in ascending address order, as before.
+void swap_copy_words(const unsigned char* source,unsigned char* target,std::size_t bytes) {
+    std::size_t i=0;
+    for(;i+32<=bytes;i+=32) {
+        std::uint32_t words[8];
+        for(unsigned k=0;k<8;++k){std::memcpy(words+k,source+i+4*k,4);words[k]=bswap32(words[k]);}
+        for(unsigned k=0;k<8;++k)std::memcpy(target+i+4*k,words+k,4);
+    }
+    for(;i<bytes;i+=4) {
+        std::uint32_t word;std::memcpy(&word,source+i,4);word=bswap32(word);
+        std::memcpy(target+i,&word,4);
+    }
 }
 template<class T> std::vector<T> read_array(std::uint32_t address,std::size_t count) {
     static_assert(sizeof(T)%4==0);
@@ -102,11 +127,8 @@ template<class T> bool guest_array_differs(const std::vector<T>& expected,std::u
     return false;
 }
 template<class T> void native_commit_array(std::uint32_t address,const std::vector<T>& values) {
-    const auto* source=reinterpret_cast<const unsigned char*>(values.data());
-    for(std::size_t i=0;i<values.size()*sizeof(T);i+=4) {
-        std::uint32_t word;std::memcpy(&word,source+i,4);word=swap32(word);
-        std::memcpy(vm_base+address+i,&word,4);
-    }
+    static_assert(sizeof(T)%4==0);
+    swap_copy_words(reinterpret_cast<const unsigned char*>(values.data()),vm_base+address,values.size()*sizeof(T));
 }
 struct NativeWork {unsigned dirty=0;unsigned long long nodes=0;};
 NativeWork native_scene(std::uint32_t list) {
@@ -178,6 +200,12 @@ NativeWork native_scene(std::uint32_t list) {
     return work;
 }
 }
+
+#ifdef MOTORSTORM_SCENE_FIXTURE
+void motorstorm_scene_fixture_swap_copy(const unsigned char* source,unsigned char* target,std::size_t bytes) {
+    swap_copy_words(source,target,bytes);
+}
+#endif
 
 void motorstorm_scene_evaluate(ppu_context* ctx) {
     State* runtime_state=nullptr;

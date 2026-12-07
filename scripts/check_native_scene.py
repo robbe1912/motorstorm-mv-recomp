@@ -68,6 +68,19 @@ def main():
     result = run(mutant,'bad-commit')
     assert result.returncode == 1 and 'FAIL: Native world/flag transaction' in result.stderr, result.stdout+result.stderr
     print('PASS bad-commit mutant: returning without computed world writes is rejected')
+    # Copy mutants: each must fail the equality test with the reference loop.
+    for name, token, replacement, label in (
+            ('no-swap','words[k]=bswap32(words[k]);','(void)0;','missing byte swap'),
+            ('short-tail','for(;i<bytes;i+=4) {','for(;i+8<=bytes;i+=4) {','wrong tail length'),
+            ('overrun','for(;i+32<=bytes;i+=32) {','for(;i<bytes;i+=32) {','read past the source')):
+        assert text.count(token) == 1, token
+        path = out/(name+'.cpp')
+        path.write_text(text.replace(token,replacement))
+        result = run(path, name)
+        # A rejected copy mutant fails the equality check, or stops with a memory fault at the protected page.
+        rejected = ('FAIL: Swap copy' in result.stderr and result.returncode == 1) or (result.returncode not in (0, 1) and 'PASS' not in result.stdout)
+        assert rejected, name+': '+result.stdout+result.stderr
+        print('PASS %s mutant: %s is rejected' % (name, label))
 
 
 if __name__ == '__main__':
