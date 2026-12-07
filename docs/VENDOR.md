@@ -4276,8 +4276,9 @@ Game source commit: this branch. Not in the fork.
 It prints only when `SPURS_TASKSET_TRACE` has the exact value `1`. The function
 reads the environment variable once under the task lifecycle lock and caches
 the result in a static flag. It prints after it releases the lock. Every error
-diagnostic on `stderr`, the `SPURS_TASKSET_TRACE` argument dump on `stderr`,
-and all guest state updates remain unchanged.
+and all guest state updates remain unchanged. The `SPURS_TASKSET_TRACE`
+argument dump on `stderr` also remains unchanged. Its switch is now read once
+too (see "Bounded caches on the SPURS task path" below).
 
 `python scripts/check_spurs_task_log.py` compiles the production
 `cellSpursCreateTask` body with `spurs_taskset.c` and `spu_task_lifecycle.c`
@@ -4287,6 +4288,50 @@ the cached flag does not re-read later environment changes, and that the null
 taskset, uninitialized taskset, and full-taskset error diagnostics still print
 on `stderr`. Five source mutants must fail: gate removed, gate inverted, cached
 value never set, cache not static, and exact value check ignored.
+
+Measured result: none. No run yet.
+
+## Bounded caches on the SPURS task path
+
+Game source commit: this branch. The fork change is
+`robbe1912/ps3recomp` PR 28 (`perf/havok-task-path`, base `combined`).
+
+`cellSpursCreateTask` takes the size of the task image from
+`task_image_size()`. The helper keeps one image in a single-entry cache under
+its own SRW lock. The cache returns the kept size only when the pointer, the
+ELF header, the program header table and the section header table are
+byte-equal to the copies of the measurement. Each table is at most 4096 bytes
+and lies inside the 2 MiB limit. An image is kept at its second measurement in
+a row, so alternating images do not lose their measurement. The result always
+equals `spu_elf_image_size(image, 2 MiB)`. The argument dump reads
+`SPURS_TASKSET_TRACE` through `taskset_trace_enabled()`, which reads the
+variable once. The second read of the switch at `runtime/spu/spu_lifted_job.h`
+is not changed.
+
+`python scripts/check_spurs_task_image_size.py` executes the production
+helper block with the production `spu_elf_image_size` against an authored
+fixture. It checks that a kept size equals a new measurement, that a change of
+the header, a table or a data byte gives a new measurement, that oversized
+tables and small entry sizes are not kept, that the switch is read once and
+that threads see one cache. Nine source mutants must fail.
+
+`spu_ipm_context_eligible(spu)` in `spu_inplace_merge.h` holds one flag per
+context: does a PUT of the context merge or teach at all. A context of the
+policy module, of `module_img_a00`, a resident task, a legacy overlay, image
+zero or any resident code span keeps the old path. Every other context caches
+its image and the answer of `spu_ipm_image_allowed`. `spu_ipm_invalidate`,
+`spu_ipm_invalidate_ea`, `spu_ipm_note_get` and `spu_ipm_put_snap_mode` return
+before their first record loop when the flag is clear. `python
+scripts/check_spu_inplace_merge.py` rejects 27 mutants: the former 16 and 11
+new mutants of the flag.
+
+`spu_wrch_channel` in `spu_channels.c` latches the six MFC parameter channels
+(LSA, EAH, EAL, Size, TagID, WrTagMask) with a direct store into the context.
+The stores are the stores of `mfc_channel_write`. The channels no longer look
+the private MFC engine up. `MFC_Cmd` and `MFC_WrTagUpdate` keep their path
+through the engine. The channel history (`SPU_CHHIST`) still counts the six
+writes. `python scripts/check_spu_wrch_registers.py` executes the production
+function against an authored fixture and rejects five mutants.
 
 Measured result: none. No run yet.
 

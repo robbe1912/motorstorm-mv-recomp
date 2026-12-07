@@ -6,12 +6,13 @@
  * helpers directly, the way mfc_do_transfer and the atomic command path call
  * them. Exit 0 = every case holds; 1 = a case failed.
  *
- * Helper contract this fixture assumes (see check_spu_inplace_merge.py):
+ * Helper contract this fixture assumes (see scripts/check_spu_inplace_merge.py):
  *   spu_ipm_note_get(spu, lsa, ea, size, ls)
  *   spu_ipm_put_snap(spu, lsa, ea, size) -> uint8_t* or NULL
  *   spu_ipm_put_snap_mode(spu, lsa, ea, size, allow_merge)
  *   spu_ipm_copy(dst, ls, size, snap)
  *   spu_ipm_invalidate(spu, lsa, size)
+ *   spu_ipm_invalidate_ea(spu, ea, size)
  *   spu_ipm_learned(key, image_id, any_image) / spu_ipm_learn(key, image_id)
  *   spu_ipm_for(spu) -> spu_ipm_state*, one state per context
  */
@@ -32,7 +33,9 @@ typedef struct job {
     spu_context          ctx;
     spu_ipm_state        ipm;
 } job;
-spu_ipm_state* spu_ipm_for(spu_context* spu) { return &((job*)spu)->ipm; }
+/* The fixture counts the lookups: the flag of a filtered image removes them. */
+static unsigned g_state_lookups;
+spu_ipm_state* spu_ipm_for(spu_context* spu) { g_state_lookups++; return &((job*)spu)->ipm; }
 
 /* External DMA and observation dependencies of spu_dma.h, inert here. */
 static uint8_t memory[0x100000];
@@ -114,6 +117,16 @@ static void job_free(spu_context* c)
     free((job*)c);
 }
 
+/* A context with no resident code, no resident task, no module and no
+ * overlay: it runs its image for its whole run. */
+static spu_context* plain_new(int image)
+{
+    job* j = (job*)calloc(1, sizeof *j);
+    spu_context_init(&j->ctx, 0);
+    j->ctx.image_id = image;
+    return &j->ctx;
+}
+
 /* The DMA paths in mfc_do_transfer, reduced to the merge calls. */
 static void get(spu_context* c, uint32_t lsa, uint32_t ea, uint32_t size)
 {
@@ -129,6 +142,15 @@ static void put_mode(spu_context* c, uint32_t lsa, uint32_t ea, uint32_t size, i
 {
     uint8_t* snap = spu_ipm_on() ? spu_ipm_put_snap_mode(c, lsa, ea, size, allow_merge) : NULL;
     spu_ipm_copy(guest(ea), c->ls + lsa, size, snap);
+}
+
+/* A GET on a context whose issuer image can change: the old path makes a
+ * record and looks the merge state up. */
+static int keeps_records(spu_context* c, uint32_t lsa)
+{
+    unsigned lookups = g_state_lookups;
+    get(c, lsa, EA + 0x8000, 512);
+    return g_state_lookups > lookups && spu_ipm_for(c)->next == 1;
 }
 /* An SPU store into local store. */
 static void ls_fill(spu_context* c, uint32_t lsa, uint32_t n, uint8_t v) { fill(c->ls + lsa, n, v); }
@@ -146,6 +168,14 @@ int main(int argc, char** argv)
         check(all(guest(EA), SIZE, 0x21), "disabled configuration writes every LS byte");
         check(!spu_ipm_learned(KEY(EA, SIZE), 211, 0), "disabled configuration learns nothing");
         job_free(disabled);
+        /* The flag of a filtered or disabled image removes bookkeeping only. */
+        spu_context* plain = plain_new(211);
+        fill(guest(EA), SIZE, 0x31);
+        get(plain, 0x6400, EA, SIZE);
+        fill(guest(EA), 64, 0xAA);
+        put(plain, 0x6400, EA, SIZE);
+        check(all(guest(EA), 64, 0x31), "disabled configuration: a plain context writes every LS byte");
+        job_free(plain);
         return failures ? 1 : 0;
     }
 #ifdef _WIN32
@@ -389,6 +419,48 @@ int main(int argc, char** argv)
           "resumed GET cannot train the acknowledging image");
     mfc_engine_destroy(&list_engine);
     job_free(z);
+
+    /* 20. A plain context runs its image for its whole run. Image 214 is not
+     * in the filter: its PUT writes every byte, as before, and the merge
+     * helpers no longer look its state up. */
+    spu_context* p = plain_new(214);
+    unsigned lookups = g_state_lookups;
+    fill(guest(EA), SIZE, 0xA1); get(p, LSA, EA, SIZE);
+    fill(guest(EA), 64, 0xAA);                        /* PPU store mid-job */
+    ls_fill(p, LSA + 5 * 64, 64, 0x5A);               /* the job changes node 5 */
+    put(p, LSA, EA, SIZE);
+    spu_ipm_invalidate(p, LSA, SIZE);
+    spu_ipm_invalidate_ea(p, EA, SIZE);
+    check(g_state_lookups == lookups, "filtered image: no merge state lookup at GET, PUT or invalidate");
+    check(all(guest(EA), 5 * 64, 0xA1) && all(guest(EA) + 5 * 64, 64, 0x5A) &&
+          all(guest(EA) + 6 * 64, SIZE - 6 * 64, 0xA1), "filtered image: the PUT writes every byte");
+    check(!spu_ipm_learned(KEY(EA, SIZE), 214, 0), "filtered image learns nothing");
+    check(spu_ipm_for(p)->next == 0, "filtered image: no record");
+
+    /* 21. The same context now runs image 211. The flag is read again: the
+     * GET makes a record and the PUT merges the range 211 learned (case 1). */
+    p->image_id = 211;
+    fill(guest(EA), SIZE, 0xA2); get(p, LSA, EA, SIZE);
+    fill(guest(EA), 64, 0xAA);                        /* PPU store mid-job */
+    put(p, LSA, EA, SIZE);
+    check(all(guest(EA), 64, 0xAA), "image change: a permitted image merges again");
+    check(spu_ipm_for(p)->next == 1, "image change: the GET made a record");
+    job_free(p);
+
+    /* 22. The issuer image of these contexts can change: they keep every
+     * record of the old path. */
+    spu_context* q = plain_new(214); q->policy_mode = 1;
+    check(keeps_records(q, LSA), "policy module context keeps its records"); job_free(q);
+    q = plain_new(214); q->module_img_a00 = 1;
+    check(keeps_records(q, LSA), "persistent module context keeps its records"); job_free(q);
+    q = plain_new(214); q->resident_task = 1;
+    check(keeps_records(q, LSA), "resident task context keeps its records"); job_free(q);
+    q = plain_new(214); q->resident_ovl = 1;
+    check(keeps_records(q, LSA), "legacy overlay context keeps its records"); job_free(q);
+    q = plain_new(214); q->resident_code[1].image_id = 214;
+    check(keeps_records(q, LSA), "resident code span context keeps its records"); job_free(q);
+    q = plain_new(0);
+    check(keeps_records(q, LSA), "image zero context keeps its records"); job_free(q);
     job_free(x); job_free(c);
     check(g_spu_ipm_stat[0] >= 4 && g_spu_ipm_stat[1] > 0 && g_spu_ipm_stat[2] >= 1, "counters");
     printf(failures ? "FAILED %d\n" : "PASS\n", failures);

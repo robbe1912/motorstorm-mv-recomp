@@ -21,6 +21,9 @@ ROOT = Path(__file__).resolve().parent.parent
 SPU = ROOT / 'vendor/ps3recomp/runtime/spu'
 FIXTURE = ROOT / 'scripts/fixtures/spu_inplace_merge.c.in'
 
+FLAG_AT = '    if (!spu_ipm_context_eligible(spu)) return;\n'
+OLD_PATH = ('    if (spu->policy_mode || spu->module_img_a00 || spu->resident_task || spu->resident_ovl ||\n')
+
 # Each removes one guard; the fixture must fail on every one.
 MUTANTS = [
     ('copy-every-chunk', 'if (memcmp(ls + o, snap + o, 16)) memcpy(dst + o, ls + o, 16);',
@@ -69,6 +72,46 @@ MUTANTS = [
      '                spu_ipm_note_get',
      '            if (1)\n'
      '                spu_ipm_note_get'),
+    # The flag of a context: one guard per entry point, one term per case.
+    ('flag-at-get-ignored',
+     FLAG_AT + '    spu_ipm_invalidate(spu, lsa, size);',
+     '    spu_ipm_invalidate(spu, lsa, size);'),
+    ('flag-at-put-ignored',
+     '        __atomic_load_n(&spu->ipm_ls_exposed, __ATOMIC_ACQUIRE)) return NULL;\n'
+     '    if (!spu_ipm_context_eligible(spu)) return NULL;',
+     '        __atomic_load_n(&spu->ipm_ls_exposed, __ATOMIC_ACQUIRE)) return NULL;'),
+    ('flag-at-invalidate-ignored',
+     FLAG_AT + '    spu_ipm_state* state = spu_ipm_for(spu);\n'
+     '    for (uint32_t i = 0; i < SPU_IPM_RING; ++i) {\n'
+     '        spu_ipm_record* r = &state->records[i];\n'
+     '        if (r->has && lsa < r->lsa + r->size && r->lsa < lsa + size)',
+     '    spu_ipm_state* state = spu_ipm_for(spu);\n'
+     '    for (uint32_t i = 0; i < SPU_IPM_RING; ++i) {\n'
+     '        spu_ipm_record* r = &state->records[i];\n'
+     '        if (r->has && lsa < r->lsa + r->size && r->lsa < lsa + size)'),
+    ('flag-at-invalidate-ea-ignored',
+     FLAG_AT + '    spu_ipm_state* state = spu_ipm_for(spu);\n'
+     '    for (uint32_t i = 0; i < SPU_IPM_RING; ++i) {\n'
+     '        spu_ipm_record* r = &state->records[i];\n'
+     '        if (r->has && (uint64_t)ea < (uint64_t)r->ea + r->size &&',
+     '    spu_ipm_state* state = spu_ipm_for(spu);\n'
+     '    for (uint32_t i = 0; i < SPU_IPM_RING; ++i) {\n'
+     '        spu_ipm_record* r = &state->records[i];\n'
+     '        if (r->has && (uint64_t)ea < (uint64_t)r->ea + r->size &&'),
+    ('flag-read-once', '    if (spu->ipm_image != spu->image_id) {',
+     '    if (!spu->ipm_image) {'),
+    ('policy-context-flagged', OLD_PATH,
+     '    if (spu->module_img_a00 || spu->resident_task || spu->resident_ovl ||\n'),
+    ('module-context-flagged', OLD_PATH,
+     '    if (spu->policy_mode || spu->resident_task || spu->resident_ovl ||\n'),
+    ('task-context-flagged', OLD_PATH,
+     '    if (spu->policy_mode || spu->module_img_a00 || spu->resident_ovl ||\n'),
+    ('overlay-context-flagged', OLD_PATH,
+     '    if (spu->policy_mode || spu->module_img_a00 || spu->resident_task ||\n'),
+    ('image-zero-context-flagged', '        spu->image_id == 0)\n        return 1;',
+     '        0)\n        return 1;'),
+    ('span-context-flagged', '        if (spu->resident_code[r].image_id) return 1;',
+     '        if (0) return 1;'),
 ]
 
 
@@ -100,6 +143,16 @@ def source_checks(spu, inc, ctx, reg, chan, dma):
     require('long long g_spu_ipm_stat[4];' in inc,
             'spu_inplace_merge_runtime.inc defines the merge counters')
     require('#define SPU_IPM_KEYS 4096u' in spu, 'key table size matches its definition')
+    require(spu.count(FLAG_AT) == 3,
+            'invalidate, invalidate_ea and note_get test the flag first')
+    require(spu.count('    if (!spu_ipm_context_eligible(spu)) return NULL;') == 1,
+            'put_snap_mode tests the flag first')
+    for name, first in (('spu_ipm_invalidate(', 'if (r->has && lsa < r->lsa + r->size'),
+                        ('spu_ipm_invalidate_ea(', 'if (r->has && (uint64_t)ea < (uint64_t)r->ea'),
+                        ('spu_ipm_note_get(', 'spu_ipm_invalidate(spu, lsa, size);')):
+        at = spu.index('static inline void ' + name)
+        require(FLAG_AT in spu[at:spu.index(first, at)],
+                name + ' returns before its first record loop when the flag is clear')
 
 
 def build_run(out, name, mutation, spu_dir, platform_dir, env):
