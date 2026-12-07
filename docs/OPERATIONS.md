@@ -216,6 +216,14 @@ passed. A newer completed presenting frame before selection or PAD_FILE replacem
 requires fresh gate validation. The regression changes a secondary condition while
 preserving the caption and checks that neither route writes a command.
 
+Throttle in a replay: a profile may carry the optional key `gameplay_hold` with an
+integer `mask` and integer `polls`. The only accepted mask is 0x0200 (R2, the race
+throttle) and polls run 1..600000. `menu_replay.replay` writes one hold after the last
+required step succeeds, including after a stalled-screen continuation of that step, and
+records it as `gameplay_hold` in `menu-replay.json`. The vehicle rides the throttle until
+it hits something; the replay has no steering. Frame times from a run with the hold are
+not comparable with runs without it, because the race now drives deep gameplay.
+
 ### Native menu boot
 
 Supported debug-US builds enable the identity-checked startup policy by default.
