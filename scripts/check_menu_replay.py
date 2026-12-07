@@ -218,6 +218,44 @@ class PadSendTests(unittest.TestCase):
                     send(frame, stalled=True)
             self.assertEqual(list(root.glob('pad-*.pending')), [])
 
+    def test_hold_writes_the_throttle_once_and_never_without_ownership(self):
+        with tempfile.TemporaryDirectory() as d, patch('native_pad.psutil.Process') as factory:
+            root = Path(d).resolve()
+            self.fixture(root, factory.return_value)
+            written = []
+            replace = os.replace
+            def acknowledge(source, target):
+                written.append((Path(source).name, Path(source).read_text()))
+                replace(source, target)
+                (root / 'native.log').write_text('[cellPad] PAD_FILE press 0x0200\n')
+            with patch('native_pad.os.replace', side_effect=acknowledge), patch('native_pad.time.sleep'):
+                event = native_pad.hold(root, 0x0200, 60000, 'gameplay-hold')
+            self.assertTrue(event['gameplay_hold'])
+            self.assertTrue(event['acknowledged'])
+            self.assertEqual(written[0][1], '0x0200 60000\n')
+            self.assertTrue(written[0][0].startswith('pad-') and written[0][0].endswith('.pending'))
+            self.assertEqual((root / 'pad.txt').read_text(), '0x0200 60000\n')
+            self.assertEqual(json.loads((root / 'navigation.jsonl').read_text().strip())['polls'], 60000)
+            self.assertEqual(list(root.glob('pad-*.pending')), [])
+        for invalid in ((0x4000, 60000), (0x0200, 0), (0x0200, 600001), (0, 40)):
+            with self.subTest(hold=invalid), tempfile.TemporaryDirectory() as d, \
+                 patch('native_pad.psutil.Process') as factory:
+                root = Path(d).resolve()
+                self.fixture(root, factory.return_value)
+                with self.assertRaises(ValueError):
+                    native_pad.hold(root, *invalid, 'gameplay-hold')
+                self.assertEqual((root / 'pad.txt').read_text(), '0\n')
+                self.assertFalse((root / 'navigation.jsonl').exists())
+        with tempfile.TemporaryDirectory() as d, patch('native_pad.psutil.Process') as factory:
+            root = Path(d).resolve()
+            self.fixture(root, factory.return_value)
+            (root / 'final.json').write_text('{}')
+            with self.assertRaisesRegex(ValueError, 'not live'):
+                native_pad.hold(root, 0x0200, 60000, 'gameplay-hold')
+            self.assertEqual((root / 'pad.txt').read_text(), '0\n')
+            self.assertFalse((root / 'navigation.jsonl').exists())
+            self.assertEqual(list(root.glob('pad-*.pending')), [])
+
 
 class MenuReplayTests(unittest.TestCase):
     def test_normal_action_requires_distinct_consecutive_matching_captures(self):
@@ -685,6 +723,109 @@ class MenuReplayTests(unittest.TestCase):
                 result = replay(root, path, timeout=100, retry_delay=6.0)
             self.assertEqual(calls, [('0', 0x4000), ('0-retry', 0x4000), ('2', 0x40)])
             self.assertEqual(result['step_retries'], 1)
+            self.assertTrue(result['target_observed'])
+
+    def test_gameplay_hold_key_loads_and_rejects_invalid_forms(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            frame = root / 'state.bmp'
+            synthetic_bmp(frame, 25)
+            state = dict(reference=str(frame), roi=[0, 0, 80, 40], label='synthetic state')
+            route = dict(schema=1, elf_sha256='synthetic identity',
+                         steps=[dict(state, mask=0x4000, polls=4)], target=state)
+            path = root / 'route.json'
+            path.write_text(json.dumps(route))
+            self.assertNotIn('gameplay_hold', load_profile(path))
+            for valid in (dict(mask=0x0200, polls=60000), dict(mask=0x0200, polls=1),
+                          dict(mask=0x0200, polls=600000)):
+                with self.subTest(hold=valid):
+                    path.write_text(json.dumps(dict(route, gameplay_hold=valid)))
+                    self.assertEqual(load_profile(path)['gameplay_hold'], valid)
+            for invalid in (dict(mask=0x4000, polls=60000), dict(mask=0x0200, polls=0),
+                            dict(mask=0x0200, polls=600001), dict(mask=0x0200, polls=-1),
+                            dict(mask=-512, polls=60000), [0x0200, 60000], '0x0200 60000',
+                            dict(polls=60000), dict(mask=0x0200), dict(mask='0x0200', polls=60000)):
+                with self.subTest(invalid=invalid):
+                    path.write_text(json.dumps(dict(route, gameplay_hold=invalid)))
+                    with self.assertRaises(ValueError):
+                        load_profile(path)
+
+    def test_replay_holds_the_throttle_once_after_the_last_required_step(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            states = []
+            for n, left in enumerate((10, 40, 60)):
+                p = root / f'{n}.bmp'
+                synthetic_bmp(p, left)
+                states.append(dict(reference=str(p), roi=[0, 0, 80, 40], label=f'synthetic {n}'))
+            profile = dict(schema=1, elf_sha256='synthetic identity',
+                           steps=[dict(states[0], mask=0x4000, polls=4),
+                                  dict(states[1], mask=0x40, polls=4)], target=states[2],
+                           gameplay_hold=dict(mask=0x0200, polls=60000))
+            path = root / 'route.json'
+            path.write_text(json.dumps(profile))
+            calls = []
+            def acknowledged(run, reference, roi, mask, polls, label, **kwargs):
+                calls.append(('send', label))
+                return dict(observed_frame=str(reference), acknowledged=True)
+            def held(run, mask, polls, label):
+                calls.append(('hold', mask, polls, label))
+                return dict(label=label, mask=f'0x{mask:04X}', polls=polls, acknowledged=True,
+                            gameplay_hold=True)
+            def run_replay():
+                with patch('menu_replay.owned', return_value={'elf_sha256': 'synthetic identity'}), \
+                     patch('menu_replay.latest_frame', side_effect=[Path(s['reference']) for s in states]), \
+                     patch('menu_replay.send', side_effect=acknowledged), \
+                     patch('menu_replay.hold', side_effect=held), patch('menu_replay.time.sleep'):
+                    return replay(root, path)
+            result = run_replay()
+            self.assertEqual(calls, [('send', 'synthetic 0'), ('send', 'synthetic 1'),
+                                     ('hold', 0x0200, 60000, 'gameplay-hold')])
+            self.assertEqual(result['gameplay_hold']['label'], 'gameplay-hold')
+            self.assertTrue(result['target_observed'])
+            calls.clear()
+            del profile['gameplay_hold']
+            path.write_text(json.dumps(profile))
+            result = run_replay()
+            self.assertEqual([kind for kind, *_ in calls], ['send', 'send'])
+            self.assertNotIn('gameplay_hold', result)
+
+    def test_replay_holds_the_throttle_after_the_stalled_last_step(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            first, loaded, stalled, target = [root / f'{n}.bmp' for n in range(4)]
+            for frame, left in zip((first, loaded, stalled, target), (10, 25, 36, 58)):
+                synthetic_bmp(frame, left)
+            def state(frame, **kw):
+                return dict(reference=str(frame), roi=[0, 0, 80, 40], mode='pixels', **kw)
+            profile = dict(schema=1, elf_sha256='synthetic identity',
+                           steps=[state(first, label='class', mask=0x4000, polls=4),
+                                  state(loaded, label='race-confirmation', mask=0x4000, polls=4,
+                                        stall=state(stalled, after_s=10))],
+                           target=state(target, label='race'),
+                           gameplay_hold=dict(mask=0x0200, polls=60000))
+            path = root / 'route.json'
+            path.write_text(json.dumps(profile))
+            clock = itertools.count(0, 5)
+            calls = []
+            def acknowledged(run, reference, *args, **kw):
+                calls.append(('send', kw.get('expected_frame')))
+                return dict(observed_frame=reference, acknowledged=True)
+            def held(run, mask, polls, label):
+                calls.append(('hold', mask, polls, label))
+                return dict(label=label, acknowledged=True, gameplay_hold=True)
+            os.utime(stalled, (time.time() - 60, time.time() - 60))
+            with patch('menu_replay.owned', return_value={'elf_sha256': 'synthetic identity'}), \
+                 patch('menu_replay.latest_frame', side_effect=[first, stalled, stalled, target]), \
+                 patch('menu_replay.send', side_effect=acknowledged), \
+                 patch('menu_replay.hold', side_effect=held), \
+                 patch('menu_replay.time.monotonic', side_effect=lambda: next(clock)), \
+                 patch('menu_replay.time.sleep'):
+                result = replay(root, path)
+            self.assertEqual([kind for kind, *_ in calls], ['send', 'send', 'hold'])
+            self.assertEqual(calls[-1], ('hold', 0x0200, 60000, 'gameplay-hold'))
+            self.assertEqual(len(result['stalled_inputs']), 1)
+            self.assertEqual(result['gameplay_hold']['label'], 'gameplay-hold')
             self.assertTrue(result['target_observed'])
 
 

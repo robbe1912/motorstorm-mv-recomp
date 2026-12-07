@@ -4,7 +4,7 @@ import math
 import time
 from pathlib import Path
 
-from native_pad import frame_signature, latest_frame, owned, send, similarity
+from native_pad import frame_signature, hold, latest_frame, owned, send, similarity
 
 
 def references(state):
@@ -103,6 +103,13 @@ def load_profile(path):
         if n < len(states) - 1:
             if step.get('mask') not in (0x4000, 8, 16, 32, 64, 128) or not 1 <= step.get('polls', 0) <= 8:
                 raise ValueError('Profile uses invalid button/hold')
+    hold_key = p.get('gameplay_hold')
+    if hold_key is not None:
+        if not isinstance(hold_key, dict) or type(hold_key.get('mask')) is not int or \
+                type(hold_key.get('polls')) is not int:
+            raise ValueError('gameplay_hold requires integer mask and polls')
+        if hold_key['mask'] != 0x0200 or not 1 <= hold_key['polls'] <= 600000:
+            raise ValueError('gameplay_hold uses the race throttle 0x0200 with 1..600000 polls')
     return p
 
 
@@ -141,6 +148,14 @@ def replay(run, profile_path, timeout=480, retry_delay=6.0, max_step_retries=3):
     result = dict(profile=str(Path(profile_path).resolve()), target_observed=False,
                   graphics_correctness_verified=False, desktop_control=False, inputs=0,
                   optional_inputs=[], stalled_inputs=[], step_retries=0)
+
+    def throttle_after_last_step():
+        # One long throttle hold once every required step is done; the race then drives itself.
+        hold_key = profile.get('gameplay_hold')
+        if hold_key is None or index < len(profile['steps']):
+            return
+        result['gameplay_hold'] = hold(run, hold_key['mask'], hold_key['polls'], 'gameplay-hold')
+
     try:
         while True:
             now = time.monotonic()
@@ -190,6 +205,7 @@ def replay(run, profile_path, timeout=480, retry_delay=6.0, max_step_retries=3):
                             matching_frames = 0
                             step_retries = 0
                             index += 1
+                            throttle_after_last_step()
                             continue
                     # If a single press was missed and the previous step's observed screen
                     # is still displayed after retry_delay, re-send only against that verified screen.
@@ -230,6 +246,7 @@ def replay(run, profile_path, timeout=480, retry_delay=6.0, max_step_retries=3):
                             stalled_done.add(index)
                             result['stalled_inputs'].append(event)
                             index += 1
+                            throttle_after_last_step()
                             continue
                 except ValueError as exc:
                     # A concurrently completed frame can invalidate the pre-send screen gate.

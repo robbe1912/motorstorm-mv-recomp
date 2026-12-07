@@ -183,6 +183,57 @@ def send(run, reference, roi, mask, polls, label, timeout=15, mode='text', *, ex
     return event
 
 
+def hold(run, mask, polls, label):
+    """One long throttle hold after the last required replay step; no screen gate."""
+    if mask not in (0x0200,) or not 1 <= polls <= 600000:
+        raise ValueError('Use the race throttle 0x0200 with 1..600000 polls')
+    run = Path(run).resolve()
+    owned(run)
+    pad = run / 'pad.txt'
+    if pad.read_text().strip() not in ('', '0'):
+        raise ValueError('PAD_FILE has an unconsumed command')
+    log = run / 'native.log'
+    offset = log.stat().st_size
+    fd, pending = tempfile.mkstemp(prefix='pad-', suffix='.pending', dir=run)
+    try:
+        with os.fdopen(fd, 'w', encoding='ascii') as f:
+            f.write(f'0x{mask:04X} {polls}\n')
+        for attempt in range(6):
+            owned(run)
+            try:
+                os.replace(pending, pad)
+                break
+            except PermissionError:
+                if attempt == 5 or not Path(pending).exists():
+                    raise
+                time.sleep(.2)
+    finally:
+        if Path(pending).exists():
+            Path(pending).unlink()
+    receipt = f'[cellPad] PAD_FILE press 0x{mask:04X}'.encode()
+    acknowledged = False
+    tail = b''
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        owned(run)
+        with log.open('rb') as f:
+            f.seek(offset)
+            chunk = f.read(1024 * 1024)
+            offset = f.tell()
+        combined = tail + chunk
+        tail = combined[-256:]
+        if receipt in combined:
+            acknowledged = True
+            break
+        time.sleep(.1)
+    event = dict(utc=datetime.datetime.now(datetime.timezone.utc).isoformat(), label=label,
+                 mask=f'0x{mask:04X}', polls=polls, acknowledged=acknowledged,
+                 desktop_control=False, gameplay_hold=True)
+    with (run / 'navigation.jsonl').open('a', encoding='utf-8') as f:
+        f.write(json.dumps(event) + '\n')
+    return event
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--run', type=Path, required=True)
