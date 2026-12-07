@@ -4763,6 +4763,9 @@ word again. It rejects 28 mutants: a switch read on each call, a folded check
 that ignores one switch, a mutable-state check held by the word, a word taken
 before a switch was read, and a publication or a take of the word that is
 removed. The check runs in both jobs of `.github/workflows/source-audit.yml`.
+The scan skip, the launch hook of the section `SPU launch hook` and the
+`SPU_LAUNCH_QUIET_IMAGES` list extend the check to 52 mutants. See the last
+section of this file.
 
 ## Native SPURS policy pass switch (issue #394)
 
@@ -5432,3 +5435,51 @@ keeps its own entry above.
    the `setjmp` switch and closes after it.
 
 Measured result: pending.
+## SPU dispatch diet: scan skip and quiet image list (#391)
+
+Fork branch `perf/spu-dispatch-diet` from `carry/wave3-vendor` `6855e7fe`
+(fork PR 25). Fork PR 29 holds the commits as a draft into `combined`. The
+fork test `tools/test_spu_admission_fold.py` (`70f9a324`) holds the proof of
+the admission word of the section above with 56 mutants. It passes in
+`mv-ci-linux:latest` (`PASS spu_admission_fold`, exit 0).
+
+1. Fork `f526dc01`, game `25b4fed1`: skip the stack-reset scan without entry.
+   Switches: none.
+   `spu_task_launch_check` called `spu_check_stack_reset` on each hop, also
+   while no entry was registered. The admission word holds
+   `SPU_ADM_NO_STACK_RESET` then. The check reads the word and makes the scan
+   only without that bit. `spu_check_stack_reset` has no effect without an
+   entry, so the guest state does not change. A registration calls
+   `spu_admission_retake()` and takes the word again, as before.
+2. Fork `d94bbd57`, game `053268e5`: `SPU_LAUNCH_QUIET_IMAGES` list.
+   Switches: `SPU_LAUNCH_QUIET_IMAGES=<id>[,<id>...]`, empty by default.
+   A named job image skips the LS-0 end check and the exit trace of
+   `spu_task_launch_check` on each hop. The hop counts the step. The list
+   does not apply to a policy context, to a trace option, or while a
+   stack-reset entry is registered. `spu_launch_flags_init` reads the list one
+   time per process and writes it before it publishes the launch options. A
+   value that is not an image ID 0 to 255 stops the process. With the list
+   set, a job of a named image that returns to LS 0 does not halt.
+
+Checks:
+- `python scripts/check_spu_admission_fold.py --mutants` in the game
+  worktree: `PASS spu_admission_fold`, exit 0. Modes `env`, `fold` and
+  `env-quiet` pass. `env-quiet-above`, `env-quiet-negative` and
+  `env-quiet-text` stop with `invalid SPU_LAUNCH_QUIET_IMAGES`. The check
+  rejects 52 mutants: the 28 of the section above, 5 of the launch hook, 2 of
+  the scan skip and 17 of the list. The audit and the fixture both run on each
+  mutant.
+- `python scripts/check_repository.py`: `PASS: 1007 staged source files`.
+- `python scripts/check_docs.py`: `PASS: 30 documentation pages`.
+- Fork CI on `07d487c8` (before the rebase): Linux and Windows fail at
+  `SPU extended float values and interpreter`, a test of the carried base.
+  Release: `win-x64` and `linux-x64` pass, `mac-arm64` was cancelled. The
+  fork base `6855e7fe` holds two fixes of that test. The runs on `ef0ad6da`
+  were queued when this section was written.
+
+Measured result: none. A/B pending.
+
+Limits: the list is an option of a run. The image ID of a job is the image
+number of `spu_begin_image`, not an address. The proof covers the hop hooks
+and the launch check with fakes. It does not cover a job that runs past LS 0
+with the list set.
