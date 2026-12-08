@@ -32,6 +32,18 @@ bool enabled() {
     return value;
 }
 
+// MS_FIXED_STEP=0 returns to the measured step of DT4/DT5/DT6. An unset value
+// or 1 enables the fixed 1/60 s step with an accumulator for the main timer T1.
+bool fixedStepEnabled() {
+    static const bool value = [] {
+        const char* mode = std::getenv("MS_FIXED_STEP");
+        if (mode && std::strcmp(mode, "0") && std::strcmp(mode, "1"))
+            throw std::runtime_error("MS_FIXED_STEP must be 0 or 1");
+        return !mode || std::strcmp(mode, "0") != 0;
+    }();
+    return value;
+}
+
 // MS_FRAME_TIME_LOG=1 prints the rate of the main game timer T1 against the
 // wall clock once per second. An unset value or 0 prints nothing. The log
 // reads guest memory and writes none. It also runs with MS_FRAME_TIME=0.
@@ -78,17 +90,28 @@ bool countdownActive = false;
 constexpr std::uint64_t kGlobalVarsPointerSlot = 0xE829CCu; // TOC 0xE8A6C0 - 0x7CF4
 constexpr std::uint32_t kMainTimer = 0x50u;
 constexpr std::uint32_t kTimerStep = 0x10u;
+constexpr std::uint32_t kTimerPaused = 0x1Cu;
+
+// Fixed 1/60 s simulation step (rounded from 1,000,000 / 60 us) and per-frame
+// step cap to prevent a spiral of steps after a stall.
+constexpr std::int64_t kFixedStepUs = 16667;
+constexpr std::int64_t kMaxFixedSteps = 4;
 
 // One line for each second of the thread that calls the frame function: wall
-// microseconds, the sum of the T1 steps and the number of calls. The first
-// line comes after the first full second.
-void logMainTimer() {
+// microseconds, the sum of the T1 steps, the number of calls, the fixed-step
+// count and the dropped microseconds. The first line comes after the first full
+// second.
+void logMainTimer(std::int64_t frameSteps, std::int64_t frameDroppedUs) {
     static thread_local std::chrono::steady_clock::time_point lineStart{};
     static thread_local std::int64_t t1Us = 0;
     static thread_local std::int64_t calls = 0;
+    static thread_local std::int64_t steps = 0;
+    static thread_local std::int64_t droppedUs = 0;
     const auto globals = vm_read32(vm_read32(kGlobalVarsPointerSlot));
     t1Us += static_cast<std::int64_t>(vm_read64(globals + kMainTimer + kTimerStep));
     ++calls;
+    steps += frameSteps;
+    droppedUs += frameDroppedUs;
     const auto now = hostTime();
     if (calls == 1)
         lineStart = now;
@@ -96,12 +119,15 @@ void logMainTimer() {
         return;
     const auto wall =
         std::chrono::duration_cast<std::chrono::microseconds>(now - lineStart).count();
-    std::fprintf(stderr, "[dt5] t1 wall_us=%lld t1_us=%lld frames=%lld\n",
+    std::fprintf(stderr, "[dt5] t1 wall_us=%lld t1_us=%lld frames=%lld steps=%lld dropped_us=%lld\n",
                  static_cast<long long>(wall), static_cast<long long>(t1Us),
-                 static_cast<long long>(calls));
+                 static_cast<long long>(calls), static_cast<long long>(steps),
+                 static_cast<long long>(droppedUs));
     lineStart = now;
     t1Us = 0;
     calls = 0;
+    steps = 0;
+    droppedUs = 0;
 }
 
 // The 1/60 s words of evo::Ticker::update (0x3EB098), evo::GuiWidget::updateTime
@@ -130,6 +156,7 @@ constexpr std::uint32_t kTimeModeStep = 0x00u;
 // step mode 1 in the three fixed modes that T1 gets. A PPU tree that was
 // generated before that table has step mode 0 there.
 constexpr std::uint32_t kTimeModeStepMode = 0x1Cu;
+constexpr std::uint32_t kStepModeFixed = 0u;
 constexpr std::uint32_t kStepModeMeasured = 1u;
 
 // HavokUpdate 0x4F0C50 stops its frame time at this value (GOT 0xE8C0D0).
@@ -141,6 +168,23 @@ static_assert(sizeof(float) == sizeof(std::uint32_t), "float32 holds the guest s
 std::uint32_t mainTimerMode() {
     const auto globals = vm_read32(vm_read32(kGlobalVarsPointerSlot));
     return globals ? vm_read32(globals + kMainTimer + kTimerMode) : 0u;
+}
+
+// Microseconds in double, then one rounding to float: the form of
+// Time::GetSeconds 0x67173C. A frame that equals the baseline gives equal
+// floats, so the word is the guest constant.
+void writeFrameWords(std::int64_t frameUs, std::uint32_t mode) {
+    float clamp = 0.0f, step = 0.0f;
+    std::memcpy(&clamp, &kFrameClampBits, sizeof(clamp));
+    std::memcpy(&step, &kTickerStepBits, sizeof(step));
+    const float frame =
+        std::min(static_cast<float>(static_cast<double>(frameUs) * 1e-6), clamp);
+    const auto baselineUs = static_cast<std::int64_t>(vm_read64(mode + kTimeModeStep));
+    const float baseline = static_cast<float>(static_cast<double>(baselineUs) * 1e-6);
+    const float seconds = step * (frame / baseline);
+    std::uint32_t bits = 0;
+    std::memcpy(&bits, &seconds, sizeof(bits));
+    for (const auto word : kFrameTimeWords) vm_write32(word, bits);
 }
 
 // DT4 at run time, before the original steps T1 at 0x112DC: one store when the
@@ -196,7 +240,7 @@ void motorstorm_frame_time(ppu_context* context) {
     if (!enabled()) {
         game_original_application_processing(context);
         if (log)
-            logMainTimer();
+            logMainTimer(0, 0);
         return;
     }
     // The time mode of T1, or 0 when the game holds no GlobalVars or T1 holds
@@ -205,7 +249,7 @@ void motorstorm_frame_time(ppu_context* context) {
     if (!mode) {
         game_original_application_processing(context);
         if (log)
-            logMainTimer();
+            logMainTimer(0, 0);
         return;
     }
     // One step for each call of the frame function on this thread. The first call
@@ -214,29 +258,64 @@ void motorstorm_frame_time(ppu_context* context) {
     // step from the delta of T1 is 0 in the pause menu, and the ticker stops.
     static thread_local std::chrono::steady_clock::time_point last{};
     static thread_local bool lastValid = false;
+    static thread_local std::int64_t accumulatorUs = 0;
     const auto now = hostTime();
+    if (!fixedStepEnabled()) {
+        if (lastValid) {
+            const auto frameUs =
+                std::chrono::duration_cast<std::chrono::microseconds>(now - last).count();
+            writeFrameWords(frameUs, mode);
+        }
+        last = now;
+        lastValid = true;
+        forceMeasuredStep(mode);
+        game_original_application_processing(context);
+        if (log)
+            logMainTimer(0, 0);
+        return;
+    }
+    const auto globals = vm_read32(vm_read32(kGlobalVarsPointerSlot));
+    const bool paused = vm_read8(globals + kMainTimer + kTimerPaused) != 0;
+    if (paused) {
+        accumulatorUs = 0;
+        if (lastValid) {
+            const auto frameUs =
+                std::chrono::duration_cast<std::chrono::microseconds>(now - last).count();
+            writeFrameWords(frameUs, mode);
+        }
+        last = now;
+        lastValid = true;
+        game_original_application_processing(context);
+        if (log)
+            logMainTimer(0, 0);
+        return;
+    }
+    std::int64_t steps = 1;
+    std::int64_t droppedUs = 0;
     if (lastValid) {
-        // Microseconds in double, then one rounding to float: the form of
-        // Time::GetSeconds 0x67173C. A frame that equals the baseline gives
-        // equal floats, so the word is the guest constant.
-        const auto frameUs =
-            std::chrono::duration_cast<std::chrono::microseconds>(now - last).count();
-        float clamp = 0.0f, step = 0.0f;
-        std::memcpy(&clamp, &kFrameClampBits, sizeof(clamp));
-        std::memcpy(&step, &kTickerStepBits, sizeof(step));
-        const float frame =
-            std::min(static_cast<float>(static_cast<double>(frameUs) * 1e-6), clamp);
-        const auto baselineUs = static_cast<std::int64_t>(vm_read64(mode + kTimeModeStep));
-        const float baseline = static_cast<float>(static_cast<double>(baselineUs) * 1e-6);
-        const float seconds = step * (frame / baseline);
-        std::uint32_t bits = 0;
-        std::memcpy(&bits, &seconds, sizeof(bits));
-        for (const auto word : kFrameTimeWords) vm_write32(word, bits);
+        const auto frameUs = std::max<std::int64_t>(
+            0, std::chrono::duration_cast<std::chrono::microseconds>(now - last).count());
+        accumulatorUs += frameUs;
+        const std::int64_t rawSteps =
+            (accumulatorUs >= 0) ? (accumulatorUs + kFixedStepUs / 2) / kFixedStepUs : 0;
+        if (rawSteps > kMaxFixedSteps) {
+            steps = kMaxFixedSteps;
+            droppedUs = accumulatorUs - steps * kFixedStepUs;
+            accumulatorUs = 0;
+        } else {
+            steps = std::max<std::int64_t>(1, rawSteps);
+            accumulatorUs -= steps * kFixedStepUs;
+        }
+        writeFrameWords(steps * kFixedStepUs, mode);
     }
     last = now;
     lastValid = true;
-    forceMeasuredStep(mode);
+    const auto savedModeStep = vm_read64(mode + kTimeModeStep);
+    if (vm_read32(mode + kTimeModeStepMode) != kStepModeFixed)
+        vm_write32(mode + kTimeModeStepMode, kStepModeFixed);
+    vm_write64(mode + kTimeModeStep, static_cast<std::uint64_t>(steps * kFixedStepUs));
     game_original_application_processing(context);
+    vm_write64(mode + kTimeModeStep, savedModeStep);
     if (log)
-        logMainTimer();
+        logMainTimer(steps, droppedUs);
 }

@@ -382,6 +382,14 @@ game timer T1 in the same time. `N` is the number of calls. The line gives the
 rate of the game clock against the wall clock without the PPU write watch. The
 log also runs with `MS_FRAME_TIME=0`. It reads guest memory and writes none.
 
+`MS_FIXED_STEP=1` is the default when `MS_FRAME_TIME=1`. The wrapper keeps a
+microsecond accumulator on the host clock and advances the main timer T1 and
+the five ticker words by `n` fixed steps of 16,667 us (`n = round(acc / 16667)`,
+clamped to 1..4). A stall above 4 steps drops the rest; a pause
+(`SetGamePause` 0x38DD88, `Timer + 0x1C`) resets the accumulator. The `[dt5] t1`
+log line appends `steps=<K> dropped_us=<D>`. `MS_FIXED_STEP=0` returns to the
+measured step of DT4/DT5/DT6.
+
 `python scripts/check_frame_time.py` checks the step mode of T1, the countdown,
 the five words, the UI step rule with forced frame times at both baselines, the
 base arm and the T1 log. Mutants of each rule must fail. The command with

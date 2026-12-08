@@ -295,11 +295,12 @@ def main():
     (out / "ppu_recomp.h").write_text(
         "#pragma once\n#include <cstdint>\n"
         "struct ppu_context { std::uint64_t gpr[32]{}, lr{}; };\n"
+        "std::uint8_t vm_read8(std::uint64_t address);\n"
         "std::uint32_t vm_read32(std::uint64_t address);\n"
         "std::uint64_t vm_read64(std::uint64_t address);\n"
         "void vm_write32(std::uint64_t address, std::uint32_t value);\n"
+        "void vm_write64(std::uint64_t address, std::uint64_t value);\n"
         "",
-        encoding="utf-8",
     )
     env = os.environ.copy()
     if os.name == "nt":
@@ -343,7 +344,9 @@ def main():
             ]
         return [compiler, *flags]
 
-    on, base = dict(env, MS_FRAME_TIME="1"), dict(env, MS_FRAME_TIME="0")
+    on = dict(env, MS_FRAME_TIME="1")
+    measured = dict(env, MS_FRAME_TIME="1", MS_FIXED_STEP="0")
+    base = dict(env, MS_FRAME_TIME="0")
     # Build defines and (mode, environment) of each executable. The clock of the
     # fixture build makes the second boundary of the T1 log exact.
     variants = {
@@ -352,18 +355,19 @@ def main():
             (
                 ("countdown", on),
                 ("transitions", on),
-                ("frame-time", on),
-                ("step", on),
+                ("frame-time", measured),
+                ("step", measured),
                 ("original", base),
             ),
         ),
         "fake-clock": (
             ["MOTORSTORM_FRAME_TIME_FIXTURE"],
             (
+                ("fixed-step", on),
                 ("t1-log", dict(on, MS_FRAME_TIME_LOG="1")),
                 ("t1-log-original", dict(base, MS_FRAME_TIME_LOG="1")),
-                ("t1-no-log", on),
-                ("scale", on),
+                ("t1-no-log", measured),
+                ("scale", measured),
             ),
         ),
     }
@@ -422,12 +426,12 @@ def main():
     clock = [str(executable("native", "clock")), "countdown"]
     invalid_env = dict(env, MS_FRAME_TIME="1")
     fake = [str(executable("native", "fake-clock")), "t1-no-log", str(out / "invalid.stderr")]
-    for name, arguments in (("MS_FRAME_TIME", clock), ("MS_FRAME_TIME_LOG", fake)):
+    fixed = [str(executable("native", "fake-clock")), "fixed-step"]
+    for name, arguments in (("MS_FRAME_TIME", clock), ("MS_FRAME_TIME_LOG", fake), ("MS_FIXED_STEP", fixed)):
         invalid = subprocess.run(
             arguments, env=dict(invalid_env, **{name: "invalid"}), capture_output=True
         )
         assert invalid.returncode != 0 and f"{name} must be 0 or 1".encode() in invalid.stdout
-
     original = native.read_text(encoding="utf-8")
     # Each mutant must fail one case of its build.
     mutations = {
@@ -453,8 +457,10 @@ def main():
         ),
         "ignored-original-mode": (
             "clock",
-            'return !mode || std::strcmp(mode, "0") != 0;',
-            "return true;",
+            '            throw std::runtime_error("MS_FRAME_TIME must be 0 or 1");\n'
+            '        return !mode || std::strcmp(mode, "0") != 0;',
+            '            throw std::runtime_error("MS_FRAME_TIME must be 0 or 1");\n'
+            "        return true;",
         ),
         "first-call-stores": (
             "clock",
@@ -498,10 +504,10 @@ def main():
         ),
         "step-mode-after-original": (
             "clock",
-            "    forceMeasuredStep(mode);\n"
-            "    game_original_application_processing(context);\n",
-            "    game_original_application_processing(context);\n"
-            "    forceMeasuredStep(mode);\n",
+            "        forceMeasuredStep(mode);\n"
+            "        game_original_application_processing(context);\n",
+            "        game_original_application_processing(context);\n"
+            "        forceMeasuredStep(mode);\n",
         ),
         "step-mode-fixed-step-count": (
             "clock",
@@ -541,16 +547,14 @@ def main():
         ),
         "t1-log-read-before-original": (
             "fake-clock",
-            "    lastValid = true;\n"
-            "    forceMeasuredStep(mode);\n"
             "    game_original_application_processing(context);\n"
+            "    vm_write64(mode + kTimeModeStep, savedModeStep);\n"
             "    if (log)\n"
-            "        logMainTimer();",
-            "    lastValid = true;\n"
-            "    forceMeasuredStep(mode);\n"
+            "        logMainTimer(steps, droppedUs);",
             "    if (log)\n"
-            "        logMainTimer();\n"
-            "    game_original_application_processing(context);",
+            "        logMainTimer(steps, droppedUs);\n"
+            "    game_original_application_processing(context);\n"
+            "    vm_write64(mode + kTimeModeStep, savedModeStep);",
         ),
         "t1-log-ignored-log-mode": (
             "fake-clock",
@@ -559,8 +563,25 @@ def main():
         ),
         "t1-log-no-reset": (
             "fake-clock",
-            "    lineStart = now;\n    t1Us = 0;\n    calls = 0;",
+            "    lineStart = now;\n    t1Us = 0;\n    calls = 0;\n    steps = 0;\n    droppedUs = 0;",
             "    lineStart = now;",
+        ),
+        "fixed-step-no-cap": (
+            "fake-clock",
+            "constexpr std::int64_t kMaxFixedSteps = 4;",
+            "constexpr std::int64_t kMaxFixedSteps = 100;",
+        ),
+        "fixed-step-no-pause-reset": (
+            "fake-clock",
+            "    if (paused) {\n        accumulatorUs = 0;",
+            "    if (paused) {",
+        ),
+        "fixed-step-ignored-switch": (
+            "fake-clock",
+            '            throw std::runtime_error("MS_FIXED_STEP must be 0 or 1");\n'
+            '        return !mode || std::strcmp(mode, "0") != 0;',
+            '            throw std::runtime_error("MS_FIXED_STEP must be 0 or 1");\n'
+            "        return false;",
         ),
     }
     rejected = []

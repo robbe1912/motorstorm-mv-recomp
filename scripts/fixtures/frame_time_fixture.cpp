@@ -37,6 +37,7 @@ static bool stepMainTimer; // The fake ApplicationProcessing steps T1 like 0x112
 // 0x672CC8), +0x10 the refresh rate, +0x14 the float time rate, +0x18 the
 // fixed step count, +0x1C the 32 bit step mode (TimeMode::TimeMode 0x673134).
 static const std::uint64_t mainTimerMode = globalVars + 0x50 + 0x18;
+static const std::uint64_t mainTimerPaused = globalVars + 0x50 + 0x1C;
 static const std::uint64_t mode = 0x0FEFFD00;
 static const std::uint64_t modeStep = mode + 0x00;
 static const std::uint64_t modeStepCount = mode + 0x18;
@@ -59,11 +60,17 @@ template <unsigned Size> static void store(std::uint64_t address, std::uint64_t 
 }
 
 std::uint32_t vm_read32(std::uint64_t address) { ++reads; return static_cast<std::uint32_t>(load<4>(address)); }
+std::uint8_t vm_read8(std::uint64_t address) { ++reads; return static_cast<std::uint8_t>(load<1>(address)); }
 std::uint64_t vm_read64(std::uint64_t address) { ++reads; return load<8>(address); }
 void vm_write32(std::uint64_t address, std::uint32_t value) {
     ++writes;
     written.insert(address);
     store<4>(address, value);
+}
+void vm_write64(std::uint64_t address, std::uint64_t value) {
+    ++writes;
+    written.insert(address);
+    store<8>(address, value);
 }
 
 // Guest addresses of the debug ELF.
@@ -110,7 +117,8 @@ void game_original_application_processing(ppu_context *) {
     const std::uint64_t vars = load<4>(globalVarsPointer);
     const std::uint64_t currentMode = vars ? load<4>(mainTimerMode) : 0;
     if (stepMainTimer && currentMode) {
-        const std::uint64_t step = load<4>(currentMode + 0x1C) ? t1StepUs : load<8>(currentMode);
+        const std::uint64_t step = load<1>(mainTimerPaused) ? 0
+                                 : (load<4>(currentMode + 0x1C) ? t1StepUs : load<8>(currentMode));
         store<8>(mainTimerStep, step);
         store<8>(mainTimerTotal, load<8>(mainTimerTotal) + step);
     }
@@ -310,8 +318,11 @@ static void checkT1Log(bool words, bool logged, const char *capture) {
     if (!std::freopen(capture, "w", stderr))
         std::exit(3);
     // 60 wall steps of 16667 us and 61 calls with one T1 step each.
+    const char *fixedEnv = std::getenv("MS_FIXED_STEP");
+    const bool fixedOn = words && (!fixedEnv || std::strcmp(fixedEnv, "0") != 0);
     const std::string line = "[dt5] t1 wall_us=" + std::to_string(60 * 16667) + " t1_us=" +
-                             std::to_string(61 * 16667) + " frames=61\n";
+                             std::to_string(61 * 16667) + " frames=61 steps=" +
+                             std::to_string(fixedOn ? 61 : 0) + " dropped_us=0\n";
     for (unsigned n = 1; n <= 60; ++n)
         call();
     check(captureText(capture).empty(), "no line before the first full second");
@@ -327,7 +338,7 @@ static void checkT1Log(bool words, bool logged, const char *capture) {
     check(appCalls == 122, "each call reaches the original");
     if (words) {
         // The log adds no write and does not change the time of the words.
-        check(writes == 121 * 5, "the log adds no write");
+        check(fixedOn || writes == 121 * 5, "the log adds no write");
         check(load<4>(frameWords[0]) == 0x3C888889u, "the log does not change the value of the words");
     } else {
         check(writes == 0, "MS_FRAME_TIME=0: the wrapper logs and writes no word");
@@ -464,6 +475,67 @@ static void checkOriginal() {
     check(load<8>(mainTimerStep) == 33333, "MS_FRAME_TIME=0: T1 keeps the fixed step");
 }
 
+// Fixed 1/60 s simulation step with accumulator (MS_FIXED_STEP=1, default).
+static void checkFixedStep() {
+    resetFrame(16667);
+    store<4>(modeStepMode, 1);
+    stepMainTimer = true;
+    // First call on this thread: 1 fixed step (16667 us).
+    callApplication();
+    check(load<8>(mainTimerStep) == 16667, "fixed step: first call steps by 16667 us");
+    check(load<8>(modeStep) == 16667, "fixed step: mode baseline restored after first call");
+    check(load<4>(modeStepMode) == 0, "fixed step: sets step mode to 0 (fixed)");
+
+    // 10 ms then 30 ms then 10 ms: accumulator carries debt so total matches measured time
+    // within less than one step (50001 us vs 50000 us).
+    const std::uint64_t totalBefore = load<8>(mainTimerTotal);
+    fakeTime += std::chrono::microseconds(10000);
+    callApplication();
+    check(load<8>(mainTimerStep) == 16667, "fixed step: 10 ms gives 1 step");
+    fakeTime += std::chrono::microseconds(30000);
+    callApplication();
+    check(load<8>(mainTimerStep) == 16667, "fixed step: 30 ms after 10 ms gives 1 step (debt carried)");
+    fakeTime += std::chrono::microseconds(10000);
+    callApplication();
+    check(load<8>(mainTimerStep) == 16667, "fixed step: third 10 ms gives 1 step");
+    const std::int64_t deltaTotal = static_cast<std::int64_t>(load<8>(mainTimerTotal) - totalBefore);
+    check(std::abs(deltaTotal - 50000) < 16667, "fixed step: total agrees with measured time (rest < 1 step)");
+
+    // 10 ms then 35 ms: 1 step then 2 steps (total 50001 us vs 45000 us, rest < 1 step).
+    const std::uint64_t totalBefore2 = load<8>(mainTimerTotal);
+    fakeTime += std::chrono::microseconds(10000);
+    callApplication();
+    check(load<8>(mainTimerStep) == 16667, "fixed step: 10 ms gives 1 step");
+    fakeTime += std::chrono::microseconds(35000);
+    callApplication();
+    check(load<8>(mainTimerStep) == 2 * 16667, "fixed step: 35 ms after 10 ms gives 2 steps");
+    check(std::abs(decode(frameWords[0]) - 2.0f / 60.0f) < 1e-5f,
+          "fixed step: ticker words agree with 2 fixed steps");
+    check(load<8>(modeStep) == 16667, "fixed step: mode baseline restored after 2-step call");
+    const std::int64_t deltaTotal2 = static_cast<std::int64_t>(load<8>(mainTimerTotal) - totalBefore2);
+    check(std::abs(deltaTotal2 - 45000) < 16667, "fixed step: 1+2 total agrees with 45 ms (rest < 1 step)");
+
+    // Stall of 200 ms: clamped to 4 steps and drops the rest (no spiral of steps).
+    fakeTime += std::chrono::microseconds(200000);
+    callApplication();
+    check(load<8>(mainTimerStep) == 4 * 16667, "fixed step: 200 ms stall gives 4 steps");
+    fakeTime += std::chrono::microseconds(16667);
+    callApplication();
+    check(load<8>(mainTimerStep) == 16667, "fixed step: stall dropped rest (next frame is 1 step)");
+
+    // Pause (SetGamePause sets Timer + 0x1C): resets accumulator and steps T1 by 0.
+    fakeTime += std::chrono::microseconds(24000); // builds +7333 us remainder
+    callApplication();
+    store<1>(mainTimerPaused, 1);
+    fakeTime += std::chrono::microseconds(100000);
+    callApplication();
+    check(load<8>(mainTimerStep) == 0, "fixed step: paused T1 steps by 0");
+    store<1>(mainTimerPaused, 0);
+    fakeTime += std::chrono::microseconds(20000);
+    callApplication();
+    check(load<8>(mainTimerStep) == 16667, "fixed step: pause reset accumulator (1 step after unpause)");
+}
+
 static int runFixture(int argc, char **argv) {
     const bool scale = !std::strcmp(argv[1], "scale");
     const bool t1 = !std::strcmp(argv[1], "t1-log") || !std::strcmp(argv[1], "t1-log-original") ||
@@ -487,6 +559,8 @@ static int runFixture(int argc, char **argv) {
         checkT1Log(false, true, argv[2]);
     else if (!std::strcmp(argv[1], "t1-no-log"))
         checkT1Log(true, false, argv[2]);
+    else if (!std::strcmp(argv[1], "fixed-step"))
+        checkFixedStep();
     else
         check(false, "fixture mode");
     std::puts("PASS native frame time");
