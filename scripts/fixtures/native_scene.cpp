@@ -46,10 +46,13 @@ int main(int argc,char**){try{
  for(unsigned state:{0u,2u,4u})check(!motorstorm::game::world_transform_features(7,required,32,state),"Missing OS vector state rejected");
  check(!motorstorm::game::world_transform_features(6,required,32,6),"Missing CPUID leaf rejected");
  check(!motorstorm::game::world_transform_features(7,required,0,6),"Missing AVX2 rejected");
- check(motorstorm::game::supports_native_world_transforms(),"Host supports native fixture");
+ const bool supports=motorstorm::game::supports_native_world_transforms();
+ check(supports,"Host supports native fixture");
 
- // Byte-swapping copy: every whole-word length to 4096, every source and destination alignment.
+ // Byte-swapping copy and word compare: every whole-word length to 4096, every source and
+// destination alignment, with the scalar variant and with the AVX2 variant of the host.
  // The reference loop is the earlier adapter code: one 4-byte memcpy, one swap, one 4-byte memcpy per word.
+ // The compare must report equal words as equal and a changed word as different.
  // Each buffer uses two mapped pages and ends at a third page that the process cannot read or write.
  // A read past the source or a store past the target then stops the process with a fault exit code.
  {
@@ -69,9 +72,10 @@ int main(int argc,char**){try{
  unsigned char* source_page=reserve();unsigned char* target_page=reserve();
  check(source_page&&target_page,"Fixture page allocation");
  check(protect(source_page)&&protect(target_page),"Fixture page protection");
- std::vector<unsigned char> expected(limit),actual(limit);
+ std::vector<unsigned char> expected(limit),actual(limit),changed(limit);
  std::uint64_t random=0x9E3779B97F4A7C15ull;
  auto next=[&](){random^=random<<13;random^=random>>7;random^=random<<17;return random;};
+ auto run=[&](const char* variant){
  std::size_t cases=0;
  for(std::size_t bytes=0;bytes<=limit;bytes+=4)for(unsigned sa=0;sa<4;++sa)for(unsigned da=0;da<4;++da) {
   // Align the start as requested and keep the end at the protected page.
@@ -94,10 +98,23 @@ int main(int argc,char**){try{
   motorstorm_scene_fixture_swap_copy(from,to,bytes);
   std::memcpy(actual.data(),to,bytes);
   check(std::memcmp(actual.data(),expected.data(),bytes)==0,"Swap copy bytes differ from the reference loop");
+  check(!motorstorm_scene_fixture_swap_differs(from,expected.data(),bytes),"Equal words compare different");
+  if(bytes) {
+   // The first byte of the last word changes: the swap moves it to the other end of the word.
+   std::memcpy(changed.data(),expected.data(),bytes);
+   changed[bytes-1]^=0x5A;
+   check(motorstorm_scene_fixture_swap_differs(from,changed.data(),bytes),"Changed word compares equal");
+  }
   ++cases;
  }
+ std::printf("PASS swap copy and compare (%s): %zu whole-word length and alignment cases equal the reference loop\n",variant,cases);
+ };
+ motorstorm_scene_fixture_select(false);
+ run("scalar");
+ motorstorm_scene_fixture_select(true);
+ run("vector");
+ motorstorm_scene_fixture_select(supports);
  release(source_page);release(target_page);
- std::printf("PASS swap copy: %zu whole-word length and alignment cases equal the reference loop\n",cases);
  }
  ppu_context ctx;prepare(ctx);auto saved=bytes;
  if(argc>1){invoke(ctx);check(calls==1&&bytes==saved,"Disabled native path retains original");std::puts("PASS original reference mode");return 0;}

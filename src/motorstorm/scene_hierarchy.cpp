@@ -13,13 +13,24 @@
 #include <cstdlib>
 #include <cstring>
 #include <stdexcept>
-#if defined(_MSC_VER)
-#include <intrin.h>
+#if defined(_M_X64) || defined(__x86_64__)
+#include <tmmintrin.h>
 #endif
 #include <vector>
 
+// The vector variants of the word functions run only on a host that passed
+// supports_native_world_transforms (AVX2 and FMA enabled by the system).
+#if (defined(__x86_64__) || defined(_M_X64)) && (defined(__clang__) || defined(__GNUC__))
+#define MOTORSTORM_SCENE_VECTOR __attribute__((target("avx2")))
+#define MOTORSTORM_SCENE_HAS_VECTOR 1
+#else
+#define MOTORSTORM_SCENE_VECTOR
+#define MOTORSTORM_SCENE_HAS_VECTOR 0
+#endif
+
 void game_original_scene_list_evaluate(ppu_context*);
 namespace {
+void select_word_functions(bool vector);
 using motorstorm::game::Matrix4;
 using motorstorm::game::Float4;
 struct State {
@@ -27,6 +38,7 @@ struct State {
     bool host_supported=motorstorm::game::supports_native_world_transforms();
     std::atomic<unsigned long long> native_calls{0},native_nodes{0},native_ns{0},original_cpu{0},fallbacks{0};
     State() {
+        select_word_functions(host_supported);
         if(const char* mode=std::getenv("MS_NATIVE_HIERARCHY")) {
             if(std::strcmp(mode,"0") && std::strcmp(mode,"1"))
                 throw std::invalid_argument("MS_NATIVE_HIERARCHY must be 0 or 1");
@@ -40,9 +52,6 @@ void range(std::uint64_t address,std::size_t bytes) {
     if ((bytes && !address) || address>0xffffffffULL || bytes>0x100000000ULL-address)
         throw std::out_of_range("Native hierarchy probe guest range");
 }
-std::uint32_t swap32(std::uint32_t x) {
-    return (x>>24)|((x>>8)&0xff00)|((x<<8)&0xff0000)|(x<<24);
-}
 std::uint32_t bswap32(std::uint32_t x) {
 #if defined(_MSC_VER)
     return _byteswap_ulong(x);
@@ -50,7 +59,7 @@ std::uint32_t bswap32(std::uint32_t x) {
     return __builtin_bswap32(x);
 #endif
 }
-// Byte-swapping copy of whole words from a host buffer into guest memory.
+// Byte-swapping copy of whole words between a host buffer and guest memory.
 // Source and destination are different memories (host vector, guest VM), so
 // they cannot overlap. Words are stored in ascending address order, as before.
 void swap_copy_words(const unsigned char* source,unsigned char* target,std::size_t bytes) {
@@ -65,15 +74,70 @@ void swap_copy_words(const unsigned char* source,unsigned char* target,std::size
         std::memcpy(target+i,&word,4);
     }
 }
+// True when one word of the guest range differs from the host buffer after
+// the byte swap of the guest word.
+bool swap_differs_words(const unsigned char* guest,const unsigned char* host,std::size_t bytes) {
+    for(std::size_t i=0;i<bytes;i+=4) {
+        std::uint32_t gword,eword;
+        std::memcpy(&gword,guest+i,4);
+        std::memcpy(&eword,host+i,4);
+        if(bswap32(gword)!=eword)return true;
+    }
+    return false;
+}
+#if MOTORSTORM_SCENE_HAS_VECTOR
+// One instruction swaps the bytes of four words. The last words go through
+// the scalar function.
+void swap_copy_words_vector(const unsigned char* source,unsigned char* target,std::size_t bytes) MOTORSTORM_SCENE_VECTOR;
+void swap_copy_words_vector(const unsigned char* source,unsigned char* target,std::size_t bytes) {
+    const __m128i order=_mm_setr_epi8(3,2,1,0,7,6,5,4,11,10,9,8,15,14,13,12);
+    std::size_t i=0;
+    // Two independent 16-byte blocks per round. The second load does not wait for the first store.
+    for(;bytes-i>=32;i+=32) {
+        const __m128i low=_mm_shuffle_epi8(_mm_loadu_si128(reinterpret_cast<const __m128i*>(source+i)),order);
+        const __m128i high=_mm_shuffle_epi8(_mm_loadu_si128(reinterpret_cast<const __m128i*>(source+i+16)),order);
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(target+i),low);
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(target+i+16),high);
+    }
+    for(;bytes-i>=16;i+=16) {
+        const __m128i words=_mm_shuffle_epi8(_mm_loadu_si128(reinterpret_cast<const __m128i*>(source+i)),order);
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(target+i),words);
+    }
+    swap_copy_words(source+i,target+i,bytes-i);
+}
+bool swap_differs_words_vector(const unsigned char* guest,const unsigned char* host,std::size_t bytes) MOTORSTORM_SCENE_VECTOR;
+bool swap_differs_words_vector(const unsigned char* guest,const unsigned char* host,std::size_t bytes) {
+    const __m128i order=_mm_setr_epi8(3,2,1,0,7,6,5,4,11,10,9,8,15,14,13,12);
+    std::size_t i=0;
+    for(;bytes-i>=16;i+=16) {
+        const __m128i words=_mm_shuffle_epi8(_mm_loadu_si128(reinterpret_cast<const __m128i*>(guest+i)),order);
+        const __m128i equal=_mm_cmpeq_epi8(words,_mm_loadu_si128(reinterpret_cast<const __m128i*>(host+i)));
+        if(_mm_movemask_epi8(equal)!=0xffff)return true;
+    }
+    return swap_differs_words(guest+i,host+i,bytes-i);
+}
+#endif
+// The variant of the host, selected once. Both variants give the same bytes.
+void (*copy_words)(const unsigned char*,unsigned char*,std::size_t)=swap_copy_words;
+bool (*words_differ)(const unsigned char*,const unsigned char*,std::size_t)=swap_differs_words;
+void select_word_functions(bool vector) {
+#if MOTORSTORM_SCENE_HAS_VECTOR
+    if(vector) {
+        copy_words=swap_copy_words_vector;
+        words_differ=swap_differs_words_vector;
+        return;
+    }
+#else
+    (void)vector;
+#endif
+    copy_words=swap_copy_words;
+    words_differ=swap_differs_words;
+}
 template<class T> std::vector<T> read_array(std::uint32_t address,std::size_t count) {
     static_assert(sizeof(T)%4==0);
     range(address,count*sizeof(T));
     std::vector<T> out(count);
-    auto* bytes=reinterpret_cast<unsigned char*>(out.data());
-    for (std::size_t i=0;i<count*sizeof(T);i+=4) {
-        std::uint32_t value;std::memcpy(&value,vm_base+address+i,4);
-        value=swap32(value);std::memcpy(bytes+i,&value,4);
-    }
+    copy_words(vm_base+address,reinterpret_cast<unsigned char*>(out.data()),count*sizeof(T));
     return out;
 }
 struct Snapshot {
@@ -118,17 +182,11 @@ template<class T> bool guest_array_differs(const std::vector<T>& expected,std::u
     const std::size_t bytes=expected.size()*sizeof(T);
     range(address,bytes);
     const auto* exp=reinterpret_cast<const unsigned char*>(expected.data());
-    for(std::size_t i=0;i<bytes;i+=4) {
-        std::uint32_t gword,eword;
-        std::memcpy(&gword,vm_base+address+i,4);
-        std::memcpy(&eword,exp+i,4);
-        if(swap32(gword)!=eword)return true;
-    }
-    return false;
+    return words_differ(vm_base+address,exp,bytes);
 }
 template<class T> void native_commit_array(std::uint32_t address,const std::vector<T>& values) {
     static_assert(sizeof(T)%4==0);
-    swap_copy_words(reinterpret_cast<const unsigned char*>(values.data()),vm_base+address,values.size()*sizeof(T));
+    copy_words(reinterpret_cast<const unsigned char*>(values.data()),vm_base+address,values.size()*sizeof(T));
 }
 struct NativeWork {unsigned dirty=0;unsigned long long nodes=0;};
 NativeWork native_scene(std::uint32_t list) {
@@ -203,7 +261,13 @@ NativeWork native_scene(std::uint32_t list) {
 
 #ifdef MOTORSTORM_SCENE_FIXTURE
 void motorstorm_scene_fixture_swap_copy(const unsigned char* source,unsigned char* target,std::size_t bytes) {
-    swap_copy_words(source,target,bytes);
+    copy_words(source,target,bytes);
+}
+bool motorstorm_scene_fixture_swap_differs(const unsigned char* guest,const unsigned char* host,std::size_t bytes) {
+    return words_differ(guest,host,bytes);
+}
+void motorstorm_scene_fixture_select(bool avx2) {
+    select_word_functions(avx2);
 }
 #endif
 

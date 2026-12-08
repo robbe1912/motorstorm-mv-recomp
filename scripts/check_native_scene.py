@@ -72,7 +72,12 @@ def main():
     for name, token, replacement, label in (
             ('no-swap','words[k]=bswap32(words[k]);','(void)0;','missing byte swap'),
             ('short-tail','for(;i<bytes;i+=4) {','for(;i+8<=bytes;i+=4) {','wrong tail length'),
-            ('overrun','for(;i+32<=bytes;i+=32) {','for(;i<bytes;i+=32) {','read past the source')):
+            ('overrun','for(;i+32<=bytes;i+=32) {','for(;i<bytes;i+=32) {','read past the source'),
+            # The vector variant runs in the second pass of the fixture, after the select call.
+            ('vector-no-swap-16','const __m128i words=_mm_shuffle_epi8(_mm_loadu_si128(reinterpret_cast<const __m128i*>(source+i)),order);',
+             'const __m128i words=_mm_loadu_si128(reinterpret_cast<const __m128i*>(source+i));','missing byte swap in the vector tail step'),
+            ('vector-no-swap-32','const __m128i low=_mm_shuffle_epi8(_mm_loadu_si128(reinterpret_cast<const __m128i*>(source+i)),order);',
+             'const __m128i low=_mm_loadu_si128(reinterpret_cast<const __m128i*>(source+i));','missing byte swap in the vector wide step')):
         assert text.count(token) == 1, token
         path = out/(name+'.cpp')
         path.write_text(text.replace(token,replacement))
@@ -80,6 +85,16 @@ def main():
         # A rejected copy mutant fails the equality check, or stops with a memory fault at the protected page.
         rejected = ('FAIL: Swap copy' in result.stderr and result.returncode == 1) or (result.returncode not in (0, 1) and 'PASS' not in result.stdout)
         assert rejected, name+': '+result.stdout+result.stderr
+        print('PASS %s mutant: %s is rejected' % (name, label))
+    # Compare mutants: each must miss the changed word of the fixture.
+    for name, token, replacement, label in (
+            ('compare-blind','if(bswap32(gword)!=eword)return true;','if(false)return true;','blind word compare'),
+            ('compare-blind-vector','if(_mm_movemask_epi8(equal)!=0xffff)return true;','if(false)return true;','blind vector word compare')):
+        assert text.count(token) == 1, token
+        path = out/(name+'.cpp')
+        path.write_text(text.replace(token,replacement))
+        result = run(path, name)
+        assert result.returncode == 1 and 'FAIL: Changed word compares equal' in result.stderr, name+': '+result.stdout+result.stderr
         print('PASS %s mutant: %s is rejected' % (name, label))
 
 
