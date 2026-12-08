@@ -34,6 +34,7 @@
 #endif
 
 #include "ppu_tls.h"   /* PPU_THREAD_LOCAL, without a second ppu_context */
+#include "ppu_flat_lookup.h"
 /* ppu_recomp.h (the per-game generated one) renames the vm_read/vm_write
  * family to inline fast paths from include/ps3emu/ppu_fastmem.h (F-tr-08).
  * THIS file defines that family out-of-line -- the slow paths the fast paths
@@ -2787,6 +2788,7 @@ static uint32_t g_addr[PPU_HASH_SIZE];
 static ppu_fn   g_fn[PPU_HASH_SIZE];
 static uint32_t g_fn_count = 0;
 static uint32_t g_fn_gen = 0;   /* bumped by every registration; see ppu_lookup_icall */
+static PpuFlatTable g_fn_flat;
 
 static inline uint32_t ppu_hash(uint32_t addr)
 {
@@ -2801,8 +2803,10 @@ extern "C" void ppu_register_function(uint64_t addr, ppu_fn fn)
      * count >= PPU_HASH_SIZE) would otherwise spin forever here at startup. */
     for (uint32_t probes = 0; probes < PPU_HASH_SIZE; probes++) {
         if (g_fn[i] == nullptr) { g_addr[i] = a; g_fn[i] = fn; g_fn_count++;
+                                  ppu_flat_put(&g_fn_flat, a, (void*)fn);
                                   __atomic_fetch_add(&g_fn_gen, 1u, __ATOMIC_RELEASE); return; }
         if (g_addr[i] == a) { g_fn[i] = fn;   /* overwrite */
+                              ppu_flat_put(&g_fn_flat, a, (void*)fn);
                               __atomic_fetch_add(&g_fn_gen, 1u, __ATOMIC_RELEASE); return; }
         i = (i + 1) & PPU_HASH_MASK;
     }
@@ -2853,6 +2857,7 @@ extern "C" uint32_t ppu_prof_resolve_host(void* ra)
 
 static ppu_fn ppu_lookup(uint32_t a)
 {
+    if (void* f = ppu_flat_get(&g_fn_flat, a)) return (ppu_fn)f;
     uint32_t i = ppu_hash(a);
     for (uint32_t probes = 0; probes < PPU_HASH_SIZE; probes++) {
         if (g_fn[i] == nullptr) return nullptr;
@@ -2869,6 +2874,7 @@ __attribute__((always_inline))
 #endif
 static inline ppu_fn ppu_lookup_icall(uint32_t a)
 {
+    if (void* f = ppu_flat_get(&g_fn_flat, a)) return (ppu_fn)f;
     struct IcSlot { uint32_t addr, gen; ppu_fn fn; };
     static thread_local IcSlot t_ic[512];
     IcSlot& s = t_ic[(a >> 2) & 511u];
@@ -3269,10 +3275,42 @@ static __attribute__((noinline, cold)) void ps3_indirect_call_diagnostic(ppu_con
 
 extern "C" void ps3_indirect_call(ppu_context* ctx)
 {
-    if (g_icall.diagnostics)
+#if defined(__GNUC__) || defined(__clang__)
+    if (__builtin_expect(g_icall.diagnostics, 0)) {
+#else
+    if (g_icall.diagnostics) {
+#endif
         ps3_indirect_call_diagnostic(ctx);
-    else
-        ps3_indirect_call_impl<false>(ctx);
+        return;
+    }
+    if (g_active_ctx != ctx) g_active_ctx = ctx;
+    const uint32_t addr = (uint32_t)ctx->ctr;
+    ppu_fn fn = (ppu_fn)ppu_flat_get(&g_fn_flat, addr);
+#if defined(__GNUC__) || defined(__clang__)
+    if (__builtin_expect(fn != nullptr && g_icall_depth <= 4000, 1)) {
+#else
+    if (fn != nullptr && g_icall_depth <= 4000) {
+#endif
+        g_icall_depth++;
+        const uint32_t _toc0 = (uint32_t)ctx->gpr[2];
+        fn(ctx);
+#if defined(__GNUC__) || defined(__clang__)
+        if (__builtin_expect(g_trampoline_fn != nullptr, 0)) {
+#else
+        if (g_trampoline_fn != nullptr) {
+#endif
+            const bool tocfix = g_icall.tocfix;
+            while (g_trampoline_fn) {
+                void (*tf)(void*) = g_trampoline_fn;
+                g_trampoline_fn = 0;
+                if (tocfix) ctx->gpr[2] = _toc0;
+                tf(ctx);
+            }
+        }
+        g_icall_depth--;
+        return;
+    }
+    ps3_indirect_call_impl<false>(ctx);
 }
 
 /* Veneer probe: the lifted long-call veneers call this on entry. See the

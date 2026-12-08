@@ -5599,3 +5599,22 @@ mutants). Game check: `check_cpu_surface_stale.py` covers both sides in the
 game file (22 compiled mutants and 9 wiring mutants). No frame time was
 measured. The riding budget of 2026-12-07 names up to 3.61 ms of main-thread
 wait in `cpu_surface_request` per riding frame for this lever.
+
+## PPU flat lookup table for low addresses
+
+Fork branch `perf/ppu-icall-flat` (`6917bcfdbf`, draft fork PR 35 into
+`combined`).
+
+1. Add `vendor/ps3recomp/runtime/ppu/ppu_flat_lookup.h` with `PpuFlatTable`
+   covering aligned guest addresses below 16 MiB (`0x00000004..0x00FFFFFC`).
+   Slot 0 stays null so address 0 keeps the null-target sentinel path.
+2. Populate `g_fn_flat` on insert and overwrite in `ppu_register_function`,
+   check it first in `ppu_lookup` and `ppu_lookup_icall`, and dispatch hits
+   directly in `ps3_indirect_call` when diagnostics are off and recursion depth
+   is at most 4000. PRX targets (`>= 0x01000000`), misaligned targets, address
+   0, and depth overflow fall back to `ps3_indirect_call_impl<false>`.
+3. Check: `scripts/check_ppu_flat_lookup.py` builds the production header and
+   loader slices against `scripts/fixtures/ppu_flat_lookup.cpp` and rejects
+   10 mutants.
+
+Measured result: none. A/B pending.
