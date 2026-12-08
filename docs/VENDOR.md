@@ -5780,6 +5780,34 @@ same function already holds, `SPURS_PM_CLAIMLOG` and `SPURS_PM_PIPE`; both of
 those were left as they are, because each is read once per process and each
 guards its whole body.
 
+## SPU in-place merge active mask and compact MFC registry
+
+Fork branch `perf/spu-ipm-mfc-fast` carries two atomic changes from
+`robbe1912/ps3recomp` into the game vendor tree:
+
+1. Fork `be5a05a9`: skip in-place merge helpers for single-image contexts whose
+   image is outside `SPU_INPLACE_MERGE_IMAGES`. `spu_context` caches
+   `ipm_image` and `ipm_image_ok`. Contexts whose issuer can change keep the
+   full record path.
+2. Fork `9c8086ce`: track live slots in `spu_ipm_state` with a 64-bit
+   `active_mask` visited by bit-scan (`ctz`/`clz`, newest-first with bit
+   rotation on PUT) instead of scanning all 64 slots linearly. Expand
+   `spu_mfc_registry.h` from 8 to 32 inline slots, split compact `s_mfc_owners`
+   pointers from 64-byte-aligned `s_mfc_engines` slots, and keep generation
+   refreshes lock-free for all 32 inline owners.
+
+Checks:
+- Fork `mv-ci-linux:latest`: `gcc` and `clang` pass `test_spu_mfc_registry`
+  (`checks=12 failures=0 warm_locks=0`) and `tools/test_spu_inplace_merge.py`
+  (30 mutants rejected). CMake `ctest` passes `spu_dispatch_checks`,
+  `spu_float_simd`, and `spu_mfc_registry`. Windows `clang-cl /W4 /WX` passes
+  `test_spu_mfc_registry`.
+- Game worktree: `python scripts/check_spu_mfc_registry.py` (`checks=18
+  failures=0 warm_locks=0`, all 3 mutants rejected) and
+  `python scripts/check_spu_inplace_merge.py` (30 mutants rejected).
+
+Measured result: pending. A/B measurement queued.
+
 ## RSX flip pipeline 1 of 5: the idle pump takes no lock for an empty queue
 
 Fork branch `perf/rsx-flip-pipeline` on `combined`, commit `c34394ae`
