@@ -157,6 +157,8 @@ jobs:
         run: python scripts/check_native_job_wait.py
       - name: Native memory copy binding, fixture and negative controls
         run: python scripts/check_native_memory_copy.py
+      - name: Native CalcLocalTransformFromGlobal fixture and mutants
+        run: python scripts/check_calc_local_transform.py
       - name: Guarded native leaf interpreter dispatch
         run: python scripts/check_native_leaf_dispatch.py
       - name: Ordered record batches and retirement controls
@@ -639,6 +641,8 @@ jobs:
         run: python scripts/check_native_job_wait.py
       - name: Native memory copy binding, fixture and negative controls
         run: python scripts/check_native_memory_copy.py
+      - name: Native CalcLocalTransformFromGlobal fixture and mutants
+        run: python scripts/check_calc_local_transform.py
       - name: SPURS marker wake on a job commit, fallback and launcher
         run: python scripts/check_spurs_marker_wake.py
       - name: SPURS marker wake filter, concurrent signaler and launcher

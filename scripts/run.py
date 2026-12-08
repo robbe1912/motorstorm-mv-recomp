@@ -134,6 +134,7 @@ def main():
     ap.add_argument('--havok-threads',type=int,default=0,help='Havok PPU worker threads for the physics step: 0 keeps the game count (2), 1..6; above 0 requires a matching --havok-threads build')
     ap.add_argument('--native-memory-copy',choices=('0','1'),default='0',help='Native copy of the lifted memcpy: 1 uses the native copy; requires a matching --native-memory-copy build')
     ap.add_argument('--native-memory-copy-profile',action='store_true',help='Count the native copies and the reference calls; the [native-memory-copy] line at exit reports both; requires --native-memory-copy 1')
+    ap.add_argument('--native-calc-local-transform',choices=('0','1'),default='0',help='Native CalcLocalTransformFromGlobal 0x000737F4: 1 enables the native SSE path; requires a matching --native-calc-local-transform build')
     ap.add_argument('--job-dump',metavar='IMAGE:ENTRY[:MAX[:EVERY]]:DIR',help='Diagnostic: SPU_JOB_DUMP of the runtime, a dump of jobs that enter ENTRY of image IMAGE (at most MAX jobs, 64 by default; EVERY n-th job) into DIR inside this worktree temp directory; slows SPU threads, do not time that run')
     target=ap.add_argument_group('target','Hardware budget of the run')
     target.add_argument('--target-profile',choices=('none','deck'),default='none',help='Run the game inside a hardware budget: deck = 4 cores with 8 threads at about half the host clock per thread and 8 GiB of memory; none (default) applies no limit')
@@ -246,6 +247,10 @@ def main():
             raise SystemExit('Native memory copy requires a matching --native-memory-copy build; no process launched')
     if args.native_memory_copy_profile and args.native_memory_copy != '1':
         raise SystemExit('--native-memory-copy-profile requires --native-memory-copy 1; no process launched')
+    if args.native_calc_local_transform != '0':
+        identity=admitted['build_identity']
+        if not identity.get('calc_local_transform') or identity.get('sha256') != admitted['exe_sha256']:
+            raise SystemExit('Native calc local transform requires a matching --native-calc-local-transform build; no process launched')
     if args.capture_jobs:
         identity = admitted['build_identity']
         if not identity.get('job_capture') or not identity.get('queue_call_observation'):
@@ -281,6 +286,7 @@ def main():
     env['MS_HAVOK_THREADS']=str(args.havok_threads)
     env['MS_NATIVE_MEMORY_COPY']=args.native_memory_copy
     env['MS_NATIVE_MEMORY_COPY_PROFILE']='1' if args.native_memory_copy_profile else '0'
+    env['MS_NATIVE_CALC_LOCAL_TRANSFORM']=args.native_calc_local_transform
     # A --pgo-generate build writes its raw profile to the directory of its build identity.
     env.pop('LLVM_PROFILE_FILE',None)
     if (admitted['build_identity'].get('pgo') or {}).get('mode')=='generate':
@@ -453,6 +459,7 @@ def main():
     record['environment']['MS_HAVOK_THREADS'] = env['MS_HAVOK_THREADS']
     record['environment']['MS_NATIVE_MEMORY_COPY'] = env['MS_NATIVE_MEMORY_COPY']
     record['environment']['MS_NATIVE_MEMORY_COPY_PROFILE'] = env['MS_NATIVE_MEMORY_COPY_PROFILE']
+    record['environment']['MS_NATIVE_CALC_LOCAL_TRANSFORM'] = env['MS_NATIVE_CALC_LOCAL_TRANSFORM']
     record['capture_jobs'] = args.capture_jobs
     record['job_capture_seconds'] = args.job_capture_seconds
     record['job_capture_execution_pcs'] = args.job_capture_execution_pc
