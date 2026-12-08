@@ -61,6 +61,10 @@ MEMCPY = Contract(PRODUCTION.elf_sha256,
 FW_MEMCPY = Contract(PRODUCTION.elf_sha256,
     '82a55632dbbb03ea053a49c2fca299f31cfa7f332712ff12a5ff568208a1e894',
     'func_00C7C724', 'game_original_fw_memcpy', 'motorstorm_fw_memcpy')
+# CalcLocalTransformFromGlobal (0x000737F4) on ppu5-mainlift-20261204 / ppu5-frametime-20261207.
+CALC_LOCAL_TRANSFORM = Contract(PRODUCTION.elf_sha256,
+    '76f1c58cfccb58f8f2d00e0abf57ee3ffbf72a15413331aafd0ed7ae1e42c36c',
+    'func_000737F4', 'game_original_calc_local_transform', 'motorstorm_calc_local_transform')
 # DT4 and DT5 of issue #341: the main game timer, the countdown and the 1/60 s UI
 # step use measured time.
 FRAME_COUNTDOWN = Contract(PRODUCTION.elf_sha256,
@@ -274,7 +278,7 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
         raise ValueError('Unsupported original ELF identity for native game binding')
     known = tuple(known_contracts) if known_contracts is not None else (
         (PRODUCTION, JOB_WAIT, VISIBILITY, VISIBILITY_BATCH, PCM_CUBIC, PARTICLE_RANDOM, PARTICLE_RANDOM_INIT, PARTICLE_COLLISION, VEHICLE_UPDATE,
-         PARTICLE_KERNEL, PVS_JOB, DEPTH_OBSERVER, QUEUE_RESET, QUEUE_RESET_MULTI, QUEUE_INIT, QUEUE_ADD_JOB, FRAME_COUNTDOWN, FRAME_TIME, MENU_VIDEO, MEMCPY, FW_MEMCPY, MENU_LANGUAGE, HAVOK_THREADS) if elf_sha == PRODUCTION.elf_sha256 else selected)
+         PARTICLE_KERNEL, PVS_JOB, DEPTH_OBSERVER, QUEUE_RESET, QUEUE_RESET_MULTI, QUEUE_INIT, QUEUE_ADD_JOB, FRAME_COUNTDOWN, FRAME_TIME, MENU_VIDEO, MEMCPY, FW_MEMCPY, CALC_LOCAL_TRANSFORM, MENU_LANGUAGE, HAVOK_THREADS) if elf_sha == PRODUCTION.elf_sha256 else selected)
     # Older observer copies used the same verified body without byte tracing.
     # Admit only that exact legacy recipe when enabling/disabling this feature.
     known = tuple(dict.fromkeys((*known, *selected,
@@ -404,6 +408,7 @@ def main():
                         help='Bind the measured game step, race countdown and UI step')
     parser.add_argument('--havok-threads', action='store_true')
     parser.add_argument('--native-memory-copy', action='store_true')
+    parser.add_argument('--native-calc-local-transform', action='store_true')
     parser.add_argument('--queue-call-observation', action='store_true',
                         help='Observe verified queue reset/init/publication calls')
     parser.add_argument('--particle-random', action='store_true',
@@ -428,6 +433,8 @@ def main():
         selected.append(HAVOK_THREADS)
     if args.native_memory_copy:
         selected.extend((MEMCPY, FW_MEMCPY))
+    if args.native_calc_local_transform:
+        selected.append(CALC_LOCAL_TRANSFORM)
     if args.depth_observer:
         selected.append(DEPTH_OBSERVER)
     if args.queue_call_observation:
