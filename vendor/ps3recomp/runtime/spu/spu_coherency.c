@@ -33,11 +33,10 @@ extern "C" {
 #if defined(_MSC_VER)
 #include <intrin.h>
 #include <windows.h>   /* SwitchToThread */
-static volatile long g_lockline = 0;
+#define SPU_COH_ALIGN64 __declspec(align(64))
+static SPU_COH_ALIGN64 volatile long g_lockline = 0;
 /* Test-and-test-and-set: spin on a plain read (no cache-line ping-pong) with a
- * pause, and yield after a long wait. The bare exchange loop let GH3's four
- * idle job-policy pollers saturate the line and delay every other SPU atomic
- * -- FMOD's mixer task among them, 25-40 ms at a time. */
+ * pause, and yield after a long wait. */
 void spu_lockline_lock(void)
 {
     unsigned spins = 0;
@@ -48,13 +47,54 @@ void spu_lockline_lock(void)
         } while (g_lockline);
     }
 }
-void spu_lockline_unlock(void) { _InterlockedExchange(&g_lockline, 0); }
+void spu_lockline_unlock(void)
+{
+#if defined(_M_IX86) || defined(_M_X64)
+    _ReadWriteBarrier();
+    g_lockline = 0;
 #else
-#include <stdatomic.h>
-static atomic_flag g_lockline = ATOMIC_FLAG_INIT;
-void spu_lockline_lock(void)   { while (atomic_flag_test_and_set_explicit(&g_lockline, memory_order_acquire)) { } }
-void spu_lockline_unlock(void) { atomic_flag_clear_explicit(&g_lockline, memory_order_release); }
+    _InterlockedExchange(&g_lockline, 0);
 #endif
+}
+#else
+#include <sched.h>
+#include <stdatomic.h>
+#define SPU_COH_ALIGN64 _Alignas(64)
+static SPU_COH_ALIGN64 atomic_int g_lockline = 0;
+static inline void spu_lockline_pause(void)
+{
+#if defined(__x86_64__) || defined(__i386__)
+    __builtin_ia32_pause();
+#elif defined(__aarch64__) || defined(__arm__)
+    __asm__ __volatile__("yield" ::: "memory");
+#endif
+}
+void spu_lockline_lock(void)
+{
+    unsigned spins = 0;
+    while (atomic_exchange_explicit(&g_lockline, 1, memory_order_acquire)) {
+        do {
+            spu_lockline_pause();
+            if (++spins >= 4096) { spins = 0; sched_yield(); }
+        } while (atomic_load_explicit(&g_lockline, memory_order_relaxed));
+    }
+}
+void spu_lockline_unlock(void)
+{
+    atomic_store_explicit(&g_lockline, 0, memory_order_release);
+}
+#endif
+
+static inline unsigned coh_ctz32(uint32_t m)
+{
+#if defined(_MSC_VER)
+    unsigned long idx = 0;
+    _BitScanForward(&idx, m);
+    return (unsigned)idx;
+#else
+    return (unsigned)__builtin_ctz(m);
+#endif
+}
 
 /* ===========================================================================
  * The reserved-line bitmap
@@ -78,17 +118,22 @@ unsigned char g_spu_coh_bitmap[SPU_COH_BITMAP_BYTES];
  * with one predicted compare instead of a call into this file. Written once,
  * under the lock; read unlocked, where a stale zero costs at most one missed
  * event on the very first reservation of the run. */
-volatile int g_spu_coh_armed;
+SPU_COH_ALIGN64 volatile int g_spu_coh_armed;
 
-/* The SPU contexts that have reserved a line. Sized to match the MFC engine
- * registry in spu_channels.c, which is the ceiling on live SPU contexts. */
-#define SPU_COH_MAX_CTX 8
-static spu_context* s_coh_ctxs[SPU_COH_MAX_CTX];
+/* Flat 32-slot reservation directory with local cached 128-byte line addresses
+ * and an active bitmask. Notify checks `s_coh_resv_line[i]` before loading
+ * `s_coh_ctxs[i]`, so unrelated contexts on remote cores are not dereferenced.
+ * Contexts beyond 32 spill into `s_coh_overflow`. All access holds the
+ * lock-line lock. */
+#define SPU_COH_MAX_CTX 32
+static SPU_COH_ALIGN64 uint32_t s_coh_active_mask = 0;
 typedef struct coh_overflow {
     spu_context* ctx;
     struct coh_overflow* next;
 } coh_overflow;
-static coh_overflow* s_coh_overflow;
+static coh_overflow* s_coh_overflow = NULL;
+static uint32_t s_coh_resv_line[SPU_COH_MAX_CTX];
+static spu_context* s_coh_ctxs[SPU_COH_MAX_CTX];
 
 unsigned long g_spu_lr_raise = 0;
 static spu_coh_mark_fn s_coh_mark_hook = NULL;
@@ -115,48 +160,65 @@ void spu_coh_reserve(spu_context* ctx, uint32_t ea)
     if (s_coh_mark_hook) s_coh_mark_hook(ea >> 12);
 
     if (!ctx) return;
-    /* Retained virtual contexts outnumber physical SPUs. Find an existing
-     * owner before reusing a hole; duplicate registration would outlive a
-     * single unregister. All registry access holds the lock-line lock. */
-    for (int i = 0; i < SPU_COH_MAX_CTX; i++)
-        if (s_coh_ctxs[i] == ctx) return;
-    for (coh_overflow* n = s_coh_overflow; n; n = n->next)
-        if (n->ctx == ctx) return;
+    uint32_t aligned = ea & ~127u;
+    int free_slot = -1;
     for (int i = 0; i < SPU_COH_MAX_CTX; i++) {
-        if (s_coh_ctxs[i] == NULL) { s_coh_ctxs[i] = ctx; return; }
+        if (s_coh_ctxs[i] == ctx) {
+            s_coh_resv_line[i] = aligned;
+            s_coh_active_mask |= (1u << i);
+            return;
+        }
+        if (free_slot < 0 && s_coh_ctxs[i] == NULL)
+            free_slot = i;
+    }
+    for (coh_overflow* n = s_coh_overflow; n; n = n->next) {
+        if (n->ctx == ctx) return;
+    }
+    if (free_slot >= 0) {
+        s_coh_ctxs[free_slot] = ctx;
+        s_coh_resv_line[free_slot] = aligned;
+        s_coh_active_mask |= (1u << free_slot);
+        return;
     }
     coh_overflow* n = (coh_overflow*)malloc(sizeof(*n));
     if (!n) {
-        fprintf(stderr, "[spu-coh] cannot register reservation owner %p\n", (void*)ctx);
+        fprintf(stderr, "[spu-coh] cannot register reservation holder %p\n", (void*)ctx);
         fflush(stderr);
-        abort();
+        abort(); /* A missed holder loses invalidation events, including ABA. */
     }
     n->ctx = ctx;
     n->next = s_coh_overflow;
     s_coh_overflow = n;
 }
 
-/* Drop a context from the reserving set.
- *
- * There was no way to do this, and the contexts that most need it are
- * TRANSIENT: spu_run_lifted_job_abi runs each job on a STACK-LOCAL
- * spu_context, which registered itself here on its first reservation and then
- * returned. The entry outlived the object, so spu_coh_notify_write walked a
- * dangling pointer -- reading resv_valid, writing event_status and calling
- * spu_ch_wake on reclaimed stack. Undefined behaviour, and observable: Guitar
- * Hero III showed THREE live-looking contexts for one dispatch, stealing each
- * other`s reservations, with every PUTLLC failing "no reservation". */
+void spu_coh_clear_resv(spu_context* ctx)
+{
+    if (!ctx) return;
+    uint32_t m = s_coh_active_mask;
+    while (m) {
+        unsigned i = coh_ctz32(m);
+        m &= m - 1u;
+        if (s_coh_ctxs[i] == ctx) {
+            s_coh_active_mask &= ~(1u << i);
+            return;
+        }
+    }
+}
+
+/* Drop a context from the reserving set before its lifetime ends. */
 void spu_coh_unregister(spu_context* ctx)
 {
     if (!ctx) return;
-    /* Under the lock-line lock, which every walker of s_coh_ctxs holds: a
-     * notifier that loaded this pointer just before the NULL store would
-     * otherwise go on dereferencing it after the job returned and its stack
-     * (or its whole async thread) was gone. GH3 at -O2 crashed that way in
-     * spu_coh_notify_write, reading a freed thread stack. */
     spu_lockline_lock();
-    for (int i = 0; i < SPU_COH_MAX_CTX; i++)
-        if (s_coh_ctxs[i] == ctx) { s_coh_ctxs[i] = NULL; break; }
+    for (int i = 0; i < SPU_COH_MAX_CTX; i++) {
+        if (s_coh_ctxs[i] == ctx) {
+            s_coh_ctxs[i] = NULL;
+            s_coh_resv_line[i] = 0;
+            s_coh_active_mask &= ~(1u << i);
+            spu_lockline_unlock();
+            return;
+        }
+    }
     for (coh_overflow** link = &s_coh_overflow; *link; link = &(*link)->next) {
         if ((*link)->ctx != ctx) continue;
         coh_overflow* n = *link;
@@ -167,12 +229,7 @@ void spu_coh_unregister(spu_context* ctx)
     spu_lockline_unlock();
 }
 
-/* Drop every registered context that lies in [lo, hi) -- a host thread's
- * stack, called as that thread exits. A stack-local context still registered
- * then has leaked past its unregister; the next walker would read an unmapped
- * stack (GH3 at the end of a Havok task: spu_coh_notify_write faulting).
- * ponytail: safety net that also names the leak; find the path that skips
- * spu_coh_unregister if it keeps firing. */
+/* Drop every registered context that lies in [lo, hi) at host thread exit. */
 void spu_coh_forget_range(uintptr_t lo, uintptr_t hi)
 {
     spu_lockline_lock();
@@ -182,16 +239,20 @@ void spu_coh_forget_range(uintptr_t lo, uintptr_t hi)
             static int _n = 0;
             if (_n++ < 16)
                 fprintf(stderr, "[spu-coh] leaked ctx %p (img=%d) dropped at thread exit\n",
-                        (void*)c, s_coh_ctxs[i]->image_id);
+                        (void*)s_coh_ctxs[i], s_coh_ctxs[i]->image_id);
             s_coh_ctxs[i] = NULL;
+            s_coh_resv_line[i] = 0;
+            s_coh_active_mask &= ~(1u << i);
         }
     }
     for (coh_overflow** link = &s_coh_overflow; *link;) {
         coh_overflow* n = *link;
         uintptr_t c = (uintptr_t)n->ctx;
         if (c < lo || c >= hi) { link = &n->next; continue; }
-        fprintf(stderr, "[spu-coh] leaked overflow ctx %p (img=%d) dropped at thread exit\n",
-                (void*)c, n->ctx->image_id);
+        static int _no = 0;
+        if (_no++ < 16)
+            fprintf(stderr, "[spu-coh] leaked overflow ctx %p (img=%d) dropped at thread exit\n",
+                    (void*)n->ctx, n->ctx->image_id);
         *link = n->next;
         free(n);
     }
@@ -201,7 +262,6 @@ void spu_coh_forget_range(uintptr_t lo, uintptr_t hi)
 int spu_coh_is_reserved(uint32_t addr)
 {
     if (!g_spu_coh_armed) return 0;
-    uint32_t line = addr >> SPU_COH_LINE_SHIFT;
     return spu_coh_bitmap_test(addr);
 }
 
@@ -219,7 +279,7 @@ static void coh_notify_overflow(uint32_t line, const void* self)
 {
     for (coh_overflow* n = s_coh_overflow; n; n = n->next) {
         spu_context* c = n->ctx;
-        if ((const void*)c == self) continue;
+        if (!c || (const void*)c == self) continue;
         if (c->resv_valid && (c->resv_ea & ~127u) == line) {
             c->event_status |= SPU_EVENT_LR;
             c->resv_valid = 0;
@@ -231,32 +291,51 @@ static void coh_notify_overflow(uint32_t line, const void* self)
 
 void spu_coh_notify_write_except(uint32_t ea, const void* self)
 {
+    uint32_t m = s_coh_active_mask;
+    if (m == 0u && s_coh_overflow == NULL) return;
     uint32_t line = ea & ~127u;
-    for (int i = 0; i < SPU_COH_MAX_CTX; i++) {
+    while (m) {
+        unsigned i = coh_ctz32(m);
+        m &= m - 1u;
+        if (s_coh_resv_line[i] != line) continue;
         spu_context* c = s_coh_ctxs[i];
-        if (!c || (const void*)c == self) continue;
+        if (!c) {
+            s_coh_active_mask &= ~(1u << i);
+            continue;
+        }
+        if ((const void*)c == self) continue;
         if (c->resv_valid && (c->resv_ea & ~127u) == line) {
             c->event_status |= SPU_EVENT_LR;
             c->resv_valid = 0;
+            s_coh_active_mask &= ~(1u << i);
             g_spu_lr_raise++;
             spu_ch_wake(c);
+        } else if (!c->resv_valid) {
+            s_coh_active_mask &= ~(1u << i);
         }
     }
-    coh_notify_overflow(line, self);
+    if (s_coh_overflow) coh_notify_overflow(line, self);
 }
 
 void spu_coh_notify_write(uint32_t ea)
 {
+    uint32_t m = s_coh_active_mask;
+    if (m == 0u && s_coh_overflow == NULL) return;
     uint32_t line = ea & ~127u;
-    for (int i = 0; i < SPU_COH_MAX_CTX; i++) {
+    while (m) {
+        unsigned i = coh_ctz32(m);
+        m &= m - 1u;
+        if (s_coh_resv_line[i] != line) continue;
         spu_context* c = s_coh_ctxs[i];
-        if (!c) continue;
+        if (!c) {
+            s_coh_active_mask &= ~(1u << i);
+            continue;
+        }
         if (c->resv_valid && (c->resv_ea & ~127u) == line) {
             c->event_status |= SPU_EVENT_LR;
             c->resv_valid = 0;          /* reservation lost, PUTLLC must fail */
-            /* SPU_PUTLLC_WHY=1: name the agent that killed it. A PUTLLC that
-             * always fails for "no reservation" is useless without knowing who
-             * took it away -- a peer SPU, or the PPU committing to the line. */
+            s_coh_active_mask &= ~(1u << i);
+            /* SPU_PUTLLC_WHY=1: name the agent that killed it. */
             { static int s_w = -1;
               if (s_w < 0) s_w = getenv("SPU_PUTLLC_WHY") ? 1 : 0;
               if (s_w) { static unsigned long long n;
@@ -264,14 +343,12 @@ void spu_coh_notify_write(uint32_t ea)
                       fprintf(stderr, "[resv-lost] %llu: line 0x%08X taken from img=%d ctx=%p\n",
                               n, line, c->image_id, (void*)c); } }
             g_spu_lr_raise++;
-            /* The event_status store has to be visible before the wake. The
-             * waiter re-polls its predicate on a timeout as well, so a
-             * straggling store costs latency and not the wakeup itself. */
             spu_ch_wake(c);
+        } else if (!c->resv_valid) {
+            s_coh_active_mask &= ~(1u << i);
         }
     }
-    /* Same notification semantics for every retained virtual context. */
-    coh_notify_overflow(line, NULL);
+    if (s_coh_overflow) coh_notify_overflow(line, NULL);
 }
 
 #ifdef __cplusplus

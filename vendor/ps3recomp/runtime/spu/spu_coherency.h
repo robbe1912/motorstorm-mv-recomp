@@ -51,6 +51,10 @@ void spu_lockline_unlock(void);
  * mark costs one locked PPU store to a line the kernel owns anyway. */
 void spu_coh_reserve(spu_context* ctx, uint32_t ea);
 
+/* Clear the active reservation bit for `ctx` in the reservation directory.
+ * Caller holds `spu_lockline_lock()`. */
+void spu_coh_clear_resv(spu_context* ctx);
+
 /* Optional page-table hook called with `ea >> 12` after a reservation is
  * recorded in `g_spu_coh_bitmap` and `g_spu_coh_armed` is set. */
 typedef void (*spu_coh_mark_fn)(uint32_t page);

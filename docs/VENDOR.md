@@ -220,6 +220,47 @@ build `965b2b442d4a` with the change 46.40 +- 1.33 FPS, p50 21.14 +- 0.51
 ms, p99 30.84 ms, 1.0 %. p50 delta -1.15 ms, Welch t = -1.95. The pool
 file is `pool_w3_lwm.txt` of the private work log.
 
+## Fast lock-line reservation directory and cellSyncMutex pause
+
+Carry from fork branch `perf/spu-coherency-fast`, commit `b3e5313543`
+(pull request [robbe1912/ps3recomp#36](https://github.com/robbe1912/ps3recomp/pull/36)),
+into four files under `vendor/ps3recomp`: `runtime/spu/spu_coherency.h`,
+`runtime/spu/spu_coherency.c`, `runtime/spu/spu_channels.c`, and
+`libs/sync/cellSync.c`.
+
+Changes:
+
+- Align `g_lockline` to 64 bytes to prevent false sharing.
+- Use a release store in `spu_lockline_unlock` on MSVC x86/x64, and use a
+  TTAS spin with pause and `sched_yield()` after 4096 spins on non-MSVC
+  hosts.
+- Replace the 8-slot scan in `spu_coherency.c` with a 32-slot flat
+  directory (`s_coh_ctxs[32]`, local `s_coh_resv_line[32]`, and
+  `s_coh_active_mask`) plus `s_coh_overflow` above 32 contexts.
+  Notification exits at once when `s_coh_active_mask == 0` and
+  `s_coh_overflow == NULL`, and filters by `s_coh_resv_line[i]` before
+  reading `s_coh_ctxs[i]`.
+- Add `spu_coh_clear_resv` and call it on lock-held reservation clears in
+  `spu_channels.c` (`PUTLLC` and `PUTLLUC`). Lazy clearing in notify
+  handles unlocked clears.
+- Preserve game-only exports in `spu_coherency.h` and `spu_coherency.c`:
+  `g_spu_coh_bitmap`, `g_spu_coh_armed`, `spu_coh_set_mark_hook`, and
+  `spu_coh_bitmap_test`. Remove the unused local variable in
+  `spu_coh_is_reserved`.
+- Add `SYNC_PAUSE()` in `libs/sync/cellSync.c` and yield every 256 spins
+  in `cellSyncMutexLock`. Fix three `-Wsign-compare` warnings in
+  `cellSyncQueue*`.
+
+Checks:
+
+- `python scripts/check_spu_coherency.py` compiles `spu_coherency.c`,
+  `cellSync.c`, and `spu_channels.c` syntax, runs
+  `scripts/fixtures/spu_coherency.c`, and rejects eight source mutants.
+- `python scripts/check_ppu_fastmem3.py` verifies `ppu_fastmem.h` and the
+  game-only `spu_coherency.c` exports and mark hook.
+
+No frame time is measured yet.
+
 ## PPU fast memory step 3: inline reads and alias answer
 
 Fork branch `codex/ppu-fastmem3`, based on `codex/frame60-fastmem-v2`
