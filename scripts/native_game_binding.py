@@ -139,13 +139,16 @@ PARTICLE_KERNEL = Contract(PRODUCTION.elf_sha256,
     matcher='game_particle_kernel_code_matches',
     windows=((0xf6a030, 0x12030, 0x438), (0xf6f400, 0x17400, 0x98), (0xf6f0d0, 0x170d0, 0x18c), (0xf62700, 0xa700, 0x4ec), (0xf6f360, 0x17360, 0x50)))
 # Job main of SPU image 210: third contract of the unit of VISIBILITY_BATCH.
+# The identity windows cover code and constant data only. The job writes LS 0x16640
+# (the arg-block pointer) and LS 0x16650 (the status flag), and LS [0x16580, 0x16590)
+# is a mutable slot. The split matches the two windows of VISIBILITY_BATCH.
 PVS_JOB = Contract(PRODUCTION.elf_sha256,
     'd077a59ac336f159287986ae3e5194795bffe17dad550b8a815db707b451f8d8',
     'jobmod_056ac0eea1a6_e12270_spu_func_00004030',
     'game_original_pvs_4030', 'motorstorm_pvs_entry_00004030',
     context='spu_context', directory='spu/jobmod_056ac0eea1a6_e12270',
     matcher='game_pvs_4030_code_matches',
-    windows=((0xf76f80, 0x4000, 0x12660),))
+    windows=((0xf76f80, 0x4000, 0x12580), (0xf89510, 0x16590, 0xb0)))
 
 SCENE_RIGID_BODY_TRANSFORMS = Contract(PRODUCTION.elf_sha256,
     '7831a88f62536e94b93a688fcd4d0c717681b5dd77ccb5f9b28ba9ebd171b401',
