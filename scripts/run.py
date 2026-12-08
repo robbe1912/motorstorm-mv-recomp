@@ -77,6 +77,7 @@ def main():
     ap.add_argument('--native-particle-collisions',choices=('0','shadow','1'),default='0',help='Explicit particle-box collision mode; requires matching native-enabled build')
     ap.add_argument('--native-particle-random',choices=('0','shadow','1'),default='0',help='Explicit particle random generator mode; requires matching native-enabled build')
     ap.add_argument('--native-vehicle-update',choices=('0','shadow','1'),default='0',help='Explicit vehicle update mode; requires matching native-enabled build')
+    ap.add_argument('--native-vehicle-avoidance',choices=('0','1','shadow'),default='0',help='Vehicle avoidance force mode; requires matching native-enabled build')
     ap.add_argument('--native-particle-kernel',choices=('0','shadow','1'),default='0',help='Explicit particle command kernel mode; requires matching native-enabled build')
     ap.add_argument('--native-pvs',choices=('0','shadow','1'),default='0',help='Explicit PVS job kernel mode; requires matching native-enabled build')
     ap.add_argument('--native-compressor-block',choices=('0','shadow','1'),default='0',help='Explicit native compressor block leaf mode; requires matching --native-compressor-block build')
@@ -231,6 +232,7 @@ def main():
                                      (args.native_visibility,'native_visibility','Visibility'),
                                      (args.native_visibility_batch,'native_visibility_batch','Visibility batch'),
                                      (args.native_vehicle_update,'native_vehicle_update','Vehicle update'),
+                                     (args.native_vehicle_avoidance,'native_vehicle_avoidance','Vehicle avoidance'),
                                      (args.native_particle_kernel,'native_particle_kernel','Particle command kernel'),
                                      (args.native_pvs,'native_pvs','PVS job kernel'),
                                      (args.native_compressor_block,'native_compressor_block','Compressor block')):
@@ -291,6 +293,7 @@ def main():
     env['MS_NATIVE_PARTICLE_THRESHOLDS']=args.native_particle_thresholds
     env['MS_NATIVE_PARTICLE_COLLISIONS']=args.native_particle_collisions
     env['MS_NATIVE_VEHICLE_UPDATE']=args.native_vehicle_update
+    env['MS_NATIVE_VEHICLE_AVOIDANCE']=args.native_vehicle_avoidance
     env['MS_NATIVE_PARTICLE_KERNEL']=args.native_particle_kernel
     env['MS_NATIVE_PVS']=args.native_pvs
     env['MS_NATIVE_PARTICLE_RANDOM']=args.native_particle_random
@@ -479,6 +482,7 @@ def main():
     record['environment']['MS_NATIVE_MEMORY_COPY_PROFILE'] = env['MS_NATIVE_MEMORY_COPY_PROFILE']
     record['environment']['MS_NATIVE_CALC_LOCAL_TRANSFORM'] = env['MS_NATIVE_CALC_LOCAL_TRANSFORM']
     record['environment']['MS_NATIVE_SCENE_LIST_HOT'] = env['MS_NATIVE_SCENE_LIST_HOT']
+    record['environment']['MS_NATIVE_VEHICLE_AVOIDANCE'] = env['MS_NATIVE_VEHICLE_AVOIDANCE']
     record['capture_jobs'] = args.capture_jobs
     record['job_capture_seconds'] = args.job_capture_seconds
     record['job_capture_execution_pcs'] = args.job_capture_execution_pc

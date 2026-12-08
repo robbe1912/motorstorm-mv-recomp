@@ -73,6 +73,12 @@ FRAME_COUNTDOWN = Contract(PRODUCTION.elf_sha256,
 FRAME_TIME = Contract(PRODUCTION.elf_sha256,
     '566e49a0ddc80d11dc9b6e1517e456a8d4b2855a9535469a33aa61c2b57e0833',
     'func_00011238', 'game_original_application_processing', 'motorstorm_frame_time')
+# DRIVER::GetVehicleToAINodeAvoidanceForce. The lifted body is the body of the
+# tree build/generated/ppu5-mainlift-20261204. The five callees stay lifted.
+VEHICLE_AVOIDANCE_FORCE = Contract(PRODUCTION.elf_sha256,
+    'ac69c69d52fad05d07beecb2123a6b420844dab0afb14aa06b21de06e698190e',
+    'func_000741D0', 'game_original_vehicle_avoidance_force',
+    'motorstorm_vehicle_avoidance_force')
 # Direct lifted callers bypass registry-only observation.
 DEPTH_OBSERVER = Contract(PRODUCTION.elf_sha256,
     'c1569b155b7ff33025877349e330a5a8c8b9c2adc0f62b946d2bcbd5408f6064',
@@ -287,7 +293,7 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
         raise ValueError('Unsupported original ELF identity for native game binding')
     known = tuple(known_contracts) if known_contracts is not None else (
         (PRODUCTION, JOB_WAIT, VISIBILITY, VISIBILITY_BATCH, PCM_CUBIC, PARTICLE_RANDOM, PARTICLE_RANDOM_INIT, PARTICLE_COLLISION, VEHICLE_UPDATE,
-         PARTICLE_KERNEL, PVS_JOB, DEPTH_OBSERVER, QUEUE_RESET, QUEUE_RESET_MULTI, QUEUE_INIT, QUEUE_ADD_JOB, FRAME_COUNTDOWN, FRAME_TIME, CALC_LOCAL_TRANSFORM, SCENE_RIGID_BODY_TRANSFORMS, SCENE_GENERATE_CULL_LIST, MENU_VIDEO, MEMCPY, FW_MEMCPY, MENU_LANGUAGE, HAVOK_THREADS) if elf_sha == PRODUCTION.elf_sha256 else selected)
+         PARTICLE_KERNEL, PVS_JOB, DEPTH_OBSERVER, QUEUE_RESET, QUEUE_RESET_MULTI, QUEUE_INIT, QUEUE_ADD_JOB, FRAME_COUNTDOWN, FRAME_TIME, VEHICLE_AVOIDANCE_FORCE, CALC_LOCAL_TRANSFORM, SCENE_RIGID_BODY_TRANSFORMS, SCENE_GENERATE_CULL_LIST, MENU_VIDEO, MEMCPY, FW_MEMCPY, MENU_LANGUAGE, HAVOK_THREADS) if elf_sha == PRODUCTION.elf_sha256 else selected)
     # Older observer copies used the same verified body without byte tracing.
     # Admit only that exact legacy recipe when enabling/disabling this feature.
     known = tuple(dict.fromkeys((*known, *selected,
@@ -419,6 +425,8 @@ def main():
     parser.add_argument('--native-memory-copy', action='store_true')
     parser.add_argument('--native-calc-local-transform', action='store_true')
     parser.add_argument('--native-scene-list-hot', action='store_true')
+    parser.add_argument('--native-vehicle-avoidance', action='store_true',
+                        help='Bind the native vehicle avoidance force of the lifted DRIVER function')
     parser.add_argument('--queue-call-observation', action='store_true',
                         help='Observe verified queue reset/init/publication calls')
     parser.add_argument('--particle-random', action='store_true',
@@ -447,6 +455,8 @@ def main():
         selected.append(CALC_LOCAL_TRANSFORM)
     if args.native_scene_list_hot:
         selected.extend((SCENE_RIGID_BODY_TRANSFORMS, SCENE_GENERATE_CULL_LIST))
+    if args.native_vehicle_avoidance:
+        selected.append(VEHICLE_AVOIDANCE_FORCE)
     if args.depth_observer:
         selected.append(DEPTH_OBSERVER)
     if args.queue_call_observation:
