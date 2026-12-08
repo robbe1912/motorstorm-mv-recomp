@@ -125,9 +125,14 @@ def send(run, reference, roi, mask, polls, label, timeout=15, mode='text', *, ex
         raise ValueError('Frame predates the owned native process')
     journal = run / 'navigation.jsonl'
     if journal.exists():
-        previous = json.loads(journal.read_text().splitlines()[-1])
-        if previous['observed_frame'] == str(frame):
-            raise ValueError('Wait for a new internal frame after the previous input')
+        for line in reversed(journal.read_text().splitlines()):
+            if not line.strip():
+                continue
+            previous = json.loads(line)
+            if 'observed_frame' in previous:
+                if previous['observed_frame'] == str(frame):
+                    raise ValueError('Wait for a new internal frame after the previous input')
+                break
     left, right = frame_signature(reference, roi, mode), frame_signature(frame, roi, mode)
     score = float(left == right) if mode == 'pixels' else similarity(left, right, mode)
     if score < .95:

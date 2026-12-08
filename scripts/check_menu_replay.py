@@ -256,6 +256,34 @@ class PadSendTests(unittest.TestCase):
             self.assertFalse((root / 'navigation.jsonl').exists())
             self.assertEqual(list(root.glob('pad-*.pending')), [])
 
+    def test_send_after_hold_checks_last_observed_frame(self):
+        with tempfile.TemporaryDirectory() as d, patch('native_pad.psutil.Process') as factory:
+            root = Path(d).resolve()
+            frame0 = self.fixture(root, factory.return_value)
+            replace = os.replace
+            def acknowledge(source, target):
+                text = Path(source).read_text().strip()
+                replace(source, target)
+                mask = text.split()[0]
+                with (root / 'native.log').open('a') as f:
+                    f.write(f'[cellPad] PAD_FILE press {mask}\n')
+            with patch('native_pad.os.replace', side_effect=acknowledge), patch('native_pad.time.sleep'):
+                native_pad.hold(root, 0x0200, 60000, 'gameplay-hold')
+                (root / 'pad.txt').write_text('0\n')
+                event = native_pad.send(root, frame0, (0, 0, 80, 40), 0x4000, 4, 'after-hold', mode='pixels')
+                self.assertEqual(event['observed_frame'], str(frame0))
+                (root / 'pad.txt').write_text('0\n')
+                native_pad.hold(root, 0x0200, 60000, 'gameplay-hold-2')
+                (root / 'pad.txt').write_text('0\n')
+                with self.assertRaisesRegex(ValueError, 'new internal frame after the previous input'):
+                    native_pad.send(root, frame0, (0, 0, 80, 40), 0x4000, 4, 'same-frame', mode='pixels')
+                frame1 = root / 'rsx/frame_01/backbuffer.bmp'
+                frame1.parent.mkdir()
+                synthetic_bmp(frame1, 10)
+                (frame1.parent / 'manifest.txt').write_text('capture_index=2 capture_reason=1 presenting=1')
+                event2 = native_pad.send(root, frame0, (0, 0, 80, 40), 0x4000, 4, 'next-frame', mode='pixels')
+                self.assertEqual(event2['observed_frame'], str(frame1))
+
 
 class MenuReplayTests(unittest.TestCase):
     def test_normal_action_requires_distinct_consecutive_matching_captures(self):
