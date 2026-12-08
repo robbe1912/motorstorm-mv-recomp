@@ -367,6 +367,7 @@ def main():
                 ("t1-log", dict(on, MS_FRAME_TIME_LOG="1")),
                 ("t1-log-original", dict(base, MS_FRAME_TIME_LOG="1")),
                 ("t1-no-log", measured),
+                ("t1-pace-log", dict(on, MS_FRAME_TIME_LOG="1")),
                 ("scale", measured),
             ),
         ),
@@ -549,12 +550,32 @@ def main():
             "fake-clock",
             "    game_original_application_processing(context);\n"
             "    vm_write64(mode + kTimeModeStep, savedModeStep);\n"
+            "    // Frame pacing at the end of the frame. Above 60 FPS each short frame\n"
+            "    // would count as one step without the wait, and the game time would run\n"
+            "    // faster than the wall clock. A frame with two or more steps keeps a rest\n"
+            "    // of less than half a step as debt for the next frame, so that its length\n"
+            "    // does not jump to the next step boundary.\n"
+            "    if (pacing) {\n"
+            "        waitMicroseconds(-accumulatorUs);\n"
+            "        accumulatorUs = 0;\n"
+            "        last = hostTime();\n"
+            "    }\n"
             "    if (log)\n"
             "        logMainTimer(steps, droppedUs);",
             "    if (log)\n"
             "        logMainTimer(steps, droppedUs);\n"
             "    game_original_application_processing(context);\n"
-            "    vm_write64(mode + kTimeModeStep, savedModeStep);",
+            "    vm_write64(mode + kTimeModeStep, savedModeStep);\n"
+            "    // Frame pacing at the end of the frame. Above 60 FPS each short frame\n"
+            "    // would count as one step without the wait, and the game time would run\n"
+            "    // faster than the wall clock. A frame with two or more steps keeps a rest\n"
+            "    // of less than half a step as debt for the next frame, so that its length\n"
+            "    // does not jump to the next step boundary.\n"
+            "    if (pacing) {\n"
+            "        waitMicroseconds(-accumulatorUs);\n"
+            "        accumulatorUs = 0;\n"
+            "        last = hostTime();\n"
+            "    }\n",
         ),
         "t1-log-ignored-log-mode": (
             "fake-clock",
@@ -582,6 +603,31 @@ def main():
             '        return !mode || std::strcmp(mode, "0") != 0;',
             '            throw std::runtime_error("MS_FIXED_STEP must be 0 or 1");\n'
             "        return false;",
+        ),
+        "fixed-step-no-pacing": (
+            "fake-clock",
+            "            pacing = steps == 1 && accumulatorUs < 0;",
+            "            pacing = false;",
+        ),
+        "fixed-step-pacing-after-two-steps": (
+            "fake-clock",
+            "            pacing = steps == 1 && accumulatorUs < 0;",
+            "            pacing = accumulatorUs < 0;",
+        ),
+        "fixed-step-pacing-keeps-debt": (
+            "fake-clock",
+            "        waitMicroseconds(-accumulatorUs);\n        accumulatorUs = 0;\n",
+            "        waitMicroseconds(-accumulatorUs);\n",
+        ),
+        "fixed-step-pacing-keeps-frame-start": (
+            "fake-clock",
+            "        accumulatorUs = 0;\n        last = hostTime();",
+            "        accumulatorUs = 0;",
+        ),
+        "t1-log-pace-field": (
+            "fake-clock",
+            '    pacedTotal += pacedUs;\n    pacedUs = 0;',
+            '    pacedUs = 0;',
         ),
     }
     rejected = []

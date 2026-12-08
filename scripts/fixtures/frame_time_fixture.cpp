@@ -125,6 +125,15 @@ void game_original_application_processing(ppu_context *) {
 }
 std::chrono::steady_clock::time_point motorstorm_frame_time_fixture_now() { return fakeTime; }
 
+// The wait of the frame pacing: the clock moves on, the fixture counts the time.
+static std::int64_t paceWaitUs = 0;
+static int paceWaits = 0;
+void motorstorm_frame_time_fixture_wait(std::int64_t us) {
+    fakeTime += std::chrono::microseconds(us);
+    paceWaitUs += us;
+    ++paceWaits;
+}
+
 static void callFlow() {
     ppu_context context{};
     context.gpr[3] = object;
@@ -322,7 +331,7 @@ static void checkT1Log(bool words, bool logged, const char *capture) {
     const bool fixedOn = words && (!fixedEnv || std::strcmp(fixedEnv, "0") != 0);
     const std::string line = "[dt5] t1 wall_us=" + std::to_string(60 * 16667) + " t1_us=" +
                              std::to_string(61 * 16667) + " frames=61 steps=" +
-                             std::to_string(fixedOn ? 61 : 0) + " dropped_us=0\n";
+                             std::to_string(fixedOn ? 61 : 0) + " dropped_us=0 pace_us=0\n";
     for (unsigned n = 1; n <= 60; ++n)
         call();
     check(captureText(capture).empty(), "no line before the first full second");
@@ -343,6 +352,29 @@ static void checkT1Log(bool words, bool logged, const char *capture) {
     } else {
         check(writes == 0, "MS_FRAME_TIME=0: the wrapper logs and writes no word");
     }
+}
+
+// MS_FRAME_TIME_LOG=1 with frames of 10 ms: each frame waits at its end for
+// the rest of its step, and the line counts the waited microseconds.
+static void checkT1PaceLog(const char *capture) {
+    resetFrame(16667);
+    stepMainTimer = true;
+    const auto call = [] {
+        fakeTime += std::chrono::microseconds(10000);
+        callApplication();
+        std::fflush(stderr);
+    };
+    if (!std::freopen(capture, "w", stderr))
+        std::exit(3);
+    // 60 frames of 16667 us after the first call: the first line comes with call 61.
+    for (unsigned n = 1; n <= 60; ++n)
+        call();
+    check(captureText(capture).empty(), "no line before the first full second");
+    call();
+    const std::string line = "[dt5] t1 wall_us=1000020 t1_us=1016687 frames=61 steps=61 dropped_us=0 "
+                             "pace_us=400020\n";
+    check(captureText(capture) == line, "the line counts the waits of 60 frames of 10 ms");
+    check(appCalls == 61, "each call reaches the original");
 }
 
 struct Scale {
@@ -475,45 +507,57 @@ static void checkOriginal() {
     check(load<8>(mainTimerStep) == 33333, "MS_FRAME_TIME=0: T1 keeps the fixed step");
 }
 
-// Fixed 1/60 s simulation step with accumulator (MS_FIXED_STEP=1, default).
+// Fixed 1/60 s simulation step with accumulator (MS_FIXED_STEP=1, default),
+// and the frame pacing at the end of a frame with one step.
 static void checkFixedStep() {
     resetFrame(16667);
     store<4>(modeStepMode, 1);
     stepMainTimer = true;
-    // First call on this thread: 1 fixed step (16667 us).
+    // First call on this thread: 1 fixed step (16667 us), no wait.
     callApplication();
     check(load<8>(mainTimerStep) == 16667, "fixed step: first call steps by 16667 us");
     check(load<8>(modeStep) == 16667, "fixed step: mode baseline restored after first call");
     check(load<4>(modeStepMode) == 0, "fixed step: sets step mode to 0 (fixed)");
+    check(paceWaits == 0, "fixed step: the first call does not wait");
 
-    // 10 ms then 30 ms then 10 ms: accumulator carries debt so total matches measured time
-    // within less than one step (50001 us vs 50000 us).
-    const std::uint64_t totalBefore = load<8>(mainTimerTotal);
-    fakeTime += std::chrono::microseconds(10000);
+    // 22 ms, then 28 ms, then 22 ms: 1, 2 and 1 steps. The rests stay below half a step, so no wait.
+    std::int64_t totalBefore = static_cast<std::int64_t>(load<8>(mainTimerTotal));
+    const auto start = fakeTime;
+    paceWaitUs = 0;
+    paceWaits = 0;
+    fakeTime += std::chrono::microseconds(22000);
     callApplication();
-    check(load<8>(mainTimerStep) == 16667, "fixed step: 10 ms gives 1 step");
-    fakeTime += std::chrono::microseconds(30000);
+    check(load<8>(mainTimerStep) == 16667, "fixed step: 22 ms gives 1 step");
+    fakeTime += std::chrono::microseconds(28000);
     callApplication();
-    check(load<8>(mainTimerStep) == 16667, "fixed step: 30 ms after 10 ms gives 1 step (debt carried)");
-    fakeTime += std::chrono::microseconds(10000);
-    callApplication();
-    check(load<8>(mainTimerStep) == 16667, "fixed step: third 10 ms gives 1 step");
-    const std::int64_t deltaTotal = static_cast<std::int64_t>(load<8>(mainTimerTotal) - totalBefore);
-    check(std::abs(deltaTotal - 50000) < 16667, "fixed step: total agrees with measured time (rest < 1 step)");
-
-    // 10 ms then 35 ms: 1 step then 2 steps (total 50001 us vs 45000 us, rest < 1 step).
-    const std::uint64_t totalBefore2 = load<8>(mainTimerTotal);
-    fakeTime += std::chrono::microseconds(10000);
-    callApplication();
-    check(load<8>(mainTimerStep) == 16667, "fixed step: 10 ms gives 1 step");
-    fakeTime += std::chrono::microseconds(35000);
-    callApplication();
-    check(load<8>(mainTimerStep) == 2 * 16667, "fixed step: 35 ms after 10 ms gives 2 steps");
+    check(load<8>(mainTimerStep) == 2 * 16667, "fixed step: 28 ms after 22 ms gives 2 steps");
     check(std::abs(decode(frameWords[0]) - 2.0f / 60.0f) < 1e-5f,
           "fixed step: ticker words agree with 2 fixed steps");
     check(load<8>(modeStep) == 16667, "fixed step: mode baseline restored after 2-step call");
-    const std::int64_t deltaTotal2 = static_cast<std::int64_t>(load<8>(mainTimerTotal) - totalBefore2);
-    check(std::abs(deltaTotal2 - 45000) < 16667, "fixed step: 1+2 total agrees with 45 ms (rest < 1 step)");
+    fakeTime += std::chrono::microseconds(22000);
+    callApplication();
+    check(load<8>(mainTimerStep) == 16667, "fixed step: 22 ms after 2 steps gives 1 step");
+    check(paceWaits == 0, "fixed step: a frame with two steps does not wait for its rest");
+
+    // Frames of 10 ms (100 FPS without pacing): each frame waits at its end, so that one
+    // step takes one step of wall time. After three frames T1 agrees with the wall clock.
+    fakeTime += std::chrono::microseconds(10000);
+    callApplication();
+    check(load<8>(mainTimerStep) == 16667, "fixed step: a 10 ms frame gives 1 step");
+    check(paceWaits == 1 && paceWaitUs == 1335, "fixed step: the 10 ms frame waits 1335 us for the rest of its step");
+    fakeTime += std::chrono::microseconds(10000);
+    callApplication();
+    check(load<8>(mainTimerStep) == 16667, "fixed step: the next 10 ms frame gives 1 step");
+    check(paceWaits == 2 && paceWaitUs == 8002, "fixed step: the next 10 ms frame waits 6667 us");
+    fakeTime += std::chrono::microseconds(10000);
+    callApplication();
+    check(paceWaits == 3 && paceWaitUs == 14669, "fixed step: the third 10 ms frame waits 6667 us");
+    const std::int64_t deltaTotal = static_cast<std::int64_t>(load<8>(mainTimerTotal)) - totalBefore;
+    const auto wall = std::chrono::duration_cast<std::chrono::microseconds>(fakeTime - start).count();
+    check(deltaTotal == 7 * 16667 && wall == deltaTotal,
+          "fixed step: 7 steps take 116669 us of wall time with the waits");
+    check(wall == 22000 + 28000 + 22000 + 3 * 10000 + 14669,
+          "fixed step: the waits are part of the wall time of the frames");
 
     // Stall of 200 ms: clamped to 4 steps and drops the rest (no spiral of steps).
     fakeTime += std::chrono::microseconds(200000);
@@ -523,8 +567,8 @@ static void checkFixedStep() {
     callApplication();
     check(load<8>(mainTimerStep) == 16667, "fixed step: stall dropped rest (next frame is 1 step)");
 
-    // Pause (SetGamePause sets Timer + 0x1C): resets accumulator and steps T1 by 0.
-    fakeTime += std::chrono::microseconds(24000); // builds +7333 us remainder
+    // Pause (SetGamePause sets Timer + 0x1C): resets the accumulator and steps T1 by 0.
+    fakeTime += std::chrono::microseconds(24000);
     callApplication();
     store<1>(mainTimerPaused, 1);
     fakeTime += std::chrono::microseconds(100000);
@@ -539,7 +583,7 @@ static void checkFixedStep() {
 static int runFixture(int argc, char **argv) {
     const bool scale = !std::strcmp(argv[1], "scale");
     const bool t1 = !std::strcmp(argv[1], "t1-log") || !std::strcmp(argv[1], "t1-log-original") ||
-                    !std::strcmp(argv[1], "t1-no-log");
+                    !std::strcmp(argv[1], "t1-no-log") || !std::strcmp(argv[1], "t1-pace-log");
     check(argc == (t1 ? 3 : scale ? 7 : 2), "fixture arguments");
     if (!std::strcmp(argv[1], "countdown"))
         checkCountdown();
@@ -559,6 +603,8 @@ static int runFixture(int argc, char **argv) {
         checkT1Log(false, true, argv[2]);
     else if (!std::strcmp(argv[1], "t1-no-log"))
         checkT1Log(true, false, argv[2]);
+    else if (!std::strcmp(argv[1], "t1-pace-log"))
+        checkT1PaceLog(argv[2]);
     else if (!std::strcmp(argv[1], "fixed-step"))
         checkFixedStep();
     else

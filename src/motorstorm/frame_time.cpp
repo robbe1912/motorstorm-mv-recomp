@@ -10,13 +10,23 @@
 #include <cstdlib>
 #include <cstring>
 #include <stdexcept>
+#include <thread>
+#if defined(_WIN32) && !defined(MOTORSTORM_FRAME_TIME_FIXTURE)
+/* High-resolution waitable timer of the frame pacing. */
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 void game_original_game_flow_update(ppu_context*);
 void game_original_application_processing(ppu_context*);
 
 #ifdef MOTORSTORM_FRAME_TIME_FIXTURE
 // scripts/check_frame_time.py compiles this file with the clock of its fixture.
+// The fixture advances its clock by each wait.
 std::chrono::steady_clock::time_point motorstorm_frame_time_fixture_now();
+void motorstorm_frame_time_fixture_wait(std::int64_t us);
 #endif
 
 namespace {
@@ -65,6 +75,44 @@ std::chrono::steady_clock::time_point hostTime() {
 #endif
 }
 
+// Microseconds that the frame pacing waited on this thread.
+thread_local std::int64_t pacedUs = 0;
+
+// Waits for the given microseconds of the steady clock. Most of the wait
+// sleeps. The last half millisecond spins, so that the frame does not end late.
+void waitMicroseconds(std::int64_t us) {
+    pacedUs += us;
+#ifdef MOTORSTORM_FRAME_TIME_FIXTURE
+    motorstorm_frame_time_fixture_wait(us);
+#else
+    const auto target = std::chrono::steady_clock::now() + std::chrono::microseconds(us);
+    constexpr std::int64_t kSpinUs = 500;
+    if (us > kSpinUs) {
+        const auto sleepUs = static_cast<std::int64_t>(us - kSpinUs);
+#if defined(_WIN32)
+        // The high-resolution waitable timer of the frame clock in src/main.cpp.
+        // Sleep() and std::this_thread::sleep_for round up to the scheduler
+        // tick of 15.6 ms.
+        static const HANDLE timer = [] {
+            return CreateWaitableTimerExW(nullptr, nullptr,
+                                          0x00000002 /* CREATE_WAITABLE_TIMER_HIGH_RESOLUTION */,
+                                          TIMER_ALL_ACCESS);
+        }();
+        LARGE_INTEGER due;
+        due.QuadPart = -sleepUs * 10; // Relative time in units of 100 ns.
+        if (!timer || !SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE))
+            std::this_thread::sleep_for(std::chrono::microseconds(sleepUs));
+        else
+            WaitForSingleObject(timer, INFINITE);
+#else
+        std::this_thread::sleep_for(std::chrono::microseconds(sleepUs));
+#endif
+    }
+    while (std::chrono::steady_clock::now() < target) {
+    }
+#endif
+}
+
 // GAMEFLOWMANAGER fields (onMsgUpdate 0x390BD4). State 12 stores the frame
 // counter +0x70 in +0x8C (0x391DD4). The readers 0x392EB4, 0x38FC5C and 0x38CAD0
 // compute counter - start value. The wrapper sets that difference from the
@@ -99,19 +147,22 @@ constexpr std::int64_t kMaxFixedSteps = 4;
 
 // One line for each second of the thread that calls the frame function: wall
 // microseconds, the sum of the T1 steps, the number of calls, the fixed-step
-// count and the dropped microseconds. The first line comes after the first full
-// second.
+// count, the dropped microseconds and the microseconds of the frame pacing.
+// The first line comes after the first full second.
 void logMainTimer(std::int64_t frameSteps, std::int64_t frameDroppedUs) {
     static thread_local std::chrono::steady_clock::time_point lineStart{};
     static thread_local std::int64_t t1Us = 0;
     static thread_local std::int64_t calls = 0;
     static thread_local std::int64_t steps = 0;
     static thread_local std::int64_t droppedUs = 0;
+    static thread_local std::int64_t pacedTotal = 0;
     const auto globals = vm_read32(vm_read32(kGlobalVarsPointerSlot));
     t1Us += static_cast<std::int64_t>(vm_read64(globals + kMainTimer + kTimerStep));
     ++calls;
     steps += frameSteps;
     droppedUs += frameDroppedUs;
+    pacedTotal += pacedUs;
+    pacedUs = 0;
     const auto now = hostTime();
     if (calls == 1)
         lineStart = now;
@@ -119,15 +170,17 @@ void logMainTimer(std::int64_t frameSteps, std::int64_t frameDroppedUs) {
         return;
     const auto wall =
         std::chrono::duration_cast<std::chrono::microseconds>(now - lineStart).count();
-    std::fprintf(stderr, "[dt5] t1 wall_us=%lld t1_us=%lld frames=%lld steps=%lld dropped_us=%lld\n",
+    std::fprintf(stderr,
+                 "[dt5] t1 wall_us=%lld t1_us=%lld frames=%lld steps=%lld dropped_us=%lld pace_us=%lld\n",
                  static_cast<long long>(wall), static_cast<long long>(t1Us),
                  static_cast<long long>(calls), static_cast<long long>(steps),
-                 static_cast<long long>(droppedUs));
+                 static_cast<long long>(droppedUs), static_cast<long long>(pacedTotal));
     lineStart = now;
     t1Us = 0;
     calls = 0;
     steps = 0;
     droppedUs = 0;
+    pacedTotal = 0;
 }
 
 // The 1/60 s words of evo::Ticker::update (0x3EB098), evo::GuiWidget::updateTime
@@ -292,6 +345,8 @@ void motorstorm_frame_time(ppu_context* context) {
     }
     std::int64_t steps = 1;
     std::int64_t droppedUs = 0;
+    // A frame with one step ends no earlier than one step of wall time.
+    bool pacing = false;
     if (lastValid) {
         const auto frameUs = std::max<std::int64_t>(
             0, std::chrono::duration_cast<std::chrono::microseconds>(now - last).count());
@@ -305,6 +360,7 @@ void motorstorm_frame_time(ppu_context* context) {
         } else {
             steps = std::max<std::int64_t>(1, rawSteps);
             accumulatorUs -= steps * kFixedStepUs;
+            pacing = steps == 1 && accumulatorUs < 0;
         }
         writeFrameWords(steps * kFixedStepUs, mode);
     }
@@ -316,6 +372,16 @@ void motorstorm_frame_time(ppu_context* context) {
     vm_write64(mode + kTimeModeStep, static_cast<std::uint64_t>(steps * kFixedStepUs));
     game_original_application_processing(context);
     vm_write64(mode + kTimeModeStep, savedModeStep);
+    // Frame pacing at the end of the frame. Above 60 FPS each short frame
+    // would count as one step without the wait, and the game time would run
+    // faster than the wall clock. A frame with two or more steps keeps a rest
+    // of less than half a step as debt for the next frame, so that its length
+    // does not jump to the next step boundary.
+    if (pacing) {
+        waitMicroseconds(-accumulatorUs);
+        accumulatorUs = 0;
+        last = hostTime();
+    }
     if (log)
         logMainTimer(steps, droppedUs);
 }

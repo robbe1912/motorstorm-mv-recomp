@@ -19,11 +19,11 @@ Sources:
 ### Consequence for MotorStorm
 
 - The game was made for a locked frame rate. Havok gets `n = ceil(dt * 59)` substeps of `dt / n`. On the console one substep is 16.7 ms. With the measured step at 40 to 50 FPS one substep is 10 to 12.5 ms, so the vehicle behavior changes with the frame rate.
-- The recomp method for this game: the main timer T1 steps in a fixed 1/60 s from an accumulator (cap 4 steps per frame). Each Havok substep is then 16.7 ms at each frame rate. The frame ends at the next 1/60 s boundary, so that a frame of 25 ms shows 2 steps in 33.3 ms and not an alternate of 33 ms and 17 ms of simulation.
+- The recomp method for this game: the main timer T1 steps in a fixed 1/60 s from an accumulator (cap 4 steps per frame). Each Havok substep is then 16.7 ms at each frame rate. A frame with one step lasts one step of wall time (frame pacing at the end of the frame): the game shows at most 60 frames per second, and the game time keeps the wall clock above 60 FPS. A frame with two or more steps keeps a rest of less than half a step for the next frame. A frame of 25 ms shows 2 steps and the next frame shows 1 step, without a jump to the next step boundary.
 - Later steps: exponential smoothing factors, and transform interpolation between two logic states.
 
 ## Change set
 
 | Change | Option | Default | Files |
 |---|---|---|---|
-| Fixed 1/60 s simulation step with accumulator (cap 4 steps, pause reset) for main timer T1 (`GlobalVars + 0x50`) and the five per-frame ticker words | `MS_FIXED_STEP` (`0` or `1`) | `1` (on) | `src/motorstorm/frame_time.cpp`, `scripts/fixtures/frame_time_fixture.cpp`, `scripts/check_frame_time.py` |
+| Fixed 1/60 s simulation step with accumulator (cap 4 steps, pause reset, frame pacing at the end of a frame with one step) for main timer T1 (`GlobalVars + 0x50`) and the five per-frame ticker words | `MS_FIXED_STEP` (`0` or `1`) | `1` (on) | `src/motorstorm/frame_time.cpp`, `scripts/fixtures/frame_time_fixture.cpp`, `scripts/check_frame_time.py` |
