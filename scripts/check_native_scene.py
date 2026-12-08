@@ -96,7 +96,13 @@ def main():
         result = run(path, name)
         assert result.returncode == 1 and 'FAIL: Changed word compares equal' in result.stderr, name+': '+result.stdout+result.stderr
         print('PASS %s mutant: %s is rejected' % (name, label))
-
+    stale_token = 'for(std::size_t commit_i=0;commit_i<pending_count;++commit_i) {'
+    assert text.count(stale_token) == 1, stale_token
+    stale_path = out/'stale-pending.cpp'
+    stale_path.write_text(text.replace(stale_token,'for(std::size_t commit_i=0;commit_i<scratch.pending.size();++commit_i) {'))
+    result = run(stale_path, 'stale-pending')
+    assert result.returncode == 1 and 'FAIL: Scratch reuse' in result.stderr, result.stdout+result.stderr
+    print('PASS stale-pending mutant: committing stale scratch objects is rejected')
 
 if __name__ == '__main__':
     main()

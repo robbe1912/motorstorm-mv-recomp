@@ -133,5 +133,23 @@ int main(int argc,char**){try{
  invoke(ctx);check(calls==1&&bytes==saved,"Inactive object metadata cannot overlap world writes");
  prepare(ctx);word(0x4000,0x7f800000);saved=bytes;invoke(ctx);check(calls==1&&bytes==saved,"Numeric range fallback without writes");
  prepare(ctx);bytes[0x30000]=0;saved=bytes;invoke(ctx);check(calls==1&&bytes==saved,"Original CPU mode preserved");
- std::puts("PASS native adapter: real world/flag commit, no original on supported work, whole-list fallbacks without writes, clean/inactive/empty cases, context/FP preservation");return 0;
+ // Scratch reuse: a two-object call followed by a one-object call must not
+ // commit stale objects or stale nodes from the earlier call.
+ {
+  prepare(ctx);
+  word(0x105c,2);word(0x1804,0x2400);bytes[0x243c]=1;
+  const unsigned h2=0x240c;
+  word(h2+8,1);word(h2+12,0xA000);word(h2+16,0xB000);word(h2+20,0xC000);word(h2+24,0xD000);word(h2+32,0xE000);bytes[h2+28]=1;
+  word(0xC000,0);word(0xD000,0);matrix(0xA000,1,2,3);matrix(0xB000,40,41,42);
+  invoke(ctx);check(calls==0&&bytes[0x2028]==0&&bytes[0x2428]==0,"Two-object scratch prime");
+  prepare(ctx);
+  word(0x2014,1);
+  bytes[0x2428]=1;std::fill(bytes.begin()+0xB000,bytes.begin()+0xB040,0xA5);
+  std::fill(bytes.begin()+0x5040,bytes.begin()+0x5080,0x5A);
+  saved=bytes;
+  matrix(0x5000,3,5,7);bytes[0x2028]=0;auto exp_shrink=bytes;
+  bytes=saved;vm_base=bytes.data();
+  invoke(ctx);check(calls==0&&bytes==exp_shrink,"Scratch reuse does not commit stale objects or nodes");
+ }
+ std::puts("PASS native adapter: real world/flag commit, no original on supported work, whole-list fallbacks without writes, clean/inactive/empty cases, scratch reuse, context/FP preservation");return 0;
 }catch(const std::exception& e){std::fprintf(stderr,"FAIL: %s\n",e.what());return 1;}}
