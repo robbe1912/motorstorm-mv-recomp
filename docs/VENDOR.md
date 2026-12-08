@@ -5618,3 +5618,29 @@ Fork branch `perf/ppu-icall-flat` (`6917bcfdbf`, draft fork PR 35 into
    10 mutants.
 
 Measured result: none. A/B pending.
+
+## XInput poll: back off disconnected ports
+
+Fork branch `perf/pad-xinput-disconnect-backoff` (`6568cc129a4a`, fork PR 40
+into `combined`). Game carry `vendor/ps3recomp/libs/input/cellPad.c` takes
+the fork patch only; the vendor-only includes and the keyboard key map stay.
+
+`pad_poll_xinput` keeps the loop over the XInput ports (`0..3`). A port
+that returns no device is probed again after `PAD_XINPUT_RESCAN_MS`
+(1000 ms), not on each sweep. A connected port is polled on each sweep.
+`s_xinput_connected[]` holds the XInput state of each port. It is separate
+from `s_host_state[0].connected`, which the keyboard fallback sets.
+
+Reason: the Chain D main-thread wait table of the Wave-4E build
+(`1cab9397b8c3`) holds 174 of 24,700 samples (`0.70%`) in
+`CFGMGR32.dll` and `DEVOBJ.dll` under `XINPUT1_4.dll`. The pad sweep
+called `XInputGetState` on each of the 4 ports each 4 ms, also on a
+port with no device.
+
+Check: `python scripts/check_pad_xinput_backoff.py` compiles the
+production `cellPad.c` with a fake XInput layer and a fake clock. It
+covers the 4-port cap, the 1000 ms back off, hot-plug detection, unplug,
+port 0 with the keyboard fallback active, and re-init. It passes on Linux
+Docker and on Windows.
+
+Measured result: none. A/B pending.
