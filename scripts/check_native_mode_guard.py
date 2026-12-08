@@ -2,8 +2,9 @@
 
 Executes only selected AST statements; no config, process or PAD action runs.
 The nine Cartesian mode flags cost 2^(N+1) * 3^N cases, so a flag that shares
-the guard loop but not the product (--native-compressor-block) runs in its own
-pass: 0/shadow/1 against the build capability and the inherited override.
+the guard loop but not the product (--native-compressor-block,
+--native-vehicle-avoidance) runs in its own pass: 0/shadow/1 against the build
+capability and the inherited override.
 """
 import argparse
 import ast
@@ -25,19 +26,20 @@ def main():
                 if isinstance(n, ast.FunctionDef) and n.name == 'main').body
     # The mode flags of one Cartesian product. Its case count is
     # 2^(N+1) * 3^N, so a tenth flag would multiply this check by 6.
-    # --native-compressor-block is a mode flag of the same guard loop, but it
-    # is exercised by its own pass below (compressor_flag).
+    # The mode flags of the same guard loop that get their own pass below,
+    # with the label of the report and the name of the environment variable.
     flags = {'--native-pcm-cubic', '--native-visibility', '--native-visibility-batch',
              '--native-particle-thresholds', '--native-particle-collisions', '--native-particle-random',
              '--native-vehicle-update', '--native-particle-kernel', '--native-pvs'}
-    compressor_flag = '--native-compressor-block'
+    own_flags = {'--native-compressor-block': ('compressor-block', 'MS_NATIVE_COMPRESSOR_BLOCK'),
+                 '--native-vehicle-avoidance': ('vehicle-avoidance', 'MS_NATIVE_VEHICLE_AVOIDANCE')}
     init = next(n for n in body if isinstance(n, ast.Assign)
                 and isinstance(n.targets[0], ast.Name) and n.targets[0].id == 'ap')
     arguments = [n for n in body if isinstance(n, ast.Expr)
                  and isinstance(n.value, ast.Call) and n.value.args
                  and isinstance(n.value.args[0], ast.Constant)
-                 and n.value.args[0].value in flags | {compressor_flag}]
-    assert len(arguments) == len(flags) + 1
+                 and n.value.args[0].value in flags | set(own_flags)]
+    assert len(arguments) == len(flags) + len(own_flags)
     depth_argument = next(n for n in body if isinstance(n, ast.Expr)
                           and isinstance(n.value, ast.Call) and n.value.args
                           and isinstance(n.value.args[0], ast.Constant)
@@ -49,10 +51,6 @@ def main():
                    ('env', "env['MS_NATIVE_PCM_CUBIC']", "env['MS_NATIVE_PARTICLE_THRESHOLDS']", "env['MS_NATIVE_PARTICLE_COLLISIONS']", "env['MS_NATIVE_VEHICLE_UPDATE']", "env['MS_NATIVE_VISIBILITY']",
                     "env['MS_NATIVE_VISIBILITY_BATCH']", "env['MS_NATIVE_PARTICLE_RANDOM']",
                     "env['MS_NATIVE_PARTICLE_KERNEL']", "env['MS_NATIVE_PVS']")]
-    # The compressor block gets its own pass, so its environment statement is
-    # taken out of the product list and paired with the `env` initializer.
-    compressor_environment = next(n for n in body if isinstance(n, ast.Assign)
-                                  and ast.unparse(n.targets[0]) == "env['MS_NATIVE_COMPRESSOR_BLOCK']")
     depth_guard = next(n for n in body if isinstance(n, ast.If)
                        and ast.unparse(n.test) == 'args.depth_observer')
     depth_environment = next(n for n in body if isinstance(n, ast.Assign)
@@ -157,32 +155,38 @@ def main():
 
         cases(guard, environment, flags)
         admitted_cases = count
-        # The compressor block owns a dedicated pass: the same guard and the
-        # same build admission for 0/shadow/1 against built False/True and a
-        # stale hash, plus the mutants of its own two statements.
-        compressor_environment_only = [n for n in environment
-                                       if ast.unparse(n.targets[0]) == 'env']
-        assert len(compressor_environment_only) == 1
-        compressor_setting = compressor_environment_only + [compressor_environment]
-        cases(guard, compressor_setting, {compressor_flag})
-        compressor_cases = count - admitted_cases
-        # Without its tuple the guard loop never admits the compressor port, so
-        # a selected mode passes against a build that does not have the port.
-        compressor_admission_mutant = ast.parse(ast.unparse(guard).replace(
-            ", (args.native_compressor_block, 'native_compressor_block', "
-            "'Compressor block')", '', 1)).body[0]
-        assert 'native_compressor_block' not in ast.unparse(compressor_admission_mutant)
+        # A flag outside the product owns a dedicated pass: the same guard and
+        # the same build admission for 0/shadow/1 against built False/True and
+        # a stale hash, plus the mutants of its own two statements. Its
+        # environment statement is paired with the `env` initializer.
+        environment_only = [n for n in environment
+                            if ast.unparse(n.targets[0]) == 'env']
+        assert len(environment_only) == 1
         mutant = ast.parse(ast.unparse(guard).replace('not identity.get(flag) or ', '', 1)).body[0]
-        for label, candidate, setting in [
-                ('compressor admission skipped', compressor_admission_mutant, compressor_setting),
-                ('compressor capability ignored', mutant, compressor_setting),
-                ('inherited compressor block', guard, compressor_environment_only)]:
-            try:
-                cases(candidate, setting, {compressor_flag})
-            except (AssertionError, KeyError):
-                pass
-            else:
-                raise AssertionError('Accepted actual-source mutant: '+label)
+        own_cases = []
+        for own_flag, (label, variable) in sorted(own_flags.items()):
+            before = count
+            setting = environment_only + [next(n for n in body if isinstance(n, ast.Assign)
+                                               and ast.unparse(n.targets[0]) == f"env['{variable}']")]
+            cases(guard, setting, {own_flag})
+            own_cases.append(f'{count - before} {label} combinations')
+            # Without its tuple the guard loop never admits the port, so a
+            # selected mode passes against a build that does not have the port.
+            key = own_flag[2:].replace('-', '_')
+            admission_mutant = copy.deepcopy(guard)
+            admission_mutant.iter.elts = [item for item in admission_mutant.iter.elts
+                                          if ast.unparse(item.elts[0]) != f'args.{key}']
+            assert key not in ast.unparse(admission_mutant)
+            for name, candidate, env in [
+                    (f'{label} admission skipped', admission_mutant, setting),
+                    (f'{label} capability ignored', mutant, setting),
+                    (f'inherited {label}', guard, environment_only)]:
+                try:
+                    cases(candidate, env, {own_flag})
+                except (AssertionError, KeyError):
+                    pass
+                else:
+                    raise AssertionError('Accepted actual-source mutant: '+name)
 
         def without(name):
             return [n for n in environment if ast.unparse(n.targets[0]) != f"env['{name}']"]
@@ -287,8 +291,8 @@ def main():
             else:
                 raise AssertionError('Native depth admission mutant escaped')
     print(f'PASS native-mode admission; {admitted_cases} mode combinations, '
-          f'{compressor_cases} compressor-block combinations, 16 native-query '
-          f'combinations, unsafe mutants rejected')
+          f'{", ".join(own_cases)}, 16 native-query combinations, '
+          f'unsafe mutants rejected')
 
 
 if __name__ == '__main__':

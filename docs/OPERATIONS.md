@@ -475,6 +475,32 @@ rule is in [Native memory copy](NATIVE_GAME.md#native-memory-copy).
 `python scripts/check_native_memory_copy.py` checks the launcher lines, the
 registration, the adapter and the two lifted bodies.
 
+### Native vehicle avoidance force
+
+`func_000741D0` (`DRIVER::GetVehicleToAINodeAvoidanceForce(evo::math::float4&)`)
+computes the AI-node avoidance force for one vehicle on the main thread. An
+opt-in native adapter replaces the body while keeping its six direct guest
+callees lifted: five helpers and the fatal report. Calls outside the proven
+fast-memory contract fall back atomically to the retained lifted body.
+
+Build with `python scripts/project.py build --native-vehicle-avoidance`. This
+sets `PORT_NATIVE_VEHICLE_AVOIDANCE=ON`, binds `func_000741D0` to
+`src/motorstorm/vehicle_avoidance_force.cpp`, and records `vehicle_avoidance`
+in `build_identity.json`. Then start with `--native-vehicle-avoidance {0,1,shadow}`:
+`0` is the default and keeps the lifted function, `1` runs the native adapter,
+and `shadow` runs both and compares every non-volatile register, `fpr[1]`, the
+stack frame, and the 16-byte result vector. The launcher sets
+`MS_NATIVE_VEHICLE_AVOIDANCE` and records it in `launch.json`. Values `1` and
+`shadow` require a build whose `build_identity.json` has `native_vehicle_avoidance`
+true and matches the executable SHA-256.
+
+In modes `1` and `shadow`, the adapter writes
+`[native-vehicle-avoidance] completed=<n> compared=<n> fallbacks=<n> mismatches=<n>`
+to `native.err` at each power-of-two completed call and at process exit.
+`python scripts/check_vehicle_avoidance_force.py` verifies the wiring, contract,
+fixture parity across `PPU_FM4=0|1`, modes `0|1|2|shadow`, adapter mutants, and
+compilation against the real generated `ppu_recomp.h`.
+
 ## Capture discipline
 
 The Havok observer check allows 120 seconds for its compiler/linker and 15
