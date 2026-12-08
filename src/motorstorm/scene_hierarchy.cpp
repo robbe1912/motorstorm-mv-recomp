@@ -133,23 +133,38 @@ void select_word_functions(bool vector) {
     copy_words=swap_copy_words;
     words_differ=swap_differs_words;
 }
-template<class T> std::vector<T> read_array(std::uint32_t address,std::size_t count) {
+template<class T> void read_array_into(std::uint32_t address,std::size_t count,std::vector<T>& out) {
     static_assert(sizeof(T)%4==0);
     range(address,count*sizeof(T));
-    std::vector<T> out(count);
+    out.resize(count);
     copy_words(vm_base+address,reinterpret_cast<unsigned char*>(out.data()),count*sizeof(T));
-    return out;
 }
+void read_raw_into(std::uint32_t address,std::size_t bytes,std::vector<unsigned char>& out) {
+    range(address,bytes);
+    out.resize(bytes);
+    if(bytes)std::memcpy(out.data(),vm_base+address,bytes);
+}
+struct Guard{std::uint32_t object;unsigned char active,dirty,topology;};
+struct Span{std::uint64_t first,last;bool write;};
 struct Snapshot {
     std::uint32_t object=0,hierarchy=0,count=0;
     std::uint32_t local_ea=0,world_ea=0,parent_ea=0,root_ea=0,translation_ea=0;
     bool dirty=false,topology=false,expected_dirty=false,expected_topology=false;
     std::vector<Matrix4> local,before_world,expected_world;
-    std::vector<std::uint32_t> parent,before_root,expected_root;
-    std::vector<Float4> before_translation;
+    std::vector<std::uint32_t> parent,before_root;
+    std::vector<unsigned char> before_translation;
 };
-Snapshot capture(std::uint32_t object) {
-    Snapshot s;s.object=object;s.hierarchy=object+12;range(s.hierarchy,36);
+struct SceneScratch {
+    std::vector<Guard> guards;
+    std::vector<Snapshot> pending;
+    std::vector<Span> spans;
+};
+SceneScratch& scene_scratch() {
+    thread_local SceneScratch scratch;
+    return scratch;
+}
+void capture_into(std::uint32_t object,Snapshot& s) {
+    s.object=object;s.hierarchy=object+12;range(s.hierarchy,36);
     const auto h=s.hierarchy;
     s.count=vm_read32(h+8);
     if (s.count>4096) throw std::out_of_range("Native hierarchy probe node budget");
@@ -157,25 +172,18 @@ Snapshot capture(std::uint32_t object) {
     s.root_ea=vm_read32(h+20);s.parent_ea=vm_read32(h+24);
     s.dirty=vm_read8(h+28)!=0;s.topology=vm_read8(h+29)!=0;
     s.translation_ea=vm_read32(h+32);
-    s.local=read_array<Matrix4>(s.local_ea,s.count);
-    s.before_world=read_array<Matrix4>(s.world_ea,s.count);
-    s.parent=read_array<std::uint32_t>(s.parent_ea,s.count);
-    s.before_root=read_array<std::uint32_t>(s.root_ea,s.count);
-    s.before_translation=read_array<Float4>(s.translation_ea,s.count);
-    s.expected_world=s.before_world;s.expected_root=s.before_root;
+    if(s.topology)throw std::runtime_error("Topology-dirty scene requires original reference coverage");
+    read_array_into(s.local_ea,s.count,s.local);
+    read_array_into(s.world_ea,s.count,s.before_world);
+    read_array_into(s.parent_ea,s.count,s.parent);
+    read_array_into(s.root_ea,s.count,s.before_root);
+    read_raw_into(s.translation_ea,std::size_t(s.count)*sizeof(Float4),s.before_translation);
+    if(!s.dirty)s.expected_world=s.before_world;
+    else s.expected_world.resize(s.count);
     motorstorm::game::WorldTransforms view{s.count,s.local.data(),s.expected_world.data(),s.parent.data(),
-        s.expected_root.data(),s.dirty,s.topology};
+        s.before_root.data(),s.dirty,false};
     motorstorm::game::evaluate_world_transforms(view);
     s.expected_dirty=view.transforms_dirty;s.expected_topology=view.topology_dirty;
-    return s;
-}
-template<class T> std::size_t different_words(const std::vector<T>& a,const std::vector<T>& b) {
-    if(a.size()!=b.size()) throw std::logic_error("Native hierarchy output shape");
-    std::size_t different=0;
-    for(std::size_t i=0;i<a.size()*sizeof(T);i+=4)
-        different+=std::memcmp(reinterpret_cast<const char*>(a.data())+i,
-                              reinterpret_cast<const char*>(b.data())+i,4)!=0;
-    return different;
 }
 template<class T> bool guest_array_differs(const std::vector<T>& expected,std::uint32_t address) {
     static_assert(sizeof(T)%4==0);
@@ -183,6 +191,11 @@ template<class T> bool guest_array_differs(const std::vector<T>& expected,std::u
     range(address,bytes);
     const auto* exp=reinterpret_cast<const unsigned char*>(expected.data());
     return words_differ(vm_base+address,exp,bytes);
+}
+bool guest_raw_differs(const std::vector<unsigned char>& expected,std::uint32_t address) {
+    const std::size_t bytes=expected.size();
+    range(address,bytes);
+    return bytes && std::memcmp(vm_base+address,expected.data(),bytes)!=0;
 }
 template<class T> void native_commit_array(std::uint32_t address,const std::vector<T>& values) {
     static_assert(sizeof(T)%4==0);
@@ -195,8 +208,11 @@ NativeWork native_scene(std::uint32_t list) {
     if(first>=end)return {};
     if(end>262144)throw std::out_of_range("Native scene object budget");
     range(table,std::size_t(end)*4);
-    struct Guard{std::uint32_t object;unsigned char active,dirty,topology;};
-    std::vector<Guard> guards;std::vector<Snapshot> pending;
+    auto& scratch=scene_scratch();
+    auto& guards=scratch.guards;
+    auto& spans=scratch.spans;
+    guards.clear();spans.clear();
+    std::size_t pending_count=0;
     NativeWork work;
     for(auto i=first;i<end;++i) {
         const auto object=vm_read32(table+4*i);range(object,64);
@@ -205,11 +221,11 @@ NativeWork native_scene(std::uint32_t list) {
         if(!active)continue;
         if(topology)throw std::runtime_error("Topology-dirty scene requires original reference coverage");
         if(!dirty)continue;
-        pending.push_back(capture(object));
-        work.nodes+=pending.back().count;++work.dirty;
+        if(pending_count==scratch.pending.size())scratch.pending.emplace_back();
+        capture_into(object,scratch.pending[pending_count]);
+        work.nodes+=scratch.pending[pending_count].count;++work.dirty;++pending_count;
     }
-    struct Span{std::uint64_t first,last;bool write;};
-    std::vector<Span> spans;
+    if(pending_count==0)return work;
     auto span=[&](std::uint32_t address,std::size_t size,bool write){range(address,size);if(size)spans.push_back({address,address+std::uint64_t(size),write});};
     span(list,112,false);span(table,std::size_t(end)*4,false);
     for(const auto& g:guards) {
@@ -217,7 +233,8 @@ NativeWork native_scene(std::uint32_t list) {
             span(g.object,40,false);span(g.object+42,22,false);span(g.object+40,2,true);
         } else span(g.object,64,false);
     }
-    for(const auto& h:pending) {
+    for(std::size_t pi=0;pi<pending_count;++pi) {
+        const auto& h=scratch.pending[pi];
         span(h.world_ea,h.count*64ull,true);span(h.local_ea,h.count*64ull,false);
         span(h.parent_ea,h.count*4ull,false);span(h.root_ea,h.count*4ull,false);span(h.translation_ea,h.count*16ull,false);
     }
@@ -236,7 +253,8 @@ NativeWork native_scene(std::uint32_t list) {
            vm_read8(g.object+40)!=g.dirty||vm_read8(g.object+41)!=g.topology)
             throw std::runtime_error("Native scene object ownership changed");
     }
-    for(const auto& h:pending) {
+    for(std::size_t pi=0;pi<pending_count;++pi) {
+        const auto& h=scratch.pending[pi];
         if(vm_read32(h.hierarchy+8)!=h.count||vm_read32(h.hierarchy+12)!=h.local_ea||
            vm_read32(h.hierarchy+16)!=h.world_ea||vm_read32(h.hierarchy+20)!=h.root_ea||
            vm_read32(h.hierarchy+24)!=h.parent_ea||vm_read32(h.hierarchy+32)!=h.translation_ea)
@@ -245,12 +263,11 @@ NativeWork native_scene(std::uint32_t list) {
            guest_array_differs(h.parent,h.parent_ea)||
            guest_array_differs(h.before_world,h.world_ea)||
            guest_array_differs(h.before_root,h.root_ea)||
-           guest_array_differs(h.before_translation,h.translation_ea))
+           guest_raw_differs(h.before_translation,h.translation_ea))
             throw std::runtime_error("Native scene data ownership changed");
-        if(different_words(h.before_root,h.expected_root))
-            throw std::logic_error("Native clean topology changed roots");
     }
-    for(const auto& h:pending) {
+    for(std::size_t commit_i=0;commit_i<pending_count;++commit_i) {
+        const auto& h=scratch.pending[commit_i];
         native_commit_array(h.world_ea,h.expected_world);
         vm_base[h.hierarchy+28]=0;vm_base[h.hierarchy+29]=0;
     }
@@ -291,9 +308,11 @@ void motorstorm_scene_evaluate(ppu_context* ctx) {
             ++runtime.original_cpu;
         }
     } catch(const std::exception& error) {
-        if(runtime_state)++runtime_state->fallbacks;
-        std::fprintf(stderr,"[native-world] ORIGINAL fallback list=%08X: %s\n",static_cast<unsigned>(ctx->gpr[3]),error.what());
-        std::fflush(stderr);
+        const auto fb=runtime_state?++runtime_state->fallbacks:1ull;
+        if(fb<=16 || fb%256==0) {
+            std::fprintf(stderr,"[native-world] ORIGINAL fallback list=%08X: %s\n",static_cast<unsigned>(ctx->gpr[3]),error.what());
+            std::fflush(stderr);
+        }
     }
     // All fallible preparation precedes commits; the retained original owns
     // unsupported work, including its jobs and completion synchronization.
