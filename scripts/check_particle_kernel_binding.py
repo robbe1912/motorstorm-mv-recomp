@@ -34,21 +34,22 @@ LIMIT = 180  # seconds for one run of a case
 ZERO = ('differences_after_drain', 'trampoline_differences', 'pre_state_differences',
         'pair_differences', 'lifted_pair_mismatches')
 # The kernel stops after a store to 0x1000 (the data area of the policy manager module: the lifted
-# code of the extent does not write there). The adapter must put the page back.
+# code of the extent does not write there). The store stays in the local store: the lifted code
+# goes on at the stop address after a completed statement.
 STOP_KERNEL = (base.KERNEL, r'(static pk_status pk_b_012030\(MotorstormParticleState\* s\) \{)',
                r'\1 pk_write(s, 0x1000, spu_il(1)); return pk_bail(s, 0x12034);')
-# (name, file, pattern, replacement, arguments of the run). A wrong resume address, a skipped
-# epilogue (the registers of the return do not reach the context), a second run of the extent, a
-# store that a stop leaves in the local store, a missing code identity check, and two that the
-# design of this kernel makes possible: a wrong entry address (the entry is by address) and a
-# trampoline that the native run leaves set.
+# (name, file, pattern, replacement, arguments of the run). A wrong resume address, a kernel that
+# works on a copy of the registers, a second run of the extent, a missing code identity check, and
+# two that the design of this kernel makes possible: a wrong entry address (the entry is by
+# address) and a trampoline that the native run leaves set.
 MUTANTS = [
     ('wrong_resume_address', base.ADAPTER, r'ctx->pc = state\.gpr\[0\]\._u32\[0\];',
      r'ctx->pc = state.gpr[0]._u32[0] + 4;', ()),
-    ('no_register_commit', base.ADAPTER, r'std::memcpy\(ctx->gpr, state\.gpr, sizeof ctx->gpr\);', ';', ()),
+    ('no_register_commit', base.ADAPTER, r'state\.gpr = ctx->gpr;',
+     r'static thread_local u128 copy_registers[128]; std::memcpy(copy_registers, ctx->gpr, sizeof copy_registers);'
+     r'\n    state.gpr = copy_registers;', ()),
     ('second_run', base.ADAPTER, r'if \(reason\) game_original_particle_commands\(ctx\);',
      'game_original_particle_commands(ctx);', ()),
-    ('no_restore', base.ADAPTER, r'if \(state\.dirty & \(1ull << page\)\)', 'if (false)', ('--expect-stopped',)),
     ('no_code_identity', base.ADAPTER, r'if \(!game_particle_kernel_code_matches\(ctx\)\) return R_CODE;', ';',
      ('--corrupt', '--expect-stopped')),
     ('wrong_entry', base.ADAPTER, r'motorstorm_particle_kernel\(&state, MOTORSTORM_PARTICLE_ENTRY\)',
