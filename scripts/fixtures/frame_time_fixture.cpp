@@ -108,8 +108,11 @@ void game_original_game_flow_update(ppu_context *) {
     if (loading)
         guestStartUs = load<8>(timerTotal);
 }
+static std::int64_t appWorkUs = 0;
 void game_original_application_processing(ppu_context *) {
     ++appCalls;
+    if (appWorkUs > 0)
+        fakeTime += std::chrono::microseconds(appWorkUs);
     // ApplicationProcessing 0x11274 to 0x112DC: g_pGlobalVars through its TOC
     // slot, a null test, then Timer::Step on T1. Timer::Step reads the step
     // mode at 0x673768: 0 gives the fixed step of the mode, another value
@@ -578,6 +581,53 @@ static void checkFixedStep() {
     fakeTime += std::chrono::microseconds(20000);
     callApplication();
     check(load<8>(mainTimerStep) == 16667, "fixed step: pause reset accumulator (1 step after unpause)");
+
+    // Real-work frames: work happens inside ApplicationProcessing, with ~50 us
+    // between calls. Menu work (4.5 ms) must wait only the remaining ~12.1 ms
+    // of the 16.667 ms step, never a full step on top of work.
+    appWorkUs = 4500;
+    paceWaitUs = 0;
+    paceWaits = 0;
+    fakeTime += std::chrono::microseconds(50);
+    callApplication(); // settle boundary
+    const auto menuStart = fakeTime;
+    const std::int64_t menuT1Start = static_cast<std::int64_t>(load<8>(mainTimerTotal));
+    paceWaitUs = 0;
+    paceWaits = 0;
+    for (int i = 0; i < 60; ++i) {
+        fakeTime += std::chrono::microseconds(50);
+        callApplication();
+    }
+    const auto menuWall =
+        std::chrono::duration_cast<std::chrono::microseconds>(fakeTime - menuStart).count();
+    const std::int64_t menuT1 = static_cast<std::int64_t>(load<8>(mainTimerTotal)) - menuT1Start;
+    check(menuT1 == 60 * 16667, "fixed step: 60 menu frames advance 60 fixed steps");
+    check(menuWall == 60 * 16667, "fixed step: 60 menu frames take 1.000 s wall time");
+    check(paceWaits == 60 && paceWaitUs == 60 * (16667 - 4550),
+          "fixed step: menu pacing subtracts ApplicationProcessing work time");
+
+    // 45 FPS race work (22 ms inside ApplicationProcessing, 50 us between calls):
+    // must never wait and must keep game time tracking wall time (multi-step catch-up).
+    appWorkUs = 22000;
+    fakeTime += std::chrono::microseconds(50);
+    callApplication(); // settle transition from 60 FPS menu to 45 FPS race
+    paceWaitUs = 0;
+    paceWaits = 0;
+    const auto raceStart = fakeTime;
+    const std::int64_t raceT1Start = static_cast<std::int64_t>(load<8>(mainTimerTotal));
+    for (int i = 0; i < 30; ++i) {
+        fakeTime += std::chrono::microseconds(50);
+        callApplication();
+    }
+    const auto raceWall =
+        std::chrono::duration_cast<std::chrono::microseconds>(fakeTime - raceStart).count();
+    const std::int64_t raceT1 = static_cast<std::int64_t>(load<8>(mainTimerTotal)) - raceT1Start;
+    check(paceWaits == 0 && paceWaitUs == 0,
+          "fixed step: 45 FPS race work performs zero pacing waits");
+    check(raceWall == 30 * 22050, "fixed step: 45 FPS race frames take only work + overhead");
+    check(std::abs(raceT1 - raceWall) <= 16667,
+          "fixed step: 45 FPS race T1 tracks wall time within one step (no slow motion)");
+    appWorkUs = 0;
 }
 
 static int runFixture(int argc, char **argv) {

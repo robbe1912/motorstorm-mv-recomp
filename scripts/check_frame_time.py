@@ -550,15 +550,18 @@ def main():
             "fake-clock",
             "    game_original_application_processing(context);\n"
             "    vm_write64(mode + kTimeModeStep, savedModeStep);\n"
-            "    // Frame pacing at the end of the frame. Above 60 FPS each short frame\n"
-            "    // would count as one step without the wait, and the game time would run\n"
-            "    // faster than the wall clock. A frame with two or more steps keeps a rest\n"
-            "    // of less than half a step as debt for the next frame, so that its length\n"
-            "    // does not jump to the next step boundary.\n"
+            "    // Frame pacing at the end of a 1-step frame. Account for the wall time\n"
+            "    // spent inside ApplicationProcessing so we wait only the remaining part\n"
+            "    // of the 1/60 s step, never a full step on top of the frame's own work.\n"
             "    if (pacing) {\n"
-            "        waitMicroseconds(-accumulatorUs);\n"
-            "        accumulatorUs = 0;\n"
-            "        last = hostTime();\n"
+            "        const auto workUs = std::max<std::int64_t>(\n"
+            "            0, std::chrono::duration_cast<std::chrono::microseconds>(hostTime() - now).count());\n"
+            "        const auto waitUs = -accumulatorUs - workUs;\n"
+            "        if (waitUs > 0) {\n"
+            "            waitMicroseconds(waitUs);\n"
+            "            accumulatorUs = 0;\n"
+            "            last = hostTime();\n"
+            "        }\n"
             "    }\n"
             "    if (log)\n"
             "        logMainTimer(steps, droppedUs);",
@@ -566,15 +569,15 @@ def main():
             "        logMainTimer(steps, droppedUs);\n"
             "    game_original_application_processing(context);\n"
             "    vm_write64(mode + kTimeModeStep, savedModeStep);\n"
-            "    // Frame pacing at the end of the frame. Above 60 FPS each short frame\n"
-            "    // would count as one step without the wait, and the game time would run\n"
-            "    // faster than the wall clock. A frame with two or more steps keeps a rest\n"
-            "    // of less than half a step as debt for the next frame, so that its length\n"
-            "    // does not jump to the next step boundary.\n"
             "    if (pacing) {\n"
-            "        waitMicroseconds(-accumulatorUs);\n"
-            "        accumulatorUs = 0;\n"
-            "        last = hostTime();\n"
+            "        const auto workUs = std::max<std::int64_t>(\n"
+            "            0, std::chrono::duration_cast<std::chrono::microseconds>(hostTime() - now).count());\n"
+            "        const auto waitUs = -accumulatorUs - workUs;\n"
+            "        if (waitUs > 0) {\n"
+            "            waitMicroseconds(waitUs);\n"
+            "            accumulatorUs = 0;\n"
+            "            last = hostTime();\n"
+            "        }\n"
             "    }\n",
         ),
         "t1-log-ignored-log-mode": (
@@ -616,13 +619,18 @@ def main():
         ),
         "fixed-step-pacing-keeps-debt": (
             "fake-clock",
-            "        waitMicroseconds(-accumulatorUs);\n        accumulatorUs = 0;\n",
-            "        waitMicroseconds(-accumulatorUs);\n",
+            "            waitMicroseconds(waitUs);\n            accumulatorUs = 0;\n",
+            "            waitMicroseconds(waitUs);\n",
         ),
         "fixed-step-pacing-keeps-frame-start": (
             "fake-clock",
-            "        accumulatorUs = 0;\n        last = hostTime();",
-            "        accumulatorUs = 0;",
+            "            accumulatorUs = 0;\n            last = hostTime();",
+            "            accumulatorUs = 0;",
+        ),
+        "fixed-step-pacing-ignores-work": (
+            "fake-clock",
+            "        const auto waitUs = -accumulatorUs - workUs;",
+            "        (void)workUs; const auto waitUs = -accumulatorUs;",
         ),
         "t1-log-pace-field": (
             "fake-clock",

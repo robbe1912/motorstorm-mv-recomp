@@ -372,15 +372,18 @@ void motorstorm_frame_time(ppu_context* context) {
     vm_write64(mode + kTimeModeStep, static_cast<std::uint64_t>(steps * kFixedStepUs));
     game_original_application_processing(context);
     vm_write64(mode + kTimeModeStep, savedModeStep);
-    // Frame pacing at the end of the frame. Above 60 FPS each short frame
-    // would count as one step without the wait, and the game time would run
-    // faster than the wall clock. A frame with two or more steps keeps a rest
-    // of less than half a step as debt for the next frame, so that its length
-    // does not jump to the next step boundary.
+    // Frame pacing at the end of a 1-step frame. Account for the wall time
+    // spent inside ApplicationProcessing so we wait only the remaining part
+    // of the 1/60 s step, never a full step on top of the frame's own work.
     if (pacing) {
-        waitMicroseconds(-accumulatorUs);
-        accumulatorUs = 0;
-        last = hostTime();
+        const auto workUs = std::max<std::int64_t>(
+            0, std::chrono::duration_cast<std::chrono::microseconds>(hostTime() - now).count());
+        const auto waitUs = -accumulatorUs - workUs;
+        if (waitUs > 0) {
+            waitMicroseconds(waitUs);
+            accumulatorUs = 0;
+            last = hostTime();
+        }
     }
     if (log)
         logMainTimer(steps, droppedUs);
