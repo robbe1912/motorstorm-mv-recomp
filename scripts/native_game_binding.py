@@ -147,6 +147,15 @@ PVS_JOB = Contract(PRODUCTION.elf_sha256,
     matcher='game_pvs_4030_code_matches',
     windows=((0xf76f80, 0x4000, 0x12660),))
 
+SCENE_RIGID_BODY_TRANSFORMS = Contract(PRODUCTION.elf_sha256,
+    '7831a88f62536e94b93a688fcd4d0c717681b5dd77ccb5f9b28ba9ebd171b401',
+    'func_006BFB38', 'game_original_scene_rigid_body_transforms_set',
+    'motorstorm_scene_rigid_body_transforms_set')
+SCENE_GENERATE_CULL_LIST = Contract(PRODUCTION.elf_sha256,
+    '562634711e93bef2dc1c21a263c77316d36b8a5037ec1d8407a5c528ff8d5702',
+    'func_006BF098', 'game_original_scene_generate_cull_list',
+    'motorstorm_scene_generate_cull_list')
+
 
 def digest(path):
     hasher = hashlib.sha256()
@@ -275,7 +284,7 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
         raise ValueError('Unsupported original ELF identity for native game binding')
     known = tuple(known_contracts) if known_contracts is not None else (
         (PRODUCTION, JOB_WAIT, VISIBILITY, VISIBILITY_BATCH, PCM_CUBIC, PARTICLE_RANDOM, PARTICLE_RANDOM_INIT, PARTICLE_COLLISION, VEHICLE_UPDATE,
-         PARTICLE_KERNEL, PVS_JOB, DEPTH_OBSERVER, QUEUE_RESET, QUEUE_RESET_MULTI, QUEUE_INIT, QUEUE_ADD_JOB, FRAME_COUNTDOWN, FRAME_TIME, CALC_LOCAL_TRANSFORM, MENU_VIDEO, MEMCPY, FW_MEMCPY, MENU_LANGUAGE, HAVOK_THREADS) if elf_sha == PRODUCTION.elf_sha256 else selected)
+         PARTICLE_KERNEL, PVS_JOB, DEPTH_OBSERVER, QUEUE_RESET, QUEUE_RESET_MULTI, QUEUE_INIT, QUEUE_ADD_JOB, FRAME_COUNTDOWN, FRAME_TIME, CALC_LOCAL_TRANSFORM, SCENE_RIGID_BODY_TRANSFORMS, SCENE_GENERATE_CULL_LIST, MENU_VIDEO, MEMCPY, FW_MEMCPY, MENU_LANGUAGE, HAVOK_THREADS) if elf_sha == PRODUCTION.elf_sha256 else selected)
     # Older observer copies used the same verified body without byte tracing.
     # Admit only that exact legacy recipe when enabling/disabling this feature.
     known = tuple(dict.fromkeys((*known, *selected,
@@ -406,6 +415,7 @@ def main():
     parser.add_argument('--havok-threads', action='store_true')
     parser.add_argument('--native-memory-copy', action='store_true')
     parser.add_argument('--native-calc-local-transform', action='store_true')
+    parser.add_argument('--native-scene-list-hot', action='store_true')
     parser.add_argument('--queue-call-observation', action='store_true',
                         help='Observe verified queue reset/init/publication calls')
     parser.add_argument('--particle-random', action='store_true',
@@ -432,6 +442,8 @@ def main():
         selected.extend((MEMCPY, FW_MEMCPY))
     if args.native_calc_local_transform:
         selected.append(CALC_LOCAL_TRANSFORM)
+    if args.native_scene_list_hot:
+        selected.extend((SCENE_RIGID_BODY_TRANSFORMS, SCENE_GENERATE_CULL_LIST))
     if args.depth_observer:
         selected.append(DEPTH_OBSERVER)
     if args.queue_call_observation:
