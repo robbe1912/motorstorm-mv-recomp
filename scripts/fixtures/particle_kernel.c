@@ -18,7 +18,7 @@ typedef struct { char magic[4]; unsigned entry, ret, seq, index, r0, r1, pad; } 
 #define BODY (2048u + 2048u + 2u * LS_SIZE)
 #define RECORD (sizeof(Head) + BODY)
 
-static unsigned char saved[LS_SIZE];
+static u128 regs[128]; /* the registers of a kernel run */
 static unsigned char ls[LS_SIZE];
 
 /* The whole file, or NULL. */
@@ -110,13 +110,13 @@ int main(int argc, char** argv) {
             }
             memset(&s, 0, sizeof s);
             memcpy(ls, g + 4096, LS_SIZE); /* the local store of the entry */
-            memcpy(s.gpr, g, sizeof s.gpr); /* the registers of the entry */
+            memcpy(regs, g, sizeof regs); /* the registers of the entry */
+            s.gpr = regs;
             s.ls = ls;
-            s.saved = saved;
             done = motorstorm_particle_kernel(&s, h->entry);
             ++total;
             report(name, i, h, &s, done);
-            if (done && (s.pc & 0x3ffffu) == (h->ret & 0x3ffffu) && !memcmp(s.gpr, g + 2048, sizeof s.gpr) &&
+            if (done && (s.pc & 0x3ffffu) == (h->ret & 0x3ffffu) && !memcmp(regs, g + 2048, sizeof regs) &&
                 !memcmp(ls, g + 4096 + LS_SIZE, LS_SIZE))
                 ++ok;
         }
