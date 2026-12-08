@@ -519,12 +519,29 @@ int spu_run_policy_module(spu_lifted_entry_fn entry, int image_id,
     extern void spu_gread_arm(void);
     extern void spu_gread_disarm(void);
     extern void spu_gread_dump(const char*, uint32_t, uint32_t);
-    unsigned long long _t0 = ps3_ms_now();
-    unsigned _bails0 = g_spu_iret_bails, _staged0 = g_spu_jobmod_staged;
-    spu_gread_arm();
-    if (spu_native_owned_enabled() && !getenv("SPU_PM_INTERP"))
+    /* MotorStorm diagnostic gate: the quantum timer, the guest-read ring
+     * arm/disarm and both dump sites are diagnostics. Read unconditionally
+     * they cost two ps3_ms_now() syscalls, a ring arm and -- once the 4-log
+     * cap is spent -- one shared atomic on EVERY quantum of EVERY lane. They
+     * now run only when SPURS_PM_DIAG=1 asks for them. */
+    static int s_pm_diag = -1;
+    if (s_pm_diag < 0) { const char* e = getenv("SPURS_PM_DIAG");
+        s_pm_diag = (e && e[0] == '1' && !e[1]) ? 1 : 0; }
+    /* SPU_PM_INTERP is a boot-time switch: one getenv per process, not one
+     * per quantum (UCRT serialises every getenv on a global lock). */
+    static int s_pminterp = -1;
+    if (s_pminterp < 0) s_pminterp = getenv("SPU_PM_INTERP") ? 1 : 0;
+    unsigned long long _t0 = 0;
+    unsigned _bails0 = 0, _staged0 = 0;
+    if (s_pm_diag) {
+        _t0 = ps3_ms_now();
+        _bails0 = g_spu_iret_bails; _staged0 = g_spu_jobmod_staged;
+        spu_gread_arm();
+    }
+    if (spu_native_owned_enabled() && !s_pminterp)
         ctx->pc=ctx->img_ls_base;
     const int pm_halted = spu_run_with_halt(entry, ctx);
+    if (s_pm_diag) {
     spu_gread_disarm();
     /* Round-8: sample the per-quantum ring every 512th quantum (capped 32
      * dumps). At the wedge this shows the header bytes the PM read on its
@@ -544,8 +561,8 @@ int spu_run_policy_module(spu_lifted_entry_fn entry, int image_id,
       unsigned _bails = g_spu_iret_bails - _bails0;
       unsigned _staged = g_spu_jobmod_staged - _staged0;
       static volatile long s_slowq;
-      if (__atomic_add_fetch(&s_slowq, 1, __ATOMIC_RELAXED) <= 4 &&
-          (_dt > 50 || _bails > 200)) {
+      if ((_dt > 50 || _bails > 200) &&
+          __atomic_add_fetch(&s_slowq, 1, __ATOMIC_RELAXED) <= 4) {
           fprintf(stderr, "[pm-slow] QUANTUM wid=%u spu=%u dt=%ums bails=%u "
                   "staged=%u halted=%d status=0x%X pc=0x%05X lr=0x%05X r3=0x%08X\n",
                   wid, spu_num, _dt, _bails, _staged, pm_halted, ctx->status,
@@ -560,6 +577,7 @@ int spu_run_policy_module(spu_lifted_entry_fn entry, int image_id,
           spu_gread_dump("[pm-slow]", wid, spu_num);
           fflush(stderr);
       } }
+    }
     /* A lane's run should only end through exitToKernel. Anything else strands
      * the jobs it had claimed (GH3's once-per-~10-songs freeze): say how. */
     if (((uint32_t)ctx->pc & SPU_LS_MASK) != SPURS_PM_EXIT_TO_KERNEL_LS) {

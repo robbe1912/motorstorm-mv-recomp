@@ -5644,3 +5644,84 @@ port 0 with the keyboard fallback active, and re-init. It passes on Linux
 Docker and on Windows.
 
 Measured result: none. A/B pending.
+## SPU hot path: cached environment lookups and quiet stage logs
+
+Fork branch `perf/spu-argwatch-cache` on `combined`, commit
+`fe71e355ab9eea9518346bdff35f774730c0055d`. Carried into
+`vendor/ps3recomp/runtime/spu/spu_channels.c`. The three gates in items 2 to 4
+are vendor-only MotorStorm diagnostics; they exist in no fork commit.
+
+Reason: the dense lane profile of the race
+(`temp/briefs/lane_w4e_profile_sym.txt`, 6 lanes, 59,426 busy samples) puts one
+UCRT leaf at 687 self samples (1.16 percent of the busy time of the lanes)
+under `spu_run_with_halt` (`spu_channels.c:800`) and at 468 more (0.79 percent)
+under `spu_run_policy_module` (`spurs_policy.c:525`). That leaf is the C
+runtime's global environment lock: every call to `getenv` takes it, and both
+functions called `getenv` once per SPU quantum. The `[pm-jobmod]` staged dump
+costs 5 lines of `stderr` per call; the `native.err` of a race of 2026-12-05
+holds 1,058 of them -- 5,290 lines, one per `stderr` mutex handover among the
+six SPU threads.
+
+1. Fork `fe71e355`, game: this branch. `spu_channels.c` caches
+   `SPU_ARGWATCH` in `static int s_aw` the first time `spu_run_with_halt` reaches
+   the trace, so the switch is read once per process. Switches: none; the
+   option keeps its name and its 8-record cap.
+2. `spu_channels.c`: the periodic `[pm-jobmod]` staged-image dump (`DMP16` of
+   LS 0xC00, 0xEB0 and 0x11B0 plus the state line and the `fflush`) now runs
+   only with `SPU_JOBMOD_STAGE_LOG=1`. Switches: `SPU_JOBMOD_STAGE_LOG=1`
+   (default off; any other value is off too). The first 16 stages still log
+   unconditionally, because they prove that each job module registered.
+   `SPU_JOBMOD_DISPATCH_LOG` is unchanged and covers the other `[pm-jobmod]`
+   line (`DISPATCH`).
+3. `spurs_policy.c`: `spu_run_policy_module` caches `SPU_PM_INTERP` in
+   `static int s_pminterp`. Switch: none; the option keeps its name. The lifted
+   policy entry still skips the walk-in pc the same way.
+4. `spurs_policy.c`: the quantum timer, `spu_gread_arm`/`spu_gread_disarm`, the
+   `[pm-ring]` sample and the `[pm-slow]` capture now run only with
+   `SPURS_PM_DIAG=1`. Switches: `SPURS_PM_DIAG=1` (default off; any other value
+   is off too). Unconditional they cost two `ps3_ms_now()` calls and one ring
+   arm per quantum, and -- once the 4-log cap is spent -- one shared atomic per
+   quantum whose value no reader ever sees again. With the switch on, `s_slowq`
+   now counts only the quanta that pass the slow test (`dt > 50` ms or
+   `bails > 200`), so the cap of 4 spends itself on slow quanta and not on the
+   first 4 quanta of the run. `spu_run_with_halt(entry, ctx)` runs
+   unconditionally in both modes; the guest-read ring is a trace of its own
+   (`SPU_GREAD_RING`) and no correctness path reads it.
+
+Checks:
+- Object compile of both files with `mv-ci-linux:latest`
+  (`clang -std=c17 -Wall -Wextra -Wno-unused-parameter -fno-strict-aliasing
+  -ffp-contract=off -O2`, the flags of `ps3recomp_runtime`): exit 0. Warning
+  signature identical to the base, 13 for `spu_channels.c` and 4 for
+  `spurs_policy.c`. Zero warnings from the new lines.
+- Object compile of both files with the VS LLVM `clang-cl` under
+  `vcvars64.bat` (`/std:c17 /W3 /wd4100 /wd4244 /wd4267 /wd4996
+  /experimental:c11atomics`, the flags of `ps3recomp_runtime`): exit 0,
+  warning signature identical to the base (9 and 4).
+- `python scripts/check_spu_native_owned.py`: exit 0. It compiles the real
+  `spu_channels.c` and `spurs_policy.c` and runs every owned, policy, nested,
+  irq and stop-boundary mode, with and without `SPU_PM_INTERP=1`, plus the four
+  `SPU_JOBMOD_DISPATCH_LOG` cases.
+- `python scripts/check_spu_inplace_merge.py`: `PASS: SPU in-place merge
+  contract and 27 mutants rejected`, exit 0.
+- `python scripts/check_spu_mfc_registry.py`: exit 0; the production variant
+  reports `checks=16 failures=0 warm_locks=0`.
+- `python scripts/check_spurs_policy_counters.py`: exit 0 (`PASS actual
+  compiled kernel intercepts`, `PASS actual interpreted kernel intercepts`,
+  `PASS actual persistent scheduler worker productivity and idle rounds`).
+- `python scripts/check_spurs_policy_arguments.py`: `policy-u64 failures=0`,
+  exit 0.
+- `python scripts/check_spu_native_policy_pass.py`: exit 0, all four values of
+  `SPU_NATIVE_POLICY_PASS`.
+
+Measured result: none. A/B pending.
+
+Limits: each gate is a process option, read at the first quantum that reaches
+it and fixed from then on; a `setenv` after that first quantum does not change
+it. The gates hide logs, they add none. `scripts/run.py` clears `SPU_*` before
+it launches, so `SPU_JOBMOD_STAGE_LOG` reaches the game only from the admitted
+execution environment of a run; `SPURS_*` names are not on that clear list, so
+an inherited `SPURS_PM_DIAG=1` stays live. That matches the two switches the
+same function already holds, `SPURS_PM_CLAIMLOG` and `SPURS_PM_PIPE`; both of
+those were left as they are, because each is read once per process and each
+guards its whole body.

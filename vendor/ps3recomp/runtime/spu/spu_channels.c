@@ -796,8 +796,9 @@ int spu_run_with_halt(void (*entry)(spu_context*), spu_context* ctx)
         } else if (spu_native_owned_policy(ctx))
             spu_indirect_branch(ctx);
         else entry(ctx);
-        { static int _e = 0;
-          if (getenv("SPU_ARGWATCH") && _e < 8) { _e++;
+        { static int s_aw = -1, _e = 0;
+          if (s_aw < 0) s_aw = getenv("SPU_ARGWATCH") ? 1 : 0;
+          if (s_aw && _e < 8) { _e++;
               fprintf(stderr, "[argwatch] after entry(): img=%d pc=0x%05X "
                       "r2=0x%08X r3=0x%08X r4=0x%08X\n", ctx->image_id,
                       (uint32_t)ctx->pc & SPU_LS_MASK, ctx->gpr[2]._u32[0],
@@ -2985,7 +2986,15 @@ void spu_overlay_note_get(spu_context* ctx, uint32_t ea, const uint8_t* ls, uint
                     ctx->resident_code[pick].rel = ctx->stage_lo - lift_base;
                     g_spu_jobmod_staged++;
                     { static int _n = 0; _n++;
-                      if (_n <= 16 || (_n % 128) == 0) {
+                      /* MotorStorm diagnostic gate: the periodic dump is a
+                       * 5-line hex blast on a stderr mutex shared by all six
+                       * SPU threads, so it runs only when SPU_JOBMOD_STAGE_LOG=1
+                       * asks for it. The first 16 stages stay unconditional --
+                       * they prove registration at boot. */
+                      static int s_stage_log = -1;
+                      if (s_stage_log < 0) { const char* e = getenv("SPU_JOBMOD_STAGE_LOG");
+                          s_stage_log = (e && e[0] == '1' && !e[1]) ? 1 : 0; }
+                      if (_n <= 16 || (s_stage_log && (_n % 128) == 0)) {
                         fprintf(stderr, "[pm-jobmod] staged image=%d at LS 0x%05X size=0x%X src=0x%08X "
                                 "(rel=0x%X, %s)\n",
                                 img, ctx->stage_lo, ctx->stage_hashed,
