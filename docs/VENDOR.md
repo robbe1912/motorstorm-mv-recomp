@@ -5646,3 +5646,44 @@ Checks:
   `python scripts/check_spu_inplace_merge.py` (30 mutants rejected).
 
 Measured result: pending. A/B measurement queued.
+
+## SPU LS 128-bit inlining and M42 PM bridge outlining
+
+Fork branch `perf/spu-ls-write-inline` from `combined` `42dc97e7` (fork commit
+`fa745487`, draft fork PR 38).
+
+1. Fork `fa745487`: define portable `SPU_NOINLINE_COLD` and `SPU_ALWAYS_INLINE`
+   qualifiers in `runtime/spu/spu_context.h`. Replace bare
+   `__attribute__((noinline, cold))` on the six cold LS probe helpers with
+   `SPU_NOINLINE_COLD`. Mark `spu__ls_swap`, `spu_ls_load16`, `spu_ls_read128`,
+   `spu_ls_store16`, and `spu_ls_write128` with `SPU_ALWAYS_INLINE`. Fork test
+   `tools/test_spu_ls_inline.py` verifies scalar and SSSE3 paths for
+   `SPU_LS_PROBES=0` and `SPU_LS_PROBES=1`, emitted assembly with zero hot LS
+   calls, unused `-O0` compilation, and 7 mutants on Windows `clang-cl`, Linux
+   `gcc`, and Linux `clang`.
+2. Vendor carry in `vendor/ps3recomp/runtime/spu/spu_context.h`: apply the fork
+   qualifier changes and move the game-only M42 PM store-commit bridge out of
+   `spu_ls_write128` into `static inline SPU_NOINLINE_COLD void spu_ls_write_pm_commit(spu_context* ctx, const uint8_t* p)`
+   (guarded with `#pragma GCC diagnostic ignored "-Wattributes"` on GCC so
+   unused `-O0` translation units do not emit references to `vm_base` or
+   `spu_lockline_*`). Check `lsa == 0x12F0u` first in the cold guard so
+   compile-time constant stores (`lsa != 0x12F0`) fold out the guard completely
+   and dynamic stores test only `lsa == 0x12F0u` on the hot path.
+   `spu_ls_read128`, `spu_ls_load16`, and `spu_ls_store16` keep their existing
+   SSSE3 `_mm_shuffle_epi8` fast paths and out-of-line probe helpers.
+
+Checks:
+- `python scripts/check_spu_ls_inline.py` (Windows `clang-cl`, Linux Docker
+  `gcc`, Linux Docker `clang`): passes 4 functional configurations
+  (`SPU_LS_PROBES=0/1` x `SPU_SIMD=0/1`), M42 PM store-commit bridge checks,
+  emitted-code check (zero out-of-line hot LS calls, out-of-line
+  `spu_ls_write_pm_commit`, zero `0x12F0` checks in constant-offset stores),
+  unused `-O0` link check without M42 hooks, and 8/8 mutants killed.
+- Existing SPU and observer checks on Windows `clang-cl` and Linux Docker
+  `mv-ci-linux:latest`: `scripts/check_spu_interp_dispatch.py`,
+  `scripts/check_spu_simd_helpers.py`, `scripts/check_spu_inplace_merge.py`,
+  `scripts/check_task_exit_source.py`, and
+  `scripts/check_native_atomic_observer.py --mutants --syntax`.
+- `python scripts/check_docs.py` and `python scripts/check_repository.py`.
+
+Measured result: none. No frame time is measured yet.
