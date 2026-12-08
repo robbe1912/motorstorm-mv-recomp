@@ -42,14 +42,14 @@ bool enabled() {
     return value;
 }
 
-// MS_FIXED_STEP=0 returns to the measured step of DT4/DT5/DT6. An unset value
-// or 1 enables the fixed 1/60 s step with an accumulator for the main timer T1.
+// MS_FIXED_STEP=0 (default) uses the measured step of DT4/DT5/DT6.
+// MS_FIXED_STEP=1 enables the fixed 1/60 s step with an accumulator for T1.
 bool fixedStepEnabled() {
     static const bool value = [] {
         const char* mode = std::getenv("MS_FIXED_STEP");
         if (mode && std::strcmp(mode, "0") && std::strcmp(mode, "1"))
             throw std::runtime_error("MS_FIXED_STEP must be 0 or 1");
-        return !mode || std::strcmp(mode, "0") != 0;
+        return mode && std::strcmp(mode, "1") == 0;
     }();
     return value;
 }

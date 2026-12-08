@@ -19,11 +19,11 @@ Sources:
 ### Consequence for MotorStorm
 
 - The game was made for a locked frame rate. Havok gets `n = ceil(dt * 59)` substeps of `dt / n`. On the console one substep is 16.7 ms. With the measured step at 40 to 50 FPS one substep is 10 to 12.5 ms, so the vehicle behavior changes with the frame rate.
-- The recomp method for this game: the main timer T1 steps in a fixed 1/60 s from an accumulator (cap 4 steps per frame). Each Havok substep is then 16.7 ms at each frame rate. A frame with one step lasts one step of wall time (frame pacing at the end of the frame): the game shows at most 60 frames per second, and the game time keeps the wall clock above 60 FPS. A frame with two or more steps keeps a rest of less than half a step for the next frame. A frame of 25 ms shows 2 steps and the next frame shows 1 step, without a jump to the next step boundary.
+- Experimental fixed-step accumulator (`MS_FIXED_STEP=1`, default `0`): the main timer T1 steps in a fixed 1/60 s from an accumulator (cap 4 steps per frame), with frame pacing on 1-step frames. Live visual testing at 45 to 50 FPS showed vertical vehicle and camera jitter because the accumulator alternates 1-step (16.7 ms) and 2-step (33.3 ms) frames in a square wave without render-state interpolation. Default `MS_FIXED_STEP=0` keeps the smooth measured step (visually verified jitter-free at 46.6 FPS in Chain D) until render-state interpolation or steady 60 FPS is reached.
 - Later steps: exponential smoothing factors, and transform interpolation between two logic states.
 
 ## Change set
 
 | Change | Option | Default | Files |
 |---|---|---|---|
-| Fixed 1/60 s simulation step with accumulator (cap 4 steps, pause reset, frame pacing at the end of a frame with one step) for main timer T1 (`GlobalVars + 0x50`) and the five per-frame ticker words | `MS_FIXED_STEP` (`0` or `1`) | `1` (on) | `src/motorstorm/frame_time.cpp`, `scripts/fixtures/frame_time_fixture.cpp`, `scripts/check_frame_time.py` |
+| Fixed 1/60 s simulation step with accumulator (cap 4 steps, pause reset, frame pacing at the end of a frame with one step) for main timer T1 (`GlobalVars + 0x50`) and the five per-frame ticker words | `MS_FIXED_STEP` (`0` or `1`) | `0` (off; measured step default) | `src/motorstorm/frame_time.cpp`, `scripts/fixtures/frame_time_fixture.cpp`, `scripts/check_frame_time.py` |

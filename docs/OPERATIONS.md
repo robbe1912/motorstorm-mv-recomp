@@ -382,18 +382,18 @@ game timer T1 in the same time. `N` is the number of calls. The line gives the
 rate of the game clock against the wall clock without the PPU write watch. The
 log also runs with `MS_FRAME_TIME=0`. It reads guest memory and writes none.
 
-`MS_FIXED_STEP=1` is the default when `MS_FRAME_TIME=1`. The wrapper keeps a
-microsecond accumulator on the host clock and advances the main timer T1 and
-the five ticker words by `n` fixed steps of 16,667 us (`n = round(acc / 16667)`,
-clamped to 1..4). A stall above 4 steps drops the rest. A pause
-(`SetGamePause` 0x38DD88, `Timer + 0x1C`) resets the accumulator.
-Frame pacing: a frame with one step waits at its end until the frame has
-lasted one step of wall time. The game then shows at most 60 frames per
-second, and the game time keeps the wall clock above 60 FPS. A frame with two
-or more steps keeps a rest of less than half a step for the next frame and
-does not wait. The `[dt5] t1` log line appends `steps=<K> dropped_us=<D>
-pace_us=<P>`. `pace_us` is the sum of the waits of the second.
-`MS_FIXED_STEP=0` returns to the measured step of DT4/DT5/DT6 without a wait.
+`MS_FIXED_STEP=0` is the default when `MS_FRAME_TIME=1`. It uses the measured
+step of DT4/DT5/DT6 without a wait. At 40 to 50 FPS this avoids the 1-to-2 step
+oscillation (16.7 ms alternating with 33.3 ms per frame) that caused vertical
+vehicle and camera jitter under the accumulator mode.
+`MS_FIXED_STEP=1` opts in to the fixed 1/60 s microsecond accumulator on the
+host clock: it advances the main timer T1 and the five ticker words by `n` fixed
+steps of 16,667 us (`n = round(acc / 16667)`, clamped to 1..4). A stall above 4
+steps drops the rest. A pause (`SetGamePause` 0x38DD88, `Timer + 0x1C`) resets
+the accumulator. Frame pacing: a frame with one step waits at its end until the
+frame has lasted one step of wall time. A frame with two or more steps keeps a
+rest of less than half a step for the next frame and does not wait. The
+`[dt5] t1` log line appends `steps=<K> dropped_us=<D> pace_us=<P>`.
 
 `python scripts/check_frame_time.py` checks the step mode of T1, the countdown,
 the five words, the UI step rule with forced frame times at both baselines, the

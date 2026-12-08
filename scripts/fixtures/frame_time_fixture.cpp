@@ -331,7 +331,7 @@ static void checkT1Log(bool words, bool logged, const char *capture) {
         std::exit(3);
     // 60 wall steps of 16667 us and 61 calls with one T1 step each.
     const char *fixedEnv = std::getenv("MS_FIXED_STEP");
-    const bool fixedOn = words && (!fixedEnv || std::strcmp(fixedEnv, "0") != 0);
+    const bool fixedOn = words && fixedEnv && std::strcmp(fixedEnv, "1") == 0;
     const std::string line = "[dt5] t1 wall_us=" + std::to_string(60 * 16667) + " t1_us=" +
                              std::to_string(61 * 16667) + " frames=61 steps=" +
                              std::to_string(fixedOn ? 61 : 0) + " dropped_us=0 pace_us=0\n";
@@ -510,7 +510,7 @@ static void checkOriginal() {
     check(load<8>(mainTimerStep) == 33333, "MS_FRAME_TIME=0: T1 keeps the fixed step");
 }
 
-// Fixed 1/60 s simulation step with accumulator (MS_FIXED_STEP=1, default),
+// Fixed 1/60 s simulation step with accumulator (MS_FIXED_STEP=1, opt-in),
 // and the frame pacing at the end of a frame with one step.
 static void checkFixedStep() {
     resetFrame(16667);

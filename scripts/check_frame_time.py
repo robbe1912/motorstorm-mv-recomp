@@ -345,8 +345,10 @@ def main():
         return [compiler, *flags]
 
     on = dict(env, MS_FRAME_TIME="1")
-    measured = dict(env, MS_FRAME_TIME="1", MS_FIXED_STEP="0")
-    base = dict(env, MS_FRAME_TIME="0")
+    on.pop("MS_FIXED_STEP", None)
+    fixed_on = dict(on, MS_FIXED_STEP="1")
+    measured = dict(on, MS_FIXED_STEP="0")
+    base = dict(on, MS_FRAME_TIME="0")
     # Build defines and (mode, environment) of each executable. The clock of the
     # fixture build makes the second boundary of the T1 log exact.
     variants = {
@@ -355,20 +357,20 @@ def main():
             (
                 ("countdown", on),
                 ("transitions", on),
-                ("frame-time", measured),
-                ("step", measured),
+                ("frame-time", on),
+                ("step", on),
                 ("original", base),
             ),
         ),
         "fake-clock": (
             ["MOTORSTORM_FRAME_TIME_FIXTURE"],
             (
-                ("fixed-step", on),
-                ("t1-log", dict(on, MS_FRAME_TIME_LOG="1")),
+                ("fixed-step", fixed_on),
+                ("t1-log", dict(fixed_on, MS_FRAME_TIME_LOG="1")),
                 ("t1-log-original", dict(base, MS_FRAME_TIME_LOG="1")),
                 ("t1-no-log", measured),
-                ("t1-pace-log", dict(on, MS_FRAME_TIME_LOG="1")),
-                ("scale", measured),
+                ("t1-pace-log", dict(fixed_on, MS_FRAME_TIME_LOG="1")),
+                ("scale", on),
             ),
         ),
     }
@@ -603,9 +605,16 @@ def main():
         "fixed-step-ignored-switch": (
             "fake-clock",
             '            throw std::runtime_error("MS_FIXED_STEP must be 0 or 1");\n'
-            '        return !mode || std::strcmp(mode, "0") != 0;',
+            '        return mode && std::strcmp(mode, "1") == 0;',
             '            throw std::runtime_error("MS_FIXED_STEP must be 0 or 1");\n'
             "        return false;",
+        ),
+        "fixed-step-default-on": (
+            "fake-clock",
+            '            throw std::runtime_error("MS_FIXED_STEP must be 0 or 1");\n'
+            '        return mode && std::strcmp(mode, "1") == 0;',
+            '            throw std::runtime_error("MS_FIXED_STEP must be 0 or 1");\n'
+            '        return !mode || std::strcmp(mode, "0") != 0;',
         ),
         "fixed-step-no-pacing": (
             "fake-clock",
