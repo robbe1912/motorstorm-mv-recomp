@@ -135,6 +135,8 @@ jobs:
         run: python scripts/check_native_visibility_planes.py
       - name: Native visibility batch and publication checks
         run: python scripts/check_native_visibility_batch.py
+      - name: Approx visibility batch parity and micro-benchmark
+        run: python scripts/check_approx_visibility.py
       - name: Native PCM DSP and independent rational oracle
         run: python scripts/check_pcm_cubic.py
       - name: Standalone particle collision and publication checks
@@ -619,6 +621,8 @@ jobs:
         run: python scripts/check_native_visibility_planes.py
       - name: Native visibility batch and publication checks
         run: python scripts/check_native_visibility_batch.py
+      - name: Approx visibility batch parity and micro-benchmark
+        run: python scripts/check_approx_visibility.py
       - name: Standalone particle collision and publication checks
         run: python scripts/check_native_particle_collision.py
       - name: Native particle scan and independent scalar oracle

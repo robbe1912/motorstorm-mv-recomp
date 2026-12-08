@@ -1,8 +1,10 @@
 #include "visibility_batch.h"
+#include "approx/visibility_batch_fast.h"
 #include "spu_interp.h"
 #include "spu_jobmod_identity.h"
 #include "spu_native_leaf.h"
 #include <atomic>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -37,9 +39,17 @@ Mode batch_mode() {
     std::fputs("[native-visibility-batch] MS_NATIVE_VISIBILITY_BATCH must be 0, shadow or 1\n", stderr);
     std::abort();
 }
+bool approx_mode() {
+    const char* approx = std::getenv("MS_APPROX_VISIBILITY");
+    if (!approx || !std::strcmp(approx, "0")) return false;
+    if (!std::strcmp(approx, "1")) return true;
+    std::fputs("[native-visibility-batch] MS_APPROX_VISIBILITY must be 0 or 1\n", stderr);
+    std::abort();
+}
 
 struct State {
     const Mode mode = batch_mode();
+    const bool approx = approx_mode();
     std::atomic<unsigned long long> completed{0}, fallbacks{0}, compared{0};
 };
 State& batch_state() { static State value; return value; }
@@ -248,11 +258,13 @@ bool snapshot(const spu_context* ctx, spu_context* reference, spu_context* candi
 }
 
 void execute(spu_context* ctx, unsigned count) {
-    if (!motorstorm_us_visibility_classify(ctx->ls, count, ctx->mfc_eah, nullptr, nullptr)) {
+    const int ok = batch_state().approx
+        ? motorstorm_approx_us_visibility_classify(ctx->ls, count, ctx->mfc_eah, nullptr, nullptr)
+        : motorstorm_us_visibility_classify(ctx->ls, count, ctx->mfc_eah, nullptr, nullptr);
+    if (!ok) {
         std::fputs("[native-visibility-batch] admitted layout changed\n", stderr);
         std::abort();
     }
-    // The caller owns the epilogue: it restores the saved registers and
     // returns to the caller of 0x8790. Its inputs are r83 and r1, unchanged.
     ctx->pc = epilogue;
     g_spu_trampoline_fn = jobmod_056ac0eea1a6_e12270_spu_func_00008BF0;
@@ -313,6 +325,8 @@ struct Register {
         // The batch runs through the bound lifted symbol. The two leaf seams
         // below serve the interpreter path; they are off in reference mode.
         if (batch_state().mode == Mode::reference) return;
+        if (batch_state().approx)
+            std::fputs("[native-visibility-batch] mode=approx\n", stderr);
         const char* init_mode = std::getenv("MS_NATIVE_VISIBILITY_INITIALIZE");
         if (!init_mode || std::strcmp(init_mode, "0")) {
             const spu_native_leaf initializer{initialize_entry, 0x16374, prepare_initialize};

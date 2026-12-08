@@ -1312,6 +1312,36 @@ class ExecutionProfileTests(unittest.TestCase):
         self.assertFalse(record['memory_copy'])
         self.assertIn('-DPORT_NATIVE_MEMORY_COPY=OFF', commands[0])
 
+    def test_spu_host_float_build_switch_defaults_off_and_records_identity(self):
+        commands, record = self.build()
+        self.assertEqual(record['spu_host_float'], 0)
+        self.assertIn('-DPORT_SPU_HOST_FLOAT=0', commands[0])
+        commands, record = self.build(['--spu-host-float'])
+        self.assertEqual(record['spu_host_float'], 1)
+        self.assertIn('-DPORT_SPU_HOST_FLOAT=1', commands[0])
+        self.record['spu_host_float'] = 1
+        self.save_record()
+        launch_record, _ = self.launch()
+        self.assertEqual(launch_record['spu_host_float'], 1)
+
+    def test_approx_visibility_default_clears_inherited_switch(self):
+        with patch.dict(os.environ, {'MS_APPROX_VISIBILITY': '1'}):
+            record, env = self.launch()
+        self.assertEqual(env['MS_APPROX_VISIBILITY'], '0')
+        self.assertEqual(record['environment']['MS_APPROX_VISIBILITY'], '0')
+
+    def test_approx_visibility_requires_native_visibility_batch_and_sets_env(self):
+        self.rejected(r'--approx-visibility 1 requires --native-visibility-batch 1',
+                      '--approx-visibility', '1')
+        self.record['native_visibility_batch'] = True
+        self.save_record()
+        self.rejected(r'--approx-visibility 1 requires --native-visibility-batch 1',
+                      '--native-visibility-batch', 'shadow', '--approx-visibility', '1')
+        with patch.dict(os.environ, {'MS_APPROX_VISIBILITY': '0'}):
+            record, env = self.launch('--native-visibility-batch', '1', '--approx-visibility', '1')
+        self.assertEqual(env['MS_NATIVE_VISIBILITY_BATCH'], '1')
+        self.assertEqual(env['MS_APPROX_VISIBILITY'], '1')
+        self.assertEqual(record['environment']['MS_APPROX_VISIBILITY'], '1')
 
 HISTORICAL_URL = 'https://github.com/robbe1912/ps3recomp.git'
 HISTORICAL_COMMIT = '39a36296511c445707adabcd312f0b740cfbd694'

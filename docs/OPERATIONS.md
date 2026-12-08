@@ -1307,6 +1307,13 @@ input DMA. It preserves the original next-object DMA, sorting and completion.
 Unsupported geometry retains the interpreter. Set
 `MS_NATIVE_VISIBILITY_OCCLUDERS=0` to retain this stage for a same-executable
 comparison; the inherited selector is recorded with the other native options.
+Pass `--approx-visibility 1` with `--native-visibility-batch 1` to select the
+non-bit-identical host IEEE-754 classifier in
+`src/motorstorm/approx/visibility_batch_fast.c` (`MS_APPROX_VISIBILITY=1`).
+The default is `0` (exact SPU classifier). Mode `1` requires
+`--native-visibility-batch 1` and logs `[native-visibility-batch] mode=approx`
+once at initialization. The launcher overrides inherited `MS_APPROX_VISIBILITY`
+and records the value in `launch.json`.
 
 A profile may use a `kind: luminance_occupancy` secondary check for an animated
 preview, with explicit `luma_below`, `min_fraction` and `max_fraction` bounds.

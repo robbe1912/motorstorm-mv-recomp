@@ -5599,3 +5599,40 @@ mutants). Game check: `check_cpu_surface_stale.py` covers both sides in the
 game file (22 compiled mutants and 9 wiring mutants). No frame time was
 measured. The riding budget of 2026-12-07 names up to 3.61 ms of main-thread
 wait in `cpu_surface_request` per riding frame for this lever.
+## Opt-in host float SPU SIMD mode (`SPU_HOST_FLOAT`)
+
+Fork branch `perf/spu-host-float` in `robbe1912/ps3recomp`
+(`4c969b98cd406f4653a3c7270d6f4b9d9314c18e`, based on `combined` `42dc97e7`).
+Carried into `vendor/ps3recomp/runtime/spu/spu_float_simd.h` and
+`vendor/ps3recomp/runtime/spu/spu_helpers.h`.
+
+Switches:
+- Build option `PORT_SPU_HOST_FLOAT` (default `OFF`) defines `SPU_HOST_FLOAT=0`
+  or `SPU_HOST_FLOAT=1` across all targets.
+- `scripts/project.py build --spu-host-float` enables `PORT_SPU_HOST_FLOAT=1`
+  and records `spu_host_float` in `build_identity.json` and `launch.json`.
+
+Behavior:
+- When `SPU_HOST_FLOAT` is `0` (default), `SPU_SF_HOST_FLOAT` is `0`. All
+  bit-exact SPU float paths and mutant anchors stay unchanged.
+- When `SPU_HOST_FLOAT` is `1` on x86 SSE2 (`SPU_SF_X86_SIMD`), `spu_fa`,
+  `spu_fs`, `spu_fm`, `spu_fma`, `spu_fms`, and `spu_fnms` emit direct host
+  IEEE-754 SIMD intrinsics (`_mm_add_ps`, `_mm_sub_ps`, `_mm_mul_ps`, and
+  `_mm_fmadd_ps`/`_mm_fmsub_ps`/`_mm_fnmadd_ps` under `__FMA__` or SSE2
+  multiply-add/sub fallback). No volatile mode probe, inline assembly `+0`, or
+  cold fixup calls run. Results are not bit-identical to SPU extended-range
+  truncation.
+- `spu_frest`, `spu_frsqest`, and `spu_fi` stay unchanged because `spu_fi`
+  decodes packed lookup-table estimate fields.
+
+Checks:
+- Fork unit test `tools/test_spu_host_float.py` passes on Windows clang-cl and
+  Linux Docker (`mv-ci-linux:latest`) gcc and clang (`-Wall -Wextra -Werror`)
+  for `default`, `SPU_HOST_FLOAT=0`, `SPU_HOST_FLOAT=1`, `SPU_HOST_FLOAT=1`
+  with FMA, and assembly verification.
+- Game checks `scripts/check_spu_float_fast.py`,
+  `scripts/check_spu_simd_helpers.py`, `scripts/check_runtime_profile.py`,
+  `scripts/check_docs.py`, and `scripts/check_repository.py`.
+
+Limits: opt-in mode only. Keep `SPU_HOST_FLOAT=0` for bit-exact validation and
+shadow comparisons.

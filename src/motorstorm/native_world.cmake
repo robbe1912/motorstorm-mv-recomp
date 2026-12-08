@@ -167,16 +167,23 @@ function(motorstorm_configure_world_transforms target)
 
     if(PORT_NATIVE_VISIBILITY_BATCH)
         set(batch_source "${MOTORSTORM_NATIVE_SOURCE_DIR}/visibility_batch.c")
+        set(batch_approx "${MOTORSTORM_NATIVE_SOURCE_DIR}/approx/visibility_batch_fast.c")
         set(batch_adapter "${MOTORSTORM_NATIVE_SOURCE_DIR}/visibility_batch_adapter.cpp")
-        target_sources(${target} PRIVATE "${batch_source}" "${batch_adapter}")
+        target_sources(${target} PRIVATE "${batch_source}" "${batch_approx}" "${batch_adapter}")
         set_source_files_properties("${batch_source}" "${batch_adapter}" PROPERTIES
             INCLUDE_DIRECTORIES "${PS3RECOMP_DIR}/runtime/spu")
+        set_source_files_properties("${batch_approx}" PROPERTIES
+            INCLUDE_DIRECTORIES "${MOTORSTORM_NATIVE_SOURCE_DIR}")
         if(MSVC)
             set_source_files_properties("${batch_source}" "${batch_adapter}" PROPERTIES
                 COMPILE_OPTIONS "/O2;/fp:strict;/clang:-O2")
+            set_source_files_properties("${batch_approx}" PROPERTIES
+                COMPILE_OPTIONS "/O2;/clang:-O2")
         else()
             set_source_files_properties("${batch_source}" "${batch_adapter}" PROPERTIES
                 COMPILE_OPTIONS "-O2;-ffp-contract=off;-frounding-math")
+            set_source_files_properties("${batch_approx}" PROPERTIES
+                COMPILE_OPTIONS "-O2")
         endif()
     endif()
     if(NOT PORT_NATIVE_WORLD_TRANSFORMS AND NOT PORT_NATIVE_COMPRESSOR_BLOCK AND NOT PORT_NATIVE_JOB_WAIT AND NOT PORT_NATIVE_VISIBILITY AND NOT PORT_NATIVE_PARTICLE_THRESHOLDS AND NOT PORT_NATIVE_PCM_CUBIC AND NOT PORT_NATIVE_VEHICLE_UPDATE AND NOT PORT_NATIVE_PARTICLE_KERNEL AND NOT PORT_NATIVE_PVS AND NOT PORT_DEFORMATION_DEPTH_OBSERVER AND NOT PORT_QUEUE_CALL_OBSERVATION AND NOT PORT_NATIVE_MENU_BOOT AND NOT PORT_HAVOK_THREADS AND NOT PORT_NATIVE_MEMORY_COPY AND NOT PORT_NATIVE_FRAME_TIME)

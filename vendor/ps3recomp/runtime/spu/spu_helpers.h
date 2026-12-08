@@ -273,7 +273,9 @@ static inline int spu_fm_simd(uint32_t* out, const uint32_t* a, const uint32_t* 
 static inline __m128i spu__sf_ld(u128 a) { __m128i v; memcpy(&v, &a, 16); return v; }
 static inline u128 spu__sf_st(__m128i v) { u128 r; memcpy(&r, &v, 16); return r; }
 #endif
-#if SPU_SF_FAST
+#if SPU_SF_HOST_FLOAT
+#define SPU_FM_CALL(r, a, b) spu_sf_host_fm((r)._u32, (a)._u32, (b)._u32)
+#elif SPU_SF_FAST
 /* Cold per-lane fixup after spu_sf_fast_binary returned -bad: valid lanes are
  * already exact in rv; recompute only the failing lane(s). Returning __m128i
  * avoids Win64 sret stack slots and keeps the caller's hot path in registers. */
@@ -432,7 +434,10 @@ static inline u128 spu_rotqbii(u128 a, int sh) { sh&=7; if(!sh) return a;
 #define SPU_SF_HOST_ARITHMETIC
 #endif
 /* ---- single-precision float (4 lanes) ---- */
-#if SPU_SF_FAST
+#if SPU_SF_HOST_FLOAT
+static inline u128 spu_fa(u128 a, u128 b) { u128 r; spu_sf_host_fa(r._u32, a._u32, b._u32); return r; }
+static inline u128 spu_fs(u128 a, u128 b) { u128 r; spu_sf_host_fs(r._u32, a._u32, b._u32); return r; }
+#elif SPU_SF_FAST
 /* Cold per-lane fixup when spu_sf_fast_binary returns -bad: valid lanes are
  * already exact in rv, so recompute only the lanes marked in bad. */
 static __attribute__((noinline, cold, unused)) __m128i spu__fa_fix(__m128i rv, int bad, __m128i av, __m128i bv) {
@@ -695,7 +700,11 @@ SPU_SF_HOST_FN u128 spu_cuflt(u128 a, int i8) { SPU_SF_HOST_ARITHMETIC u128 r; u
     for(int i=0;i<4;i++) r._f32[i]=(float)((double)a._u32[i]*f); spu_sf_host_end(env); return r; }
 #endif
 static inline u128 spu_fm(u128 a, u128 b) { u128 r; SPU_FM_CALL(r, a, b); return r; }
-#if SPU_SF_FAST
+#if SPU_SF_HOST_FLOAT
+static inline u128 spu_fma(u128 a, u128 b, u128 c)  { u128 r; spu_sf_host_fma(r._u32, a._u32, b._u32, c._u32); return r; }
+static inline u128 spu_fms(u128 a, u128 b, u128 c)  { u128 r; spu_sf_host_fms(r._u32, a._u32, b._u32, c._u32); return r; }
+static inline u128 spu_fnms(u128 a, u128 b, u128 c) { u128 r; spu_sf_host_fnms(r._u32, a._u32, b._u32, c._u32); return r; }
+#elif SPU_SF_FAST
 /* Cold per-lane fixup when spu_sf_fast_fused returns -bad: valid lanes are
  * already exact in rv, so recompute only the lanes marked in bad. */
 static __attribute__((noinline, cold, unused)) __m128i spu__fma_fix(__m128i rv, int bad, __m128i av, __m128i bv, __m128i cv) {

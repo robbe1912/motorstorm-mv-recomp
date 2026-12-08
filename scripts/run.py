@@ -80,6 +80,7 @@ def main():
     ap.add_argument('--native-particle-thresholds',choices=('0','shadow','1'),default='0',help='Explicit verified particle threshold scan mode; requires matching native-enabled build')
     ap.add_argument('--native-visibility',choices=('0','shadow','1'),default='0',help='Explicit verified visibility mode; requires matching native-enabled build')
     ap.add_argument('--native-visibility-batch',choices=('0','shadow','1'),default='0',help='Explicit visibility batch mode; requires matching native-enabled build')
+    ap.add_argument('--approx-visibility',choices=('0','1'),default='0',help='Use opt-in non-bit-identical host-float visibility batch classifier (MS_APPROX_VISIBILITY); requires --native-visibility-batch 1 and matching build')
     ap.add_argument('--depth-observer',action='store_true',help='Enable the bounded raw depth observer; requires a matching observer build')
     ap.add_argument('--native-depth',choices=('0','1'),default='0',help='Experimental native depth query; requires --depth-observer and a matching native-query build')
     ap.add_argument('--d3d12-debug',choices=('default','0','1'),default='default',help='Explicit API validation selection; default preserves build policy and assertions stay enabled')
@@ -226,6 +227,8 @@ def main():
             identity=admitted['build_identity']
             if not identity.get(flag) or identity.get('sha256') != admitted['exe_sha256']:
                 raise SystemExit(f'{description} mode requires a matching --{flag.replace("_","-")} build; no process launched')
+    if args.approx_visibility != '0' and args.native_visibility_batch != '1':
+        raise SystemExit('--approx-visibility 1 requires --native-visibility-batch 1; no process launched')
     if args.depth_observer:
         identity=admitted['build_identity']
         if not identity.get('depth_observer') or identity.get('sha256') != hashlib.sha256(exe.read_bytes()).hexdigest():
@@ -275,6 +278,7 @@ def main():
     env['MS_NATIVE_PARTICLE_RANDOM']=args.native_particle_random
     env['MS_NATIVE_VISIBILITY']=args.native_visibility
     env['MS_NATIVE_VISIBILITY_BATCH']=args.native_visibility_batch
+    env['MS_APPROX_VISIBILITY']=args.approx_visibility
     env['MS_NATIVE_COMPRESSOR_BLOCK']=args.native_compressor_block
     env['MS_DEPTH_OBSERVER']='1' if args.depth_observer else '0'
     env['MS_NATIVE_DEPTH']=args.native_depth
@@ -441,6 +445,7 @@ def main():
     record['ppu_fastmem3']=admitted['build_identity'].get('ppu_fastmem3')
     record['spu_simd']=admitted['build_identity'].get('spu_simd')
     record['spu_float_fast']=admitted['build_identity'].get('spu_float_fast')
+    record['spu_host_float']=admitted['build_identity'].get('spu_host_float')
     if 'SPU_JOB_DUMP' in env:record['environment']['SPU_JOB_DUMP']=env['SPU_JOB_DUMP']
     if 'PS3RECOMP_SPU_TASK_POOL' in env:record['environment']['PS3RECOMP_SPU_TASK_POOL']=env['PS3RECOMP_SPU_TASK_POOL']
     if 'SPU_FINGERPRINT_CACHE' in env:record['environment']['SPU_FINGERPRINT_CACHE']=env['SPU_FINGERPRINT_CACHE']
@@ -453,6 +458,7 @@ def main():
     record['environment']['MS_HAVOK_THREADS'] = env['MS_HAVOK_THREADS']
     record['environment']['MS_NATIVE_MEMORY_COPY'] = env['MS_NATIVE_MEMORY_COPY']
     record['environment']['MS_NATIVE_MEMORY_COPY_PROFILE'] = env['MS_NATIVE_MEMORY_COPY_PROFILE']
+    record['environment']['MS_APPROX_VISIBILITY'] = env['MS_APPROX_VISIBILITY']
     record['capture_jobs'] = args.capture_jobs
     record['job_capture_seconds'] = args.job_capture_seconds
     record['job_capture_execution_pcs'] = args.job_capture_execution_pc

@@ -63,6 +63,7 @@ def main():
     b.add_argument('--ppu-fastmem3',choices=('0','1'),default='1',help='1: PPU fast memory step 3, inline read accessors and alias answer of the gate (default); 0: the path before that step, for a comparison build')
     b.add_argument('--no-spu-simd',action='store_true',help='0 for the SPU_SIMD build switch: scalar bodies of rotqby, rotqbyi, cwd, cwx, fm, shufb and the local store quadword swap, for a comparison build (default: x86 SIMD forms)')
     b.add_argument('--no-spu-float-fast',action='store_true',help='0 for the SPU_FLOAT_FAST build switch: the float helpers fa, fs, fm, fma, fms and fnms keep the path before the fast forms inside a float scope, for a comparison build (default: x86 fast forms)')
+    b.add_argument('--spu-host-float',action='store_true',help='1 for the SPU_HOST_FLOAT build switch: emit direct host IEEE-754 SIMD for fa, fs, fm, fma, fms and fnms (opt-in, not bit-identical; default off)')
     b.add_argument('--optimize-runtime',action='store_true',help='Use checked O2/automatic inlining for the whole ps3recomp runtime; requires --optimize')
     b.add_argument('--optimize-native-game',action='store_true',help='Use checked O2/automatic inlining for the native game sources of src/motorstorm; requires --optimize')
     b.add_argument('--release-crt',action='store_true',help='Link the release CRT in the Debug build (measurement build; default off)')
@@ -184,6 +185,7 @@ def main():
         command.append(f'-DPORT_PPU_FM3={args.ppu_fastmem3}')
         command.append(f'-DPORT_SPU_SIMD={0 if args.no_spu_simd else 1}')
         command.append(f'-DPORT_SPU_FLOAT_FAST={0 if args.no_spu_float_fast else 1}')
+        command.append(f'-DPORT_SPU_HOST_FLOAT={1 if args.spu_host_float else 0}')
         capture_options = ('PORT_ENABLE_JOB_CAPTURE', 'PORT_QUEUE_CALL_OBSERVATION',
                            'PS3RECOMP_ATOMIC_OBSERVATION', 'PS3RECOMP_EXECUTION_OBSERVATION',
                            'PS3RECOMP_SPURS_SCHEDULER_OBSERVATION')
@@ -262,6 +264,7 @@ def main():
         identity['ppu_fastmem3']=args.ppu_fastmem3
         identity['spu_simd']=0 if args.no_spu_simd else 1
         identity['spu_float_fast']=0 if args.no_spu_float_fast else 1
+        identity['spu_host_float']=1 if args.spu_host_float else 0
         identity['runtime_optimization']=json.loads((binary/'runtime-optimization.json').read_text())
         if identity['runtime_optimization']['enabled'] != args.optimize_runtime:
             raise SystemExit('Runtime build configuration did not match the requested mode')
@@ -290,10 +293,10 @@ def main():
         if menu_boot or havok_threads or args.native_world_transforms or args.native_job_wait or args.native_visibility or args.native_pcm_cubic or args.native_particle_random or args.native_particle_collisions or args.native_visibility_batch or args.native_vehicle_update or args.native_particle_kernel or args.native_pvs or args.depth_observer or args.capture_jobs or memory_copy or frame_time:
             identity['native_world_binding']=json.loads((binary/'native-world-binding.json').read_text())
             identity['native_world_sources_sha256']={str(p.relative_to(ROOT)):hashlib.sha256(p.read_bytes()).hexdigest()
-                for p in sorted((ROOT/'src/motorstorm').glob('*')) if p.is_file()}
+                for p in sorted((ROOT/'src/motorstorm').rglob('*')) if p.is_file()}
         elif args.native_particle_thresholds or args.native_particle_collisions or args.native_visibility_batch or args.native_particle_random or args.native_vehicle_update or args.native_particle_kernel or args.native_pvs or args.native_compressor_block:
             identity['native_world_sources_sha256']={str(p.relative_to(ROOT)):hashlib.sha256(p.read_bytes()).hexdigest()
-                for p in sorted((ROOT/'src/motorstorm').glob('*')) if p.is_file()}
+                for p in sorted((ROOT/'src/motorstorm').rglob('*')) if p.is_file()}
         (binary/'build_identity.json').write_text(json.dumps(identity,indent=2)); print('Build identity:',identity['sha256'])
 
 if __name__=='__main__': main()

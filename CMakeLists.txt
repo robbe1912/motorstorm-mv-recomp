@@ -107,6 +107,18 @@ else()
     add_compile_definitions(SPU_FLOAT_FAST=0)
 endif()
 
+# SPU_HOST_FLOAT selects direct host IEEE-754 SIMD instructions for SPU float
+# helpers fa, fs, fm, fma, fms and fnms (not bit-identical to SPU truncation).
+# 0, the default: keep exact SPU arithmetic. 1: opt-in direct host SIMD.
+# The definition reaches each unit of the build. The build identity records
+# the value.
+option(PORT_SPU_HOST_FLOAT "Direct host IEEE-754 SIMD for SPU float helpers (opt-in, not bit-identical)" OFF)
+if(PORT_SPU_HOST_FLOAT)
+    add_compile_definitions(SPU_HOST_FLOAT=1)
+else()
+    add_compile_definitions(SPU_HOST_FLOAT=0)
+endif()
+
 # Prefer Ninja if available
 if(NOT CMAKE_GENERATOR MATCHES "Ninja" AND NOT DEFINED ENV{CMAKE_GENERATOR})
     message(STATUS "Tip: use -G Ninja for faster builds")
