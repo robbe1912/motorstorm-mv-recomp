@@ -209,13 +209,23 @@ def replay(run, profile_path, timeout=480, retry_delay=6.0, max_step_retries=3):
                             continue
                     # If a single press was missed and the previous step's observed screen
                     # is still displayed after retry_delay, re-send only against that verified screen.
-                    if fresh and index > 0 and step_retries < max_step_retries and last_input_at is not None \
-                            and now - last_input_at >= retry_delay:
+                    # The last required step gets no retry: its press starts the load of the
+                    # race, the old screen stays on display during the load, and the game does
+                    # not poll the pad then. A second press lands in the next screen.
+                    # A retry of another step whose receipt is missing does not end the replay.
+                    if fresh and 0 < index < len(profile['steps']) and step_retries < max_step_retries \
+                            and last_input_at is not None and now - last_input_at >= retry_delay:
                         prev = profile['steps'][index - 1]
                         prev_ref = matching_reference(frame, prev)
                         if prev_ref:
-                            event = send(run, prev_ref, prev['roi'], prev['mask'], prev['polls'],
-                                         prev['label'] + '-retry', mode=prev.get('mode', 'text'), expected_frame=frame)
+                            try:
+                                event = send(run, prev_ref, prev['roi'], prev['mask'], prev['polls'],
+                                             prev['label'] + '-retry', mode=prev.get('mode', 'text'), expected_frame=frame)
+                            except TimeoutError:
+                                result['retry_receipt_missing'] = result.get('retry_receipt_missing', 0) + 1
+                                last_input_at = time.monotonic()
+                                step_retries += 1
+                                continue
                             last_input_at = time.monotonic()
                             last_input_frame = Path(event['observed_frame'])
                             last_step_frame = None

@@ -264,6 +264,11 @@ last acknowledged input. A route uses this for a confirmation that the game
 ignored: list the same gate again as an optional action with `after_step`
 equal to the number of required steps and `delay_s` 8. The target is checked
 first, so the retry stops when the next screen is there.
+The replay repeats a missed press only when the screen of that step is still
+on display 6 seconds after the press and a later required step follows. The
+last required step gets no repeat: its press starts the load of the race, the
+old screen stays on display during the load, and the game does not read the
+pad then. A repeat without a receipt does not end the replay.
 Use `mode: "contrast"` for colored or fading intro captions:
 normalized grayscale correlation retains the 0.95 match threshold and rejects
 flat references/observations. For visibly verified fades, `reference_variants`

@@ -725,6 +725,72 @@ class MenuReplayTests(unittest.TestCase):
             self.assertEqual(result['step_retries'], 1)
             self.assertTrue(result['target_observed'])
 
+    def test_last_step_gets_no_retry_while_its_screen_stays(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            step0, step1, step1_again, target = [root / f'{n}.bmp' for n in range(4)]
+            for frame, left in zip((step0, step1, step1_again, target), (5, 25, 25, 60)):
+                synthetic_bmp(frame, left)
+            def state(frame, **kw):
+                return dict(reference=str(frame), roi=[0, 0, 80, 40], label=frame.stem, **kw)
+            profile = dict(
+                schema=1, elf_sha256='synthetic identity',
+                steps=[state(step0, mask=0x4000, polls=4), state(step1, mask=0x40, polls=4)],
+                target=state(target),
+            )
+            path = root / 'profile.json'
+            path.write_text(json.dumps(profile))
+            calls = []
+            def acknowledged(run, reference, roi, mask, polls, label, **kwargs):
+                calls.append((label, mask))
+                return dict(observed_frame=str(kwargs.get('expected_frame', reference)), acknowledged=True)
+            # The press of the last step starts a load: its screen stays past retry_delay.
+            # No second press may follow it.
+            frames = [step0, step1, step1_again, target]
+            with patch('menu_replay.owned', return_value={'elf_sha256': 'synthetic identity'}), \
+                 patch('menu_replay.latest_frame', side_effect=frames), \
+                 patch('menu_replay.send', side_effect=acknowledged), \
+                 patch('menu_replay.time.monotonic', side_effect=itertools.count(0, 5)), \
+                 patch('menu_replay.time.sleep'):
+                result = replay(root, path, timeout=100, retry_delay=6.0)
+            self.assertEqual(calls, [('0', 0x4000), ('1', 0x40)])
+            self.assertEqual(result['step_retries'], 0)
+            self.assertTrue(result['target_observed'])
+
+    def test_retry_without_receipt_does_not_end_the_replay(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            step0, step0_again, step1, wrong, target = [root / f'{n}.bmp' for n in range(5)]
+            for frame, left in zip((step0, step0_again, step1, wrong, target), (5, 5, 25, 42, 60)):
+                synthetic_bmp(frame, left)
+            def state(frame, **kw):
+                return dict(reference=str(frame), roi=[0, 0, 80, 40], label=frame.stem, **kw)
+            profile = dict(
+                schema=1, elf_sha256='synthetic identity',
+                steps=[state(step0, mask=0x4000, polls=4), state(step1, mask=0x40, polls=4)],
+                target=state(target),
+            )
+            path = root / 'profile.json'
+            path.write_text(json.dumps(profile))
+            calls = []
+            def acknowledged(run, reference, roi, mask, polls, label, **kwargs):
+                calls.append((label, mask))
+                if label.endswith('-retry'):
+                    raise TimeoutError('Input receipt missing; do not retry blindly')
+                return dict(observed_frame=str(kwargs.get('expected_frame', reference)), acknowledged=True)
+            # The retry of step 0 gets no receipt (the game stopped polling the pad). The
+            # replay goes on: the next step matches its screen and the target is reached.
+            frames = [step0, wrong, step0_again, step1, target]
+            with patch('menu_replay.owned', return_value={'elf_sha256': 'synthetic identity'}), \
+                 patch('menu_replay.latest_frame', side_effect=frames), \
+                 patch('menu_replay.send', side_effect=acknowledged), \
+                 patch('menu_replay.time.monotonic', side_effect=itertools.count(0, 5)), \
+                 patch('menu_replay.time.sleep'):
+                result = replay(root, path, timeout=100, retry_delay=6.0)
+            self.assertEqual(calls, [('0', 0x4000), ('0-retry', 0x4000), ('2', 0x40)])
+            self.assertEqual(result['retry_receipt_missing'], 1)
+            self.assertTrue(result['target_observed'])
+
     def test_gameplay_hold_key_loads_and_rejects_invalid_forms(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
