@@ -120,13 +120,11 @@ _reference_signatures = {}
 
 
 def reference_signature(path, roi, mode):
-    """Cached reference ROI signature; a changed reference file gets a new key."""
-    p = Path(path).resolve()
-    st = p.stat()
-    key = (str(p), st.st_size, st.st_mtime_ns, tuple(roi), mode)
+    """Cached reference ROI signature; a reference file does not change during a run."""
+    key = (str(path), tuple(roi), mode)
     signature = _reference_signatures.get(key)
     if signature is None:
-        signature = frame_signature(p, roi, mode)
+        signature = frame_signature(path, roi, mode)
         _reference_signatures[key] = signature
     return signature
 
