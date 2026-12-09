@@ -67,6 +67,32 @@ bool logging() {
     return value;
 }
 
+// MS_DEATH_CAM_LOG=1 prints one line per second with the time rate of the main
+// time mode, the death cam and the step of T1. An unset value or 0 prints
+// nothing. The log reads guest memory and writes none.
+bool deathCamLogging() {
+    static const bool value = [] {
+        const char* mode = std::getenv("MS_DEATH_CAM_LOG");
+        if (mode && std::strcmp(mode, "0") && std::strcmp(mode, "1"))
+            throw std::runtime_error("MS_DEATH_CAM_LOG must be 0 or 1");
+        return mode && std::strcmp(mode, "0") != 0;
+    }();
+    return value;
+}
+
+// MS_DEATH_CAM_SLOWMO=0 sets the time rate of TimeMode A to 1.0 at the start of
+// each frame. The slow motion of the death cam then lasts one frame for each
+// store of its rate. An unset value or 1 changes nothing.
+bool deathCamSlowMotionOff() {
+    static const bool value = [] {
+        const char* mode = std::getenv("MS_DEATH_CAM_SLOWMO");
+        if (mode && std::strcmp(mode, "0") && std::strcmp(mode, "1"))
+            throw std::runtime_error("MS_DEATH_CAM_SLOWMO must be 0 or 1");
+        return mode && std::strcmp(mode, "0") == 0;
+    }();
+    return value;
+}
+
 std::chrono::steady_clock::time_point hostTime() {
 #ifdef MOTORSTORM_FRAME_TIME_FIXTURE
     return motorstorm_frame_time_fixture_now();
@@ -247,6 +273,97 @@ void forceMeasuredStep(std::uint32_t mode) {
     if (vm_read32(mode + kTimeModeStepMode) != kStepModeMeasured)
         vm_write32(mode + kTimeModeStepMode, kStepModeMeasured);
 }
+
+// The death cam. GagActionDeathCam::Update 0x19A454 stores 0.2 as the time
+// rate of TimeMode A in the start of its hold (0x19A75C, SetTimeRate
+// 0x672E68); the destructor stores 1.0 (0x19ADE4). Timer::Step 0x6737FC
+// multiplies the measured time by the rate of the mode of its timer, so T1
+// runs at one fifth of the wall clock in the hold. TimeMode A is GlobalVars
+// + 0x00. The rate has no second field: updateValues 0x672CC8 computes the
+// minimum interval of TimeMode + 0x08 from +0x18, +0x10, +0x20 and +0x21, and
+// Timer::Step 0x673704 does not read +0x08. One store of the rate is the full
+// change.
+constexpr std::uint32_t kTimeModeRate = 0x14u;
+
+float rateOf(std::uint32_t mode) {
+    float rate = 0.0f;
+    const auto bits = vm_read32(mode + kTimeModeRate);
+    std::memcpy(&rate, &bits, sizeof(rate));
+    return rate;
+}
+
+// TimeMode A with the time rate 1.0. The function makes one store of 4 bytes
+// and only when the rate is below 1.0.
+void forceFullRate() {
+    const auto mode = vm_read32(vm_read32(kGlobalVarsPointerSlot));
+    if (!mode || !(rateOf(mode) < 1.0f))
+        return;
+    const float rate = 1.0f;
+    std::uint32_t bits = 0;
+    std::memcpy(&bits, &rate, sizeof(bits));
+    vm_write32(mode + kTimeModeRate, bits);
+}
+
+// AIRaceGod (g_pAIRaceGod) holds its death cam action in +0x124: the store of
+// AIRaceGod::TriggerDeathCam is 0x14CFA8; AIRaceGod::Update stores 0 there
+// when the action ends (0x14F284). The action holds its state in +0x74 (0:
+// start, 1: wait, 2: slow down, 3: hold, 5: fade; store 0x19A704) and the real
+// time T3 of the start of its last state in +0x90 (0x19A4D8, 0x19A6A0).
+constexpr std::uint64_t kAiraceGodPointer = 0x10138DD0u;
+constexpr std::uint32_t kRaceGodDeathCam = 0x124u;
+constexpr std::uint32_t kDeathCamState = 0x74u;
+constexpr std::uint32_t kDeathCamStateStart = 0x90u;
+constexpr std::uint32_t kRealTimerTotal = 0x90u + 0x08u; // T3 of GlobalVars
+
+// One line for each second of the thread that calls the frame function: the
+// wall microseconds; the sum, the smallest, the mean and the largest T1 step
+// of the second; the time rate and the step mode of TimeMode A; the death cam
+// action, its state and the real time of its state. cam=0x00000000 means that
+// no death cam action exists. The first line comes after the first full second.
+void logDeathCam() {
+    static thread_local std::chrono::steady_clock::time_point lineStart{};
+    static thread_local bool lineValid = false;
+    static thread_local std::int64_t t1Us = 0, minUs = 0, maxUs = 0, calls = 0;
+    const auto globals = vm_read32(vm_read32(kGlobalVarsPointerSlot));
+    const auto step =
+        globals ? static_cast<std::int64_t>(vm_read64(globals + kMainTimer + kTimerStep)) : 0;
+    t1Us += step;
+    minUs = calls ? std::min(minUs, step) : step;
+    maxUs = calls ? std::max(maxUs, step) : step;
+    ++calls;
+    const auto now = hostTime();
+    if (!lineValid) {
+        lineStart = now;
+        lineValid = true;
+    }
+    const auto line = now - lineStart;
+    if (line < std::chrono::seconds(1))
+        return;
+    const auto wall = std::chrono::duration_cast<std::chrono::microseconds>(line).count();
+    const auto god = vm_read32(kAiraceGodPointer);
+    const auto cam = god ? vm_read32(god + kRaceGodDeathCam) : 0u;
+    int state = -1;
+    std::int64_t stateUs = 0;
+    if (cam) {
+        state = static_cast<int>(static_cast<std::int32_t>(vm_read32(cam + kDeathCamState)));
+        stateUs = static_cast<std::int64_t>(vm_read64(globals + kRealTimerTotal)) -
+                  static_cast<std::int64_t>(vm_read64(cam + kDeathCamStateStart));
+    }
+    std::fprintf(stderr,
+                 "[dc] wall_us=%lld t1_us=%lld frames=%lld t1_step_us min=%lld avg=%lld "
+                 "max=%lld rate=%.3f stepmode=%u cam=0x%08X state=%d state_us=%lld\n",
+                 static_cast<long long>(wall), static_cast<long long>(t1Us),
+                 static_cast<long long>(calls), static_cast<long long>(minUs),
+                 static_cast<long long>(t1Us / calls), static_cast<long long>(maxUs),
+                 static_cast<double>(globals ? rateOf(globals) : 1.0f),
+                 static_cast<unsigned>(globals ? vm_read32(globals + kTimeModeStepMode) : 1u),
+                 static_cast<unsigned>(cam), state, static_cast<long long>(stateUs));
+    lineStart = now;
+    t1Us = 0;
+    minUs = 0;
+    maxUs = 0;
+    calls = 0;
+}
 }
 
 void motorstorm_countdown_time(ppu_context* context) {
@@ -294,6 +411,8 @@ void motorstorm_frame_time(ppu_context* context) {
         game_original_application_processing(context);
         if (log)
             logMainTimer(0, 0);
+        if (deathCamLogging())
+            logDeathCam();
         return;
     }
     // The time mode of T1, or 0 when the game holds no GlobalVars or T1 holds
@@ -303,6 +422,8 @@ void motorstorm_frame_time(ppu_context* context) {
         game_original_application_processing(context);
         if (log)
             logMainTimer(0, 0);
+        if (deathCamLogging())
+            logDeathCam();
         return;
     }
     // One step for each call of the frame function on this thread. The first call
@@ -321,10 +442,15 @@ void motorstorm_frame_time(ppu_context* context) {
         }
         last = now;
         lastValid = true;
+        // The death cam cannot hold the game in slow motion.
+        if (deathCamSlowMotionOff())
+            forceFullRate();
         forceMeasuredStep(mode);
         game_original_application_processing(context);
         if (log)
             logMainTimer(0, 0);
+        if (deathCamLogging())
+            logDeathCam();
         return;
     }
     const auto globals = vm_read32(vm_read32(kGlobalVarsPointerSlot));
@@ -341,6 +467,8 @@ void motorstorm_frame_time(ppu_context* context) {
         game_original_application_processing(context);
         if (log)
             logMainTimer(0, 0);
+        if (deathCamLogging())
+            logDeathCam();
         return;
     }
     std::int64_t steps = 1;
@@ -387,4 +515,6 @@ void motorstorm_frame_time(ppu_context* context) {
     }
     if (log)
         logMainTimer(steps, droppedUs);
+    if (deathCamLogging())
+        logDeathCam();
 }

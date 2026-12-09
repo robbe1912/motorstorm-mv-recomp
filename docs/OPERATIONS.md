@@ -413,6 +413,36 @@ instruction that reaches it with the TOC as base register.
 The game holds six more sites with a 1/30 s constant. They are not time
 accumulators and stay on the guest constant. `docs/BUILDING.md` lists them.
 
+The death cam sets the time rate of TimeMode A to 0.2 for its slow motion
+(`GagActionDeathCam::Update`, store 0x19A75C). The destructor of the action sets
+the rate back to 1.0 (0x19ADE4). `Timer::Step` multiplies the measured time of
+T1 by that rate (0x6737FC). One death cam holds the rate for about 16 s of wall
+time: 0.5 s of ramp, 15 s of hold and 1 s of fade.
+
+`MS_DEATH_CAM_SLOWMO=0` keeps TimeMode A at the time rate 1.0. Before the
+original of each frame with the measured step, the wrapper stores 1.0 to the
+rate (`TimeMode + 0x14`) when the rate is below 1.0. It stores no other field.
+The game sets the rate inside the frame. Thus the ramp and the first frame of
+each hold keep their slow rate. The default (unset or `1`) changes nothing.
+
+`MS_DEATH_CAM_LOG=1` prints one line for each second on the thread of
+`ApplicationProcessing`:
+`[dc] wall_us=<W> t1_us=<S> frames=<N> t1_step_us min=<A> avg=<B> max=<C> rate=<R> stepmode=<M> cam=0x<X> state=<T> state_us=<U>`.
+- `W`, `S` and `N` are the values of the `[dt5] t1` line.
+- `A`, `B` and `C` are the smallest, the mean and the largest step of T1 in the
+  second, in microseconds.
+- `R` is the time rate of TimeMode A after the second. `M` is its step mode.
+- `X` is the death cam action of `AIRaceGod` (`+0x124`). It is `0x00000000`
+  without an action. Then `T` is `-1` and `U` is `0`.
+- `T` is the state of the action: 0 start, 1 wait, 2 slow down, 3 hold, 5 fade.
+- `U` is the real time of T3 since the start of that state, in microseconds.
+
+The log reads guest memory and writes none.
+
+`python scripts/check_death_cam.py` checks both switches: the default arm, the
+store rule of the full rate, the log lines with and without an action, and the
+switch values. Mutants of each rule must fail.
+
 ### Havok worker threads
 
 The game starts two PPU threads for the Havok step. Each thread name is
