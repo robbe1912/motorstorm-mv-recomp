@@ -127,14 +127,16 @@ step of the console.
 Limits of the four entries:
 
 - The countdown is frame based: 180 frames, thus 4.5 s at 40 FPS.
-- The six 1/30 s sites stay on the guest constant. They are not time
-  accumulators, so a value that follows the frame time is wrong:
+- The six 1/30 s sites are not time accumulators. Each multiplies a rate by
+  the time of one frame, so the frame time natives write the time that T1
+  advances in the frame into their two TOC words ("Native frame time" in
+  `docs/OPERATIONS.md`). The table does not change them:
   - 0x26DAC0 (`MotorStormRender::EvaluateWorldTransforms`) computes the size
-    of one spray plume: `a x 0.01 + a x b / 30`, stored to
+    of one spray plume: `a x 0.01 + a x b x frame time`, stored to
     `SprayInstance + 0x94`.
   - 0x6DCA50, 0x6DD464, 0x6DDAA4, 0x6DE0E8 and 0x6DE730 (the wheel command
-    list callbacks) compute a blur angle, `spring constant x blur scale / 30`,
-    for a vector `sincos`.
+    list callbacks) compute a blur angle, `spring constant x blur scale x
+    frame time`, for a vector `sincos`.
 - The five 1/60 s sites (0x3EB098, 0x57C9C8, 0x57C460, 0x2CAA70 and
   0x2E46C8) are time accumulators. The table does not change them. The
   frame time natives (on by default) write their five TOC words for each frame
@@ -157,9 +159,13 @@ way. Limits that stay:
 
 - `HavokUpdate` keeps its rule of `ceil(frame time x 59)` substeps for each
   frame, at most 16.95 ms for one substep.
-- The six 1/30 s render and wheel constants stay on the guest constant: the
-  size of one spray plume (0x26DAC0) and the wheel blur angle (0x6DCA50,
-  0x6DD464, 0x6DDAA4, 0x6DE0E8 and 0x6DE730).
+- The six 1/30 s sites get the time that T1 advances in one frame from the
+  natives: the size of one spray plume (0x26DAC0) and the wheel blur angle
+  (0x6DCA50, 0x6DD464, 0x6DDAA4, 0x6DE0E8 and 0x6DE730). The value is the time
+  of the host between two calls, times the time rate of T1 (`TimeMode + 0x14`).
+  It is truncated to microseconds and stopped at the clamp of `HavokUpdate`.
+  The rate comes before the clamp, as in `Timer::Step` (0x6737FC) and
+  `HavokUpdate` (0x4F0C50).
 - The natives do not set entry 2, the fixed step count of time mode A.
   `VehicleMenuState::ExitAction` (0x55C6B8) sets it to 1 at the start of the
   race, so the race has one step of 16,666 us with the table and with the
@@ -316,7 +322,7 @@ build script. Build identity records the flag `frame_time`. `MS_FRAME_TIME=0`
 is the base arm of the default build in one executable. See
 [Native frame time](OPERATIONS.md#native-frame-time).
 `python scripts/check_frame_time.py` checks the step mode of the main game
-timer, the countdown, the five words and the T1 log.
+timer, the countdown, the five words, the two 1/30 s words and the T1 log.
 
 `python scripts/check_death_cam.py` checks the switch that keeps the time rate
 of TimeMode A at 1.0 and the `[dc]` log of the death cam.

@@ -4,7 +4,10 @@ The wrapper of ApplicationProcessing sets the step mode of the TimeMode of the
 main timer T1 to 1 before the original runs. It stores five 1/60 s words of the
 TOC. Their value is 0x3C888889 * frame / baseline. frame is the host time
 between two calls, stopped at the clamp of HavokUpdate. baseline is the fixed
-step of the TimeMode. Each mutant of the script must fail one case.
+step of the TimeMode. The wrapper also stores two 1/30 s words with the time
+of T1 in the frame: frame x the time rate of TimeMode + 0x14, truncated to
+microseconds and stopped at the clamp after the rate. Each mutant of the
+script must fail one case.
 With --elf ELF, the script also reads the game ELF. It decodes the eleven
 instructions that load a 1/30 s or a 1/60 s constant, and it proves that only
 the five ticker sites reach the five ticker words through the TOC register.
@@ -44,6 +47,9 @@ SITES = (
     (0x2CAA70, "3dlc9GuiWidget10updateTime", 0xE88010, 0x3C888889),
     (0x2E46C8, "3dlc7GuiBack7process", 0xE88348, 0x3C888889),
 )
+# The words of the first six sites, the readers of 1/30 s: two words. The
+# wrapper writes the time of T1 in the frame, in seconds, into each.
+SECOND_WORDS = (SITES[0][2], SITES[1][2])
 # opcode: mnemonic of the D-form loads and stores, and of the two forms that
 # make an address from the TOC register.
 D_FORM = {32: "lwz", 33: "lwzu", 34: "lbz", 35: "lbzu", 36: "stw", 37: "stwu", 38: "stb", 39: "stbu",
@@ -281,9 +287,9 @@ def check_sites(path):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Check the frame-time natives and their five ticker words.")
+    parser = argparse.ArgumentParser(description="Check the frame-time natives and their seven time words.")
     parser.add_argument("--elf", type=Path,
-                        help="Also decode the eleven sites of this ELF and prove the readers of the ticker words")
+                        help="Also decode the eleven sites of this ELF and prove the readers of the seven words")
     args = parser.parse_args()
     words = list(TICKER_WORDS)
     if args.elf is not None:
@@ -397,7 +403,7 @@ def main():
                 # The T1 modes hold the stderr of the native in a file.
                 arguments.append(str(out / f"{label}-{mode}.stderr"))
             if mode == "scale":
-                arguments += [f"{word:X}" for word in words]
+                arguments += [f"{word:X}" for word in words + list(SECOND_WORDS)]
             started = subprocess.run(
                 arguments, env=environment, text=True, capture_output=True
             )
@@ -649,6 +655,65 @@ def main():
             '    pacedTotal += pacedUs;\n    pacedUs = 0;',
             '    pacedUs = 0;',
         ),
+        "no-second-word-write": (
+            "fake-clock",
+            "for (const auto word : kFrameSecondWords) vm_write32(word, t1Bits);",
+            "for (const auto word : kFrameSecondWords) (void)word;",
+        ),
+        "other-second-word": (
+            "fake-clock",
+            "0xE87558u, 0xE8F2B8u};",
+            "0xE87558u, 0xE8F2BCu};",
+        ),
+        "second-word-with-baseline": (
+            "fake-clock",
+            "std::memcpy(&t1Bits, &t1, sizeof(t1Bits));",
+            "std::memcpy(&t1Bits, &seconds, sizeof(t1Bits));\n    (void)t1;",
+        ),
+        "second-word-without-rate": (
+            "fake-clock",
+            "const float rate = mode ? rateOf(mode) : 1.0f;",
+            "const float rate = 1.0f;",
+        ),
+        # The step mode cases run in the clock variant: a mode that is 0 must
+        # cause no read through the null pointer.
+        "second-word-rate-without-mode": (
+            "clock",
+            "const float rate = mode ? rateOf(mode) : 1.0f;",
+            "const float rate = rateOf(mode);",
+        ),
+        "time-rate-wrong-offset": (
+            "fake-clock",
+            "constexpr std::uint32_t kTimeModeRate = 0x14u;",
+            "constexpr std::uint32_t kTimeModeRate = 0x10u;",
+        ),
+        # The rate comes before the clamp (Timer::Step, then HavokUpdate).
+        # Only the row over the clamp at the rate 0.2 tells the two orders apart.
+        "second-word-rate-after-clamp": (
+            "fake-clock",
+            "    const auto t1Us =\n"
+            "        static_cast<std::int64_t>(static_cast<double>(rate) * static_cast<double>(frameUs));\n"
+            "    const float t1 = std::min(static_cast<float>(static_cast<double>(t1Us) * 1e-6), clamp);",
+            "    const float t1 = frame * rate;",
+        ),
+        "second-word-without-truncation": (
+            "fake-clock",
+            "    const auto t1Us =\n"
+            "        static_cast<std::int64_t>(static_cast<double>(rate) * static_cast<double>(frameUs));\n"
+            "    const float t1 = std::min(static_cast<float>(static_cast<double>(t1Us) * 1e-6), clamp);",
+            "    const float t1 = std::min(\n"
+            "        static_cast<float>(static_cast<double>(rate) * static_cast<double>(frameUs) * 1e-6), clamp);",
+        ),
+        "fixed-step-words-one-step": (
+            "fake-clock",
+            "writeFrameWords(steps * kFixedStepUs, mode, 1.0f);",
+            "writeFrameWords(kFixedStepUs, mode, 1.0f);",
+        ),
+        "fixed-step-words-with-rate": (
+            "fake-clock",
+            "writeFrameWords(steps * kFixedStepUs, mode, 1.0f);",
+            "writeFrameWords(steps * kFixedStepUs, mode, rate);",
+        ),
     }
     rejected = []
     for name, (variant, before, after) in mutations.items():
@@ -674,7 +739,8 @@ def main():
             print(line)
     print(
         "PASS native frame time: step mode of T1, countdown, ticker words by the mode "
-        f"step, base arm, T1 rate log and {len(rejected)} mutants"
+        f"step, two 1/30 s words with the time of T1 in seconds, base arm, T1 rate log and "
+        f"{len(rejected)} mutants"
     )
 
 

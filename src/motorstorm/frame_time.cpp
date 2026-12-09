@@ -220,6 +220,19 @@ constexpr std::uint32_t kFrameTimeWords[] = {0xE8A248u, 0xE8D144u, 0xE8D13Cu,
 // kTickerStepBits * frame / baseline gives the step of the console in each
 // state, where baseline is the fixed frame time of that state.
 constexpr std::uint32_t kTickerStepBits = 0x3C888889u; // the five words of the ELF
+
+// The 1/30 s words. The five wheel command list callbacks read GOT 0xE8F2B8
+// with lfs: WheelCommandListCallback::RenderPreamble 0x6DCA50,
+// DefaultCallback 0x6DD464, UnblendedCallback 0x6DDAA4, BlendedCallback
+// 0x6DE0E8 and UnblendedRenderCommandListCallback 0x6DE730. Each computes
+// field + 0x0C x wheelBlurScale x word, the blur angle of the wheel for one
+// frame. MotorStormRender::EvaluateWorldTransforms reads GOT 0xE87558
+// with lfs at 0x26DAC0: field + 0x568 x (0.01 + field + 0x558 x word) is the
+// size of one spray plume. No other instruction with the TOC as base register
+// reaches one of the two words. Each word holds the time that T1 advances in
+// one frame, in seconds. The constant of the ELF, 1/30 s, is one frame of
+// 30 Hz at the time rate 1.0.
+constexpr std::uint32_t kFrameSecondWords[] = {0xE87558u, 0xE8F2B8u};
 // Timer + 0x18 holds the TimeMode of a timer. TimeMode::updateValues 0x672CC8
 // stores the fixed step in TimeMode + 0x00, in microseconds: fixed step count
 // x 1,000,000 / refresh rate. The value does not depend on the step mode. It
@@ -238,7 +251,7 @@ constexpr std::uint32_t kTimeModeStepMode = 0x1Cu;
 constexpr std::uint32_t kStepModeFixed = 0u;
 constexpr std::uint32_t kStepModeMeasured = 1u;
 
-// HavokUpdate 0x4F0C50 stops its frame time at this value (GOT 0xE8C0D0).
+// HavokUpdate 0x4F0C50 stops the step of T1 at this value (GOT 0xE8C0D0).
 constexpr std::uint32_t kFrameClampBits = 0x3D50456Cu;
 static_assert(sizeof(float) == sizeof(std::uint32_t), "float32 holds the guest step");
 
@@ -252,7 +265,10 @@ std::uint32_t mainTimerMode() {
 // Microseconds in double, then one rounding to float: the form of
 // Time::GetSeconds 0x67173C. A frame that equals the baseline gives equal
 // floats, so the word is the guest constant.
-void writeFrameWords(std::int64_t frameUs, std::uint32_t mode) {
+// rate is the time rate of T1 for a measured frame. The fixed step path
+// passes 1.0: in the step mode 0, Timer::Step 0x673778 copies the fixed step
+// without the rate.
+void writeFrameWords(std::int64_t frameUs, std::uint32_t mode, float rate) {
     float clamp = 0.0f, step = 0.0f;
     std::memcpy(&clamp, &kFrameClampBits, sizeof(clamp));
     std::memcpy(&step, &kTickerStepBits, sizeof(step));
@@ -264,6 +280,17 @@ void writeFrameWords(std::int64_t frameUs, std::uint32_t mode) {
     std::uint32_t bits = 0;
     std::memcpy(&bits, &seconds, sizeof(bits));
     for (const auto word : kFrameTimeWords) vm_write32(word, bits);
+    // The 1/30 s words hold the time of T1 in seconds, without the baseline.
+    // Timer::Step 0x6737FC multiplies the microseconds of the frame by the
+    // rate in double and truncates to microseconds (fctidz 0x673800).
+    // HavokUpdate 0x4F0C50 stops that step at the clamp: the rate comes
+    // before the clamp. With the rate 1.0 the word is the frame of the host.
+    const auto t1Us =
+        static_cast<std::int64_t>(static_cast<double>(rate) * static_cast<double>(frameUs));
+    const float t1 = std::min(static_cast<float>(static_cast<double>(t1Us) * 1e-6), clamp);
+    std::uint32_t t1Bits = 0;
+    std::memcpy(&t1Bits, &t1, sizeof(t1Bits));
+    for (const auto word : kFrameSecondWords) vm_write32(word, t1Bits);
 }
 
 // DT4 at run time, before the original steps T1 at 0x112DC: one store when the
@@ -418,6 +445,9 @@ void motorstorm_frame_time(ppu_context* context) {
     // The time mode of T1, or 0 when the game holds no GlobalVars or T1 holds
     // no mode. The original tests the pointer too: the wrapper stores nothing.
     const auto mode = mainTimerMode();
+    // The time rate of T1 (TimeMode + 0x14), or 1.0 without a mode. The
+    // 1/30 s words hold the time of T1 in the frame.
+    const float rate = mode ? rateOf(mode) : 1.0f;
     if (!mode) {
         game_original_application_processing(context);
         if (log)
@@ -438,7 +468,7 @@ void motorstorm_frame_time(ppu_context* context) {
         if (lastValid) {
             const auto frameUs =
                 std::chrono::duration_cast<std::chrono::microseconds>(now - last).count();
-            writeFrameWords(frameUs, mode);
+            writeFrameWords(frameUs, mode, rate);
         }
         last = now;
         lastValid = true;
@@ -460,7 +490,7 @@ void motorstorm_frame_time(ppu_context* context) {
         if (lastValid) {
             const auto frameUs =
                 std::chrono::duration_cast<std::chrono::microseconds>(now - last).count();
-            writeFrameWords(frameUs, mode);
+            writeFrameWords(frameUs, mode, rate);
         }
         last = now;
         lastValid = true;
@@ -490,7 +520,7 @@ void motorstorm_frame_time(ppu_context* context) {
             accumulatorUs -= steps * kFixedStepUs;
             pacing = steps == 1 && accumulatorUs < 0;
         }
-        writeFrameWords(steps * kFixedStepUs, mode);
+        writeFrameWords(steps * kFixedStepUs, mode, 1.0f);
     }
     last = now;
     lastValid = true;

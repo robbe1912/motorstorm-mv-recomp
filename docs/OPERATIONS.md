@@ -378,6 +378,32 @@ executable then holds both arms of an A/B test.
   - The host clock stays the time source. `SetGamePause` (0x38DD88) pauses
     T1. A step from the delta of T1 is 0 in the pause menu, and the ticker
     stops.
+- Wheel blur and spray step. Two 1/30 s words of the TOC hold the time that
+  T1 advances in one frame, for the wheel blur angle and for the size of a
+  spray plume. The five
+  wheel command list callbacks read GOT `0xE8F2B8` with `lfs`:
+  `WheelCommandListCallback::RenderPreamble` (`0x6DCA50`), `DefaultCallback`
+  (`0x6DD464`), `UnblendedCallback` (`0x6DDAA4`), `BlendedCallback`
+  (`0x6DE0E8`) and `UnblendedRenderCommandListCallback` (`0x6DE730`). Each
+  computes `field + 0x0C x wheelBlurScale x word`, the blur angle of the wheel
+  for one frame. `MotorStormRender::EvaluateWorldTransforms` reads GOT
+  `0xE87558` at `0x26DAC0`: `field + 0x568 x (0.01 + field + 0x558 x word)` is
+  the size of one spray plume (`SprayInstance + 0x94`). The wrapper writes
+  `min(rate x frame, 0.05084746)` in seconds to each word, with the `frame` of
+  the UI step and without the baseline. `rate` is the time rate of T1
+  (`TimeMode + 0x14`, float; 1.0 is the default). The product is truncated to
+  microseconds, as `Timer::Step` does (0x6737FC, `fctidz` at 0x673800).
+  `MS_FIXED_STEP=1` writes `n x 16,667 us`: the fixed step has no rate.
+  - At 30 FPS the word is the guest constant `0x3D088889` up to a difference
+    of 1e-5.
+  - At another frame time each site gets the time of its frame. The angle and
+    the size for each second of the game do not change with the frame rate.
+  - The word holds the time of T1, not the time of the host. The rate comes
+    before the clamp: `Timer::Step` (0x6737FC) applies the rate, and
+    `HavokUpdate` (0x4F0C50) stops the result at the clamp. In the death cam
+    (time rate 0.2) the blur angle is the game time of the frame: one fifth of
+    the angle at the rate 1.0. The ELF uses the constant 1/30 s at the six
+    sites, so the console shows the larger angle in the death cam.
 
 The A/B measurement is pending. This section states no gain. The lines
 `[dt5] countdown start` and `[dt5] countdown end` in the run log hold the
@@ -395,7 +421,7 @@ step of DT4/DT5/DT6 without a wait. At 40 to 50 FPS this avoids the 1-to-2 step
 oscillation (16.7 ms alternating with 33.3 ms per frame) that caused vertical
 vehicle and camera jitter under the accumulator mode.
 `MS_FIXED_STEP=1` opts in to the fixed 1/60 s microsecond accumulator on the
-host clock: it advances the main timer T1 and the five ticker words by `n` fixed
+host clock: it advances the main timer T1 and the seven time words by `n` fixed
 steps of 16,667 us (`n = round(acc / 16667)`, clamped to 1..4). A stall above 4
 steps drops the rest. A pause (`SetGamePause` 0x38DD88, `Timer + 0x1C`) resets
 the accumulator. Frame pacing: a frame with one step waits at its end until the
@@ -404,14 +430,12 @@ rest of less than half a step for the next frame and does not wait. The
 `[dt5] t1` log line appends `steps=<K> dropped_us=<D> pace_us=<P>`.
 
 `python scripts/check_frame_time.py` checks the step mode of T1, the countdown,
-the five words, the UI step rule with forced frame times at both baselines, the
-base arm, the T1 log and the fixed step with its frame pacing. Mutants of each rule must fail. The command with
-`--elf <debug ELF>` also decodes the eleven sites of the 1/30 s and 1/60 s
-constants and proves that each of the five words has its site as the only
-instruction that reaches it with the TOC as base register.
-
-The game holds six more sites with a 1/30 s constant. They are not time
-accumulators and stay on the guest constant. `docs/BUILDING.md` lists them.
+the five words, the two 1/30 s words, the UI step rule with forced frame times
+at both baselines, the base arm, the T1 log and the fixed step with its frame
+pacing. Mutants of each rule must fail. The command with `--elf <debug ELF>`
+also decodes the eleven sites of the 1/30 s and 1/60 s constants and proves
+that each of the seven words has its sites as the only instructions that reach
+it with the TOC as base register.
 
 The death cam sets the time rate of TimeMode A to 0.2 for its slow motion
 (`GagActionDeathCam::Update`, store 0x19A75C). The destructor of the action sets
