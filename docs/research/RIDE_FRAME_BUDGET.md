@@ -358,6 +358,61 @@ thread.
   scene.
 - Per-frame job counts: the counters in `native.err` have no timestamps and include the menus.
 
+### 5.7 Measured effect on the frame time
+
+Method of all rows: alternating chains with the menu replay of the race start
+and the throttle hold, the same opt-in launch line in both arms. A run counts
+only when the launcher observed the target screen and the pad file holds its
+mask. The window is the last 1800 frames of each run, about 38 s. The value is
+the p50 of `dt_ms`. Welch t uses the p50 of each run. A negative value is a
+shorter frame.
+
+Limit of the method: the standard deviation inside an arm is about 1.1 ms for
+this window (pooled over chains A to H). With 3 runs per arm, t = 2 needs a
+difference of about 1.8 ms. A smaller difference has no evidential value, in
+both directions.
+
+| Where | Change | Date, build | Runs with / without | p50 difference, Welch t | Result |
+|---|---|---|---|---|---|
+| Lane time | Home pass of the policy lanes, `--spu-pm-home-pass 1` | 2026-12-09, `main` `32347b97`, exe `e5ba46679c4d` | 3 / 4 | -0.11 ms, -0.14 | No change. The -1.26 ms of chains 5 and 5b did not repeat. |
+| PVS wait | Fast float forms in the visibility slice, commit `fd878054` | 2026-12-06, exe `a924743b6cc3` against `w3-int-mccp` | 4 / 4 | -1.12 ms, -1.41 | Not outside the noise. |
+| PVS wait | `--native-pvs 1` against `0`, one exe | 2026-12-07, exe `46de228bbb74` | 4 / 4 | +0.45 ms, +0.21 | No change. The kernel was refused, so both arms run lifted code. |
+| Main thread busy | Scene evaluate copy (#456) in a build with five inputs, exe `816751bd60e9` | 2026-12-08, against exe `1cab9397b8c3` | 3 / 3 | +0.14 ms, +0.23 | No change. The build is not an isolated arm of #456. |
+| Main thread busy | `--native-calc-local-transform 1` (#458) | 2026-12-08, exe `1cab9397b8c3` | 3 / 3 | +0.20 ms, +0.27 | No change. |
+| Main thread busy | `--native-scene-list-hot 1` (#461) | 2026-12-08, exe `1cab9397b8c3` | 3 / 3 | +0.35 ms, +0.46 | No change. |
+| Havok step, lane time | IPM ring and 32-slot MFC registry (#453), LS 128-bit inline (#459), with the six other commits of the stack, exe `1cab9397b4c3` | 2026-12-08, against `main` exe `e7812a53faa3` | 3 / 3 | -0.39 ms, -0.38 | No change. |
+| Havok step, lane time | The same stack with #467 and #469, exe `4ceb6318f493` | 2026-12-09, against `main` exe `e5ba46679c4d` | 3 / 3 | +1.15 ms, +0.70 | No change. |
+| Lane time | `--spu-dma-fast 1` (#467) | 2026-12-09, exe `4ceb6318f493` against `main` exe `e5ba46679c4d` | 3 / 3 | -0.64 ms, -0.64 | Not outside the noise. |
+| Main thread busy | `--native-vehicle-avoidance 1` (#469) | 2026-12-09, exe `4ceb6318f493` | 3 / 3 | -1.08 ms, -1.34 | No statement. The native body ran once per run and fell back 32767 times, so the arm equals the arm without the switch. |
+| Surface read | Stale read of the exposure target, `--cpu-surface-stale 02A30480` (#445) | 2026-12-08, `build/w3-int-stale` against `build/w3-int-ref` | 3 / 3 | -2.65 ms, -2.20 | The two arms are different builds. The new build with the switch off has no valid run. The switch alone shows no difference (2 excluded runs, p50 22.5 and 23.8 ms). |
+| Lane time | `SPU_FLOAT_TRUST_SCOPE` macro on for the whole build (#471), with the code of #473 in the build and its switches off | 2026-12-09, exe `36921590796e` against `main` exe `e5ba46679c4d` | 4 / 4 | -0.55 ms, -1.39 | No change. Another process used about one core of the host during the runs. |
+| Frame clock | `RSX_HEAD_HINT=1` (#473): the pump takes no lock while the surface request queue is empty | 2026-12-09, exe `36921590796e` | 1 / 2 | no statement (n = 1) | No statement. The arm has one valid run, p50 21.59 ms. The other run rides without the target screen. |
+| Frame clock | `RSX_SERVICE_AT_BOUNDARY=1` (#473): the end of a FIFO drain serves the prompt queue | 2026-12-09, exe `36921590796e` | 1 / 2 | no statement (n = 1) | No statement. The arm has one valid run, p50 20.73 ms. The other run stalls in the race load. |
+| Frame clock | `RSX_COPY_INTO_WRITER_BATCH=1` (#473): the copies of the surfaces this batch wrote join the batch | 2026-12-09, exe `36921590796e` | 0 / 2 | no value | No frame time. Both runs stall in the race load. This is the only switch with 2 of 2, so it is the cause. The switch stays off. |
+| Frame clock | `RSX_FENCE_NONBLOCK=1` (#473): the surface wait uses the fence of the last batch that wrote that surface | 2026-12-09, exe `36921590796e` | 0 / 2 | no value | No frame time. One run stalls in the race load, one run rides without the target screen. |
+| Frame clock | The five switches of #473 at once | 2026-12-09, exe `36921590796e` | 0 / 2 | no value | No frame time. Both runs stall in the race load. Chain K holds the same arm valid in 2 of 8 runs. |
+| Frame clock | `RSX_NO_BATCH_RETIRE=1` (#473) with `RSX_DRAIN_OVERLAP=1` on | 2026-12-09, exe `36921590796e` against the same exe with no switch | 2 / 2 | -1.57 ms, -3.48 | Below the limit of the method: n = 2. Chain M repeats this pair with 6 runs per arm. |
+| Frame clock | The same switch, the chain M repeat of the same pair | 2026-12-09, exe `36921590796e` against the same exe with no switch | 5 / 5 clean runs, of 6 runs per arm | -0.94 ms, -1.73 | Not outside the noise. The window is the ride: 1 s after the acknowledged hold to the end. The last 1800 frames give -1.02 ms, t -1.22. All 6 valid runs per arm give -0.09 ms, t -0.08. Two runs are excluded: other processes used 3.3 and 4.9 cores. |
+| Lane time | The native SPU services arms on top of `RSX_NO_BATCH_RETIRE=1`: `SPU_PM_HOME_PASS=1`, and `SPU_PM_NATIVE_SVC` off with `MS_NATIVE_PVS=1` | 2026-12-09, exe `36921590796e` | 4 / 3 | -1.24 ms, -0.89 | Inconclusive: 8 of 16 runs had 3.1 to 4.8 cores of other processes. Under the 3-core limit the reference arm keeps 1 run and the harness arm 2, so no Welch test exists. The chain record names the lever `RSX_PM_NATIVE_HARNESS`; the launch record of that arm holds `SPU_PM_HOME_PASS=1`. |
+
+What the profile of `main` adds to the row of the surface read: during the
+2.54 ms per frame of the surface read, the lanes run the PVS job (8.32 lane-ms
+per frame). The stack build with the stale read has no surface wait (0.03 ms)
+and a longer PVS wait (4.00 against 2.34 ms). The wait moves to the next job
+[inference: one run of each build].
+
+Two failure classes of the #473 rows:
+
+- Race load stall: the replay sends all six menu steps and the throttle hold,
+  all acknowledged. The game then draws the old menu at 60 presents per second
+  and reads no pad command again. The run closes after 69 to 71 s with `Input
+  receipt missing`. Builds of `main` show the same stall (chain G 1 of 8, chain
+  H 2 of 13, chain K `base` 2 of 6), so #473 does not add the failure.
+- A ride without the target screen is a limit of the replay profile, not an
+  effect of a switch. The rider wrecks in the first race seconds, so the caption
+  `BOOST` never appears and the capture budget of 100 frames ends. Chain F run 7
+  had the same outcome with no switch at all.
+
 ## 6. Limits of the dump
 
 - One run, one track section (the first 60 s of the race after the start), two wreck states inside the

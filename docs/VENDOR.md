@@ -4994,6 +4994,15 @@ build used the tree copy with the glue entry (`spu_tree` in
 `build_identity.json`). A build with the shared tree has no entry at
 `0xA2C`, so the switch has no effect there.
 
+Repeat (2026-12-09) on `main` at `32347b97`, exe `e5ba46679c4d`, tree
+`spu-tree-frame60`. The log line `[pm-home] image 3 ls=0x00A00 span=0x100
+entry=ls: native home pass on` shows that this tree holds the glue entry.
+Chain G: 4 runs without and 3 runs with the switch, alternating, last 1800
+frames of each run. Without: p50 21.28 +- 0.50 ms, p90 25.07 +- 1.73 ms.
+With: p50 21.17 +- 1.37 ms, p90 24.82 +- 1.80 ms. The median changes by
+-0.11 ms, Welch t -0.14. The result of chains 5 and 5b did not repeat. The
+switch stays opt-in.
+
 ## SPU interpreter pc histogram (#400)
 
 The change is in the vendor copy of this repository. It is not in the
