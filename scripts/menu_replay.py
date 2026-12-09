@@ -116,12 +116,26 @@ def load_profile(path):
             raise ValueError('gameplay_hold uses the race throttle 0x0200 with 1..600000 polls')
     return p
 
+_reference_signatures = {}
+
+
+def reference_signature(path, roi, mode):
+    """Cached reference ROI signature; a changed reference file gets a new key."""
+    p = Path(path).resolve()
+    st = p.stat()
+    key = (str(p), st.st_size, st.st_mtime_ns, tuple(roi), mode)
+    signature = _reference_signatures.get(key)
+    if signature is None:
+        signature = frame_signature(p, roi, mode)
+        _reference_signatures[key] = signature
+    return signature
+
 
 def matching_reference(frame, state):
     mode = state.get('mode', 'text')
     right = frame_signature(frame, state['roi'], mode)
     for reference in references(state):
-        left = frame_signature(reference, state['roi'], mode)
+        left = reference_signature(reference, state['roi'], mode)
         primary = left == right if mode == 'pixels' else similarity(left, right, mode) >= .95
         if primary and all(matches(frame, check) for check in state.get('checks', [])):
             return reference

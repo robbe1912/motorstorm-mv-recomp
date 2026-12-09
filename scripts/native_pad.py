@@ -29,31 +29,36 @@ def frame_signature(path, roi, mode='text'):
     """Text mask, grayscale contrast or exact RGB ROI of an internal BMP."""
     if mode not in ('text', 'contrast', 'pixels'):
         raise ValueError('Unknown screen comparison mode')
-    b = Path(path).read_bytes()
-    if b[:2] != b'BM' or len(b) < 54:
-        raise ValueError('Expected complete internal BMP')
-    offset = struct.unpack_from('<I', b, 10)[0]
-    w, h, planes, bits, compression = struct.unpack_from('<iiHHI', b, 18)
-    if w <= 0 or not h or planes != 1 or bits not in (24, 32) or compression != 0:
-        raise ValueError('Unsupported internal BMP format')
-    x, y, rw, rh = roi
-    if min(x, y) < 0 or min(rw, rh) <= 0 or x + rw > w or y + rh > abs(h):
-        raise ValueError('Screen ROI is outside internal frame')
-    pitch = ((w * bits + 31) // 32) * 4
-    if offset + pitch * abs(h) > len(b):
-        raise ValueError('Incomplete internal BMP')
     mask = bytearray()
-    for iy in range(y, y + rh):
-        row = iy if h < 0 else h - iy - 1
-        for ix in range(x, x + rw):
-            at = offset + row * pitch + ix * (bits // 8)
-            if mode == 'pixels':
-                mask.extend(b[at:at + 3])
-            elif mode == 'contrast':
-                blue, green, red = b[at:at + 3]
-                mask.append((29 * blue + 150 * green + 77 * red) // 256)
-            else:
-                mask.append(int(min(b[at:at + 3]) >= 235))
+    with open(path, 'rb') as f:
+        header = f.read(54)
+        size = os.fstat(f.fileno()).st_size
+        if header[:2] != b'BM' or len(header) < 54:
+            raise ValueError('Expected complete internal BMP')
+        offset = struct.unpack_from('<I', header, 10)[0]
+        w, h, planes, bits, compression = struct.unpack_from('<iiHHI', header, 18)
+        if w <= 0 or not h or planes != 1 or bits not in (24, 32) or compression != 0:
+            raise ValueError('Unsupported internal BMP format')
+        x, y, rw, rh = roi
+        if min(x, y) < 0 or min(rw, rh) <= 0 or x + rw > w or y + rh > abs(h):
+            raise ValueError('Screen ROI is outside internal frame')
+        pitch = ((w * bits + 31) // 32) * 4
+        if offset + pitch * abs(h) > size:
+            raise ValueError('Incomplete internal BMP')
+        span = rw * (bits // 8)
+        for iy in range(y, y + rh):
+            row = iy if h < 0 else h - iy - 1
+            f.seek(offset + row * pitch + x * (bits // 8))
+            r = f.read(span)
+            for ix in range(rw):
+                at = ix * (bits // 8)
+                if mode == 'pixels':
+                    mask.extend(r[at:at + 3])
+                elif mode == 'contrast':
+                    blue, green, red = r[at:at + 3]
+                    mask.append((29 * blue + 150 * green + 77 * red) // 256)
+                else:
+                    mask.append(int(min(r[at:at + 3]) >= 235))
     return bytes(mask)
 
 
@@ -102,10 +107,24 @@ def latest_frame(run):
         pitch = ((w * bits + 31) // 32) * 4
         return size >= offset + pitch * abs(h)
 
-    frames = (Path(run) / 'rsx').glob('frame_*/backbuffer.bmp')
-    complete = [f for f in frames if presented(f)
-                and completed_bitmap(f)]
-    return max(complete, key=lambda f: int(f.parent.name[6:]), default=None)
+    rsx = Path(run) / 'rsx'
+    try:
+        names = [e.name for e in os.scandir(rsx) if e.name.startswith('frame_')]
+    except FileNotFoundError:
+        return None
+    indexed = []
+    for name in names:
+        try:
+            indexed.append((int(name[6:]), name))
+        except ValueError:
+            continue
+    for _, name in sorted(indexed, reverse=True):
+        frame = rsx / name / 'backbuffer.bmp'
+        if not frame.is_file():
+            continue
+        if presented(frame) and completed_bitmap(frame):
+            return frame
+    return None
 
 
 def send(run, reference, roi, mask, polls, label, timeout=15, mode='text', *, expected_frame=None,
