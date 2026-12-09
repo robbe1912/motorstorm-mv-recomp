@@ -51,6 +51,14 @@ the same observed screen and acknowledgment.
 For a normal step whose caption appears before it accepts input, a private
 profile can set `stable_frames` to require up to four distinct matching
 captures before one press. Intro skip remains a one-time optional action.
+A required step can carry `min_delay_s` (0 to 120 seconds). The replay
+sends the button only when the last acknowledged input is at least that old.
+The game ignores a press that follows the previous one too closely, although
+the screen of the step is on display. `20261209T135438.420371Z` shows the case.
+The bike select confirmation followed the class selection after 4.9 seconds.
+The game ignored it. The replay then held the throttle and the race never
+started. A confirmation at 5.3 seconds or later started the race in each of
+the 24 compared runs.
 An intermittent game state keeps the caption of a step on screen. The content
 of the reference is absent. The vehicle preview then stays black. The native
 presents no new draw, so no new capture arrives. A private profile can give a
