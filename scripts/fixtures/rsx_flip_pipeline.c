@@ -382,10 +382,41 @@ static int s_present_this_frame = 1;
 static unsigned model_retires, model_renders;
 static int s_model_overlap;
 static void record_batch_retire(void) { ++model_retires; }
-static void render_frame(void) { ++model_renders; }
+/* gpu_pso_retire at the start of the real render_frame waits for the GPU in
+ * every batch. The model counts that wait. */
+static unsigned model_frame_waits;
+static void render_frame(void) { ++model_frame_waits; ++model_renders; }
 static int drain_overlap(void) { return s_model_overlap; }
 
 /* PRODUCTION_CAPACITY */
+/* ---- RSX_NO_BATCH_RETIRE ---- */
+static int run_no_batch_retire(int on) {
+  start("RSX_NO_BATCH_RETIRE", on ? "1" : NULL);
+  /* RSX_DRAIN_OVERLAP=1: the trailing retire is off. */
+  s_model_overlap = 1;
+  submit_record_capacity(NULL, 0);
+  printf("TRACE no_batch_retire overlap retires=%u frame_waits=%u renders=%u\n",
+         model_retires, model_frame_waits, model_renders);
+  if (on)
+    REQUIRE(model_retires == 0 && model_frame_waits == 1 && model_renders == 1,
+            "RSX_NO_BATCH_RETIRE=1: with overlap on only the wait in render_frame retires the batch");
+  else
+    REQUIRE(model_retires == 1 && model_frame_waits == 1 && model_renders == 1,
+            "with the switch off the leading retire runs");
+  puts(on ? "PASS: with overlap on only render_frame waits for the GPU"
+          : "PASS: with the switch off the leading retire runs");
+  /* Without overlap both retires stay. */
+  s_model_overlap = 0;
+  submit_record_capacity(NULL, 0);
+  printf("TRACE no_batch_retire serial retires=%u frame_waits=%u renders=%u\n",
+         model_retires, model_frame_waits, model_renders);
+  REQUIRE(model_retires == (on ? 2u : 3u) && model_frame_waits == 2 &&
+              model_renders == 2,
+          "without overlap both retires run");
+  puts("PASS: without overlap both retires run");
+  trace("no_batch_retire");
+  return 0;
+}
 
 int main(int argc, char **argv) {
 #ifdef _WIN32
@@ -406,6 +437,9 @@ int main(int argc, char **argv) {
   } else if (!strcmp(argv[1], "writer-batch")) {
     start("RSX_COPY_INTO_WRITER_BATCH", on ? "1" : NULL);
     result = run_writer_batch(on);
+  } else if (!strcmp(argv[1], "no-batch-retire")) {
+    start("RSX_NO_BATCH_RETIRE", on ? "1" : NULL);
+    result = run_no_batch_retire(on);
   } else {
     fprintf(stderr, "FAIL: unknown scenario %s\n", argv[1]);
     return 2;

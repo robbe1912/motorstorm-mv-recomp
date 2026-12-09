@@ -28,6 +28,8 @@ static char order[8];
 static int cpu_surface_flush_wanted(int at_pump) { (void)at_pump; order[order_n++] = 'F'; return flush_wanted; }
 static int cpu_surface_eager_wanted(int at_pump) { (void)at_pump; order[order_n++] = 'E'; return eager_wanted; }
 static u32 submit_draws_cap(void) { return (u32)cap; }
+/* RSX_NO_BATCH_RETIRE stand-in: the unit static, off. */
+static struct { int on; unsigned long long ran, fell_back, wait_ticks; } s_rsx_flip_no_batch_retire;
 static int drain_overlap(void) { return overlap; }
 static void record_batch_retire(void) { }
 static void cpu_surface_fail(const char* what, HRESULT hr) { (void)what; (void)hr; FAIL("cpu_surface_fail"); }

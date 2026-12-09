@@ -281,6 +281,12 @@ static RsxFlipSwitch s_rsx_flip_writer_batch;
 static u64 rsx_flip_tick(void) {
     LARGE_INTEGER t;QueryPerformanceCounter(&t);return (u64)t.QuadPart;
 }
+/* RSX_NO_BATCH_RETIRE=1: submit_record_capacity takes its leading retire
+ * only without RSX_DRAIN_OVERLAP=1. With overlap on, the next drain and the
+ * leading retirement of render_frame retire the batch before a slot of it is
+ * reused. The wait itself stays: gpu_pso_retire at the start of render_frame
+ * waits for the GPU in every batch. */
+static RsxFlipSwitch s_rsx_flip_no_batch_retire;
 static u64 s_rsx_flip_frequency;   /* ticks per second; 0 until a switch is on */
 /* The switch is on for the value "1". */
 static int rsx_flip_switch(RsxFlipSwitch *s,const char *value) {
@@ -289,7 +295,8 @@ static int rsx_flip_switch(RsxFlipSwitch *s,const char *value) {
 }
 static void rsx_flip_pipeline_print(void) {
     const struct { const char *name;const RsxFlipSwitch *s; } switches[]={{"RSX_HEAD_HINT",&s_rsx_flip_head_hint},
-        {"RSX_SERVICE_AT_BOUNDARY",&s_rsx_flip_service_boundary},{"RSX_COPY_INTO_WRITER_BATCH",&s_rsx_flip_writer_batch}};
+        {"RSX_SERVICE_AT_BOUNDARY",&s_rsx_flip_service_boundary},{"RSX_COPY_INTO_WRITER_BATCH",&s_rsx_flip_writer_batch},
+        {"RSX_NO_BATCH_RETIRE",&s_rsx_flip_no_batch_retire}};
     for(unsigned i=0;i<sizeof switches/sizeof switches[0];i++)
         fprintf(stderr,"[RSX_FLIP_PIPELINE] switch=%s on=%d ran=%llu fell_back=%llu wait_ms=%.3f\n",switches[i].name,switches[i].s->on,
             switches[i].s->ran,switches[i].s->fell_back,switches[i].s->wait_ticks*1000.0/(double)(s_rsx_flip_frequency?s_rsx_flip_frequency:1));
@@ -1393,7 +1400,8 @@ static void cpu_surface_init(void) {
     /* RSX flip pipeline switches: read once here, fixed for the process. */
     int flip=rsx_flip_switch(&s_rsx_flip_head_hint,getenv("RSX_HEAD_HINT"))
         |rsx_flip_switch(&s_rsx_flip_service_boundary,getenv("RSX_SERVICE_AT_BOUNDARY"))
-        |rsx_flip_switch(&s_rsx_flip_writer_batch,getenv("RSX_COPY_INTO_WRITER_BATCH"));
+        |rsx_flip_switch(&s_rsx_flip_writer_batch,getenv("RSX_COPY_INTO_WRITER_BATCH"))
+        |rsx_flip_switch(&s_rsx_flip_no_batch_retire,getenv("RSX_NO_BATCH_RETIRE"));
     if(flip) {
         LARGE_INTEGER f;if(!QueryPerformanceFrequency(&f)||f.QuadPart<=0)cpu_surface_fail("flip pipeline frequency",E_FAIL);
         s_rsx_flip_frequency=(u64)f.QuadPart;

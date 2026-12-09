@@ -5912,3 +5912,55 @@ Measured result: none. A/B pending.
 Limits: the estimate of the brief is 0.3 to 0.5 ms per frame. The copy now
 runs in the batch that wrote the surface, so it ends with that batch. A read
 that comes before the end of the batch falls back to the old copy path.
+
+## RSX flip pipeline 4 of 5: no retire of the batch in submit_record_capacity
+
+Game commit on the branch of this series. This change is not in the fork. The
+fork has no `RSX_DRAIN_OVERLAP`: its `submit_record_capacity` starts with
+`vp_upload_retire(NULL)` and has no second retire. A skip there would record
+the next batch while the GPU still runs the last one, on the same upload
+slots. Carried into `vendor/ps3recomp/libs/video/rsx_d3d12_backend.c`.
+
+Reason: item 1 of the brief `rsx_flip_pipeline.md`.
+`submit_record_capacity` calls `record_batch_retire` at its start, also when
+`RSX_DRAIN_OVERLAP=1` is on. That retire waits for the GPU inside a frame, at
+a draw boundary.
+
+1. `rsx_d3d12_backend.c`: `RSX_NO_BATCH_RETIRE=1` skips that call when
+   `drain_overlap()` is on. With overlap on, the next drain and the leading
+   retirement of `render_frame` run before a slot of the record is reused.
+   With overlap off, the call runs and counts as a fallback. The switch is
+   off by default. Only the value `1` is on. `cpu_surface_init` reads it
+   once. With the switch off, the call runs and the site reads one static.
+   Pass the switch with `run.py --rsx-switch RSX_NO_BATCH_RETIRE=1`.
+2. `cpu_surface_shutdown` prints
+   `[RSX_FLIP_PIPELINE] switch=RSX_NO_BATCH_RETIRE on=1 ran=N fell_back=M
+   wait_ms=X.XXX`.
+   - `ran` counts the capacity records with the switch on and overlap on.
+     They did not call `record_batch_retire`.
+   - `fell_back` counts the capacity records with the switch on and overlap
+     off.
+   - `wait_ms` is always 0. The new path does not wait.
+
+The line does not show a frame time. It does not show how long the skipped
+retire would have waited. It does not show a stall of the GPU.
+
+Checks:
+- `python scripts/check_rsx_flip_pipeline.py` (Windows, `vc_run.py`; Linux,
+  `mv-ci-linux:latest`): exit 0. Scenario `no-batch-retire`: the switch off
+  gives the trace of the old statements. With the switch on and overlap on
+  the leading retire is skipped. Only the wait in `render_frame` retires the
+  batch. The second step runs with overlap off: both retires run and count
+  as the fallback. Result: `ran=1 fell_back=1`. 3 mutants
+  rejected: `retire-dropped-without-switch`, `retire-ignores-overlap` and
+  `retire-fallback-not-counted`.
+- `python scripts/check_rsx_record_retire.py` and
+  `python scripts/check_rsx_retire_stats.py`: exit 0. Each fixture gains the
+  stand-in of the switch static.
+
+Measured result: none. A/B pending.
+
+Limits: the estimate of the brief is 0.9 ms per frame. Risk of the brief:
+medium. A path that reuses a slot without its own retire tears geometry.
+Verify with `--rsx-switch RSX_RETIRE_STATS=1` and the `drain` and `prep`
+phases of `--profile-renderer`.

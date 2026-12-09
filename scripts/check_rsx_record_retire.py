@@ -55,9 +55,10 @@ def main():
             r=subprocess.run([str(exe),'5',*frame],capture_output=True,text=True,timeout=10)
             if 'GPU retirement failed' in r.stderr:
                 raise RuntimeError('post-drain omission was not exposed')
-        # Overlapped drains keep the pre-drain retirement: without it the next
-        # replay would start while the previous batch may still run.
-        mutated('pre-drain', '    record_batch_retire();\n    int saved', '    int saved')
+        # The leading retire stays in every mode but RSX_NO_BATCH_RETIRE=1
+        # with overlap on. Without it an overlapped drain has no retire at
+        # all before the replay.
+        mutated('pre-drain', '    if(s_rsx_flip_no_batch_retire.on&&drain_overlap())s_rsx_flip_no_batch_retire.ran++;\n    else { if(s_rsx_flip_no_batch_retire.on)s_rsx_flip_no_batch_retire.fell_back++; record_batch_retire(); }\n    int saved', '    int saved')
         for args in (['0'], ['0', 'overlap']):
             r=subprocess.run([str(exe),*args],capture_output=True,text=True,timeout=10)
             if r.returncode == 0:

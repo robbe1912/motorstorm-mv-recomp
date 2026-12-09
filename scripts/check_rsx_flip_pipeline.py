@@ -66,12 +66,19 @@ RECORD_INTO_BATCH = "        cpu_surface_prefetch_record(list,e,r);\n"
 APPEND_GENERATION = "        CpuSurfacePrefetch *e=s_cpu_surface_prefetch_open[i];OffRT *r=s_cpu_surface_prefetch_open_surface[i];\n        e->generation=r->gpu_generation;e->fence=s_cpu_surface_prefetch_fence_value;e->wanted=0;e->copies++;\n"
 APPEND_GENERATION_OLD = "        CpuSurfacePrefetch *e=s_cpu_surface_prefetch_open[i];OffRT *r=s_cpu_surface_prefetch_open_surface[i];\n        e->wanted=0;e->copies++;\n"
 APPEND_SWITCH = "    if(!s_rsx_flip_writer_batch.on || !s_cpu_surface_prefetch_count)return;\n"
+CAPACITY_OLD = "    record_batch_retire();\n    int saved"
+CAPACITY_NEW = """    /* RSX_NO_BATCH_RETIRE=1: with RSX_DRAIN_OVERLAP=1 the next drain and the
+     * leading retirement of render_frame retire the batch before its slots
+     * are reused. */
+    if(s_rsx_flip_no_batch_retire.on&&drain_overlap())s_rsx_flip_no_batch_retire.ran++;
+    else { if(s_rsx_flip_no_batch_retire.on)s_rsx_flip_no_batch_retire.fell_back++; record_batch_retire(); }
+    int saved"""
 
 # The new sites of every switch: (file, new text, old text). The reference
 # build puts the old text back, which gives the old statements. Each new text
 # must exist exactly once in its file.
 SITES = [("unit", HINT_SERVICE, ""), ("unit", HINT_PENDING, ""), ("unit", CAPTURE, SERVICE_READY),
-         ("unit", TAKE_TIMING, TAKE_OLD), ("unit", FALLBACK, "")]
+         ("unit", TAKE_TIMING, TAKE_OLD), ("unit", FALLBACK, ""), ("backend", CAPACITY_NEW, CAPACITY_OLD)]
 
 # Lines that the model does not compile. Each must exist once in its file.
 WIRING = [
@@ -109,6 +116,11 @@ SCENARIOS = [
         ("appended-keeps-generation", "unit", APPEND_GENERATION, APPEND_GENERATION_OLD, "on"),
         ("fallback-not-counted", "unit", FALLBACK, "", "on"),
         ("append-ignores-switch", "unit", APPEND_SWITCH, "    if(!s_cpu_surface_prefetch_count)return;\n", "off"),
+    ]),
+    dict(scenario="no-batch-retire", switch="RSX_NO_BATCH_RETIRE", expected=(1, 1), mutants=[
+        ("retire-dropped-without-switch", "backend", "record_batch_retire(); }\n    int saved", "}\n    int saved", "off"),
+        ("retire-ignores-overlap", "backend", "if(s_rsx_flip_no_batch_retire.on&&drain_overlap())", "if(s_rsx_flip_no_batch_retire.on)", "on"),
+        ("retire-fallback-not-counted", "backend", "if(s_rsx_flip_no_batch_retire.on)s_rsx_flip_no_batch_retire.fell_back++;", "", "on"),
     ]),
 ]
 

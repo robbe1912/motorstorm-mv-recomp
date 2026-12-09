@@ -14,6 +14,8 @@ struct FenceOps { u64 (*GetCompletedValue)(struct Fence*); };
 struct Device { struct DeviceOps* lpVtbl; }; struct Fence { struct FenceOps* lpVtbl; };
 static struct { struct Device* device; struct Fence* fence; u64 fence_values[2]; u32 frame_index,draw_count; int initialized; } s_d3d;
 static int mode, waits, renders, last_render_wait, overlap, s_present_this_frame=1;
+/* RSX_NO_BATCH_RETIRE stand-in: the unit static, off. */
+static struct { int on; unsigned long long ran, fell_back, wait_ticks; } s_rsx_flip_no_batch_retire;
 static int drain_overlap(void) { return overlap; }
 static u32 cap;   /* RSX_SUBMIT_DRAWS stand-in; parsing is checked by check_rsx_submit_draws.py */
 static u32 submit_draws_cap(void) { return cap; }
@@ -42,6 +44,6 @@ int main(int argc,char**argv) {
   s_d3d.draw_count=MAX_DRAWS; ensure_draw_record_capacity();
   if(mode||waits!=2||renders!=2||s_present_this_frame!=1||s_d3d.draw_count) return 2;
   puts("PASS: overlapped drains retire the previous batch before each replay, never after it"); return 0; }
- if(mode||waits!=2||renders!=1||s_present_this_frame!=1||s_d3d.draw_count) return 2;
+ if(mode||waits!=2||renders!=1||s_present_this_frame!=1||s_d3d.draw_count||s_rsx_flip_no_batch_retire.ran||s_rsx_flip_no_batch_retire.fell_back) return 2;
  puts("PASS: capacity drain checks retirement before and after submission without present"); return 0;
 }

@@ -8827,7 +8827,11 @@ static void submit_record_capacity(void* context, int present)
 {
     (void)context;
     if (present) abort();
-    record_batch_retire();
+    /* RSX_NO_BATCH_RETIRE=1: with RSX_DRAIN_OVERLAP=1 the next drain and the
+     * leading retirement of render_frame retire the batch before its slots
+     * are reused. */
+    if(s_rsx_flip_no_batch_retire.on&&drain_overlap())s_rsx_flip_no_batch_retire.ran++;
+    else { if(s_rsx_flip_no_batch_retire.on)s_rsx_flip_no_batch_retire.fell_back++; record_batch_retire(); }
     int saved = s_present_this_frame;
     s_present_this_frame = 0;
     render_frame();
