@@ -318,6 +318,9 @@ is the base arm of the default build in one executable. See
 `python scripts/check_frame_time.py` checks the step mode of the main game
 timer, the countdown, the five words and the T1 log.
 
+`python scripts/check_death_cam.py` checks the switch that keeps the time rate
+of TimeMode A at 1.0 and the `[dc]` log of the death cam.
+
 `--optimize-runtime` (with `--optimize`; CMake `PORT_OPTIMIZE_RUNTIME`, default off)
 applies O2, plus `/Ob2` on clang-cl, to the whole `ps3recomp_runtime` library:
 renderer, GCM/FIFO, SPU runtime and HLE. The toolkit asks for `-O2` in non-Debug

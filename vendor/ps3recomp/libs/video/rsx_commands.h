@@ -312,6 +312,13 @@ typedef struct rsx_state {
     u32 alpha_ref;
     int alpha_dirty;
 
+    /* Fog (NV4097_SET_FOG_MODE 0x08CC, SET_FOG_PARAMS 0x08D0/0x08D4): the
+     * hardware turns the vertex program's fog coordinate into the factor a
+     * fragment program reads from FOGC. Params are raw float bits. */
+    u32 fog_mode;
+    u32 fog_param0;
+    u32 fog_param1;
+
     /* Textures */
     rsx_texture_state textures[RSX_MAX_TEXTURES];
     /* Vertex textures reuse rsx_texture_state deliberately: a vertex unit's

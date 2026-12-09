@@ -4994,6 +4994,15 @@ build used the tree copy with the glue entry (`spu_tree` in
 `build_identity.json`). A build with the shared tree has no entry at
 `0xA2C`, so the switch has no effect there.
 
+Repeat (2026-12-09) on `main` at `32347b97`, exe `e5ba46679c4d`, tree
+`spu-tree-frame60`. The log line `[pm-home] image 3 ls=0x00A00 span=0x100
+entry=ls: native home pass on` shows that this tree holds the glue entry.
+Chain G: 4 runs without and 3 runs with the switch, alternating, last 1800
+frames of each run. Without: p50 21.28 +- 0.50 ms, p90 25.07 +- 1.73 ms.
+With: p50 21.17 +- 1.37 ms, p90 24.82 +- 1.80 ms. The median changes by
+-0.11 ms, Welch t -0.14. The result of chains 5 and 5b did not repeat. The
+switch stays opt-in.
+
 ## SPU interpreter pc histogram (#400)
 
 The change is in the vendor copy of this repository. It is not in the
@@ -6044,3 +6053,68 @@ with `--profile-cpu-surfaces`, which reports `prior_fence` and `copy_fence`.
 when `gpu_generation` is not 0 and differs from `cpu_generation`. Only
 `cpu_surface_written` raises `gpu_generation`, and it stamps the slot. So a
 copy never uses the stamp of an earlier occupant of the slot.
+
+## Render target feedback snapshot (#472)
+
+Game-repository change to `rsx_d3d12_backend.c` (PR #472); not ported to the
+runtime fork. The patch does not apply to the fork file: `combined` has no
+`srv_prev_d`, and its `sampler_mask` is the address-path mask of the PSO cache
+entry only.
+
+Reason: a draw can sample one of its own colour targets. On RSX each pixel then
+reads the surface as it was before the draw. MotorStorm updates its screen-mud
+buffer this way. D3D12 cannot bind one resource as render target and shader
+resource at once. With the direct binding the result is undefined, and on
+NVIDIA it corrupts the surface in tile-sized blocks.
+
+Change: such a unit samples a snapshot of the target.
+
+1. The pre-pass detects the feedback draw. The record has a colour target,
+   and one unit that the program of the record samples
+   (`guest_sampler_record_mask`) is set with the raw offset of `rt_off` or of
+   one entry of `rt_mrt[0..2]`. The record keeps the sampled units in
+   `fb_units`. A feedback draw does not share its SRV window with another draw.
+2. The unit uses the snapshot only when all three conditions hold. The unit is
+   in `fb_units`. The OffRT slot of the unit is a draw target of the record
+   (`off_rt_is_draw_target`: `rt_off` and `rt_mrt[0..2]`). The snapshot exists
+   (`fb_mask` bit).
+3. Before the draw is recorded, `off_rt_snapshot_take` copies the target into
+   the snapshot, once per target. Only a unit that the pipeline reads takes a
+   copy.
+4. When `CreateCommittedResource` fails, `off_rt_snapshot_res` returns NULL.
+   The unit keeps the direct binding, and the backend logs the failure.
+5. At draw time the backend reports a unit without a snapshot only when all
+   four conditions hold. The program of the record samples the unit. The
+   record has no `fb_mask` bit for the unit. There is no pipeline mask, or the
+   pipeline mask has the unit. The unit reads a colour target that is bound
+   for the draw.
+
+Switch: `RSX_RT_FEEDBACK_COPY` is on by default. `run.py --rsx-switch
+RSX_RT_FEEDBACK_COPY=0` keeps the direct binding. The launcher clears an
+inherited value. The backend reads the switch once per process.
+
+Log lines on `stderr`, prefix `[RTFB]`:
+- `snapshot for RT <slot> (<offset> <width>x<height>)`: the snapshot of one
+  target exists. At most 8 lines.
+- `snapshot creation failed for RT <slot> (<offset> <width>x<height>, hr
+  <hr>)`: the creation of the snapshot failed. At most 8 lines.
+- `target <offset> <width>x<height> made=<n> copies=<n>`: the copy count of
+  one target. One line per power of two up to 65536 copies, then one line per
+  65536th copy.
+- `unit <unit> samples bound RT <slot> without a snapshot (raw <offset>,
+  rt_off <offset>)`: a sampled unit reads a bound colour target without a
+  snapshot. At most 4 lines.
+- `exit: <n> targets, copies total <n>: ...`: the table of all targets. One
+  line at process exit.
+
+Measured facts: on the MotorStorm race line 4 to 5 targets get a snapshot.
+The 4096x4096 deformation target gets about one copy per frame.
+
+Check: `check_rt_feedback_copy.py` compiles the production helpers and the
+three inline blocks of `render_frame` (35 states, 9 mutants). The states cover
+the switch, the draw-target test, the detection, the unit use, the snapshot
+resource, the copy count and the miss report. The mutants are: default off;
+detection without the program mask; unit use without the program mask; unit
+use without the draw-target test; draw-target test without the MRT entries;
+failed creation returns a resource; copy count print rule off by one; miss
+report without the program mask; miss report without the pipeline mask.

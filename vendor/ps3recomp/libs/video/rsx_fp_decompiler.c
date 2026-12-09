@@ -394,6 +394,19 @@ static void emit_src(const Src* s, u32 input_src, const float* k, int has_k,
         if (s->half) snprintf(base, sizeof(base), "h[%u]", s->index);
         else snprintf(base, sizeof(base), "asfloat(rb[%u])", s->index);
     } else if (s->type == FP_REG_TYPE_INPUT) {
+        /* FOGC: the hardware hands a program the fog factor, not the raw
+         * coordinate. In buffered programs rsx_fogc() evaluates it from the
+         * mode and params the backend puts in fp_alpha.yzw. [FOGC] logs each
+         * distinct swizzle read once. */
+        if (input_src == 0x3 && buffered) {
+            snprintf(base, sizeof(base), "rsx_fogc(input.fog)");
+            static char seen[16][5]; static int ns = 0; int known = 0;
+            for (int i = 0; i < ns; i++) if (!strcmp(seen[i], s->swz)) { known = 1; break; }
+            if (!known && ns < 16) {
+                memcpy(seen[ns++], s->swz, 5);
+                fprintf(stderr, "[FOGC] fragment program reads fog.%s\n", s->swz);
+            }
+        } else
         snprintf(base, sizeof(base), "%s", input_expr(input_src));
     } else { /* CONST */
         if (buffered && has_k)
@@ -1014,7 +1027,7 @@ static int rsx_fp_decompile_internal(
     /* Preamble: PSInput matches the backend's placeholder layout; temp/half
      * register files; texture+sampler banks for TEX. Built here, in front of
      * the body, now that the return type is known. */
-    char preamble[4096];
+    char preamble[6144];   /* 4096 + room for the rsx_fogc helper */
     Out p = { preamble, sizeof(preamble), 0, 1 };
     preamble[0] = '\0';
     out_puts(&p,
@@ -1068,6 +1081,24 @@ static int rsx_fp_decompile_internal(
             "};\n",
             buffered_constant_count ? buffered_constant_count : 1u);
         out_puts(&p, constants_decl);
+        /* Fog factor from the coordinate (see rsx_fog_b1 in the backend):
+         * fp_alpha.y = mode code (+8 = factor in all lanes), .z/.w = params.
+         * Code 0 keeps the raw coordinate. Only programs that read FOGC get
+         * it, so every other program is byte-identical to before. */
+        if (strstr(out, "rsx_fogc("))
+            out_puts(&p,
+                "float4 rsx_fogc(float4 f) {\n"
+                "    float m = fp_alpha.y; if (m < 0.5) return f;\n"
+                "    bool all4 = m > 7.5; if (all4) m -= 8.0;\n"
+                "    float c = m > 3.5 ? abs(f.x) : f.x;\n"
+                "    float u = fp_alpha.w * c + fp_alpha.z;\n"
+                "    float t;\n"
+                "    if (m < 1.5 || m > 5.5) t = u - 1.0;\n"
+                "    else if (m < 2.5 || (m > 3.5 && m < 4.5)) t = exp(11.084 * (u - 1.5));\n"
+                "    else { float e = 4.709 * (u - 1.5); t = exp(-e * e); }\n"
+                "    t = saturate(t);\n"
+                "    return all4 ? float4(t, t, t, t) : float4(f.x, t, 0.0, 0.0);\n"
+                "}\n");
     }
     if (needs_pack_half) {
         /* D3D f32tof16 truncates and clamps finite overflow. Use explicit

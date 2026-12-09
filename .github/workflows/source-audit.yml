@@ -22,6 +22,8 @@ jobs:
         run: python scripts/check_menu_boot.py
       - name: Native frame time countdown and UI step
         run: python scripts/check_frame_time.py
+      - name: Native death cam switch and log
+        run: python scripts/check_death_cam.py
       - name: Explicit native resource budgets
         run: python scripts/check_native_resource_guard.py
       - name: Native mode admission
@@ -168,6 +170,7 @@ jobs:
           python scripts/check_rsx_submit_draws.py
           python scripts/check_rsx_triangle_capacity.py
           python scripts/check_title_fps.py
+          python scripts/check_rt_feedback_copy.py
       - name: Actual indexed strip restart regression
         run: python scripts/check_rsx_restart.py
       - name: Lifter jump tables with spilled bases and lwax
@@ -450,6 +453,8 @@ jobs:
         run: python scripts/check_menu_boot.py
       - name: Native frame time countdown and UI step
         run: python scripts/check_frame_time.py
+      - name: Native death cam switch and log
+        run: python scripts/check_death_cam.py
       - name: Explicit native resource budgets
         run: python scripts/check_native_resource_guard.py
       - name: Native mode admission
@@ -481,6 +486,7 @@ jobs:
           python scripts/check_rsx_record_sizing.py
           python scripts/check_rsx_triangle_capacity.py
           python scripts/check_title_fps.py
+          python scripts/check_rt_feedback_copy.py
       - name: Actual indexed strip restart regression
         run: python scripts/check_rsx_restart.py
       - name: Lifter jump tables with spilled bases and lwax

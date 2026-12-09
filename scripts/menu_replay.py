@@ -93,6 +93,10 @@ def load_profile(path):
                 type(step['delay_s']) not in (int, float) or not math.isfinite(step['delay_s']) or
                 not 0 <= step['delay_s'] <= 120):
             raise ValueError('Optional action delay_s must be a finite number of seconds in 0..120')
+        if 'min_delay_s' in step and (
+                n >= len(p['steps']) or type(step['min_delay_s']) not in (int, float) or
+                not math.isfinite(step['min_delay_s']) or not 0 <= step['min_delay_s'] <= 120):
+            raise ValueError('Step min_delay_s must be a finite number of seconds in 0..120')
         validate_screen(step, f'Step {n}')
         if n < len(p['steps']):
             stall = stalled_screen(step)
@@ -112,12 +116,24 @@ def load_profile(path):
             raise ValueError('gameplay_hold uses the race throttle 0x0200 with 1..600000 polls')
     return p
 
+_reference_signatures = {}
+
+
+def reference_signature(path, roi, mode):
+    """Cached reference ROI signature; a reference file does not change during a run."""
+    key = (str(path), tuple(roi), mode)
+    signature = _reference_signatures.get(key)
+    if signature is None:
+        signature = frame_signature(path, roi, mode)
+        _reference_signatures[key] = signature
+    return signature
+
 
 def matching_reference(frame, state):
     mode = state.get('mode', 'text')
     right = frame_signature(frame, state['roi'], mode)
     for reference in references(state):
-        left = frame_signature(reference, state['roi'], mode)
+        left = reference_signature(reference, state['roi'], mode)
         primary = left == right if mode == 'pixels' else similarity(left, right, mode) >= .95
         if primary and all(matches(frame, check) for check in state.get('checks', [])):
             return reference
@@ -191,8 +207,13 @@ def replay(run, profile_path, timeout=480, retry_delay=6.0, max_step_retries=3):
                                 break
                     if handled:
                         continue
-                    if fresh and index < len(profile['steps']) and frame != last_step_frame:
-                        step = profile['steps'][index]
+                    # min_delay_s: the step waits that long after the last acknowledged input. The
+                    # game ignores a press that follows the previous one too closely. The frame
+                    # on display is not consumed while the step waits.
+                    step = profile['steps'][index] if index < len(profile['steps']) else None
+                    due = step is None or last_input_at is None or \
+                        now - last_input_at >= step.get('min_delay_s', 0)
+                    if fresh and step is not None and due and frame != last_step_frame:
                         reference = matching_reference(frame, step)
                         last_step_frame = frame
                         matching_frames = matching_frames + 1 if reference else 0

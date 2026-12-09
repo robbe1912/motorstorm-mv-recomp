@@ -346,6 +346,9 @@ def main():
 
     on = dict(env, MS_FRAME_TIME="1")
     on.pop("MS_FIXED_STEP", None)
+    # The death cam switch and log of frame_time.cpp have their own check.
+    for name in ("MS_DEATH_CAM_LOG", "MS_DEATH_CAM_SLOWMO"):
+        on.pop(name, None)
     fixed_on = dict(on, MS_FIXED_STEP="1")
     measured = dict(on, MS_FIXED_STEP="0")
     base = dict(on, MS_FRAME_TIME="0")

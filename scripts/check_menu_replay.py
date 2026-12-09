@@ -646,6 +646,54 @@ class MenuReplayTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         load_profile(path)
 
+    def test_required_step_waits_for_its_min_delay_after_the_last_input(self):
+        import menu_replay
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            frames = []
+            for n, left in enumerate((5, 25, 60)):
+                p = root / f'{n}.bmp'
+                synthetic_bmp(p, left)
+                frames.append(p)
+            def state(n, **kw):
+                return dict(reference=str(frames[n]), roi=[0, 0, 80, 40], label=f'state{n}', **kw)
+            profile = dict(schema=1, elf_sha256='synthetic identity',
+                           steps=[state(0, mask=0x4000, polls=4), state(1, mask=0x4000, polls=4, min_delay_s=25)],
+                           target=state(2))
+            path = root / 'route.json'
+            path.write_text(json.dumps(profile))
+            def gap_between_presses(frames_on_display):
+                # The clock advances one second per read.
+                sent = {}
+                def acknowledged(run, reference, roi, mask, polls, label, **kwargs):
+                    sent[label] = menu_replay.time.monotonic()
+                    return dict(observed_frame=str(reference), acknowledged=True)
+                with patch('menu_replay.owned', return_value={'elf_sha256': 'synthetic identity'}), \
+                     patch('menu_replay.latest_frame', side_effect=frames_on_display), \
+                     patch('menu_replay.send', side_effect=acknowledged), \
+                     patch('menu_replay.time.monotonic', side_effect=itertools.count(0, 1)), patch('menu_replay.time.sleep'):
+                    result = replay(root, path, timeout=1000)
+                self.assertTrue(result['target_observed'])
+                self.assertEqual(sorted(sent), ['state0', 'state1'])
+                self.assertEqual(result['step_retries'], 0)
+                return sent['state1'] - sent['state0']
+            # The second screen is on display from the first poll after the first press.
+            # Its press waits until 25 seconds passed after that press.
+            self.assertGreaterEqual(gap_between_presses([frames[0]] + [frames[1]] * 30 + [frames[2]]), 25)
+            del profile['steps'][1]['min_delay_s']
+            path.write_text(json.dumps(profile))
+            self.assertLess(gap_between_presses([frames[0], frames[1], frames[2]]), 25)
+            for invalid in (True, '5', -1, 121, float('nan'), None):
+                with self.subTest(min_delay_s=invalid):
+                    profile['steps'][1]['min_delay_s'] = invalid
+                    path.write_text(json.dumps(profile))
+                    with self.assertRaises(ValueError):
+                        load_profile(path)
+            profile['optional_actions'] = [dict(state(1), mask=0x4000, polls=4, after_step=1, min_delay_s=5)]
+            path.write_text(json.dumps(profile))
+            with self.assertRaisesRegex(ValueError, 'min_delay_s'):
+                load_profile(path)
+
     def test_historical_blind_six_press_recipe_is_rejected(self):
         # OPERATIONS' historical "7-press" recipe was actually six timed presses.
         with tempfile.TemporaryDirectory() as d:

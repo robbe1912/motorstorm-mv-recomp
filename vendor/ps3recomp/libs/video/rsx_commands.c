@@ -89,6 +89,12 @@ void rsx_state_init(rsx_state* state)
     state->alpha_func = 0x0207; /* ALWAYS */
     state->alpha_ref = 0;
 
+    /* Default fog: linear, both params zero (the factor a program reads
+     * stays whatever the title programs before it samples FOGC). */
+    state->fog_mode = 0x2601;
+    state->fog_param0 = 0;
+    state->fog_param1 = 0;
+
     /* Default shader control: 32-bit colour exports (r0..) -- matches every
      * title that never programs the register. */
     state->shader_control = CELL_GCM_SHADER_CONTROL_32_BITS_EXPORTS;
@@ -612,6 +618,27 @@ int rsx_process_method(rsx_state* state, u32 method, u32 data)
     if (method == NV4097_SET_ALPHA_REF) {
         state->alpha_ref = data;
         state->alpha_dirty = 1;
+        return 0;
+    }
+
+    /* Fog mode and the two fog params (see rsx_state.fog_mode). [FOG] logs
+     * each distinct setting once (capped), so a run shows what the title
+     * programs. */
+    if (method == 0x08CCu || method == 0x08D0u || method == 0x08D4u) {
+        if (method == 0x08CCu) state->fog_mode = data;
+        else if (method == 0x08D0u) state->fog_param0 = data;
+        else state->fog_param1 = data;
+        { static u32 seen[16][3]; static int ns = 0;
+          const u32 cur[3] = { state->fog_mode, state->fog_param0, state->fog_param1 };
+          int known = 0;
+          for (int i = 0; i < ns; i++)
+              if (!memcmp(seen[i], cur, sizeof cur)) { known = 1; break; }
+          if (!known && ns < 16) {
+              memcpy(seen[ns++], cur, sizeof cur);
+              float p0, p1; memcpy(&p0, &cur[1], 4); memcpy(&p1, &cur[2], 4);
+              fprintf(stderr, "[FOG] mode=0x%04X p0=%g p1=%g (raw %08X %08X)\n",
+                      cur[0], p0, p1, cur[1], cur[2]);
+          } }
         return 0;
     }
 

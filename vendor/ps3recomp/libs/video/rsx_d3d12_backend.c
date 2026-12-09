@@ -158,6 +158,8 @@ typedef struct {
     u32 alpha_ctl;     /* alpha test: enable<<16 | (func&7)<<8 | ref (low 8b) */
     u32 alpha_ref_raw; /* NV4097_SET_ALPHA_REF raw word: float16/32 targets
                         * decode the ref from more than the low 8 bits */
+    u32 fog_mode;      /* NV4097_SET_FOG_MODE at draw time (rides b1 fp_alpha.y) */
+    u32 fog_p0, fog_p1;/* NV4097_SET_FOG_PARAMS raw float bits (fp_alpha.z/.w) */
     u32 fp_const_n;    /* inline-CONST slots snapshotted into this draw's b1
                         * slot (0xFFFF = snapshot refused; see vp_record_cb) */
     u32 fp_snap;       /* content-addressed FP identity: snapshot idx+1 of the
@@ -204,6 +206,8 @@ typedef struct {
     u32 depth_alias_order[16];  /* last earlier record of the batch that wrote that attachment, +1 */
     u32 depth_alias_mask;
     int tex_rt[16];     /* pre-pass: OffRT index sampled by unit, -1 = none */
+    u32 fb_mask;        /* pre-pass: units sampling the snapshot of their own colour target */
+    u32 fb_units;       /* pre-pass: units the program of the draw samples (record mask) */
     int tex_slot;       /* legacy single-slot path (atlas); -1 = none */
     int vs_idx;         /* VPVSEntry slot for this draw's vertex program (-1 = primary) */
     int blend;          /* guest blend enable at draw time */
@@ -260,6 +264,8 @@ typedef struct {
     u64 gpu_generation,cpu_generation;
     u64 gpu_fence;   /* RSX_FENCE_NONBLOCK=1: fence value that completes the last batch that wrote the surface */
     ID3D12Resource *cpu_readback;
+    ID3D12Resource*       snap;        /* feedback snapshot (off_rt_snapshot_res) */
+    D3D12_RESOURCE_STATES snap_st;
 } OffRT;
 static void off_rt_changed(void);   /* a slot's res or off changed: see off_rt_find */
 #define INITIAL_OFF_RTS 16
@@ -5224,6 +5230,36 @@ static int vp_upload_tex_slot(u32 off, u32 w, u32 h, u32 fmt, int cube, u32 mips
  * data change). n is the decompiler's per-instruction CONST slot count, so
  * the layout here matches the compiled shader's fp_constants[N] exactly;
  * N==0 still consumes one dummy slot, which fp_alpha sits after. */
+/* Fog. A fragment program that reads FOGC gets the factor the hardware
+ * derives from the vertex program's fog coordinate (o5.x) with the fog mode
+ * and the two fog params. The decompiler wraps FOGC reads in rsx_fogc(),
+ * which evaluates the mode carried here: fp_alpha.y = mode code (0 = raw
+ * coordinate, as before), fp_alpha.z/.w = the two params. RSX_FOG=0 sends
+ * code 0. RSX_FOG_LAYOUT=1 broadcasts the factor to all four lanes instead
+ * of (coordinate, factor, 0, 0). The record sites copy mode/params from
+ * rsx_state into the draw record inline (no helper), so the check fixtures
+ * that compile those functions need nothing new. */
+static void rsx_fog_b1(u32* alpha_slot, const D3D12DrawRecord* dr)
+{
+    static int on = -1, layout = -1;
+    if (on < 0) { const char* e = getenv("RSX_FOG"); on = !(e && e[0] == '0'); }
+    if (layout < 0) { const char* e = getenv("RSX_FOG_LAYOUT"); layout = e && e[0] == '1'; }
+    float code = 0.0f;
+    if (on) switch (dr->fog_mode) {
+        case 0x2601u: code = 1.0f; break;   /* LINEAR */
+        case 0x0800u: code = 2.0f; break;   /* EXP */
+        case 0x0801u: code = 3.0f; break;   /* EXP2 */
+        case 0x0802u: code = 4.0f; break;   /* EXP_ABS */
+        case 0x0803u: code = 5.0f; break;   /* EXP2_ABS */
+        case 0x0804u: code = 6.0f; break;   /* LINEAR_ABS */
+        default: code = 0.0f; break;
+    }
+    if (code != 0.0f && layout) code += 8.0f;
+    memcpy(alpha_slot + 1, &code, 4);
+    memcpy(alpha_slot + 2, &dr->fog_p0, 4);
+    memcpy(alpha_slot + 3, &dr->fog_p1, 4);
+}
+
 static void vp_record_fp_b1(u32 slot, D3D12DrawRecord* dr)
 {
     if (!s_d3d.vp_fpcb_mapped || slot >= MAX_DRAWS || !dr || !dr->fp_addr) return;
@@ -5276,6 +5312,7 @@ static void vp_record_fp_b1(u32 slot, D3D12DrawRecord* dr)
         ? 0.0f : rsx_fp_alpha_ref(dr->alpha_ref_raw, dr->rt_fmt);
     u32 shader_n = n ? n : 1u;          /* N==0 emits fp_constants[1] */
     memcpy(ks + shader_n * 4u, &ref, 4);
+    rsx_fog_b1(ks + shader_n * 4u, dr);
     /* FPK_DBG=1: the constants as the shader will see them. A program whose
      * only output is fp_constants[0].xxxx renders black if those constants
      * never arrive, which looks identical to geometry that never
@@ -5319,6 +5356,7 @@ static void vp_serve_pso_consts(u32 slot, D3D12DrawRecord* dr, u32 pso_n)
     float ref = rsx_env_once("NO_ALPHATEST") ? 0.0f
               : rsx_fp_alpha_ref(dr->alpha_ref_raw, dr->rt_fmt);
     memcpy(ks + (size_t)pso_n * 4u, &ref, 4);
+    rsx_fog_b1(ks + (size_t)pso_n * 4u, dr);
     dr->fp_const_n = pso_n;
     { static u32 seen[8]; static int ns = 0; int known = 0;
       for (int i = 0; i < ns; i++) if (seen[i] == dr->fp_addr) known = 1;
@@ -5662,6 +5700,7 @@ static int off_rt_get(u32 off, u32 w, u32 h, u32 rsx_fmt)
          * rare (a surface changing size), so the stall costs nothing. */
         wait_for_gpu_required();
         cpu_surface_retire(r);
+        if (r->snap) { r->snap->lpVtbl->Release(r->snap); r->snap = NULL; }
         r->res->lpVtbl->Release(r->res); r->res = NULL;   /* dims/format changed */
         off_rt_changed();
         if (r->up) { r->up->lpVtbl->Release(r->up); r->up = NULL; }
@@ -5681,6 +5720,10 @@ static int off_rt_get(u32 off, u32 w, u32 h, u32 rsx_fmt)
             } else {
                 wait_for_gpu_required();
                 cpu_surface_retire(&s_d3d.off_rt[slot]);
+                if (s_d3d.off_rt[slot].snap) {
+                    s_d3d.off_rt[slot].snap->lpVtbl->Release(s_d3d.off_rt[slot].snap);
+                    s_d3d.off_rt[slot].snap = NULL;
+                }
                 s_d3d.off_rt[slot].res->lpVtbl->Release(s_d3d.off_rt[slot].res);
                 s_d3d.off_rt[slot].res = NULL;
                 off_rt_changed();
@@ -6246,6 +6289,112 @@ static void off_rt_transition(int slot, D3D12_RESOURCE_STATES to)
     s_d3d.cmd_list->lpVtbl->ResourceBarrier(s_d3d.cmd_list, 1, &b);
     s_rt_barriers++;
     r->st = to;
+}
+
+/* Render-target feedback. A draw may sample one of its own colour targets: on
+ * RSX each pixel reads the surface as it was before the draw (MotorStorm's
+ * screen-mud buffer is updated this way, read-modify-write at the same pixel).
+ * D3D12 cannot have one resource bound as render target and shader resource
+ * at once; doing it anyway is undefined and on NVIDIA corrupts the surface in
+ * tile-sized blocks. Such a unit samples a snapshot instead: the pre-pass
+ * points its descriptor at off_rt_snapshot_res(), and the draw refreshes the
+ * snapshot with off_rt_snapshot_take() just before it is recorded.
+ * RSX_RT_FEEDBACK_COPY=0 keeps the old direct binding. */
+static int rt_feedback_copy_on(void)
+{
+    static int on = -1;
+    if (on < 0) { const char* e = getenv("RSX_RT_FEEDBACK_COPY"); on = !(e && e[0] == '0'); }
+    return on;
+}
+static int off_rt_is_draw_target(const D3D12DrawRecord* dr, int slot)
+{
+    if (dr->rt_off && off_rt_find(dr->rt_off) == slot) return 1;
+    for (int m = 0; m < 3; m++)
+        if (dr->rt_mrt[m] && off_rt_find(dr->rt_mrt[m]) == slot) return 1;
+    return 0;
+}
+typedef struct { u32 off, w, h; u64 made, copies; } RtFbStat;
+/* Copies per target identity. `made` counts the creations of the snapshot
+ * (a surface that leaves and comes back makes a new one). The launcher ends
+ * the game with a terminate, so the table prints during the run as well: see
+ * off_rt_snapshot_take. */
+static RtFbStat s_rt_feedback_stat[16];
+static u32 s_rt_feedback_stat_n;
+static RtFbStat* rt_feedback_stat(u32 off, u32 w, u32 h)
+{
+    for (u32 i = 0; i < s_rt_feedback_stat_n; i++)
+        if (s_rt_feedback_stat[i].off == off) return &s_rt_feedback_stat[i];
+    if (s_rt_feedback_stat_n == 16) return &s_rt_feedback_stat[15];
+    RtFbStat* e = &s_rt_feedback_stat[s_rt_feedback_stat_n++];
+    e->off = off; e->w = w; e->h = h;
+    return e;
+}
+static void rt_feedback_stats_print(void)
+{
+    u64 total = 0;
+    for (u32 i = 0; i < s_rt_feedback_stat_n; i++) total += s_rt_feedback_stat[i].copies;
+    fprintf(stderr, "[RTFB] exit: %u targets, copies total %llu:", s_rt_feedback_stat_n, (unsigned long long)total);
+    for (u32 i = 0; i < s_rt_feedback_stat_n; i++)
+        fprintf(stderr, " 0x%08X %ux%u made=%llu copies=%llu", s_rt_feedback_stat[i].off, s_rt_feedback_stat[i].w,
+                s_rt_feedback_stat[i].h, (unsigned long long)s_rt_feedback_stat[i].made,
+                (unsigned long long)s_rt_feedback_stat[i].copies);
+    fprintf(stderr, "\n");
+}
+static ID3D12Resource* off_rt_snapshot_res(int slot)
+{
+    OffRT* r = &s_d3d.off_rt[slot];
+    if (r->snap) return r->snap;
+    D3D12_HEAP_PROPERTIES hp = {0}; hp.Type = D3D12_HEAP_TYPE_DEFAULT;
+    D3D12_RESOURCE_DESC td = {0};
+    td.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    td.Width = r->w; td.Height = r->h; td.DepthOrArraySize = 1; td.MipLevels = 1;
+    td.Format = (DXGI_FORMAT)r->dxgi; td.SampleDesc.Count = 1;
+    td.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+    const HRESULT _hr = s_d3d.device->lpVtbl->CreateCommittedResource(
+        s_d3d.device, &hp, D3D12_HEAP_FLAG_NONE, &td, D3D12_RESOURCE_STATE_COPY_DEST,
+        NULL, &IID_ID3D12Resource, (void**)&r->snap);
+    if (FAILED(_hr)) {
+        r->snap = NULL;
+        { static int _f = 0; if (_f++ < 8)
+            fprintf(stderr, "[RTFB] snapshot creation failed for RT %d (0x%08X %ux%u, hr 0x%08lX)\n",
+                    slot, r->off, r->w, r->h, (unsigned long)_hr); }
+        return NULL;
+    }
+    r->snap_st = D3D12_RESOURCE_STATE_COPY_DEST;
+    rt_feedback_stat(r->off, r->w, r->h)->made++;
+    { static int _reg = 0; if (!_reg) { _reg = 1; atexit(rt_feedback_stats_print); } }
+    { static int _n = 0; if (_n++ < 8)
+        fprintf(stderr, "[RTFB] snapshot for RT %d (0x%08X %ux%u)\n", slot, r->off, r->w, r->h); }
+    return r->snap;
+}
+static void off_rt_snapshot_take(int slot)
+{
+    OffRT* r = &s_d3d.off_rt[slot];
+    if (!r->snap) return;
+    const D3D12_RESOURCE_STATES back = r->st;
+    off_rt_transition(slot, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    D3D12_RESOURCE_BARRIER b = {0};
+    b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    b.Transition.pResource = r->snap;
+    b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    if (r->snap_st != D3D12_RESOURCE_STATE_COPY_DEST) {
+        b.Transition.StateBefore = r->snap_st;
+        b.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
+        s_d3d.cmd_list->lpVtbl->ResourceBarrier(s_d3d.cmd_list, 1, &b);
+    }
+    s_d3d.cmd_list->lpVtbl->CopyResource(s_d3d.cmd_list, r->snap, r->res);
+    b.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
+    b.Transition.StateAfter = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    s_d3d.cmd_list->lpVtbl->ResourceBarrier(s_d3d.cmd_list, 1, &b);
+    r->snap_st = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    off_rt_transition(slot, back);
+    RtFbStat* st = rt_feedback_stat(r->off, r->w, r->h);
+    st->copies++;
+    /* One line per power of two up to 65536 copies, then one per 65536th
+     * copy: at most 17 + copies / 65536 lines per target. */
+    if (st->copies <= 65536 ? !(st->copies & (st->copies - 1)) : !(st->copies & 65535))
+        fprintf(stderr, "[RTFB] target 0x%08X %ux%u made=%llu copies=%llu\n", st->off, st->w, st->h,
+                (unsigned long long)st->made, (unsigned long long)st->copies);
 }
 
 /* Set by the present entry point: 1 = this batch ends with a swapchain
@@ -7230,7 +7379,23 @@ static void render_frame(void)
         int _srv_memo_hit = 0;
         u32 _set_mask = 0, _memo_slot = 0;
         u64 _memo_hash = 0;
-        if (draw_memo_on) {
+        /* Feedback draws sample a snapshot, so their window is never shared. */
+        int _fb = 0;
+        unsigned _fb_units = 0;
+        dr->fb_mask = 0;
+        dr->fb_units = 0;
+        if (rt_feedback_copy_on() && (dr->rt_off || dr->rt_mrt[0] || dr->rt_mrt[1] || dr->rt_mrt[2])) {
+            /* Titles leave a unit pointing at the target while the program
+             * samples nothing there; only sampled units are feedback. */
+            dr->fb_units = _fb_units = guest_sampler_record_mask(dr);
+            for (int _u = 0; _u < 16 && !_fb; _u++) {
+                const u32 _raw = dr->tex[_u].raw;
+                _fb = (_fb_units & (1u << _u)) && dr->tex[_u].set && _raw &&
+                      (_raw == dr->rt_off || _raw == dr->rt_mrt[0] ||
+                       _raw == dr->rt_mrt[1] || _raw == dr->rt_mrt[2]);
+            }
+        }
+        if (draw_memo_on && !_fb) {
             for (int _u = 0; _u < 16; _u++)
                 if (dr->tex[_u].set) _set_mask |= 1u << _u;
             if (srv_prev_d != ~0u && _set_mask == srv_prev_set_mask) {
@@ -7325,7 +7490,12 @@ static void render_frame(void)
                 int rt = _vol_unit ? -1 : off_rt_find(dr->tex[_u].raw);
                 if (rt >= 0) {
                     dr->tex_rt[_u] = rt;
-                    srv_write(wslot, s_d3d.off_rt[rt].res, (DXGI_FORMAT)s_d3d.off_rt[rt].dxgi,
+                    ID3D12Resource* _src = s_d3d.off_rt[rt].res;
+                    if (_fb && (_fb_units & (1u << _u)) && off_rt_is_draw_target(dr, rt)) {
+                        ID3D12Resource* _snap = off_rt_snapshot_res(rt);
+                        if (_snap) { _src = _snap; dr->fb_mask |= 1u << _u; }
+                    }
+                    srv_write(wslot, _src, (DXGI_FORMAT)s_d3d.off_rt[rt].dxgi,
                               D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING);
                     continue;
                 }
@@ -7394,7 +7564,9 @@ static void render_frame(void)
                 if (srv_persist_active) srv_persist_finish_table(_d);
                 else srv_finish_table(_d);
             }
-            if (draw_memo_on) {
+            if (_fb) {
+                srv_prev_d = ~0u;   /* the next draw must not reuse this window */
+            } else if (draw_memo_on) {
                 if (s_srv_draw_memo.used < SRV_DRAW_MEMO_SIZE / 2u) {
                     s_srv_draw_memo.epoch[_memo_slot] = s_srv_draw_memo.cur_epoch;
                     s_srv_draw_memo.draw[_memo_slot] = _d;
@@ -7939,6 +8111,36 @@ static void render_frame(void)
                     if (rt >= 0 && rt != cur_rt &&
                         rt != cur_m[0] && rt != cur_m[1] && rt != cur_m[2])
                         off_rt_transition(rt, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+                }
+                /* A sampled unit bound to a colour target without a snapshot: the
+                 * pre-pass saw the feedback and the creation of the snapshot failed
+                 * (logged with [RTFB]). At most 4 lines per run. */
+                if (rt_feedback_copy_on()) {
+                    static int _miss = 0;
+                    for (int _u = 0; _u < 16 && _miss < 4; _u++) {
+                        const int rt = dr->tex_rt[_u];
+                        if (rt >= 0 && (dr->fb_units & (1u << _u)) && !(dr->fb_mask & (1u << _u)) && (!dpso || (dsampler_mask & (1u << _u))) &&
+                            (rt == cur_rt || rt == cur_m[0] || rt == cur_m[1] || rt == cur_m[2])) {
+                            _miss++;
+                            fprintf(stderr, "[RTFB] unit %d samples bound RT %d without a snapshot (raw 0x%08X, rt_off 0x%08X)\n",
+                                    _u, rt, dr->tex[_u].raw, dr->rt_off);
+                        }
+                    }
+                }
+                /* Units reading their own colour target sample its snapshot:
+                 * copy the target as it is before this draw, once per target. */
+                const u32 _fb_now = dr->fb_mask & (dpso ? dsampler_mask : 0xFFFFu);
+                if (_fb_now) {
+                    int _taken[4] = {-1, -1, -1, -1}, _nt = 0;
+                    for (int _u = 0; _u < 16; _u++) {
+                        if (!(_fb_now & (1u << _u))) continue;
+                        const int rt = dr->tex_rt[_u];
+                        int _dup = 0;
+                        for (int _i = 0; _i < _nt; _i++) _dup |= _taken[_i] == rt;
+                        if (_dup || _nt == 4) continue;
+                        _taken[_nt++] = rt;
+                        off_rt_snapshot_take(rt);
+                    }
                 }
                 /* Guest sampler table (s0-s15). A heap change invalidates the
                  * bound SRV table, so force it to be set again. */
@@ -10400,7 +10602,10 @@ static int vp_triangle_can_merge(u32 primitive, u32 first, u32 rec, u32 buf, int
         | ((state->alpha_func & 7u) << 8) | (state->alpha_ref & 255u) : 0;
     if (pv->zeta_off != (state ? state->surface_zeta_offset : 0)) return 0;
     if (check_control && (pv->fp_ctrl != (state ? state->shader_control : 0) ||
-        pv->alpha_ctl != alpha || pv->alpha_ref_raw != (state ? state->alpha_ref : 0))) return 0;
+        pv->alpha_ctl != alpha || pv->alpha_ref_raw != (state ? state->alpha_ref : 0) ||
+        pv->fog_mode != (state ? state->fog_mode : 0) ||
+        pv->fog_p0 != (state ? state->fog_param0 : 0) ||
+        pv->fog_p1 != (state ? state->fog_param1 : 0))) return 0;
     /* RSX_VP_IDXBUF: a merge appends vertices to the previous record, so
      * both records must be expanded vertex lists. The index range of an
      * indexed record is fixed, and the indices of the new draw would not
@@ -10481,11 +10686,15 @@ static void d3d12_draw_arrays(void* ud, u32 primitive, u32 first, u32 count)
                 dr->cmask = rsx_record_color_masks(s_d3d.current_rsx_state);
                 dr->alpha_ctl = 0;
                 dr->alpha_ref_raw = 0;
+                dr->fog_mode = dr->fog_p0 = dr->fog_p1 = 0;
                 if (s_d3d.current_rsx_state) {
                     dr->alpha_ctl = ((s_d3d.current_rsx_state->alpha_test_enable ? 1u : 0u) << 16)
                                   | ((s_d3d.current_rsx_state->alpha_func & 0x07u) << 8)
                                   | (s_d3d.current_rsx_state->alpha_ref & 0xFFu);
                     dr->alpha_ref_raw = s_d3d.current_rsx_state->alpha_ref;
+                    dr->fog_mode = s_d3d.current_rsx_state->fog_mode;
+                    dr->fog_p0 = s_d3d.current_rsx_state->fog_param0;
+                    dr->fog_p1 = s_d3d.current_rsx_state->fog_param1;
                 }
                 for (int _u = 0; _u < 16; _u++) {
                     dr->tex[_u].off = s_d3d.cur_texs[_u].off;
@@ -10629,11 +10838,15 @@ static void d3d12_draw_arrays(void* ud, u32 primitive, u32 first, u32 count)
             dr->cmask = rsx_record_color_masks(s_d3d.current_rsx_state);
             dr->alpha_ctl = 0;
             dr->alpha_ref_raw = 0;
+            dr->fog_mode = dr->fog_p0 = dr->fog_p1 = 0;
             if (s_d3d.current_rsx_state) {
                 dr->alpha_ctl = ((s_d3d.current_rsx_state->alpha_test_enable ? 1u : 0u) << 16)
                               | ((s_d3d.current_rsx_state->alpha_func & 0x07u) << 8)
                               | (s_d3d.current_rsx_state->alpha_ref & 0xFFu);
                 dr->alpha_ref_raw = s_d3d.current_rsx_state->alpha_ref;
+                dr->fog_mode = s_d3d.current_rsx_state->fog_mode;
+                dr->fog_p0 = s_d3d.current_rsx_state->fog_param0;
+                dr->fog_p1 = s_d3d.current_rsx_state->fog_param1;
             }
             for (int _u = 0; _u < 16; _u++) {
                 dr->tex[_u].off = s_d3d.cur_texs[_u].off;
@@ -10841,11 +11054,15 @@ static void d3d12_draw_indexed(void* ud, u32 primitive, u32 first, u32 count)
         dr->cmask = rsx_record_color_masks(s_d3d.current_rsx_state);
         dr->alpha_ctl = 0;
         dr->alpha_ref_raw = 0;
+        dr->fog_mode = dr->fog_p0 = dr->fog_p1 = 0;
         if (s_d3d.current_rsx_state) {
             dr->alpha_ctl = ((s_d3d.current_rsx_state->alpha_test_enable ? 1u : 0u) << 16)
                           | ((s_d3d.current_rsx_state->alpha_func & 0x07u) << 8)
                           | (s_d3d.current_rsx_state->alpha_ref & 0xFFu);
             dr->alpha_ref_raw = s_d3d.current_rsx_state->alpha_ref;
+            dr->fog_mode = s_d3d.current_rsx_state->fog_mode;
+            dr->fog_p0 = s_d3d.current_rsx_state->fog_param0;
+            dr->fog_p1 = s_d3d.current_rsx_state->fog_param1;
         }
         for (int _u = 0; _u < 16; _u++) {
             dr->tex[_u].off = s_d3d.cur_texs[_u].off;
