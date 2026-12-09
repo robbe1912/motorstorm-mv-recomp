@@ -9,7 +9,7 @@ scripts/fixtures/rsx_flip_pipeline.c. For each scenario it:
    to the old statements. The two outputs must be equal.
 2. runs the switch on. The new path must run, and the [RSX_FLIP_PIPELINE]
    line of the switch at exit must hold the counts of the scenario.
-3. applies text mutants. Each mutant must fail a run.
+3. applies text mutants. Each mutant must fail a run or a wiring rule.
 Nothing here measures frame time."""
 import hashlib
 import json
@@ -100,9 +100,20 @@ WIRING = [
     (GCM, "if (boundary) (void)boundary(s_gcm_drain_boundary_opaque); }"),
     (HEADER, "void cellGcm_set_drain_boundary(CellGcmFifoBoundaryHandler handler, void *opaque);"),
     (BACKEND, "cpu_surface_prefetch_append(s_d3d.cmd_list);"),
-    (BACKEND, "rsx_flip_batch_signalled(s_d3d.fence,current_fence);"),
+    (BACKEND, "    rsx_flip_batch_signalled(s_d3d.fence,current_fence);\n"),
     (BACKEND, "u64 gpu_fence;   /* RSX_FENCE_NONBLOCK=1"),
     (BACKEND, "    cpu_surface_prefetch_appended();\n"),
+]
+
+# The backend includes the unit near its end. A switch static of the unit is
+# not declared above that line.
+UNIT_INCLUDE = '#include "rsx_cpu_surface.inc"'
+
+# Text mutants of lines that the model does not compile. A wiring rule must
+# reject each. A wiring mutant is (name, file, old, new).
+WIRING_MUTANTS = [
+    ("switch-static-above-unit", "backend", "    rsx_flip_batch_signalled(s_d3d.fence,current_fence);\n",
+     "    if(s_rsx_flip_fence_nonblock.on)rsx_flip_batch_signalled(s_d3d.fence,current_fence);\n"),
 ]
 
 # scenario, switch, (ran, fell_back) of the [RSX_FLIP_PIPELINE] line with the
@@ -195,6 +206,15 @@ def mutate(texts, where, before, after):
     return changed
 
 
+def order_reason(backend):
+    """None when the backend names no switch static above the include of the
+    unit, else the reason. The unit is included near the end of the backend."""
+    assert backend.count(UNIT_INCLUDE) == 1
+    above = backend[:backend.index(UNIT_INCLUDE)]
+    line = next((row for row in above.split("\n") if "s_rsx_flip_" in row), None)
+    return None if line is None else "the backend names a switch static above the include of the unit: " + line.strip()
+
+
 def wait_quiet_host():
     """A measurement chain owns the host. Compile only when the game is off."""
     if os.name != "nt":
@@ -285,6 +305,8 @@ def main():
     texts = {"unit": UNIT.read_text(encoding="utf-8"), "backend": BACKEND.read_text(encoding="utf-8")}
     for path, line in WIRING:
         assert path.read_text(encoding="utf-8").count(line) == 1, line
+    reason = order_reason(texts["backend"])
+    assert reason is None, reason
     actual = build("actual", texts)
     old = build("reference", reference(texts))
     for scenario in SCENARIOS:
@@ -309,10 +331,19 @@ def main():
             save()
             print("PASS mutant " + name + " rejected (" + mode + "): " + reason)
 
+    for name, where, before, after in WIRING_MUTANTS:
+        broken = mutate(texts, where, before, after)["backend"]
+        reason = order_reason(broken) or next(("%r holds %d times" % (line, broken.count(line))
+                                               for path, line in WIRING if path == BACKEND and broken.count(line) != 1), None)
+        assert reason is not None, "wiring mutant survived: " + name
+        report["mutants_rejected"].append(name)
+        save()
+        print("PASS wiring mutant " + name + " rejected: " + reason)
+
     report["passed"] = True
     save()
     print("PASS: RSX flip pipeline switches, %d scenarios and %d mutants rejected" % (
-        len(SCENARIOS), sum(len(s["mutants"]) for s in SCENARIOS)))
+        len(SCENARIOS), sum(len(s["mutants"]) for s in SCENARIOS) + len(WIRING_MUTANTS)))
     return 0
 
 

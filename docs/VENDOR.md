@@ -5985,9 +5985,10 @@ The caller refuses a read while a recorded write is pending.
    batch. `cpu_surface_copy` takes its first wait only when the stamp is
    missing, pending or not reached (`rsx_flip_prior_reached`). The second
    wait, on the fence of the copy, stays.
-2. `rsx_d3d12_backend.c`: `OffRT` gains `gpu_fence`. While the switch is on,
-   `move_to_next_frame` calls `rsx_flip_batch_signalled` behind the signal
-   of the frame fence.
+2. `rsx_d3d12_backend.c`: `OffRT` gains `gpu_fence`. `move_to_next_frame`
+   calls `rsx_flip_batch_signalled` behind the signal of the frame fence.
+   The function reads the switch. The backend includes the unit below that
+   function, so the line cannot read the switch static.
 3. The switch is off by default. Only the value `1` is on. `cpu_surface_init`
    reads it once. With the switch off, each site reads one static and takes
    the old path. Pass the switch with `run.py --rsx-switch
@@ -6017,15 +6018,21 @@ Checks:
   `mv-ci-linux:latest`): exit 0. Scenario `fence-nonblock`: the switch off
   gives the trace of the old statements. The switch on needs only the wait of
   the copy after a finished batch. A batch in flight takes the first wait.
-  Result: `ran=1 fell_back=1`. 4 mutants rejected: `skip-without-completion`,
-  `skip-ignores-switch`, `write-leaves-no-stamp` and
-  `batch-signal-keeps-stamp`.
+  Result: `ran=1 fell_back=1`. 5 mutants rejected: `skip-without-completion`,
+  `skip-ignores-switch`, `write-leaves-no-stamp`,
+  `batch-signal-keeps-stamp` and the wiring mutant
+  `switch-static-above-unit`. The wiring mutant puts the switch static into
+  the call line of the backend. The backend includes the unit below that
+  line, so the static is not declared there.
 - `python scripts/check_cpu_surface_fast_read.py`: exit 0. Its assertion on
   the body of `cpu_surface_written` accepts the stamp.
 - `python scripts/check_cpu_surface_profile.py`,
   `python scripts/check_cpu_surface_prompt.py` and
   `python scripts/check_cpu_surface_snapshot_fast.py`: exit 0 on Windows
   and on Linux. They compile the helper slice of the unit.
+- `python scripts/check_shader_pipeline.py`: exit 0 on Windows. It compiles
+  the backend with the unit. Its Linux run exits 1 with the same text on
+  `main`: the check needs Windows.
 
 Measured result: none. A/B pending.
 
