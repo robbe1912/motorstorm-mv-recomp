@@ -153,25 +153,30 @@ static rsx_read_sync_memo s_cpu_surface_mark_memo;
 
 /* PRODUCTION_REST */
 
-/* The client side of the queue. One read waits in the queue until the
- * renderer serves it. */
-static CpuSurfaceRequest s_request;
-static void enqueue(u32 address, u32 bytes) {
-  memset(&s_request, 0, sizeof s_request);
-  s_request.address = address;
-  s_request.bytes = bytes;
-  s_request.status = -1;
-  s_request.done = CreateEventA(NULL, FALSE, FALSE, NULL);
+/* The client side of the queue. A read waits in the queue until the renderer
+ * serves it. enqueue returns the index of the read. */
+static CpuSurfaceRequest s_requests[4];
+static unsigned s_request_count;
+static unsigned enqueue(u32 address, u32 bytes) {
+  CpuSurfaceRequest *request = &s_requests[s_request_count];
+  REQUIRE(s_request_count < 4, "at most four queued requests");
+  memset(request, 0, sizeof *request);
+  request->address = address;
+  request->bytes = bytes;
+  request->status = -1;
+  request->done = CreateEventA(NULL, FALSE, FALSE, NULL);
   AcquireSRWLockExclusive(&s_cpu_surface_lock);
   if (s_cpu_surface_tail)
-    s_cpu_surface_tail->next = &s_request;
+    s_cpu_surface_tail->next = request;
   else
-    s_cpu_surface_head = &s_request;
-  s_cpu_surface_tail = &s_request;
+    s_cpu_surface_head = request;
+  s_cpu_surface_tail = request;
   ReleaseSRWLockExclusive(&s_cpu_surface_lock);
+  return s_request_count++;
 }
-static int served(void) {
-  return s_request.status == 0 && ((FakeEvent *)s_request.done)->armed;
+static int served(unsigned at) {
+  return s_requests[at].status == 0 &&
+         ((FakeEvent *)s_requests[at].done)->armed;
 }
 
 /* ---- Scenario helpers ---- */
@@ -236,12 +241,59 @@ static int run_head_hint(int on) {
   puts("PASS: the owner is registered and the empty pumps are counted");
   enqueue(r->cpu_address, 8);
   pump();
-  REQUIRE(served(), "the queued read is served");
+  REQUIRE(served(0), "the queued read is served");
   if (on)
     REQUIRE(lock_exclusive == exclusive + 2 && lock_shared == shared + 1,
             "RSX_HEAD_HINT=1 takes both locks for a queued request, after the enqueue");
   trace("head_hint_served");
   puts("PASS: a queued request is served with the switch on and with it off");
+  return 0;
+}
+/* ---- RSX_SERVICE_AT_BOUNDARY ---- */
+/* One recorded draw. Its colour target is surface 0. */
+static void draw_surface0(void) {
+  D3D12DrawRecord draw;
+  rsx_state state;
+  memset(&draw, 0, sizeof draw);
+  memset(&state, 0, sizeof state);
+  state.surface_color_dma[0] = CELL_GCM_CONTEXT_DMA_MEMORY_FRAME_BUFFER;
+  state.surface_color_offset[0] = 0x2A30480;
+  state.surface_color_pitch[0] = 32;
+  draw.rt_off = 0x2A30480;
+  draw.rt_h = 2;
+  s_d3d.current_rsx_state = &state;
+  cpu_surface_capture(&draw);
+  s_d3d.current_rsx_state = NULL;
+}
+static int run_service_boundary(int on) {
+  /* The read touches surface 1. The draw writes surface 0. They are disjoint. */
+  OffRT *read = surface(1, 0x1A80500, 0x1000);
+  unsigned first, second;
+  cpu_surface_service(0); /* registers the owner thread, as the first pump does */
+  first = enqueue(read->cpu_address, 8);
+  draw_surface0();
+  if (on)
+    REQUIRE(!served(first),
+            "RSX_SERVICE_AT_BOUNDARY=1: a recorded draw does not serve the queue");
+  else
+    REQUIRE(served(first),
+            "with the switch off a recorded draw serves a disjoint read");
+  printf("TRACE service_boundary draw served=%d\n", (int)served(first));
+  puts("PASS: the draw boundary behaves as the switch says");
+  second = enqueue(read->cpu_address + 8, 8);
+  (void)cpu_surface_drain_boundary(NULL);
+  if (on)
+    REQUIRE(served(first) && served(second),
+            "RSX_SERVICE_AT_BOUNDARY=1: the drain boundary serves both reads");
+  else
+    REQUIRE(served(first) && !served(second),
+            "with the switch off the drain boundary serves nothing");
+  puts("PASS: the drain boundary behaves as the switch says");
+  cpu_surface_batch_submitted();
+  cpu_surface_service(0); /* the pump boundary */
+  REQUIRE(served(first) && served(second),
+          "the pump boundary serves the queue");
+  trace("service_boundary");
   return 0;
 }
 
@@ -268,6 +320,9 @@ int main(int argc, char **argv) {
   if (!strcmp(argv[1], "head-hint")) {
     start("RSX_HEAD_HINT", on ? "1" : NULL);
     result = run_head_hint(on);
+  } else if (!strcmp(argv[1], "service-boundary")) {
+    start("RSX_SERVICE_AT_BOUNDARY", on ? "1" : NULL);
+    result = run_service_boundary(on);
   } else {
     fprintf(stderr, "FAIL: unknown scenario %s\n", argv[1]);
     return 2;

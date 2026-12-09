@@ -11216,6 +11216,8 @@ int rsx_d3d12_backend_init(u32 width, u32 height, const char* title)
 
     cpu_surface_init();
     rsx_deform_init();
+    /* RSX_SERVICE_AT_BOUNDARY=1: the end of a FIFO drain serves the prompt queue. */
+    if(s_rsx_flip_service_boundary.on)cellGcm_set_drain_boundary(cpu_surface_drain_boundary,NULL);
     rsx_retire_stats_init();
     rsx_set_backend(&s_d3d12_backend);
 
@@ -11229,6 +11231,7 @@ int rsx_d3d12_backend_init(u32 width, u32 height, const char* title)
 void rsx_d3d12_backend_shutdown(void)
 {
     if (!s_d3d.initialized) return;
+    cellGcm_set_drain_boundary(NULL,NULL);
     cpu_surface_shutdown();
 
     gpu_working_sets_release();

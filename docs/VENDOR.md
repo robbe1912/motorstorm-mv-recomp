@@ -5780,3 +5780,65 @@ Measured result: none. A/B pending.
 Limits: the estimate of the brief is below 0.1 ms per frame. The pump still
 reads the environment switch statics and the head of the queue. The client
 side of the lock is not changed.
+
+## RSX flip pipeline 2 of 5: reads are served at the drain boundary
+
+Fork branch `perf/rsx-flip-pipeline` on `combined`, commit `b4a2b27c`
+(`perf(rsx): serve prompt reads at drain boundary`). Carried into
+`vendor/ps3recomp/libs/video/rsx_cpu_surface.inc`,
+`vendor/ps3recomp/libs/video/cellGcmSys.c`,
+`vendor/ps3recomp/libs/video/rsx_fifo_boundary.h` and
+`vendor/ps3recomp/libs/video/rsx_d3d12_backend.c`. This game tree is a port.
+The fork files and the game files are not equal, so the game commit applies
+the same change to the lines of this tree.
+
+Reason: item 6 of the brief `rsx_flip_pipeline.md`.
+`cpu_surface_capture` runs for every recorded draw and clear. Its call to
+`cpu_surface_service_ready` takes `s_cpu_surface_lock` when a request is
+queued. The client takes the same lock in `cpu_surface_request`.
+
+1. `rsx_cpu_surface.inc`: `RSX_SERVICE_AT_BOUNDARY=1` removes the service
+   call from `cpu_surface_capture`. `cpu_surface_pending_add` stays in each
+   draw. The new handler `cpu_surface_drain_boundary` calls
+   `cpu_surface_service_ready` once. The switch is off by default. Only the
+   value `1` is on. `cpu_surface_init` reads it once. With the switch off, the
+   draw takes the old path and reads one static. Pass it with `run.py
+   --rsx-switch RSX_SERVICE_AT_BOUNDARY=1`.
+2. `cellGcmSys.c`: `cellGcm_set_drain_boundary` stores one handler.
+   `gcm_rsx_process_fifo_unlocked` calls it once at the normal end of a drain,
+   before the reference publish. The two early returns before the walk do not
+   call it. The FIFO lock is held during the call. The handler does not
+   reenter the FIFO. `rsx_fifo_boundary.h` declares the function.
+3. `rsx_d3d12_backend.c`: `rsx_d3d12_backend_init` registers the handler only
+   when the switch is on. `rsx_d3d12_backend_shutdown` clears it. The idle
+   pump keeps its `cpu_surface_service(0)` in both modes.
+4. `cpu_surface_shutdown` prints
+   `[RSX_FLIP_PIPELINE] switch=RSX_SERVICE_AT_BOUNDARY on=1 ran=N
+   fell_back=M wait_ms=X.XXX`.
+   - `ran` counts the recorded draws and clears that did not call
+     `cpu_surface_service_ready`.
+   - `fell_back` is always 0. The switch has no fallback path.
+   - `wait_ms` is always 0. The new path does not wait.
+
+The line does not show a frame time. It does not count the reads that the
+drain boundary or the pump served. It does not show how long a read waited.
+
+Checks:
+- `python scripts/check_rsx_flip_pipeline.py` (Windows, `vc_run.py`; Linux,
+  `mv-ci-linux:latest`): exit 0. Scenario `service-boundary`: the switch off
+  gives the trace of the old statements. The switch on does not serve at a
+  recorded draw and serves both reads at the drain boundary, with
+  `ran=1 fell_back=0`. Mutants `capture-still-serves` and
+  `boundary-ignores-switch` are rejected, with the 4 mutants of switch 1.
+- `python scripts/check_cpu_surface_prompt.py`: exit 0 on Windows and on
+  Linux. It pins the service call after the pending add and the order of the
+  pump.
+
+Measured result: none. A/B pending.
+
+Limits: the estimate of the brief is 0.1 to 0.2 ms per frame [INFERENCE]. A
+read that does not overlap a pending target now waits for the next drain
+boundary or pump. Before, the next recorded draw served it. The frame clock
+runs the pump and then the drain, on one thread. `--cpu-surface-prompt` stays
+as the control. With the prompt service off, `cpu_surface_service_ready`
+returns before the lock in both modes.

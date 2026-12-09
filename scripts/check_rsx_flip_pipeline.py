@@ -25,6 +25,8 @@ RUNTIME = ROOT / "vendor/ps3recomp"
 VIDEO = RUNTIME / "libs/video"
 UNIT = VIDEO / "rsx_cpu_surface.inc"
 BACKEND = VIDEO / "rsx_d3d12_backend.c"
+GCM = VIDEO / "cellGcmSys.c"
+HEADER = VIDEO / "rsx_fifo_boundary.h"
 FIXTURE = ROOT / "scripts/fixtures/rsx_flip_pipeline.c"
 MODEL = ROOT / "scripts/fixtures/cpu_surface_prefetch.c"
 SYNC = RUNTIME / "runtime/memory/guest_read_sync.c"
@@ -46,9 +48,24 @@ HINT_SERVICE = """    /* RSX_HEAD_HINT=1: an empty hint needs no lock. The owner
      * above stays first: the other services return until it is done. */
 """ + HINT % ""
 HINT_PENDING = "    /* RSX_HEAD_HINT=1: an empty queue holds no snapshot. */\n" + HINT % " 0"
-# The new sites of every switch: (file, new text). The reference build removes
-# them, which gives the old statements. Each must exist exactly once in its file.
-SITES = [("unit", HINT_SERVICE), ("unit", HINT_PENDING)]
+CAPTURE = """    /* RSX_SERVICE_AT_BOUNDARY=1: the drain boundary and the pump serve the queue. */
+    if(s_rsx_flip_service_boundary.on)s_rsx_flip_service_boundary.ran++;else cpu_surface_service_ready();
+"""
+BOUNDARY = "    if(s_rsx_flip_service_boundary.on)cpu_surface_service_ready();\n"
+SERVICE_READY = "    cpu_surface_service_ready();\n"
+
+# The new sites of every switch: (file, new text, old text). The reference
+# build puts the old text back, which gives the old statements. Each new text
+# must exist exactly once in its file.
+SITES = [("unit", HINT_SERVICE, ""), ("unit", HINT_PENDING, ""), ("unit", CAPTURE, SERVICE_READY)]
+
+# Lines that the model does not compile. Each must exist once in its file.
+WIRING = [
+    (BACKEND, "if(s_rsx_flip_service_boundary.on)cellGcm_set_drain_boundary(cpu_surface_drain_boundary,NULL);"),
+    (BACKEND, "    cellGcm_set_drain_boundary(NULL,NULL);\n"),
+    (GCM, "if (boundary) (void)boundary(s_gcm_drain_boundary_opaque); }"),
+    (HEADER, "void cellGcm_set_drain_boundary(CellGcmFifoBoundaryHandler handler, void *opaque);"),
+]
 
 # scenario, switch, (ran, fell_back) of the [RSX_FLIP_PIPELINE] line with the
 # switch on, and the mutants. A mutant is (name, file, old, new, mode). A
@@ -65,6 +82,10 @@ SCENARIOS = [
         ("hint-takes-the-lock", "unit",
          "if(!s_cpu_surface_head) { s_rsx_flip_head_hint.ran++; return; }",
          "if(!s_cpu_surface_head) { s_rsx_flip_head_hint.ran++; }", "on"),
+    ]),
+    dict(scenario="service-boundary", switch="RSX_SERVICE_AT_BOUNDARY", expected=(1, 0), mutants=[
+        ("capture-still-serves", "unit", CAPTURE, SERVICE_READY, "on"),
+        ("boundary-ignores-switch", "unit", BOUNDARY, SERVICE_READY, "off"),
     ]),
 ]
 
@@ -105,9 +126,9 @@ def compose(unit, backend):
 def reference(texts):
     """The production text without its new sites: the old statements."""
     old = dict(texts)
-    for where, site in SITES:
+    for where, site, before in SITES:
         assert old[where].count(site) == 1, site
-        old[where] = old[where].replace(site, "")
+        old[where] = old[where].replace(site, before)
     return old
 
 
@@ -206,6 +227,8 @@ def main():
         return "switch on: %s, expected ran=%d fell_back=%d" % (counts, ran, fell_back)
 
     texts = {"unit": UNIT.read_text(encoding="utf-8"), "backend": BACKEND.read_text(encoding="utf-8")}
+    for path, line in WIRING:
+        assert path.read_text(encoding="utf-8").count(line) == 1, line
     actual = build("actual", texts)
     old = build("reference", reference(texts))
     for scenario in SCENARIOS:
