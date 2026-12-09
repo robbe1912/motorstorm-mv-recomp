@@ -296,6 +296,86 @@ static int run_service_boundary(int on) {
   trace("service_boundary");
   return 0;
 }
+/* ---- RSX_COPY_INTO_WRITER_BATCH ---- */
+/* One batch whose replay writes surface 0. The renderer appends the copy
+ * before Close and completes it after ExecuteCommandLists, as render_frame
+ * does. The list is the command list of the unit. */
+static void batch_writes_surface0(void) {
+  const int none[3] = {-1, -1, -1};
+  ID3D12CommandList *lists[] = {(ID3D12CommandList *)s_cpu_surface_list};
+  REQUIRE(s_cpu_surface_alloc->lpVtbl->Reset(s_cpu_surface_alloc) >= 0 &&
+              s_cpu_surface_list->lpVtbl->Reset(
+                  s_cpu_surface_list, s_cpu_surface_alloc, NULL) >= 0,
+          "the command list of the unit resets");
+  s_cpu_surface_recording = 1;
+  cpu_surface_written(0, none);
+  s_cpu_surface_recording = 0;
+  cpu_surface_prefetch_append(s_cpu_surface_list);
+  REQUIRE(s_cpu_surface_list->lpVtbl->Close(s_cpu_surface_list) >= 0,
+          "the command list of the unit closes");
+  s_d3d.cmd_queue->lpVtbl->ExecuteCommandLists(s_d3d.cmd_queue, 1, lists);
+  cpu_surface_prefetch_appended();
+}
+/* The list of the unit counts its copies. s_cpu_surface_fence_value counts
+ * the fence waits of the unit: a read on the old path records one copy and
+ * waits twice. */
+static int run_writer_batch(int on) {
+  /* Surface 0 is the only listed surface. */
+  OffRT *r = surface(0, 0x2A30480, 0x1000);
+  unsigned unbinds = s_list_unbinds;
+  unsigned copies = s_cpu_surface_list->copies;
+  u64 waits = s_cpu_surface_fence_value;
+  fixture_prefetch_env = "02A30480";
+  start("RSX_COPY_INTO_WRITER_BATCH", on ? "1" : NULL);
+  cpu_surface_service(0); /* registers the owner thread, as the first pump does */
+  batch_writes_surface0();
+  printf("TRACE writer_batch batch unbinds=%u copies=%u\n",
+         s_list_unbinds - unbinds, s_cpu_surface_list->copies - copies);
+  if (on)
+    REQUIRE(s_list_unbinds == unbinds + 1 &&
+                s_cpu_surface_list->copies == copies + 1,
+            "RSX_COPY_INTO_WRITER_BATCH=1: the batch holds one copy and the unbind");
+  else
+    REQUIRE(s_list_unbinds == unbinds && s_cpu_surface_list->copies == copies,
+            "with the switch off the batch records nothing more");
+  puts(on ? "PASS: the batch holds the copy and the unbind"
+          : "PASS: with the switch off the batch records nothing more");
+  cpu_surface_copy(r);
+  printf("TRACE writer_batch read copies=%u waits=%llu\n",
+         s_cpu_surface_list->copies - copies,
+         (unsigned long long)(s_cpu_surface_fence_value - waits));
+  if (on)
+    REQUIRE(s_cpu_surface_list->copies == copies + 1 &&
+                s_cpu_surface_fence_value == waits &&
+                r->cpu_generation == r->gpu_generation,
+            "RSX_COPY_INTO_WRITER_BATCH=1: the read packs the copy of the batch and records nothing");
+  else
+    REQUIRE(s_cpu_surface_list->copies == copies + 1 &&
+                s_cpu_surface_fence_value == waits + 2 &&
+                r->cpu_generation == r->gpu_generation,
+            "with the switch off the read records its own copy");
+  puts(on ? "PASS: the read packs the copy of the batch and records nothing"
+          : "PASS: with the switch off the read records its own copy");
+  /* A later batch wrote the surface and left the entry alone, as it does
+   * while the GPU still writes the readback of the entry. */
+  r->gpu_generation++;
+  cpu_surface_copy(r);
+  printf("TRACE writer_batch left_alone copies=%u waits=%llu\n",
+         s_cpu_surface_list->copies - copies,
+         (unsigned long long)(s_cpu_surface_fence_value - waits));
+  if (on)
+    REQUIRE(s_cpu_surface_list->copies == copies + 2 &&
+                s_cpu_surface_fence_value == waits + 2,
+            "RSX_COPY_INTO_WRITER_BATCH=1: a read without a copy takes the old path");
+  else
+    REQUIRE(s_cpu_surface_list->copies == copies + 2 &&
+                s_cpu_surface_fence_value == waits + 4,
+            "with the switch off the second read takes the old path");
+  puts(on ? "PASS: a read without a copy takes the old path"
+          : "PASS: with the switch off the second read takes the old path");
+  trace("writer_batch");
+  return 0;
+}
 
 /* The backend functions that submit_record_capacity calls. */
 static int s_present_this_frame = 1;
@@ -323,6 +403,9 @@ int main(int argc, char **argv) {
   } else if (!strcmp(argv[1], "service-boundary")) {
     start("RSX_SERVICE_AT_BOUNDARY", on ? "1" : NULL);
     result = run_service_boundary(on);
+  } else if (!strcmp(argv[1], "writer-batch")) {
+    start("RSX_COPY_INTO_WRITER_BATCH", on ? "1" : NULL);
+    result = run_writer_batch(on);
   } else {
     fprintf(stderr, "FAIL: unknown scenario %s\n", argv[1]);
     return 2;

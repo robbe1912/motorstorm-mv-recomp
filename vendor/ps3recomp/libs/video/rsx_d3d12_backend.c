@@ -8380,8 +8380,12 @@ skip_dump_consider: ;
 
     phase_gpu_end();
     gpu_scale_end(s_d3d.cmd_list, gscale);
+    /* RSX_COPY_INTO_WRITER_BATCH=1: the copies of the listed surfaces that
+     * this batch wrote join it, after its draws. */
+    cpu_surface_prefetch_append(s_d3d.cmd_list);
     /* Close and execute */
     submit_recorded_commands();
+    cpu_surface_prefetch_appended();
     gpu_scale_submitted(gscale, fi);
     s_cpu_surface_recording=0;
 

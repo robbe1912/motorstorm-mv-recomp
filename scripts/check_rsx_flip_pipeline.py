@@ -54,10 +54,24 @@ CAPTURE = """    /* RSX_SERVICE_AT_BOUNDARY=1: the drain boundary and the pump s
 BOUNDARY = "    if(s_rsx_flip_service_boundary.on)cpu_surface_service_ready();\n"
 SERVICE_READY = "    cpu_surface_service_ready();\n"
 
+TAKE_OLD = "        e->waited++;cpu_surface_fence_block(s_cpu_surface_prefetch_fence,s_cpu_surface_prefetch_event,e->fence,\"prefetch GPU fence wait\");\n"
+TAKE_TIMING = """        u64 flip_begin=s_rsx_flip_writer_batch.on?rsx_flip_tick():0;
+""" + TAKE_OLD + """        if(flip_begin)s_rsx_flip_writer_batch.wait_ticks+=rsx_flip_tick()-flip_begin;
+"""
+FALLBACK = """    /* RSX_COPY_INTO_WRITER_BATCH=1: a listed surface takes the old copy path. */
+    if(s_rsx_flip_writer_batch.on && cpu_surface_prefetch_entry(r))s_rsx_flip_writer_batch.fell_back++;
+"""
+UNBIND = "    list->lpVtbl->OMSetRenderTargets(list,0,NULL,TRUE,NULL);\n"
+RECORD_INTO_BATCH = "        cpu_surface_prefetch_record(list,e,r);\n"
+APPEND_GENERATION = "        CpuSurfacePrefetch *e=s_cpu_surface_prefetch_open[i];OffRT *r=s_cpu_surface_prefetch_open_surface[i];\n        e->generation=r->gpu_generation;e->fence=s_cpu_surface_prefetch_fence_value;e->wanted=0;e->copies++;\n"
+APPEND_GENERATION_OLD = "        CpuSurfacePrefetch *e=s_cpu_surface_prefetch_open[i];OffRT *r=s_cpu_surface_prefetch_open_surface[i];\n        e->wanted=0;e->copies++;\n"
+APPEND_SWITCH = "    if(!s_rsx_flip_writer_batch.on || !s_cpu_surface_prefetch_count)return;\n"
+
 # The new sites of every switch: (file, new text, old text). The reference
 # build puts the old text back, which gives the old statements. Each new text
 # must exist exactly once in its file.
-SITES = [("unit", HINT_SERVICE, ""), ("unit", HINT_PENDING, ""), ("unit", CAPTURE, SERVICE_READY)]
+SITES = [("unit", HINT_SERVICE, ""), ("unit", HINT_PENDING, ""), ("unit", CAPTURE, SERVICE_READY),
+         ("unit", TAKE_TIMING, TAKE_OLD), ("unit", FALLBACK, "")]
 
 # Lines that the model does not compile. Each must exist once in its file.
 WIRING = [
@@ -65,6 +79,8 @@ WIRING = [
     (BACKEND, "    cellGcm_set_drain_boundary(NULL,NULL);\n"),
     (GCM, "if (boundary) (void)boundary(s_gcm_drain_boundary_opaque); }"),
     (HEADER, "void cellGcm_set_drain_boundary(CellGcmFifoBoundaryHandler handler, void *opaque);"),
+    (BACKEND, "cpu_surface_prefetch_append(s_d3d.cmd_list);"),
+    (BACKEND, "    cpu_surface_prefetch_appended();\n"),
 ]
 
 # scenario, switch, (ran, fell_back) of the [RSX_FLIP_PIPELINE] line with the
@@ -86,6 +102,13 @@ SCENARIOS = [
     dict(scenario="service-boundary", switch="RSX_SERVICE_AT_BOUNDARY", expected=(1, 0), mutants=[
         ("capture-still-serves", "unit", CAPTURE, SERVICE_READY, "on"),
         ("boundary-ignores-switch", "unit", BOUNDARY, SERVICE_READY, "off"),
+    ]),
+    dict(scenario="writer-batch", switch="RSX_COPY_INTO_WRITER_BATCH", expected=(1, 1), mutants=[
+        ("append-keeps-target-bound", "unit", UNBIND, "", "on"),
+        ("append-records-no-copy", "unit", RECORD_INTO_BATCH, "", "on"),
+        ("appended-keeps-generation", "unit", APPEND_GENERATION, APPEND_GENERATION_OLD, "on"),
+        ("fallback-not-counted", "unit", FALLBACK, "", "on"),
+        ("append-ignores-switch", "unit", APPEND_SWITCH, "    if(!s_cpu_surface_prefetch_count)return;\n", "off"),
     ]),
 ]
 

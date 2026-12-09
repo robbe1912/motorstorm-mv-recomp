@@ -5842,3 +5842,73 @@ boundary or pump. Before, the next recorded draw served it. The frame clock
 runs the pump and then the drain, on one thread. `--cpu-surface-prompt` stays
 as the control. With the prompt service off, `cpu_surface_service_ready`
 returns before the lock in both modes.
+
+## RSX flip pipeline 3 of 5: a listed surface is copied in the batch that writes it
+
+Fork branch `perf/rsx-flip-pipeline` on `combined`, commit `e0b6b2a2`
+(`perf(rsx): copy listed surfaces in writer batch`). Carried into
+`vendor/ps3recomp/libs/video/rsx_cpu_surface.inc` and
+`vendor/ps3recomp/libs/video/rsx_d3d12_backend.c`. This game tree is a port.
+The fork files and the game files are not equal, so the game commit applies
+the same change to the lines of this tree.
+
+Reason: item 3 of the brief `rsx_flip_pipeline.md`.
+`cpu_surface_prefetch_issue` records the copy of a listed surface on its own
+command list and submits that list behind the batches submitted so far. That
+is one more command list and one more fence value for each copy.
+
+1. `rsx_cpu_surface.inc`: `RSX_COPY_INTO_WRITER_BATCH=1` adds
+   `cpu_surface_prefetch_append`. It records the copy of each listed surface
+   on the command list of the batch whose draws wrote that surface. The two
+   layout transitions of the copy are in the same list, so they give the
+   surface back its state `r->st`. `OMSetRenderTargets` unbinds a listed
+   surface that the last draw still has as its target. An entry stays alone
+   when the GPU still writes its readback buffer, or when no surface of the
+   entry moved since its last copy.
+2. `rsx_d3d12_backend.c`: `render_frame` calls `cpu_surface_prefetch_append`
+   after its last draw and before `Close`. It calls
+   `cpu_surface_prefetch_appended` after `ExecuteCommandLists`. That function
+   signals the prefetch fence and moves each entry to the new generation.
+3. The body of `cpu_surface_prefetch_issue` is now in two helpers,
+   `cpu_surface_prefetch_readback` and `cpu_surface_prefetch_record`. The old
+   path calls the same helpers.
+4. `cpu_surface_copy` counts a read of a listed surface as a fallback when the
+   entry does not hold the current generation. That read takes the old copy
+   path.
+5. The switch is off by default. Only the value `1` is on. `cpu_surface_init`
+   reads it once. With the switch off, `cpu_surface_prefetch_append` clears
+   one counter and returns after one static read.
+   `cpu_surface_prefetch_appended` returns at once. Pass the switch with
+   `run.py --rsx-switch RSX_COPY_INTO_WRITER_BATCH=1`. The switch needs a
+   list in `RSX_CPU_SURFACE_PREFETCH`.
+6. `cpu_surface_shutdown` prints
+   `[RSX_FLIP_PIPELINE] switch=RSX_COPY_INTO_WRITER_BATCH on=1 ran=N
+   fell_back=M wait_ms=X.XXX`.
+   - `ran` counts the copies that a batch of the writer recorded.
+   - `fell_back` counts the reads of a listed surface that took the old copy
+     path.
+   - `wait_ms` is the sum of host milliseconds that reads waited in
+     `cpu_surface_prefetch_take` for the fence of a prefetch copy, while the
+     switch is on. A copy of the old path is in the sum too.
+
+The line does not show a frame time. It does not count the command lists that
+the old path submits. It does not show when the GPU ran a copy.
+
+Checks:
+- `python scripts/check_rsx_flip_pipeline.py` (Windows, `vc_run.py`; Linux,
+  `mv-ci-linux:latest`): exit 0. Scenario `writer-batch`: the switch off
+  gives the trace of the old statements. The switch on records one copy and
+  the unbind on the list of the batch. The read packs that copy, records
+  nothing and waits for no fence. A second read, after a batch left the
+  entry alone, takes the old copy path and counts as the fallback. Result:
+  `ran=1 fell_back=1`. 5 mutants rejected: `append-keeps-target-bound`,
+  `append-records-no-copy`, `appended-keeps-generation`,
+  `fallback-not-counted` and `append-ignores-switch`.
+- `scripts/fixtures/cpu_surface_prefetch.c` gains the model call
+  `OMSetRenderTargets` for the checks that compile the unit.
+
+Measured result: none. A/B pending.
+
+Limits: the estimate of the brief is 0.3 to 0.5 ms per frame. The copy now
+runs in the batch that wrote the surface, so it ends with that batch. A read
+that comes before the end of the batch falls back to the old copy path.
