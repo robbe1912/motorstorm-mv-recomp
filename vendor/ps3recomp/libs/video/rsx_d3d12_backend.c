@@ -258,6 +258,7 @@ typedef struct {
     int                   used;        /* referenced this frame */
     u32 cpu_address,cpu_pitch,cpu_format;
     u64 gpu_generation,cpu_generation;
+    u64 gpu_fence;   /* RSX_FENCE_NONBLOCK=1: fence value that completes the last batch that wrote the surface */
     ID3D12Resource *cpu_readback;
 } OffRT;
 static void off_rt_changed(void);   /* a slot's res or off changed: see off_rt_find */
@@ -2367,10 +2368,13 @@ static void gpu_working_sets_release(void)
     srv_persist_reset();
 }
 
+/* RSX_FENCE_NONBLOCK=1: the definition is in rsx_cpu_surface.inc, which this file includes below. */
+static void rsx_flip_batch_signalled(ID3D12Fence *fence,u64 value);
 static void move_to_next_frame(void)
 {
     u64 current_fence = s_d3d.fence_values[s_d3d.frame_index];
     s_d3d.cmd_queue->lpVtbl->Signal(s_d3d.cmd_queue, s_d3d.fence, current_fence);
+    if(s_rsx_flip_fence_nonblock.on)rsx_flip_batch_signalled(s_d3d.fence,current_fence);
 
     s_d3d.frame_index = s_d3d.swap_chain->lpVtbl->GetCurrentBackBufferIndex(s_d3d.swap_chain);
 

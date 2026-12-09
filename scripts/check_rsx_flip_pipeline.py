@@ -73,12 +73,25 @@ CAPACITY_NEW = """    /* RSX_NO_BATCH_RETIRE=1: with RSX_DRAIN_OVERLAP=1 the nex
     if(s_rsx_flip_no_batch_retire.on&&drain_overlap())s_rsx_flip_no_batch_retire.ran++;
     else { if(s_rsx_flip_no_batch_retire.on)s_rsx_flip_no_batch_retire.fell_back++; record_batch_retire(); }
     int saved"""
+PRIOR_OLD = "    profile_begin=cpu_surface_tick();\n    cpu_surface_fence_wait();\n    gpu_scale_drained_all();"
+PRIOR_NEW = """    profile_begin=cpu_surface_tick();
+    /* RSX_FENCE_NONBLOCK=1: no first wait when every batch that wrote the
+     * current generation of the surface is complete. The queue order puts
+     * the copy list behind that work. */
+    int flip_skip=s_rsx_flip_fence_nonblock.on&&rsx_flip_prior_reached(r);
+    if(!flip_skip)cpu_surface_fence_wait();
+    gpu_scale_drained_all();"""
+PRIOR_GUARD = "    int flip_skip=s_rsx_flip_fence_nonblock.on&&rsx_flip_prior_reached(r);\n"
+STAMP_PRIMARY = "if(s_rsx_flip_fence_nonblock.on)s_d3d.off_rt[primary].gpu_fence=RSX_FLIP_WRITER_PENDING;"
+SIGNAL_LOOP = "for(int i=0;i<CPU_SURFACE_CAPACITY;i++)if(s_d3d.off_rt[i].gpu_fence==RSX_FLIP_WRITER_PENDING)s_d3d.off_rt[i].gpu_fence=value;"
+SIGNAL_LOOP_KEPT = "for(int i=0;i<CPU_SURFACE_CAPACITY;i++)if(s_d3d.off_rt[i].gpu_fence==RSX_FLIP_WRITER_PENDING)(void)value;"
 
 # The new sites of every switch: (file, new text, old text). The reference
 # build puts the old text back, which gives the old statements. Each new text
 # must exist exactly once in its file.
 SITES = [("unit", HINT_SERVICE, ""), ("unit", HINT_PENDING, ""), ("unit", CAPTURE, SERVICE_READY),
-         ("unit", TAKE_TIMING, TAKE_OLD), ("unit", FALLBACK, ""), ("backend", CAPACITY_NEW, CAPACITY_OLD)]
+         ("unit", TAKE_TIMING, TAKE_OLD), ("unit", FALLBACK, ""), ("backend", CAPACITY_NEW, CAPACITY_OLD),
+         ("unit", PRIOR_NEW, PRIOR_OLD)]
 
 # Lines that the model does not compile. Each must exist once in its file.
 WIRING = [
@@ -87,6 +100,8 @@ WIRING = [
     (GCM, "if (boundary) (void)boundary(s_gcm_drain_boundary_opaque); }"),
     (HEADER, "void cellGcm_set_drain_boundary(CellGcmFifoBoundaryHandler handler, void *opaque);"),
     (BACKEND, "cpu_surface_prefetch_append(s_d3d.cmd_list);"),
+    (BACKEND, "rsx_flip_batch_signalled(s_d3d.fence,current_fence);"),
+    (BACKEND, "u64 gpu_fence;   /* RSX_FENCE_NONBLOCK=1"),
     (BACKEND, "    cpu_surface_prefetch_appended();\n"),
 ]
 
@@ -121,6 +136,12 @@ SCENARIOS = [
         ("retire-dropped-without-switch", "backend", "record_batch_retire(); }\n    int saved", "}\n    int saved", "off"),
         ("retire-ignores-overlap", "backend", "if(s_rsx_flip_no_batch_retire.on&&drain_overlap())", "if(s_rsx_flip_no_batch_retire.on)", "on"),
         ("retire-fallback-not-counted", "backend", "if(s_rsx_flip_no_batch_retire.on)s_rsx_flip_no_batch_retire.fell_back++;", "", "on"),
+    ]),
+    dict(scenario="fence-nonblock", switch="RSX_FENCE_NONBLOCK", expected=(1, 1), mutants=[
+        ("skip-without-completion", "unit", PRIOR_GUARD, "    int flip_skip=s_rsx_flip_fence_nonblock.on;\n", "on"),
+        ("skip-ignores-switch", "unit", PRIOR_GUARD, "    int flip_skip=1;\n", "off"),
+        ("write-leaves-no-stamp", "unit", STAMP_PRIMARY, "", "on"),
+        ("batch-signal-keeps-stamp", "unit", SIGNAL_LOOP, SIGNAL_LOOP_KEPT, "on"),
     ]),
 ]
 

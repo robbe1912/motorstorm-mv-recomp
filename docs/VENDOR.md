@@ -5964,3 +5964,76 @@ Limits: the estimate of the brief is 0.9 ms per frame. Risk of the brief:
 medium. A path that reuses a slot without its own retire tears geometry.
 Verify with `--rsx-switch RSX_RETIRE_STATS=1` and the `drain` and `prep`
 phases of `--profile-renderer`.
+
+## RSX flip pipeline 5 of 5: no first wait in cpu_surface_copy for a complete batch
+
+Fork branch `perf/rsx-flip-pipeline` on `combined`, commit `628d0367`
+(`perf(rsx): skip prior copy fence when reached`). Carried into
+`vendor/ps3recomp/libs/video/rsx_cpu_surface.inc` and
+`vendor/ps3recomp/libs/video/rsx_d3d12_backend.c`. This game tree is a port.
+The fork files and the game files are not equal, so the game commit applies
+the same change to the lines of this tree.
+
+Reason: item 2 of the brief `rsx_flip_pipeline.md`.
+`cpu_surface_copy` waits twice: before the copy and after it. The first wait
+ends all earlier work on the GPU. The queue order gives that property too.
+The caller refuses a read while a recorded write is pending.
+
+1. `rsx_cpu_surface.inc`: `RSX_FENCE_NONBLOCK=1` makes `cpu_surface_written`
+   stamp each surface that a recorded draw writes. `rsx_flip_batch_signalled`
+   replaces the stamp of every stamped surface by the fence value of the
+   batch. `cpu_surface_copy` takes its first wait only when the stamp is
+   missing, pending or not reached (`rsx_flip_prior_reached`). The second
+   wait, on the fence of the copy, stays.
+2. `rsx_d3d12_backend.c`: `OffRT` gains `gpu_fence`. While the switch is on,
+   `move_to_next_frame` calls `rsx_flip_batch_signalled` behind the signal
+   of the frame fence.
+3. The switch is off by default. Only the value `1` is on. `cpu_surface_init`
+   reads it once. With the switch off, each site reads one static and takes
+   the old path. Pass the switch with `run.py --rsx-switch
+   RSX_FENCE_NONBLOCK=1`.
+4. Game-only lines: the stamp is inline in `cpu_surface_written`. The fork
+   uses a helper. `check_cpu_surface_fast_read.py` reads the body of
+   `cpu_surface_written` alone. `gpu_scale_drained_all` stays after the
+   first wait site in both modes. The static `s_rsx_flip_batch_fence`
+   stands next to `rsx_flip_prior_reached`, not with the switches. The
+   helper slice of `check_cpu_surface_profile.py`,
+   `check_cpu_surface_prompt.py` and `check_cpu_surface_snapshot_fast.py`
+   holds the switches and has no D3D type for it.
+5. `cpu_surface_shutdown` prints
+   `[RSX_FLIP_PIPELINE] switch=RSX_FENCE_NONBLOCK on=1 ran=N fell_back=M
+   wait_ms=X.XXX`.
+   - `ran` counts the reads that skipped the first wait.
+   - `fell_back` counts the reads with the switch on that took the first
+     wait.
+   - `wait_ms` is the sum of host milliseconds of the fence query of the new
+     path. The new path does not block.
+
+The line does not show a frame time. It does not show how long the skipped
+wait would have blocked. It does not show when the GPU ran the copy.
+
+Checks:
+- `python scripts/check_rsx_flip_pipeline.py` (Windows, `vc_run.py`; Linux,
+  `mv-ci-linux:latest`): exit 0. Scenario `fence-nonblock`: the switch off
+  gives the trace of the old statements. The switch on needs only the wait of
+  the copy after a finished batch. A batch in flight takes the first wait.
+  Result: `ran=1 fell_back=1`. 4 mutants rejected: `skip-without-completion`,
+  `skip-ignores-switch`, `write-leaves-no-stamp` and
+  `batch-signal-keeps-stamp`.
+- `python scripts/check_cpu_surface_fast_read.py`: exit 0. Its assertion on
+  the body of `cpu_surface_written` accepts the stamp.
+- `python scripts/check_cpu_surface_profile.py`,
+  `python scripts/check_cpu_surface_prompt.py` and
+  `python scripts/check_cpu_surface_snapshot_fast.py`: exit 0 on Windows
+  and on Linux. They compile the helper slice of the unit.
+
+Measured result: none. A/B pending.
+
+Limits: the estimate of the brief is 0.9 ms per frame. Risk of the brief:
+medium. A read while the GPU still writes the surface shows a torn value.
+The read falls back to the blocking wait until the batch is complete. Verify
+with `--profile-cpu-surfaces`, which reports `prior_fence` and `copy_fence`.
+ `cpu_surface_retire` does not clear the stamp of a slot. A copy runs only
+when `gpu_generation` is not 0 and differs from `cpu_generation`. Only
+`cpu_surface_written` raises `gpu_generation`, and it stamps the slot. So a
+copy never uses the stamp of an earlier occupant of the slot.

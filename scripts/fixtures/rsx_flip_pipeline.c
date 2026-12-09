@@ -30,6 +30,7 @@ typedef struct {
   int st;
   u32 cpu_address, cpu_pitch, cpu_format;
   u64 gpu_generation, cpu_generation;
+  u64 gpu_fence;
   ID3D12Resource *cpu_readback;
 } OffRT;
 #define CPU_SURFACE_CAPACITY 4
@@ -45,6 +46,7 @@ static struct {
   ID3D12CommandQueue *cmd_queue;
   OffRT off_rt[CPU_SURFACE_CAPACITY];
   u32 frame_index;
+  ID3D12Fence *fence;
   const rsx_state *current_rsx_state;
   u32 draw_count;
 } s_d3d;
@@ -389,6 +391,60 @@ static void render_frame(void) { ++model_frame_waits; ++model_renders; }
 static int drain_overlap(void) { return s_model_overlap; }
 
 /* PRODUCTION_CAPACITY */
+/* ---- RSX_FENCE_NONBLOCK ---- */
+/* One batch writes surface 0 and ends. move_to_next_frame signals the frame
+ * fence of the backend with the value of the batch and reports the value to
+ * the unit. */
+static void batch_writes_and_signals(u64 value) {
+  const int none[3] = {-1, -1, -1};
+  cpu_surface_written(0, none);
+  s_d3d.cmd_queue->lpVtbl->Signal(s_d3d.cmd_queue, s_d3d.fence, value);
+  rsx_flip_batch_signalled(s_d3d.fence, value);
+}
+static int run_fence_nonblock(int on) {
+  OffRT *r = surface(0, 0x2A30480, 0x1000);
+  u64 waits;
+  /* No listed surface: the read takes the old copy path. */
+  fixture_prefetch_env = NULL;
+  start("RSX_FENCE_NONBLOCK", on ? "1" : NULL);
+  /* The frame fence of the backend. The backend creates it in the same way. */
+  REQUIRE(s_d3d.device->lpVtbl->CreateFence(s_d3d.device, 0, 0,
+                                            &IID_ID3D12Fence,
+                                            (void **)&s_d3d.fence) >= 0,
+          "the frame fence of the backend exists");
+  cpu_surface_service(0); /* registers the owner thread, as the first pump does */
+  /* 1. The GPU finished the batch that wrote the surface. */
+  batch_writes_and_signals(7);
+  gpu_run();
+  waits = s_cpu_surface_fence_value;
+  cpu_surface_copy(r);
+  printf("TRACE fence_nonblock finished waits=%llu\n",
+         (unsigned long long)(s_cpu_surface_fence_value - waits));
+  if (on)
+    REQUIRE(s_cpu_surface_fence_value == waits + 1 &&
+                r->cpu_generation == r->gpu_generation,
+            "RSX_FENCE_NONBLOCK=1: a finished writer batch needs only the wait of the copy");
+  else
+    REQUIRE(s_cpu_surface_fence_value == waits + 2 &&
+                r->cpu_generation == r->gpu_generation,
+            "with the switch off the read waits twice");
+  puts(on ? "PASS: a finished writer batch needs only the wait of the copy"
+          : "PASS: with the switch off the read waits twice");
+  /* 2. The GPU still runs the batch that wrote the surface. The read takes
+   * the first wait. */
+  r->gpu_generation++;
+  batch_writes_and_signals(9);
+  waits = s_cpu_surface_fence_value;
+  cpu_surface_copy(r);
+  printf("TRACE fence_nonblock running waits=%llu\n",
+         (unsigned long long)(s_cpu_surface_fence_value - waits));
+  REQUIRE(s_cpu_surface_fence_value == waits + 2 &&
+              r->cpu_generation == r->gpu_generation,
+          "a writer batch in flight takes the first wait");
+  puts("PASS: a writer batch in flight takes the first wait");
+  trace("fence_nonblock");
+  return 0;
+}
 /* ---- RSX_NO_BATCH_RETIRE ---- */
 static int run_no_batch_retire(int on) {
   start("RSX_NO_BATCH_RETIRE", on ? "1" : NULL);
@@ -440,6 +496,9 @@ int main(int argc, char **argv) {
   } else if (!strcmp(argv[1], "no-batch-retire")) {
     start("RSX_NO_BATCH_RETIRE", on ? "1" : NULL);
     result = run_no_batch_retire(on);
+  } else if (!strcmp(argv[1], "fence-nonblock")) {
+    start("RSX_FENCE_NONBLOCK", on ? "1" : NULL);
+    result = run_fence_nonblock(on);
   } else {
     fprintf(stderr, "FAIL: unknown scenario %s\n", argv[1]);
     return 2;

@@ -80,7 +80,7 @@ def wiring(source, region, request, init, backend):
     for hook in ("cpu_surface_bind(", "cpu_surface_written(", "cpu_surface_retire("):
         assert backend.count(hook) >= 1, "the renderer reaches " + hook[:-1] + " through the backend"
     written = function(source, "cpu_surface_written")
-    assert written.count("gpu_generation++;cpu_surface_view_update(") == 2, "each recorded write publishes its surface"
+    assert written.count("gpu_generation++;") == 2 and written.count(";cpu_surface_view_update(&s_d3d.off_rt[") == 2, "each recorded write publishes its surface"
     assert "cpu_surface_view_update(r);" in function(source, "cpu_surface_bind"), "a bound surface is published"
 
 

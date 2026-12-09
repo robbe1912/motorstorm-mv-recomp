@@ -37,6 +37,7 @@ typedef struct {
   ID3D12Resource *res, *cpu_readback;
   u32 cpu_address, cpu_pitch, cpu_format, w, h, dxgi, off;
   u64 gpu_generation, cpu_generation;
+  u64 gpu_fence;
   D3D12_RESOURCE_STATES st;
 } OffRT;
 typedef struct {
