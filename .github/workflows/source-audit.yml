@@ -370,6 +370,8 @@ jobs:
         run: python scripts/check_spu_interp_dispatch.py
       - name: Scoped SPU SIMD float helpers
         run: python scripts/check_spu_simd_helpers.py
+      - name: SPU float trust scope switch
+        run: python scripts/check_spu_float_trust_scope.py
       - name: Explicit SPURS dispatch identity
         run: python scripts/check_task_dispatch_identity.py
       - name: Check task exit lifecycle and runner reason
@@ -797,6 +799,8 @@ jobs:
         run: python scripts/check_spu_interp_dispatch.py
       - name: Scoped SPU SIMD float helpers
         run: python scripts/check_spu_simd_helpers.py
+      - name: SPU float trust scope switch
+        run: python scripts/check_spu_float_trust_scope.py
       - name: Explicit SPURS dispatch identity
         run: python scripts/check_task_dispatch_identity.py
       - name: Check task exit lifecycle and runner reason

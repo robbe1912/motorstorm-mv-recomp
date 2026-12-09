@@ -5725,3 +5725,69 @@ an inherited `SPURS_PM_DIAG=1` stays live. That matches the two switches the
 same function already holds, `SPURS_PM_CLAIMLOG` and `SPURS_PM_PIPE`; both of
 those were left as they are, because each is read once per process and each
 guards its whole body.
+
+## SPU float fast forms: the SPU_FLOAT_TRUST_SCOPE switch
+
+[fork PR 42](https://github.com/robbe1912/ps3recomp/pull/42), commit `da01a9e1`
+on `combined`. The game carries the patch of `runtime/spu/spu_float_simd.h`
+into `vendor/ps3recomp` with `git apply`: 40 lines added, 0 removed. The
+vendor header differs from the fork header, so a copy of the whole file is
+wrong. The check `scripts/check_spu_float_trust_scope.py` is a port of the
+fork unit test `runtime/spu/tests/test_spu_float_trust_scope.c` against the
+vendor tree.
+
+The switch is the preprocessor macro `SPU_FLOAT_TRUST_SCOPE`. It is off by
+default: undefined or 0 compiles the code of the header before this carry.
+The value 1 sets `SPU_SF_TRUST_SCOPE` in `spu_float_simd.h`. The game build
+has no option for the switch. This carry adds none.
+
+With the switch off, `spu_sf_fast_binary`, `spu_sf_fast_fused` and
+`spu_sf_in_held_spu_mode` call `spu_sf_probe()` on each call that passes the
+scope test. The probe is a live test of MXCSR: one `addps` and one `mulps`
+over denormal test vectors, then two compares. With the switch on, the three
+functions trust `g_spu_sf_simd_scope` alone. The object then holds no table
+and no body of the probe. This removes the probe from `fa`, `fs`, `fm`,
+`fma`, `fms` and `fnms` in a scope. It removes it also from
+`spu__cflt_need_slow` and `spu__cuflt_lanes` in `spu_helpers.h`, which use
+`spu_sf_in_held_spu_mode`. The result test of `spu_sf_fast_bad` and the
+`+ (+0)` behind every operation stay in place. With `SPU_FLOAT_FAST` 0 the
+fast forms are not built, so the switch has no effect.
+
+Use the switch only where no host call between two float operations can change
+MXCSR. A scope sets its mode at enter and restores the MXCSR of its caller at
+leave. Nothing keeps the mode inside the scope. With the switch on and FTZ or
+DAZ off, the fast form answers IEEE denormals and IEEE rounding. The float
+bits are then wrong, with no trap and no diagnostic.
+
+`scripts/check_spu_float_trust_scope.py` builds the vendor header with the
+switch not defined, with 0 and with 1. Each build runs the port of the fork
+unit test: every lane of the six helpers against the exact integer path, on
+the edge matrices and on 200000 random vectors per helper, the `-bad_mask` of
+each flagged vector, the return values outside a scope, in a scope without
+FMA3 and under a foreign host mode, and `cuflt`. The build with the switch
+proves under a foreign host mode that the three fast forms do not consult the
+probe. Each build reads the object of its driver for the tables of the probe.
+The check rejects 5 planted mutants in the build with the switch on: the probe
+put back, the result test of `spu_sf_fast_bad` removed for the binary family
+and for the fused family, and the `+ (+0)` fix removed for each family. The
+fork unit test has no mutant. The host must have FMA3. Measured on 2026-12-09
+(`temp/checks/spu-float-trust-scope-1796779874256544700`, Windows `clang-cl`;
+`temp/checks/spu-float-trust-scope-1796779872234690445`, Linux `clang`): the
+three builds pass with `checks=56 failures=0` on each platform, and the five
+mutants are rejected. The `audit` job and the `capture-observer` job of
+`.github/workflows/source-audit.yml` run the check.
+
+The port differs from the fork unit test in three points:
+
+- A scope of the vendor tree sets the mode of a scope in MXCSR at enter
+  (`spu_sf_simd_enter`). The fork keeps the MXCSR of its thread. The test sets
+  the foreign host mode after enter.
+- The build with the switch has one block more. It shows that the trust path
+  admits the fast forms under a foreign host mode.
+- The fork test asserts that `spu_cuflt` of `0xffffffff` at scale 255 gives
+  `0x7fffffff`. The vendor tree gives `0x7f7fffff` in a scope and `0x7f800000`
+  outside. That difference is older than this carry. The port does not pin the
+  value. It checks that the answer lies in the top binade, and it hashes the
+  results of the `cuflt` matrix. The three builds must give the same hash.
+
+Measured result: none. A/B pending.
