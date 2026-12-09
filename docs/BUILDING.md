@@ -322,7 +322,8 @@ build script. Build identity records the flag `frame_time`. `MS_FRAME_TIME=0`
 is the base arm of the default build in one executable. See
 [Native frame time](OPERATIONS.md#native-frame-time).
 `python scripts/check_frame_time.py` checks the step mode of the main game
-timer, the countdown, the five words, the two 1/30 s words and the T1 log.
+timer, the countdown, the five words, the three 1/30 s words, the accelerator
+ramp and the T1 log.
 
 `python scripts/check_death_cam.py` checks the switch that keeps the time rate
 of TimeMode A at 1.0 and the `[dc]` log of the death cam.

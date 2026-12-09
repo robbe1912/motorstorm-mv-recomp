@@ -404,6 +404,17 @@ executable then holds both arms of an A/B test.
     (time rate 0.2) the blur angle is the game time of the frame: one fifth of
     the angle at the rate 1.0. The ELF uses the constant 1/30 s at the six
     sites, so the console shows the larger angle in the death cam.
+- Accelerator ramp. A third 1/30 s word holds the same value as the two words
+  above. `evo::gamevehicle::GameVehicleSystem::ApplyInputs` (`0x651A60`) reads
+  GOT `0xE8E314` with `lfs` at `0x651ABC`. When the accelerator of the input
+  request is above the accelerator of the vehicle, the vehicle gets its value
+  plus the word (`fadds` at `0x651AC0`, `stfs` at `0x651AC4`). The call runs
+  once per frame (`GameManager::ApplyInputs`) for the player and for each AI
+  vehicle. The behaviour at 30 FPS is the reference: the pedal goes from 0 to
+  1 in 30 frames, that is 1.0 s. With the constant 1/30 s of the ELF the ramp
+  takes 0.67 s at 45 FPS and 0.5 s at 60 FPS. With the frame time in the word
+  the ramp takes 1.0 s of game time at each frame rate, plus less than one
+  frame.
 
 The A/B measurement is pending. This section states no gain. The lines
 `[dt5] countdown start` and `[dt5] countdown end` in the run log hold the
@@ -421,7 +432,7 @@ step of DT4/DT5/DT6 without a wait. At 40 to 50 FPS this avoids the 1-to-2 step
 oscillation (16.7 ms alternating with 33.3 ms per frame) that caused vertical
 vehicle and camera jitter under the accumulator mode.
 `MS_FIXED_STEP=1` opts in to the fixed 1/60 s microsecond accumulator on the
-host clock: it advances the main timer T1 and the seven time words by `n` fixed
+host clock: it advances the main timer T1 and the eight time words by `n` fixed
 steps of 16,667 us (`n = round(acc / 16667)`, clamped to 1..4). A stall above 4
 steps drops the rest. A pause (`SetGamePause` 0x38DD88, `Timer + 0x1C`) resets
 the accumulator. Frame pacing: a frame with one step waits at its end until the
@@ -430,12 +441,12 @@ rest of less than half a step for the next frame and does not wait. The
 `[dt5] t1` log line appends `steps=<K> dropped_us=<D> pace_us=<P>`.
 
 `python scripts/check_frame_time.py` checks the step mode of T1, the countdown,
-the five words, the two 1/30 s words, the UI step rule with forced frame times
-at both baselines, the base arm, the T1 log and the fixed step with its frame
-pacing. Mutants of each rule must fail. The command with `--elf <debug ELF>`
-also decodes the eleven sites of the 1/30 s and 1/60 s constants and proves
-that each of the seven words has its sites as the only instructions that reach
-it with the TOC as base register.
+the five words, the three 1/30 s words, the accelerator ramp, the UI step rule
+with forced frame times at both baselines, the base arm, the T1 log and the
+fixed step with its frame pacing. Mutants of each rule must fail. The command
+with `--elf <debug ELF>` also decodes the twelve sites of the 1/30 s and 1/60 s
+constants and proves that each of the eight words has its sites as the only
+instructions that reach it with the TOC as base register.
 
 The death cam sets the time rate of TimeMode A to 0.2 for its slow motion
 (`GagActionDeathCam::Update`, store 0x19A75C). The destructor of the action sets

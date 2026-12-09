@@ -228,11 +228,18 @@ constexpr std::uint32_t kTickerStepBits = 0x3C888889u; // the five words of the 
 // field + 0x0C x wheelBlurScale x word, the blur angle of the wheel for one
 // frame. MotorStormRender::EvaluateWorldTransforms reads GOT 0xE87558
 // with lfs at 0x26DAC0: field + 0x568 x (0.01 + field + 0x558 x word) is the
-// size of one spray plume. No other instruction with the TOC as base register
-// reaches one of the two words. Each word holds the time that T1 advances in
-// one frame, in seconds. The constant of the ELF, 1/30 s, is one frame of
-// 30 Hz at the time rate 1.0.
-constexpr std::uint32_t kFrameSecondWords[] = {0xE87558u, 0xE8F2B8u};
+// size of one spray plume. evo::gamevehicle::GameVehicleSystem::ApplyInputs
+// 0x651A60 reads GOT 0xE8E314 with lfs at 0x651ABC: when the accelerator of
+// the request (gameVehicleInput + 0x04) is above the accelerator of the
+// vehicle, the vehicle gets its accelerator plus the word (fadds 0x651AC0,
+// stfs 0x651AC4). The call runs once per frame (GameManager::ApplyInputs),
+// so the pedal of the ELF needs 30 frames to go from 0 to 1. No other
+// instruction with the TOC as base register reaches one of the three words.
+// Each word holds the time that T1 advances in one frame, in seconds. The
+// constant of the ELF, 1/30 s, is one frame of 30 Hz at the time rate 1.0.
+// With the frame time in the word the pedal needs 1.0 s of game time at
+// each frame rate.
+constexpr std::uint32_t kFrameSecondWords[] = {0xE87558u, 0xE8F2B8u, 0xE8E314u};
 // Timer + 0x18 holds the TimeMode of a timer. TimeMode::updateValues 0x672CC8
 // stores the fixed step in TimeMode + 0x00, in microseconds: fixed step count
 // x 1,000,000 / refresh rate. The value does not depend on the step mode. It

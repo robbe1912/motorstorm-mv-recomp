@@ -4,13 +4,14 @@ The wrapper of ApplicationProcessing sets the step mode of the TimeMode of the
 main timer T1 to 1 before the original runs. It stores five 1/60 s words of the
 TOC. Their value is 0x3C888889 * frame / baseline. frame is the host time
 between two calls, stopped at the clamp of HavokUpdate. baseline is the fixed
-step of the TimeMode. The wrapper also stores two 1/30 s words with the time
+step of the TimeMode. The wrapper also stores three 1/30 s words with the time
 of T1 in the frame: frame x the time rate of TimeMode + 0x14, truncated to
-microseconds and stopped at the clamp after the rate. Each mutant of the
-script must fail one case.
-With --elf ELF, the script also reads the game ELF. It decodes the eleven
+microseconds and stopped at the clamp after the rate. One of them is the
+accelerator ramp of GameVehicleSystem::ApplyInputs (0x651ABC). Each mutant of
+the script must fail one case.
+With --elf ELF, the script also reads the game ELF. It decodes the twelve
 instructions that load a 1/30 s or a 1/60 s constant, and it proves that only
-the five ticker sites reach the five ticker words through the TOC register.
+the sites of a word reach that word through the TOC register.
 The game ELF is a private input, so CI runs without --elf.
 """
 import argparse
@@ -33,7 +34,7 @@ TICKER_WORDS = (0xE8A248, 0xE8D144, 0xE8D13C, 0xE88010, 0xE88348)
 TOC = 0xE8A6C0
 OTHER_TOC = 0xE9A128
 # Instruction address, part of the symbol name, word of the TOC, guest constant.
-# The last five sites read 1/60 s. The first six read 1/30 s.
+# The last five sites read 1/60 s. The first seven read 1/30 s.
 SITES = (
     (0x26DAC0, "16MotorStormRender23EvaluateWorldTransforms", 0xE87558, 0x3D088889),
     (0x6DCA50, "24WheelCommandListCallback14RenderPreamble", 0xE8F2B8, 0x3D088889),
@@ -41,15 +42,16 @@ SITES = (
     (0x6DDAA4, "24WheelCommandListCallback17UnblendedCallback", 0xE8F2B8, 0x3D088889),
     (0x6DE0E8, "24WheelCommandListCallback15BlendedCallback", 0xE8F2B8, 0x3D088889),
     (0x6DE730, "24WheelCommandListCallback34UnblendedRenderCommandListCallback", 0xE8F2B8, 0x3D088889),
+    (0x651ABC, "17GameVehicleSystem11ApplyInputs", 0xE8E314, 0x3D088889),
     (0x3EB098, "3evo6Ticker6update", 0xE8A248, 0x3C888889),
     (0x57C9C8, "3evo9GuiWidget10updateTime", 0xE8D144, 0x3C888889),
     (0x57C460, "3evo7GuiBack7process", 0xE8D13C, 0x3C888889),
     (0x2CAA70, "3dlc9GuiWidget10updateTime", 0xE88010, 0x3C888889),
     (0x2E46C8, "3dlc7GuiBack7process", 0xE88348, 0x3C888889),
 )
-# The words of the first six sites, the readers of 1/30 s: two words. The
+# The words of the first seven sites, the readers of 1/30 s: three words. The
 # wrapper writes the time of T1 in the frame, in seconds, into each.
-SECOND_WORDS = (SITES[0][2], SITES[1][2])
+SECOND_WORDS = (SITES[0][2], SITES[1][2], SITES[6][2])
 # opcode: mnemonic of the D-form loads and stores, and of the two forms that
 # make an address from the TOC register.
 D_FORM = {32: "lwz", 33: "lwzu", 34: "lbz", 35: "lbzu", 36: "stw", 37: "stwu", 38: "stb", 39: "stbu",
@@ -162,7 +164,7 @@ def formed(elf, starts, hit, displacement):
 
 
 def check_sites(path):
-    """Decode the eleven sites and prove the readers of the five ticker words. Returns the words."""
+    """Decode the twelve sites and prove the readers of the words. Returns the ticker words."""
     import capstone
 
     decode = capstone.Cs(capstone.CS_ARCH_PPC, capstone.CS_MODE_64 | capstone.CS_MODE_BIG_ENDIAN)
@@ -189,7 +191,14 @@ def check_sites(path):
     # 1. Each site of the table.
     for site in SITES:
         decode_site(*site)
-    print(f"PASS: 11 sites of {Path(path).name} are lfs through r2 and read their constant")
+    print(f"PASS: {len(SITES)} sites of {Path(path).name} are lfs through r2 and read their constant")
+    # 1b. The accelerator ramp adds the word: the next instruction is an fadds
+    # of the loaded register, and the one after it stores the sum to +0x04.
+    ramp = SITES[6][0]
+    after = [next(decode.disasm(elf.read(ramp + 4 * i, 4), ramp + 4 * i)).op_str for i in (1, 2)]
+    assert re.fullmatch(r"f\d+, f\d+, f\d+", after[0]) and re.fullmatch(r"f\d+, 4\(r\d+\)", after[1]), (
+        f"0x{ramp + 4:06X} does not add the ramp word and store it to +0x04: {after}")
+    print(f"PASS: 0x{ramp:06X} adds the word and stores it to +0x04")
 
     # 2. Each instruction of the executable sections with r2 as a base register.
     hits, unknown, callers = [], [], defaultdict(set)
@@ -257,7 +266,7 @@ def check_sites(path):
         assert readers == sorted(sites), (
             f"0x{word:06X}: the readers are {[f'0x{a:06X}' for a in readers]}, "
             f"the sites are {[f'0x{a:06X}' for a in sorted(sites)]}")
-    print(f"PASS: each of the seven words has its sites as the only readers; {len(hits)} r2 instructions, "
+    print(f"PASS: each of the eight words has its sites as the only readers; {len(hits)} r2 instructions, "
           f"{len(tocs)} functions with a TOC")
 
     # 4. No patch table changes a site: each site stays on its lfs.
@@ -267,10 +276,10 @@ def check_sites(path):
     for table in tables:
         for entry in json.loads(table.read_text(encoding="utf-8")):
             assert int(str(entry["address"]), 0) not in site_addresses, f"{table.name} patches a site"
-    print(f"PASS: the {len(tables)} patch tables hold none of the 11 sites")
+    print(f"PASS: the {len(tables)} patch tables hold none of the {len(SITES)} sites")
 
     # 5. Three wrong tables must fail.
-    last = SITES[10]
+    last = SITES[-1]
     wrong = [(last[0], last[1], last[2] + 4, last[3], "a wrong word"),
              (last[0], last[1], last[2], 0x3D088889, "a wrong constant"),
              (last[0], "3evo6Ticker6update", last[2], last[3], "a wrong symbol")]
@@ -283,19 +292,19 @@ def check_sites(path):
     without_last = [site[0] for site in SITES if site[2] == last[2] and site[0] != last[0]]
     assert readers_of(last[2]) != without_last, "a site that is missing from the table passed"
     print("PASS: a wrong word, a wrong constant, a wrong symbol and a missing site are rejected")
-    return [site[2] for site in SITES[6:]]
+    return [site[2] for site in SITES[7:]]
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Check the frame-time natives and their seven time words.")
+    parser = argparse.ArgumentParser(description="Check the frame-time natives and their eight time words.")
     parser.add_argument("--elf", type=Path,
-                        help="Also decode the eleven sites of this ELF and prove the readers of the seven words")
+                        help="Also decode the twelve sites of this ELF and prove the readers of the eight words")
     args = parser.parse_args()
     words = list(TICKER_WORDS)
     if args.elf is not None:
         words = check_sites(args.elf)
     else:
-        print("ELF sites: not compared. Pass --elf ELF for the eleven sites and the readers of the words.")
+        print("ELF sites: not compared. Pass --elf ELF for the twelve sites and the readers of the words.")
     out = ROOT / "build/self-tests/frame-time"
     out.mkdir(parents=True, exist_ok=True)
     (out / "ppu_recomp.h").write_text(
@@ -662,8 +671,8 @@ def main():
         ),
         "other-second-word": (
             "fake-clock",
-            "0xE87558u, 0xE8F2B8u};",
-            "0xE87558u, 0xE8F2BCu};",
+            "0xE87558u, 0xE8F2B8u, 0xE8E314u};",
+            "0xE87558u, 0xE8F2B8u, 0xE8E31Cu};",
         ),
         "second-word-with-baseline": (
             "fake-clock",
@@ -714,6 +723,35 @@ def main():
             "writeFrameWords(steps * kFixedStepUs, mode, 1.0f);",
             "writeFrameWords(steps * kFixedStepUs, mode, rate);",
         ),
+        # The accelerator ramp word on its own: the fixture reads it with the
+        # other 1/30 s words, counts the frames of the ramp, and holds the
+        # fixed step at the time rate 0.2.
+        "ramp-word-not-in-table": (
+            "fake-clock",
+            "0xE87558u, 0xE8F2B8u, 0xE8E314u};",
+            "0xE87558u, 0xE8F2B8u};",
+        ),
+        "ramp-word-without-rate": (
+            "fake-clock",
+            "for (const auto word : kFrameSecondWords) vm_write32(word, t1Bits);",
+            "for (const auto word : kFrameSecondWords) vm_write32(word, t1Bits);\n"
+            "    { std::uint32_t hostBits = 0; std::memcpy(&hostBits, &frame, sizeof(hostBits));\n"
+            "      vm_write32(0xE8E314u, hostBits); }",
+        ),
+        "ramp-word-fixed-step-with-rate": (
+            "fake-clock",
+            "writeFrameWords(steps * kFixedStepUs, mode, 1.0f);",
+            "writeFrameWords(steps * kFixedStepUs, mode, 1.0f);\n"
+            "        if (rate != 1.0f) {\n"
+            "            const float scaled = std::min(\n"
+            "                static_cast<float>(static_cast<double>(rate) *\n"
+            "                                   static_cast<double>(steps * kFixedStepUs) * 1e-6),\n"
+            "                0.050847456f);\n"
+            "            std::uint32_t scaledBits = 0;\n"
+            "            std::memcpy(&scaledBits, &scaled, sizeof(scaledBits));\n"
+            "            vm_write32(0xE8E314u, scaledBits);\n"
+            "        }",
+        ),
     }
     rejected = []
     for name, (variant, before, after) in mutations.items():
@@ -735,11 +773,11 @@ def main():
     (out / "result.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
     scale = next(case for case in results if case["mode"] == "scale")
     for line in scale["stdout"].splitlines():
-        if line.startswith("scale "):
+        if line.startswith(("scale ", "ramp ")):
             print(line)
     print(
         "PASS native frame time: step mode of T1, countdown, ticker words by the mode "
-        f"step, two 1/30 s words with the time of T1 in seconds, base arm, T1 rate log and "
+        f"step, three 1/30 s words with the time of T1 in seconds, base arm, T1 rate log and "
         f"{len(rejected)} mutants"
     )
 

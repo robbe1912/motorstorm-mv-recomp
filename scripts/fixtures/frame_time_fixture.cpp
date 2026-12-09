@@ -82,10 +82,11 @@ static const std::uint64_t start = object + 0x8C;
 static const std::uint64_t secsWord = 0x10064124;
 static const std::uint64_t ticksWord = 0x1013A634;
 static const std::uint64_t frameWords[] = {0xE8A248, 0xE8D144, 0xE8D13C, 0xE88010, 0xE88348};
-// The two 1/30 s words of the ELF. The wrapper writes the time of T1 in seconds.
-static const std::uint64_t secondWords[] = {0xE87558, 0xE8F2B8};
+// The three 1/30 s words of the ELF. The wrapper writes the time of T1 in
+// seconds. The third word is the accelerator ramp of ApplyInputs (0x651ABC).
+static const std::uint64_t secondWords[] = {0xE87558, 0xE8F2B8, 0xE8E314};
 
-// The seven words that the frame-time wrapper stores.
+// The eight words that the frame-time wrapper stores.
 static std::set<std::uint64_t> timeWords() {
     std::set<std::uint64_t> words(std::begin(frameWords), std::end(frameWords));
     words.insert(std::begin(secondWords), std::end(secondWords));
@@ -282,6 +283,14 @@ static float decode(std::uint64_t word) {
     return seconds;
 }
 
+// The 1/30 s words hold one value.
+static bool oneSecondWord() {
+    for (const auto word : secondWords)
+        if (load<4>(word) != load<4>(secondWords[0]))
+            return false;
+    return true;
+}
+
 static void checkFrameTime() {
     resetFrame(16666); // One fixed step at 60 Hz.
     const auto first = std::chrono::steady_clock::now();
@@ -291,8 +300,8 @@ static void checkFrameTime() {
     const auto beforeSecond = std::chrono::steady_clock::now();
     callApplication();
     const auto last = std::chrono::steady_clock::now();
-    check(appCalls == 2 && writes == 7,
-          "one store for each of the five 1/60 s words and of the two 1/30 s words");
+    check(appCalls == 2 && writes == 8,
+          "one store for each of the five 1/60 s words and of the three 1/30 s words");
     for (const auto word : frameWords)
         check(load<4>(word) == load<4>(frameWords[0]), "the five words hold one value");
     // The word is the frame time of the host times frame / baseline. At this
@@ -302,16 +311,16 @@ static void checkFrameTime() {
     const double outer = std::chrono::duration<double>(last - first).count();
     check(seconds >= 0.049f && static_cast<double>(seconds) <= outer * 1.0001,
           "the words decode to the frame time of the host");
-    // The two 1/30 s words hold the frame of the host in seconds at the rate 1.0.
+    // The three 1/30 s words hold the frame of the host in seconds at the rate 1.0.
     const float frameSeconds = decode(secondWords[0]);
-    check(load<4>(secondWords[1]) == load<4>(secondWords[0]) && frameSeconds >= 0.049f &&
+    check(oneSecondWord() && frameSeconds >= 0.049f &&
               static_cast<double>(frameSeconds) <= outer * 1.0001,
           "the 1/30 s words decode to the frame time of the host");
     // The next call holds the interval since the last call, not since the first.
     callApplication();
     const auto end = std::chrono::steady_clock::now();
     const float third = decode(frameWords[0]);
-    check(writes == 14, "each call stores the seven words again");
+    check(writes == 16, "each call stores the eight words again");
     // A stall of 49 ms or more between the two calls makes the new interval
     // long too. The measured time of both calls shows such a stall.
     const double span = std::chrono::duration<double>(end - beforeSecond).count();
@@ -365,7 +374,7 @@ static void checkT1Log(bool words, bool logged, const char *capture) {
     check(appCalls == 122, "each call reaches the original");
     if (words) {
         // The log adds no write and does not change the time of the words.
-        check(fixedOn || writes == 121 * 7, "the log adds no write");
+        check(fixedOn || writes == 121 * 8, "the log adds no write");
         check(load<4>(frameWords[0]) == 0x3C888889u, "the log does not change the value of the words");
     } else {
         check(writes == 0, "MS_FRAME_TIME=0: the wrapper logs and writes no word");
@@ -399,7 +408,7 @@ struct Scale {
     std::uint32_t frameUs, baselineUs;
     std::uint32_t rateBits; // TimeMode + 0x14, the float time rate of T1.
     std::uint32_t bits;     // The word that the five readers of 1/60 s load.
-    // The word that the six readers of 1/30 s load: the time of T1 in seconds.
+    // The word that the seven readers of 1/30 s load: the time of T1 in seconds.
     std::uint32_t secondBits;
 };
 
@@ -407,7 +416,7 @@ struct Scale {
 // frames at the two fixed steps of the game, a frame that equals the baseline
 // (the guest constant), and a frame over the clamp of HavokUpdate (0x3D50456C).
 // They do not get the time rate.
-// The two 1/30 s words hold the time of T1: rate x frame, truncated to
+// The three 1/30 s words hold the time of T1: rate x frame, truncated to
 // microseconds (Timer::Step 0x673800), then stopped at the clamp (HavokUpdate
 // 0x4F0C50). The rate comes first. The rows with the rate 0.2 (0x3E4CCCCD)
 // hold trunc(0.2 x frame) = 6666, 4444, 3333 and 20000 us. The last row is
@@ -430,15 +439,15 @@ static const Scale scales[] = {
     {100000u, 16666u, 0x3E4CCCCDu, 0x3D50478Fu, 0x3CA3D70Au},
 };
 
-// The five 1/60 s words and the two 1/30 s words that the script reads from
+// The five 1/60 s words and the three 1/30 s words that the script reads from
 // the ELF are the words of the fixture.
 static void checkScale(char **argv) {
     for (unsigned i = 0; i < 5; ++i)
         check(std::strtoull(argv[2 + i], nullptr, 16) == frameWords[i],
               "the five words of the ELF are the words of the fixture");
-    for (unsigned i = 0; i < 2; ++i)
+    for (unsigned i = 0; i < 3; ++i)
         check(std::strtoull(argv[7 + i], nullptr, 16) == secondWords[i],
-              "the two 1/30 s words of the ELF are the words of the fixture");
+              "the three 1/30 s words of the ELF are the words of the fixture");
     stepMainTimer = true;
     for (const auto &scale : scales) {
         resetFrame(scale.baselineUs);
@@ -452,14 +461,32 @@ static void checkScale(char **argv) {
         for (const auto word : secondWords)
             check(load<4>(word) == scale.secondBits,
                   "the 1/30 s word is the time of T1 in seconds");
-        float rate = 0.0f;
+        // The accelerator ramp of GameVehicleSystem::ApplyInputs (0x651ABC):
+        // the accelerator of the vehicle rises by the ramp word for each frame
+        // with a higher request. The ramp needs 1 / (rate x frame) frames, within
+        // one frame, to reach 1.0.
+        float rate = 0.0f, ramp = 0.0f, pedal = 0.0f;
         std::memcpy(&rate, &scale.rateBits, sizeof(rate));
-        std::printf("scale frame_us=%u baseline_us=%u rate=%g word=0x%08X second=0x%08X\n",
+        std::memcpy(&ramp, &scale.secondBits, sizeof(ramp));
+        unsigned frames = 0;
+        while (pedal < 1.0f && frames < 100000) {
+            pedal += ramp;
+            ++frames;
+        }
+        const double step = static_cast<double>(rate) * scale.frameUs * 1e-6;
+        const double gameFrame = step < 0.050847456 ? step : 0.050847456;
+        const double expected = 1.0 / gameFrame;
+        check(frames + 1.01 >= expected && frames <= expected + 1.01,
+              "the accelerator ramp takes one second of game time");
+        std::printf("ramp frame_us=%u rate=%g frames=%u seconds=%g\n", scale.frameUs, rate, frames,
+                    frames * gameFrame);
+        std::printf("scale frame_us=%u baseline_us=%u rate=%g word=0x%08X second=0x%08X ramp=0x%08X\n",
                     scale.frameUs, scale.baselineUs, rate,
                     static_cast<unsigned>(load<4>(frameWords[0])),
-                    static_cast<unsigned>(load<4>(secondWords[0])));
+                    static_cast<unsigned>(load<4>(secondWords[0])),
+                    static_cast<unsigned>(load<4>(secondWords[2])));
     }
-    check(written == timeWords(), "the wrapper stores the seven words and no other address");
+    check(written == timeWords(), "the wrapper stores the eight words and no other address");
     // A paused T1 has the step 0 (Timer::Step 0x673744). The words hold the
     // step of the host: the ticker of the pause menu keeps its speed.
     resetFrame(16667);
@@ -495,8 +522,8 @@ static void checkStepMode() {
     std::set<std::uint64_t> expected = timeWords();
     expected.insert(modeStepMode);
     callApplication();
-    check(writes == 8 && written == expected,
-          "the second call stores the seven words and the step mode once");
+    check(writes == 9 && written == expected,
+          "the second call stores the eight words and the step mode once");
     // A mode with step mode 1, the word of a tree with the DT4 table: the mode
     // gets no store.
     resetFrame(16666);
@@ -506,7 +533,7 @@ static void checkStepMode() {
     check(load<8>(modeStep) == 16666 && load<4>(modeStepCount) == 1 &&
               load<8>(mainTimerStep) == 25000,
           "a mode with step mode 1 keeps its step and its fixed step count");
-    check(writes == 7 && written == timeWords(),
+    check(writes == 8 && written == timeWords(),
           "a mode with step mode 1 gets no store");
     // g_pGlobalVars is 0: the wrapper reads its slot and its pointer, then no
     // word through the null pointer. The original skips T1 too (0x11280).
@@ -576,15 +603,14 @@ static void checkFixedStep() {
     fakeTime += std::chrono::microseconds(22000);
     callApplication();
     check(load<8>(mainTimerStep) == 16667, "fixed step: 22 ms gives 1 step");
-    check(std::abs(decode(secondWords[0]) - 1.0f / 60.0f) < 1e-5f &&
-              load<4>(secondWords[1]) == load<4>(secondWords[0]),
+    check(std::abs(decode(secondWords[0]) - 1.0f / 60.0f) < 1e-5f && oneSecondWord(),
           "fixed step: the 1/30 s words hold 1 fixed step");
     fakeTime += std::chrono::microseconds(28000);
     callApplication();
     check(load<8>(mainTimerStep) == 2 * 16667, "fixed step: 28 ms after 22 ms gives 2 steps");
     check(std::abs(decode(frameWords[0]) - 2.0f / 60.0f) < 1e-5f,
           "fixed step: ticker words agree with 2 fixed steps");
-    check(std::abs(decode(secondWords[0]) - 2.0f / 60.0f) < 1e-5f,
+    check(std::abs(decode(secondWords[0]) - 2.0f / 60.0f) < 1e-5f && oneSecondWord(),
           "fixed step: the 1/30 s words hold 2 fixed steps");
     check(load<8>(modeStep) == 16667, "fixed step: mode baseline restored after 2-step call");
     fakeTime += std::chrono::microseconds(22000);
@@ -619,8 +645,7 @@ static void checkFixedStep() {
     fakeTime += std::chrono::microseconds(22000);
     callApplication();
     check(load<8>(mainTimerStep) == 16667 &&
-              std::abs(decode(secondWords[0]) - 1.0f / 60.0f) < 1e-5f &&
-              load<4>(secondWords[1]) == load<4>(secondWords[0]),
+              std::abs(decode(secondWords[0]) - 1.0f / 60.0f) < 1e-5f && oneSecondWord(),
           "fixed step: the 1/30 s words hold 1 fixed step at the time rate 0.2");
     store<4>(mode + 0x14, 0x3F800000u);
 
@@ -696,7 +721,7 @@ static int runFixture(int argc, char **argv) {
     const bool scale = !std::strcmp(argv[1], "scale");
     const bool t1 = !std::strcmp(argv[1], "t1-log") || !std::strcmp(argv[1], "t1-log-original") ||
                     !std::strcmp(argv[1], "t1-no-log") || !std::strcmp(argv[1], "t1-pace-log");
-    check(argc == (t1 ? 3 : scale ? 9 : 2), "fixture arguments");
+    check(argc == (t1 ? 3 : scale ? 10 : 2), "fixture arguments");
     if (!std::strcmp(argv[1], "countdown"))
         checkCountdown();
     else if (!std::strcmp(argv[1], "transitions"))
