@@ -6054,6 +6054,27 @@ when `gpu_generation` is not 0 and differs from `cpu_generation`. Only
 `cpu_surface_written` raises `gpu_generation`, and it stamps the slot. So a
 copy never uses the stamp of an earlier occupant of the slot.
 
+
+Measured result of the five switches (2026-12-09; host A; K exe `36921590796e`, which is
+`main` `32347b97` + PR 471 + this change; replay
+`normal-play-profile-menu-boot-settled-ticket.json`; alternating arms; clean runs only).
+
+- `RSX_NO_BATCH_RETIRE=1` alone: 5 runs per arm. Ride p50 21.40 +- 1.03 against 20.45 +- 0.65
+  ms (delta -0.94 ms, Welch t -1.73); ride mean -0.88 ms (t -2.37); frames over 33 ms 4.76
+  against 3.95 % (-0.81 points, t -1.65). Last 1800 frames: mean -1.52 ms (t -2.41), p90 -3.41 ms
+  (t -3.12), p99 -6.54 ms (t -2.61). An earlier chain with 2 runs per arm gave p50 -1.57 ms
+  (t -3.48).
+- `RSX_COPY_INTO_WRITER_BATCH=1`: the race-load stall in 2 of 2 runs. After the race load the
+  game draws the old menu and reads no pad command again. Do not use this switch.
+- `RSX_HEAD_HINT=1` and `RSX_SERVICE_AT_BOUNDARY=1`: one valid run each (p50 21.59 and
+  20.73 ms against `k0` 20.82 +- 0.63 ms). No statement.
+- `RSX_FENCE_NONBLOCK=1`: 0 valid runs in 2 (one race-load stall, one ride without a detected
+  target). No statement.
+- All five on: the race-load stall in 6 of 8 runs.
+
+Each switch stays off by default. A switch becomes the default only with its own measurement
+and a visual check of the user.
+
 ## Render target feedback snapshot (#472)
 
 Game-repository change to `rsx_d3d12_backend.c` (PR #472); not ported to the
