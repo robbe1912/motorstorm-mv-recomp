@@ -5725,3 +5725,58 @@ an inherited `SPURS_PM_DIAG=1` stays live. That matches the two switches the
 same function already holds, `SPURS_PM_CLAIMLOG` and `SPURS_PM_PIPE`; both of
 those were left as they are, because each is read once per process and each
 guards its whole body.
+
+## RSX flip pipeline 1 of 5: the idle pump takes no lock for an empty queue
+
+Fork branch `perf/rsx-flip-pipeline` on `combined`, commit `c34394ae`
+(`perf(rsx): guard idle pump with head hint`). Carried into
+`vendor/ps3recomp/libs/video/rsx_cpu_surface.inc`. This game tree is a port.
+The fork file and the game file are not equal, so the game commit applies the
+same change to the lines of this tree.
+
+Reason: item 8 of the brief `rsx_flip_pipeline.md`.
+`rsx_d3d12_backend_pump_messages` calls `cpu_surface_snapshot_pending` and
+`cpu_surface_service(0)` at every pump. The frame clock pumps every 1 to 2 ms,
+so about 20 times per frame. Both calls take `s_cpu_surface_lock`, also when
+the queue is empty. The client takes the same lock in `cpu_surface_request`.
+`cpu_surface_flush_wanted` reads the atomic head of the queue first. The two
+other calls now read it too.
+
+1. `rsx_cpu_surface.inc`: `RSX_HEAD_HINT=1` makes `cpu_surface_service` and
+   `cpu_surface_snapshot_pending` return before the lock while the atomic head
+   of the queue is null. The switch is off by default. Only the value `1` is
+   on. `cpu_surface_init` reads it once. The owner registration of
+   `cpu_surface_service` stays first. With the switch off, each site reads one
+   static and takes the old path. Pass it with `run.py --rsx-switch
+   RSX_HEAD_HINT=1`. `run.py` strips an inherited `RSX_*` variable.
+2. No wake is lost. The client queues its request, then sets the FIFO kick
+   event. A request that arrives after the head read of one pump sets the
+   event after that read. The event is auto-reset. The next wait of the frame
+   clock returns at once, and the next pump serves the request. Such a
+   request waits for one pump period, at most.
+3. `cpu_surface_shutdown` prints one line per switch of this series to the
+   renderer log (`native.err`), also when the switch is off:
+   `[RSX_FLIP_PIPELINE] switch=RSX_HEAD_HINT on=1 ran=N fell_back=M
+   wait_ms=X.XXX`.
+   - `ran` counts the lock acquisitions that the hint spared. An idle pump
+     counts two: one in `cpu_surface_service` and one in
+     `cpu_surface_snapshot_pending`.
+   - `fell_back` counts the calls with the switch on that took the lock,
+     because a request was queued.
+   - `wait_ms` is the sum of host milliseconds that the process waited on the
+     new path. The new path of this switch never waits, so the value is 0.
+
+The line does not show a frame time. It does not count the lock traffic of the
+client. It does not tell how long a request waited for its pump.
+
+Checks:
+- `python scripts/check_rsx_flip_pipeline.py` (Windows, `vc_run.py`; Linux,
+  `mv-ci-linux:latest`): exit 0. Scenario `head-hint`: the switch off gives
+  the trace of the old statements, the switch on takes no lock in 3 idle
+  pumps and `ran=6 fell_back=2`. 4 mutants rejected.
+
+Measured result: none. A/B pending.
+
+Limits: the estimate of the brief is below 0.1 ms per frame. The pump still
+reads the environment switch statics and the head of the queue. The client
+side of the lock is not changed.

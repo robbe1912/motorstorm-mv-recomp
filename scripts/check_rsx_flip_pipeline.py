@@ -1,0 +1,241 @@
+"""Game-free checks for the switches of the RSX flip pipeline.
+
+The switches are off by default. The launcher passes one with
+--rsx-switch RSX_<NAME>=1. This check compiles the production CPU surface
+unit (rsx_cpu_surface.inc) and submit_record_capacity of
+rsx_d3d12_backend.c against the authored GPU and queue model of
+scripts/fixtures/rsx_flip_pipeline.c. For each scenario it:
+1. runs the switch off, and a reference build whose new sites are reverted
+   to the old statements. The two outputs must be equal.
+2. runs the switch on. The new path must run, and the [RSX_FLIP_PIPELINE]
+   line of the switch at exit must hold the counts of the scenario.
+3. applies text mutants. Each mutant must fail a run.
+Nothing here measures frame time."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+RUNTIME = ROOT / "vendor/ps3recomp"
+VIDEO = RUNTIME / "libs/video"
+UNIT = VIDEO / "rsx_cpu_surface.inc"
+BACKEND = VIDEO / "rsx_d3d12_backend.c"
+FIXTURE = ROOT / "scripts/fixtures/rsx_flip_pipeline.c"
+MODEL = ROOT / "scripts/fixtures/cpu_surface_prefetch.c"
+SYNC = RUNTIME / "runtime/memory/guest_read_sync.c"
+OUT = ROOT / "build/self-tests/rsx-flip-pipeline"
+
+START = "typedef struct CpuSurfaceRequest {"
+STOP = "static void cpu_surface_snapshot_trace("
+SERVICE = "static void cpu_surface_service("
+CAPACITY = "static void submit_record_capacity(void* context, int present)"
+MODEL_CUT = "typedef struct {\n  ID3D12Resource *res;"
+MODEL_RESUME = "uint8_t *vm_base;"
+LINE = re.compile(r"\[RSX_FLIP_PIPELINE\] switch=(\w+) on=(\d) ran=(\d+) fell_back=(\d+) wait_ms=([\d.]+)")
+
+OWNER = """    LONG owner=InterlockedCompareExchange(&s_cpu_surface_thread,thread,0);
+    if(owner && owner!=thread)cpu_surface_fail("renderer service thread changed",E_FAIL);
+"""
+HINT = "    if(s_rsx_flip_head_hint.on) {\n        if(!s_cpu_surface_head) { s_rsx_flip_head_hint.ran++; return%s; }   /* unlocked hint, as in flush_wanted */\n        s_rsx_flip_head_hint.fell_back++;\n    }\n"
+HINT_SERVICE = """    /* RSX_HEAD_HINT=1: an empty hint needs no lock. The owner registration
+     * above stays first: the other services return until it is done. */
+""" + HINT % ""
+HINT_PENDING = "    /* RSX_HEAD_HINT=1: an empty queue holds no snapshot. */\n" + HINT % " 0"
+# The new sites of every switch: (file, new text). The reference build removes
+# them, which gives the old statements. Each must exist exactly once in its file.
+SITES = [("unit", HINT_SERVICE), ("unit", HINT_PENDING)]
+
+# scenario, switch, (ran, fell_back) of the [RSX_FLIP_PIPELINE] line with the
+# switch on, and the mutants. A mutant is (name, file, old, new, mode). A
+# mutant of the off mode moves the old path. A mutant of the on mode breaks
+# the new path.
+SCENARIOS = [
+    dict(scenario="head-hint", switch="RSX_HEAD_HINT", expected=(6, 2), mutants=[
+        ("hint-before-owner", "unit", OWNER + HINT_SERVICE, HINT_SERVICE + OWNER, "on"),
+        ("hint-ignores-switch", "unit",
+         "    if(s_rsx_flip_head_hint.on) {\n        if(!s_cpu_surface_head) { s_rsx_flip_head_hint.ran++; return; }",
+         "    if(s_rsx_flip_head_hint.on || 1) {\n        if(!s_cpu_surface_head) { s_rsx_flip_head_hint.ran++; return; }",
+         "off"),
+        ("snapshot-hint-lost", "unit", HINT_PENDING, "", "on"),
+        ("hint-takes-the-lock", "unit",
+         "if(!s_cpu_surface_head) { s_rsx_flip_head_hint.ran++; return; }",
+         "if(!s_cpu_surface_head) { s_rsx_flip_head_hint.ran++; }", "on"),
+    ]),
+]
+
+
+def function(text, signature):
+    """The production function from its signature to its closing brace."""
+    clean = re.sub(r"/\*[\s\S]*?\*/|//[^\n]*|\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'",
+                   lambda m: " " * len(m.group(0)), text)
+    start = text.index(signature)
+    opening = text.index("{", start)
+    depth, i = 1, opening + 1
+    while depth:
+        depth += (clean[i] == "{") - (clean[i] == "}")
+        i += 1
+    return text[start:i + 1]
+
+
+def compose(unit, backend):
+    model = MODEL.read_text(encoding="utf-8")
+    model = model[:model.index("/* PRODUCTION */")]
+    assert model.count(MODEL_CUT) == 1 and model.count(MODEL_RESUME) == 1
+    for marker in (START, STOP, SERVICE):
+        assert unit.count(marker) == 1, marker
+    region = unit[unit.index(START):unit.index(STOP)]
+    rest = unit[unit.index(SERVICE):]
+    rest = rest.replace(function(rest, "static void cpu_surface_request("), "")
+    assert "static void cpu_surface_request(" not in rest
+    text = FIXTURE.read_text(encoding="utf-8")
+    for marker, value in (("FLIP_MODEL_HEAD", model[:model.index(MODEL_CUT)]),
+                          ("FLIP_MODEL_TAIL", model[model.index(MODEL_RESUME):]),
+                          ("PRODUCTION_REGION", region), ("PRODUCTION_REST", rest),
+                          ("PRODUCTION_CAPACITY", function(backend, CAPACITY))):
+        assert text.count("/* " + marker + " */") == 1, marker
+        text = text.replace("/* " + marker + " */", value)
+    return text
+
+
+def reference(texts):
+    """The production text without its new sites: the old statements."""
+    old = dict(texts)
+    for where, site in SITES:
+        assert old[where].count(site) == 1, site
+        old[where] = old[where].replace(site, "")
+    return old
+
+
+def mutate(texts, where, before, after):
+    assert texts[where].count(before) == 1, before
+    changed = dict(texts)
+    changed[where] = changed[where].replace(before, after)
+    return changed
+
+
+def wait_quiet_host():
+    """A measurement chain owns the host. Compile only when the game is off."""
+    if os.name != "nt":
+        return
+    while True:
+        listing = subprocess.run(["tasklist", "/FI", "IMAGENAME eq ms1_recomp.exe"], capture_output=True, text=True)
+        if "ms1_recomp.exe" not in listing.stdout:
+            return
+        print("host busy: ms1_recomp.exe runs; waiting 30 s", flush=True)
+        subprocess.run(["timeout", "/t", "30"], capture_output=True)
+
+
+def main():
+    if os.name == "nt" and not (os.environ.get("MV_CLANG") or os.environ.get("CC")):
+        sys.path.insert(0, str(ROOT / "scripts"))
+        from project import build_environment
+        os.environ.update(build_environment())
+    wait_quiet_host()
+    OUT.mkdir(parents=True, exist_ok=True)
+    report = {
+        "qualification": "Production CPU surface unit and submit_record_capacity against the authored GPU and queue model of the fixture. No frame time.",
+        "source_sha256": {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest()
+                          for p in (UNIT, BACKEND, FIXTURE, MODEL, Path(__file__))},
+        "commands": [],
+        "mutants_rejected": [],
+        "passed": False,
+    }
+
+    def save():
+        (OUT / "result.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+
+    compiler = (os.environ.get("MV_CLANG") or os.environ.get("CC") or shutil.which("clang-cl")
+                or shutil.which("clang") or shutil.which("cc"))
+    assert compiler, "No C compiler found; set CC"
+    msvc = Path(compiler).name.lower() in ("cl", "cl.exe", "clang-cl", "clang-cl.exe")
+    video, include = VIDEO, RUNTIME / "include"
+
+    def build(name, texts):
+        folder = OUT / name
+        folder.mkdir(exist_ok=True)
+        c = folder / "check.c"
+        c.write_text(compose(texts["unit"], texts["backend"]), encoding="utf-8")
+        exe = folder / ("check.exe" if os.name == "nt" else "check")
+        if msvc:
+            cmd = [compiler, "/nologo", "/O2", "/UNDEBUG", "/std:c11", "/I" + str(video), "/I" + str(include),
+                   str(c), str(SYNC), "/Fo" + str(folder) + os.sep, "/Fe" + str(exe)]
+        else:
+            cmd = [compiler, "-std=c11", "-O2", "-UNDEBUG", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
+                   "-Wno-unused-parameter", "-I" + str(video), "-I" + str(include), str(c), str(SYNC), "-o", str(exe)]
+        r = subprocess.run(cmd, capture_output=True, text=True)
+        (folder / "build.log").write_text(r.stdout + r.stderr, encoding="utf-8")
+        report["commands"].append({"name": name, "command": cmd, "returncode": r.returncode, "kind": "build"})
+        save()
+        assert r.returncode == 0, name + ": " + r.stdout + r.stderr
+        return exe
+
+    def run(exe, scenario, mode):
+        r = subprocess.run([str(exe), scenario, mode], capture_output=True, text=True, timeout=300)
+        (exe.parent / ("run-" + scenario + "-" + mode + ".log")).write_text(r.stdout + r.stderr, encoding="utf-8")
+        report["commands"].append({"name": exe.parent.name, "arguments": [scenario, mode], "returncode": r.returncode,
+                                   "kind": "run", "stdout": r.stdout, "stderr": r.stderr})
+        save()
+        return r
+
+    def switches(r):
+        """The [RSX_FLIP_PIPELINE] lines of a run: name -> (on, ran, fell_back, wait_ms)."""
+        found = [m.groups() for m in LINE.finditer(r.stderr)]
+        assert found and len({f[0] for f in found}) == len(found), r.stderr
+        return {name: (int(on), int(ran), int(fell), float(wait)) for name, on, ran, fell, wait in found}
+
+    def failure(r, scenario, mode):
+        """None when the run passes its mode, else the reason."""
+        if r.returncode:
+            lines = [line for line in r.stderr.splitlines() if line.startswith("FAIL")]
+            return "exit %d: %s" % (r.returncode, lines[-1] if lines else r.stderr.strip()[-300:])
+        if "PASS:" not in r.stdout or "FAIL" in r.stderr:
+            return "no PASS line"
+        counts = switches(r).get(scenario["switch"])
+        if counts is None:
+            return "no [RSX_FLIP_PIPELINE] line for " + scenario["switch"]
+        if mode == "off":
+            return None if counts == (0, 0, 0, 0.0) else "switch off: " + str(counts)
+        ran, fell_back = scenario["expected"]
+        if counts[0] == 1 and counts[1:3] == (ran, fell_back):
+            return None
+        return "switch on: %s, expected ran=%d fell_back=%d" % (counts, ran, fell_back)
+
+    texts = {"unit": UNIT.read_text(encoding="utf-8"), "backend": BACKEND.read_text(encoding="utf-8")}
+    actual = build("actual", texts)
+    old = build("reference", reference(texts))
+    for scenario in SCENARIOS:
+        name = scenario["scenario"]
+        off, before = run(actual, name, "off"), run(old, name, "off")
+        reason = failure(off, scenario, "off") or failure(before, scenario, "off")
+        assert reason is None, name + " off: " + reason
+        assert off.stdout == before.stdout, name + " off: the old path changed:\n" + off.stdout + "---\n" + before.stdout
+        print("PASS " + name + " off: same trace as the old statements")
+        on = run(actual, name, "on")
+        reason = failure(on, scenario, "on")
+        assert reason is None, name + " on: " + reason
+        assert on.stdout != off.stdout, name + " on: the trace did not change"
+        print("PASS " + name + " on: ran=%d fell_back=%d" % scenario["expected"])
+
+    for scenario in SCENARIOS:
+        for name, where, before, after, mode in scenario["mutants"]:
+            exe = build("mutant-" + name, mutate(texts, where, before, after))
+            reason = failure(run(exe, scenario["scenario"], mode), scenario, mode)
+            assert reason is not None, "mutant survived: " + name
+            report["mutants_rejected"].append(name)
+            save()
+            print("PASS mutant " + name + " rejected (" + mode + "): " + reason)
+
+    report["passed"] = True
+    save()
+    print("PASS: RSX flip pipeline switches, %d scenarios and %d mutants rejected" % (
+        len(SCENARIOS), sum(len(s["mutants"]) for s in SCENARIOS)))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
