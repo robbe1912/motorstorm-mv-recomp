@@ -662,11 +662,11 @@ static int spurs_kick_mark(struct SpursInst* si)
 }
 static void spurs_kick_wake(struct SpursInst* si)
 {
+    spurs_lane_trace(0, SPURS_LANE_KICK, 0, 0);
     AcquireSRWLockShared(&si->timer_lock);
     if (si->poll_timer) spurs_poll_wake(si->poll_timer);
     ReleaseSRWLockShared(&si->timer_lock);
 }
-    spurs_lane_trace(0, SPURS_LANE_KICK, 0, 0);
 
 /* SPU lock-line commit publication wake (upstream 84a8cddf). Runs outside
  * si->lock when an SPU PUTLLC/PUTLLUC commits a write to the request line
@@ -2060,8 +2060,8 @@ static DWORD WINAPI spurs_pm_worker(LPVOID p)
         spurs_trace_flush(&self_trace, &self_trace_count);
         ps3_spurs_scheduler_worker_begin(&slot->trace);
         int trace_result=
-#endif
         spurs_lane_trace(slot->spu_num, SPURS_LANE_RUN_BEGIN, slot->wid, 0);
+#endif
         spu_run_policy_module(slot->fn, slot->image_id, slot->pm, slot->pm_size,
                               slot->data, slot->wid, slot->ea, slot->spu_num);
         unsigned polls = g_spurs_pm_polls;
