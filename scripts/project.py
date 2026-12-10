@@ -100,6 +100,7 @@ def main():
                    help='Build the opt-in raw GetDepth/PixelBuffer Lock observer (default off)')
     b.add_argument('--menu-boot',action=argparse.BooleanOptionalAction,default=True,help='Boot supported original targets directly to PLAY')
     b.add_argument('--havok-threads',action='store_true',help='Bind the opt-in Havok PPU worker count switch (default off: game count)')
+    b.add_argument('--vehicle-step-log',action='store_true',help='Bind the vehicle step rate observers of the [vstep] log (default off)')
     b.add_argument('--native-memory-copy',action='store_true',help='Bind the native copy of the lifted memcpy (default off: the lifted function copies)')
     b.add_argument('--frame-time',action=argparse.BooleanOptionalAction,default=True,help='Bind the measured game step, race countdown and UI step')
     b.add_argument('--capture-jobs',action='store_true',help='Build bounded atomic, SPU execution, scheduler and verified queue-call capture')
@@ -186,6 +187,7 @@ def main():
         havok_threads = args.havok_threads and hashlib.sha256(c['elf'].read_bytes()).hexdigest() == PRODUCTION.elf_sha256
         memory_copy = args.native_memory_copy and hashlib.sha256(c['elf'].read_bytes()).hexdigest() == PRODUCTION.elf_sha256
         frame_time = args.frame_time and hashlib.sha256(c['elf'].read_bytes()).hexdigest() == PRODUCTION.elf_sha256
+        vehicle_step_log = args.vehicle_step_log and hashlib.sha256(c['elf'].read_bytes()).hexdigest() == PRODUCTION.elf_sha256
         command.append(f'-DPORT_OPTIMIZE_RENDERER={"ON" if args.optimize_renderer else "OFF"}')
         command.append(f'-DPORT_OPTIMIZE_GUEST={"ON" if args.optimize_guest else "OFF"}')
         command.append(f'-DPORT_PPU_FM3={args.ppu_fastmem3}')
@@ -222,6 +224,7 @@ def main():
                         f'-DPORT_HAVOK_THREADS={"ON" if havok_threads else "OFF"}',
                         f'-DPORT_NATIVE_MEMORY_COPY={"ON" if memory_copy else "OFF"}',
                         f'-DPORT_NATIVE_FRAME_TIME={"ON" if frame_time else "OFF"}',
+                        f'-DPORT_VEHICLE_STEP_LOG={"ON" if vehicle_step_log else "OFF"}',
                         f'-DPORT_TARGET_ELF={c["elf"]}'])
         logs=ROOT/'temp/builds'/datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%S.%fZ')
         logged_run(command,logs/'configure.log',env=env)
@@ -261,6 +264,7 @@ def main():
         identity['native_depth_query']=args.depth_observer
         identity['build_preset']=args.preset
         identity['havok_threads']=havok_threads
+        identity['vehicle_step_log']=vehicle_step_log
         identity['memory_copy']=memory_copy
         identity['renderer_optimization']=json.loads((binary/'renderer-optimization.json').read_text())
         if identity['renderer_optimization']['enabled'] != args.optimize_renderer:
@@ -295,7 +299,7 @@ def main():
         if args.native_particle_thresholds:
             identity['native_particle_binding']=json.loads((binary/'native-particle-input/identity.json').read_text())
             identity['native_particle_binding_generator_sha256']=hashlib.sha256((ROOT/'scripts/native_particle_binding.py').read_bytes()).hexdigest()
-        if menu_boot or havok_threads or args.native_world_transforms or args.native_job_wait or args.native_visibility or args.native_pcm_cubic or args.native_particle_random or args.native_particle_collisions or args.native_visibility_batch or args.native_vehicle_update or args.native_particle_kernel or args.native_pvs or args.depth_observer or args.capture_jobs or memory_copy or frame_time:
+        if menu_boot or havok_threads or args.native_world_transforms or args.native_job_wait or args.native_visibility or args.native_pcm_cubic or args.native_particle_random or args.native_particle_collisions or args.native_visibility_batch or args.native_vehicle_update or args.native_particle_kernel or args.native_pvs or args.vehicle_step_log or args.depth_observer or args.capture_jobs or memory_copy or frame_time:
             identity['native_world_binding']=json.loads((binary/'native-world-binding.json').read_text())
             identity['native_world_sources_sha256']={str(p.relative_to(ROOT)):hashlib.sha256(p.read_bytes()).hexdigest()
                 for p in sorted((ROOT/'src/motorstorm').glob('*')) if p.is_file()}

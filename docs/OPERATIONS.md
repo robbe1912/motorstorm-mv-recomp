@@ -552,6 +552,47 @@ The hook does not change the step order, the substeps, or the stack size of a
 thread (256 KiB). `python scripts/check_havok_threads.py` checks the launcher
 lines, the registration, the hook and the lifted body.
 
+### Vehicle step log
+
+The game runs one Havok step for each frame. `HavokUpdate` (`0x4F0BF0`) takes
+the full frame time. `HavokSystem::Update` (`0x4F05D0`) runs two vehicle half
+steps of half the frame time. A half step sets the count of the PPU iterations
+of `Vehicle::update`. See
+[Vehicle Step Rate and the Frame Time](research/VEHICLE_STEP_RATE.md).
+
+Build with `python scripts/project.py build --vehicle-step-log`. Then start
+with `--vehicle-step-log 1`. The launcher sets `MS_VEHICLE_STEP_LOG=1` and
+records it in `launch.json`. The value 1 needs a build with the identity flag
+`vehicle_step_log`. Without that build, the launcher stops and starts no
+process. An unset value or 0 prints nothing.
+
+The hook `src/motorstorm/vehicle_step_log.cpp` wraps six lifted functions:
+`HavokUpdate`, `HavokSystem::Update`, `applyActionPreUpdate`,
+`applyActionPostPostUpdate`, `applyCarAction` and `applyBikeAction`. It reads
+the float argument and one word of the action. It writes no guest memory. It
+prints one line to `native.err` for each second on the game thread:
+
+`[vstep] wall_us=<n> frames=<n> skip=<n> substeps=<a/b/c/d/e/f/g/h> pre=<n> fixed=<n> n=<a/b/c/d/e/f/g/h> vel=<n> chassis=<n> car=<n> bike=<n> chassis_max_frame=<n> pre_dt_ms=<mean>/<max>`
+
+- `frames` is the count of `HavokUpdate` calls with one step or more. `skip`
+  is the count of calls without a step.
+- `substeps` is the histogram of `HavokSystem::Update` calls per frame.
+- `pre` is the count of `applyActionPreUpdate` calls. `fixed` is the count of
+  them with a half step above 16.694 ms.
+- `n` is the histogram of the iteration count of the PPU loop.
+- `vel` is the count of `applyActionPostPostUpdate` calls. `chassis` is the
+  count of `applyCarAction` and `applyBikeAction` calls. `car` and `bike`
+  are the two parts. `chassis_max_frame` is the largest count of one frame.
+- `pre_dt_ms` is the mean and the maximum half step in milliseconds.
+- Each histogram has 8 buckets. Buckets 0 to 6 hold exact counts. Bucket 7
+  holds 7 and more.
+
+The code predicts these values. At 30 FPS: `substeps` in bucket 1, `n` in
+bucket 8, and a `pre_dt_ms` maximum near 16.67. At 60 FPS: `n` in bucket 4
+and a maximum near 8.33. No run of this log exists yet.
+`python scripts/check_vehicle_step_log.py` checks the launcher lines, the
+registration, the hook and the lifted bodies.
+
 ### Native memory copy
 
 The lifted `memcpy` (`func_00C1F8F8`) costs 0.25 ms of each frame on the main

@@ -118,11 +118,13 @@ The main timer gets its time mode from three time modes of the game:
 | 3 | 0x46E018 | 0x400400 | `func_0046DFE4` (`Config::Config`), time mode at `Config + 0x08` | step mode 0 to 1 | Menu and vehicle preview timer: the frame time is measured |
 | 4 | 0x46E064 | 0x40044C | `func_0046DFE4` (`Config::Config`), time mode at `Config + 0x30` | step mode 0 to 1 | `Config::GoAsync` transition timer: the frame time is measured |
 
-`HavokUpdate` runs `ceil(frame time x 59)` physics substeps for each frame
-and divides the frame time by that count, so one substep is at most 16.95 ms.
-A frame over 50.8 ms gets 3 substeps of 1/59 s. The table does not change
-this logic: at 30 FPS the game runs 2 substeps of 16.7 ms for each frame, the
-step of the console.
+`HavokUpdate` (`0x4F0BF0`) runs one `HavokSystem::Update(frame time)` call for
+each frame. The data byte `forceOneIteration` (`0x10066028`) is 1 in the ELF,
+and no code writes it. The loop with `ceil(frame time x 59)` substeps is in
+the function and is not reached. The table does not change this logic: at
+30 FPS the game runs one Havok step of 33.3 ms and two vehicle half steps for
+each frame. See
+[Vehicle Step Rate and the Frame Time](research/VEHICLE_STEP_RATE.md).
 
 Limits of the four entries:
 
@@ -331,6 +333,15 @@ is the base arm of the default build in one executable. See
 `python scripts/check_frame_time.py` checks the step mode of the main game
 timer, the countdown, the five words, the three 1/30 s words, the accelerator
 ramp and the T1 log.
+
+The vehicle step observers are off by default: `python scripts/project.py
+build --vehicle-step-log` binds six lifted functions to
+`src/motorstorm/vehicle_step_log.cpp`. The build sets
+`PORT_VEHICLE_STEP_LOG=ON` only for the verified production ELF. Build
+identity records the flag `vehicle_step_log`. See
+[Vehicle step log](OPERATIONS.md#vehicle-step-log).
+`python scripts/check_vehicle_step_log.py` checks the registration, the hook
+and the identity of the six lifted bodies.
 
 `python scripts/check_death_cam.py` checks the switch that keeps the time rate
 of TimeMode A at 1.0 and the `[dc]` log of the death cam.

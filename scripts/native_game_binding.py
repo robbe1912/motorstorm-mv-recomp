@@ -53,6 +53,30 @@ MENU_LANGUAGE = Contract(PRODUCTION.elf_sha256,
 HAVOK_THREADS = Contract(PRODUCTION.elf_sha256,
     '9a263a15562ae116cbd6d9c252383733477e82c9811a7f8b7f27bc74622e443e',
     'func_00A01220', 'game_original_init_multithreading', 'motorstorm_havok_threads')
+# Observers of the vehicle step rate (docs/research/VEHICLE_STEP_RATE.md).
+# Each wrapper counts one call and then runs the lifted function.
+# The lifted bodies of the tree build/generated/ppu5-mainlift-20261204.
+VEHICLE_STEP_HAVOK_UPDATE = Contract(PRODUCTION.elf_sha256,
+    '2806fc60f3259cf074c07e3594b86e7c7314aca0fe9d1eea14cad8a12269133f',
+    'func_004F0BF0', 'game_original_havok_update', 'motorstorm_observe_havok_update')
+VEHICLE_STEP_SYSTEM_UPDATE = Contract(PRODUCTION.elf_sha256,
+    'e685eca04f973ceadc1ea44403e2aaa45d560ccc2319b091887a2c85a2aaca38',
+    'func_004F05D0', 'game_original_havok_system_update', 'motorstorm_observe_havok_system_update')
+VEHICLE_STEP_PRE_UPDATE = Contract(PRODUCTION.elf_sha256,
+    'bd1ba5adabd555690e007f543ea1cd8be17f9453d6209b7664a0fb382a4024f4',
+    'func_008A34BC', 'game_original_action_pre_update', 'motorstorm_observe_action_pre_update')
+VEHICLE_STEP_POST_POST_UPDATE = Contract(PRODUCTION.elf_sha256,
+    '4d4adb808d7a001c168528b10f1b95274df1c72025b64ee0dbc16e884b18b261',
+    'func_008A3CEC', 'game_original_action_post_post_update', 'motorstorm_observe_action_post_post_update')
+VEHICLE_STEP_CAR_ACTION = Contract(PRODUCTION.elf_sha256,
+    '6821016593f54f09ef57dfe4da0169da1d359fbd44453a97c663b01aa5f6a50a',
+    'func_00655258', 'game_original_apply_car_action', 'motorstorm_observe_apply_car_action')
+VEHICLE_STEP_BIKE_ACTION = Contract(PRODUCTION.elf_sha256,
+    'b8a763810be6b30ca011505f1eedd67e87bcc523b908a9db4e9db5fc2a0f504c',
+    'func_00655B2C', 'game_original_apply_bike_action', 'motorstorm_observe_apply_bike_action')
+VEHICLE_STEP_OBSERVERS = (VEHICLE_STEP_HAVOK_UPDATE, VEHICLE_STEP_SYSTEM_UPDATE,
+    VEHICLE_STEP_PRE_UPDATE, VEHICLE_STEP_POST_POST_UPDATE, VEHICLE_STEP_CAR_ACTION,
+    VEHICLE_STEP_BIKE_ACTION)
 # The lifted bodies of the tree build/generated/ppu5-mainlift-20261204.
 MEMCPY = Contract(PRODUCTION.elf_sha256,
     'f103e2525ff0bc09cb7580a02d3e2cd2525610deb81eacca5627a6eb74655f25',
@@ -273,7 +297,7 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
     if any(elf_sha != c.elf_sha256 for c in selected):
         raise ValueError('Unsupported original ELF identity for native game binding')
     known = tuple(known_contracts) if known_contracts is not None else (
-        (PRODUCTION, JOB_WAIT, VISIBILITY, VISIBILITY_BATCH, PCM_CUBIC, PARTICLE_RANDOM, PARTICLE_RANDOM_INIT, PARTICLE_COLLISION, VEHICLE_UPDATE,
+        (*VEHICLE_STEP_OBSERVERS, PRODUCTION, JOB_WAIT, VISIBILITY, VISIBILITY_BATCH, PCM_CUBIC, PARTICLE_RANDOM, PARTICLE_RANDOM_INIT, PARTICLE_COLLISION, VEHICLE_UPDATE,
          PARTICLE_KERNEL, PVS_JOB, DEPTH_OBSERVER, QUEUE_RESET, QUEUE_RESET_MULTI, QUEUE_INIT, QUEUE_ADD_JOB, FRAME_COUNTDOWN, FRAME_TIME, MENU_VIDEO, MEMCPY, FW_MEMCPY, MENU_LANGUAGE, HAVOK_THREADS) if elf_sha == PRODUCTION.elf_sha256 else selected)
     # Older observer copies used the same verified body without byte tracing.
     # Admit only that exact legacy recipe when enabling/disabling this feature.
@@ -416,6 +440,8 @@ def main():
                         help='Bind the verified native particle command kernel of SPU image 213')
     parser.add_argument('--native-pvs', action='store_true',
                         help='Bind the native kernel of the PVS job main of SPU image 210')
+    parser.add_argument('--vehicle-step-log', action='store_true',
+                        help='Bind the vehicle step rate observers of the [vstep] log')
     parser.add_argument('--spu-generated', type=Path,
                         help='Second generated tree that holds the lifted SPU images')
     args = parser.parse_args()
@@ -426,6 +452,8 @@ def main():
         selected.extend((FRAME_COUNTDOWN, FRAME_TIME))
     if args.havok_threads:
         selected.append(HAVOK_THREADS)
+    if args.vehicle_step_log:
+        selected.extend(VEHICLE_STEP_OBSERVERS)
     if args.native_memory_copy:
         selected.extend((MEMCPY, FW_MEMCPY))
     if args.depth_observer:
