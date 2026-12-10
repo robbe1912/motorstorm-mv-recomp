@@ -362,10 +362,12 @@ thread.
 
 Method of all rows: alternating chains with the menu replay of the race start
 and the throttle hold, the same opt-in launch line in both arms. A run counts
-only when the launcher observed the target screen and the pad file holds its
-mask. The window is the last 1800 frames of each run, about 38 s. The value is
-the p50 of `dt_ms`. Welch t uses the p50 of each run. A negative value is a
-shorter frame.
+only when the launcher observed the target screen and the replay record
+`menu-replay.json` holds the acknowledged throttle hold (`gameplay_hold`, mask
+`0x0200`). Runs with a minimized window leave `pad.txt` empty, so that file is
+not the evidence. The window is the last 1800 frames of each run, about 38 s.
+The value is the p50 of `dt_ms`. Welch t uses the p50 of each run. A negative
+value is a shorter frame.
 
 Limit of the method: the standard deviation inside an arm is about 1.1 ms for
 this window (pooled over chains A to H). With 3 runs per arm, t = 2 needs a
@@ -396,6 +398,8 @@ both directions.
 | Lane time | The native SPU services arms on top of `RSX_NO_BATCH_RETIRE=1`: `SPU_PM_HOME_PASS=1`, and `SPU_PM_NATIVE_SVC` off with `MS_NATIVE_PVS=1` | 2026-12-09, exe `36921590796e` | 4 / 3 | -1.24 ms, -0.89 | Inconclusive: 8 of 16 runs had 3.1 to 4.8 cores of other processes. Under the 3-core limit the reference arm keeps 1 run and the harness arm 2, so no Welch test exists. The chain record names the lever `RSX_PM_NATIVE_HARNESS`; the launch record of that arm holds `SPU_PM_HOME_PASS=1`. |
 | Vehicle job queue | `SPURS_LANE_CAP=5`: one workload holds at most 5 of the 6 lanes, so one lane stays free for the next kicked job list. Trial commit `6ebd9d1c` on `c9a9c09b` with #482 merged; the switch is not on `main` | 2026-12-10, exe `99992aa81ce6` against the same exe without the switch | 3 / 3 | -0.46 ms, -0.51 | No change. The arm with the switch prints `[SPURS_LANE_CAP] cap=5 nspus=6` in `native.log`. |
 | Vehicle wait | `--spurs-kernel-notify 1`, `--spurs-wait-priority 1`, `--spurs-marker-wake 1`, each alone and all three | 2026-12-10, exe `99992aa81ce6`, one run per option | - | - | Invalid test. The common arguments of the chain guard (`temp/wave2_followup_ab.sh`) carry the three options and `--spurs-lanes 6` for each arm, so each arm ran with the three options on. Mean of the vehicle marker wait `0x8AC670` in the last 30 s: 735, 818, 744, 944 and 903 us in the five runs. This is the run to run noise of one run per arm: 735 to 944 us. The effect of the three options is not measured on this build.
+| Vehicle wait | `--spurs-wait-kick 1` (#497): a kick at the start of a marker wait | 2026-12-10, exe `4f962d482d3b` against `main` exe `7d35116ab718` | 4 / 4 | +0.77 ms, +0.45 | No change. Ride window +0.95 ms, t +0.90. |
+| Vehicle wait | `--spurs-wait-kick 1 --spurs-kernel-poll-us 250` (#497) | 2026-12-10, exe `773f301992bf` against `main` exe `7d35116ab718` | 4 / 4 | +1.55 ms, +1.15 | No change. Ride window +1.44 ms, t +0.89. The kernel poll interval is not the limit of the vehicle wait. Other agent processes used the host during both chains: the reference arms have p50 22.7 and 24.3 ms. |
 | Main thread busy | Register promotion of the lifted PPU tree: each function keeps the used context fields in a stack copy (`ppu5-rpp3-20261210`, made from `ppu5-mainlift-20261204`) | 2026-12-10, exe `089a61522672` against exe `cdb7062d9047` | 4 / 4 | -0.56 ms, -1.30 | Not outside the noise. The first reference run ends in the death cam (p50 19.58 ms). Without it: -0.97 ms, -2.40. |
 | Lane time | Home pass of the policy lanes, `--spu-pm-home-pass`, one exe | 2026-12-10, exe `cdb7062d9047` | 6 / 6 | +0.56 ms, +1.09 | No change. The ride window gives +0.04 ms. The dense profile with the home pass shows the same main-thread states (section 11). |
 | Surface read | Stale read of the exposure target, `--cpu-surface-stale 02A30480` (#445), one exe | 2026-12-10, exe `cdb7062d9047` | 6 / 6 | -2.04 ms, -1.94 | Not outside the noise at t = 2. The mean gives -2.68 ms, t -1.96. Frames over 33 ms: 8.59 % against 2.64 %. The ride window gives -1.04 ms, t -1.21. |
