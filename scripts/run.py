@@ -5,6 +5,7 @@ import psutil
 from project import ROOT, config
 from native_window import visible_native_window
 from runtime_profile import PROFILES, admit_execution_profile, supports_job_wait_profile
+from launch_preset import PRESETS, chosen, mark, resolve, apply as apply_preset
 from native_resource_guard import commit_reserve, physical_reserve, limits, first_breach
 
 class Memory(ctypes.Structure):
@@ -48,6 +49,8 @@ def main():
     ap.add_argument('--executable',type=Path,help='Executable with its adjacent build_identity.json')
     ap.add_argument('--execution-profile',choices=PROFILES,default='baseline-interpreter',
                     help='Runtime policy; toolkit-default explicitly starts a fresh baseline')
+    ap.add_argument('--preset',choices=tuple(PRESETS),
+                    help='Launcher options of the measured race runs; an option that you pass explicitly keeps your value')
     capture=ap.add_mutually_exclusive_group()
     capture.add_argument('--capture-havok',action='store_true',help='Existing Havok plus graphics/audio diagnostic profile')
     capture.add_argument('--capture-havok-only',action='store_true',help='Enable only the existing Havok observer, without graphics/audio probes')
@@ -141,7 +144,10 @@ def main():
     target.add_argument('--target-cores',type=int,default=4,help='Physical cores with their SMT siblings for --target-profile deck (default 4)')
     target.add_argument('--target-memory-gib',type=float,default=8.0,help='Commit limit of the game in GiB for --target-profile deck (default 8)')
     target.add_argument('--target-cpu-scale',type=float,default=2.0,help='How many game threads of the target make one host thread, for the job CPU cap of --target-profile deck (default 2.0)')
+    preset_defaults={}
+    if chosen() in PRESETS:preset_defaults=mark(ap,chosen())
     args=ap.parse_args()
+    preset_given=resolve(args,preset_defaults)
     if args.profile_renderer_draws and not args.profile_renderer:
         ap.error('--profile-renderer-draws requires --profile-renderer')
     if args.target_profile!='none' and (args.target_cores<1 or args.target_memory_gib<=0 or args.target_cpu_scale<=0):
@@ -204,6 +210,9 @@ def main():
     elf_sha256=hashlib.sha256(c['elf'].read_bytes()).hexdigest()
     try: admitted=admit_execution_profile(args.execution_profile,exe,elf_sha256)
     except (OSError,ValueError) as error: raise SystemExit(str(error))
+    preset_skipped=[]
+    if args.preset:
+        preset_skipped=apply_preset(args,preset_given,admitted['build_identity'],args.preset)
     if args.native_owned_image is not None:
         identity = admitted['build_identity']
         if identity['runtime_capabilities'].get('native_owned_image') is not True or identity.get('job_capture'):
@@ -468,6 +477,8 @@ def main():
     record.update(admitted)
     record['environment'].update(admitted['execution_environment'])
     record['profile_job_waits']=args.profile_job_waits
+    record['preset']=args.preset
+    record['preset_skipped']=preset_skipped
     record['profile_ppu_waits']=args.profile_ppu_waits
     record['profile_renderer']=args.profile_renderer
     record['profile_textures']=args.profile_textures

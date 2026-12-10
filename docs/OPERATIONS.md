@@ -138,6 +138,38 @@ hide mechanism was not traced, and this run does not verify menu or race renderi
 
 Inherited probes are cleared; development SPU_PM_INTERP=1 remains. Six known pre-menu wedge probes are zeroed: SPU_WP, SPU_PM_GATE_TRACE, SPU_PM_RETIRE_GUARD, SPU_PM_PC_RESUME, SPU_PM_FLOW_RESUME, SPU_PM_YIELD_RESUME. Probe-off boots both clean/instrumented menus; individual guilty knob is not isolated. FLOW_FSDBG=1 correlated with early resourcesystem 938 fatal and is omitted. Hooks alone were exonerated for this pre-menu wedge, not permanent stability.
 
+## Measured launch preset
+
+`--preset race` gives the launcher the option set of the measured race runs:
+
+```powershell
+python scripts/run.py --preset race --seconds 600
+```
+
+The preset gives a value to an option only where the command line leaves that option at its
+default. An option that you pass keeps your value, also a value that equals the default. Without
+`--preset` the launcher changes nothing.
+
+The set has four groups. Presentation: `--vsync 0`, `--d3d12-debug 0`, `--submit-draws 1024`,
+`--drain-overlap 1` and `--prompt-flip`. Textures: `--texture-retention 1`, `--texture-watch 1`
+and `--vertex-cache 1`. Surfaces: `--cpu-surface-fast 1`, `--cpu-surface-snapshot-fast 1`,
+`--surface-prefetch 1` and `--eager-surface-submit 1`. Jobs: `--native-owned-jobs`,
+`--jobmod-header-fnv`, `--pm-native-services`, `--native-policy-pass`, six SPURS lanes,
+`--spu-task-pool 1` and the three SPURS wake options. Native kernels: particle thresholds,
+collisions and random, vehicle update, particle kernel and visibility batch. Depth: the depth
+observer and the native depth query.
+
+The last two groups need a build with the matching capability. Build with
+`--native-particle-thresholds --native-particle-collisions --native-particle-random
+--native-vehicle-update --native-particle-kernel --native-visibility-batch --depth-observer`.
+An option of these groups stays off when the selected executable lacks its capability. The
+native depth query also stays off without the observer. `launch.json` holds `preset` and
+`preset_skipped`, the names of the options that stayed off.
+
+The measurement of each group is in `docs/research/RIDE_FRAME_BUDGET.md`, section "Launcher
+options". The preset is not the default. `scripts/check_launch_preset.py` checks the wiring and
+the states of the preset without game input.
+
 ## Runtime profile admission (issue 149)
 
 The default `--execution-profile baseline-interpreter` retains that curated
