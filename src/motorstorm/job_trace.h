@@ -244,7 +244,7 @@ inline void flush() noexcept {
         const std::uint64_t total = count - slot.flushed;
         const std::uint64_t first = total < kCapacity - begin ? total : kCapacity - begin;
         const std::uint64_t base = kHeaderBytes + static_cast<std::uint64_t>(i) * kCapacity * sizeof(Event);
-#if defined(_WIN32) && !defined(MOTORSTORM_JOB_WAIT_FIXTURE)
+#if defined(_WIN32)
         _fseeki64(file, static_cast<__int64>(base + begin * sizeof(Event)), SEEK_SET);
 #else
         fseeko(file, static_cast<off_t>(base + begin * sizeof(Event)), SEEK_SET);
@@ -254,7 +254,7 @@ inline void flush() noexcept {
             std::fwrite(slot.events, sizeof(Event), static_cast<std::size_t>(total - first), file);
         slot.flushed = count;
     }
-#if defined(_WIN32) && !defined(MOTORSTORM_JOB_WAIT_FIXTURE)
+#if defined(_WIN32)
     _fseeki64(file, 0, SEEK_SET);
 #else
     fseeko(file, 0, SEEK_SET);
@@ -265,12 +265,14 @@ inline void flush() noexcept {
 
 // The hook variable of the fork runtime (default 0: no hook).
 extern "C" {
-extern void (*spurs_lane_trace_hook)(unsigned, unsigned, unsigned, unsigned);
-#if defined(MOTORSTORM_JOB_WAIT_FIXTURE)
-// A fixture links no SPURS runtime, so it holds the pointer here.
-inline void (*spurs_lane_trace_hook)(unsigned, unsigned, unsigned, unsigned) = nullptr;
-#define MOTORSTORM_JOB_TRACE_HOOK_DEFINED
+// A fixture can link this header without the SPURS runtime, so the zero
+// definition stands here as it does in the header of the fork.
+#if defined(_MSC_VER)
+__declspec(selectany)
+#elif defined(__GNUC__) || defined(__clang__)
+__attribute__((weak))
 #endif
+extern void (*spurs_lane_trace_hook)(unsigned, unsigned, unsigned, unsigned);
 }
 
 // Hook of the SPURS lane trace (libs/spurs/spurs_lane_trace.h). A lane event

@@ -6190,7 +6190,8 @@ report without the program mask; miss report without the pipeline mask.
 Own-fork commits on branch `codex/spurs-lane-trace` (base `combined`
 `da01a9e1`): `581cb9a0` (hook and call sites), `5f2d3b91` (lane from
 `spu_id`), `45ee98a6` (zero definition of the hook pointer in the header)
-and `acc4588b` (trace calls inside functions). They add
+`acc4588b` (trace calls inside functions) and `481ba8ba` (pick event before
+the self-pick branch). They add
 `libs/spurs/spurs_lane_trace.h`. The header holds one inline function and a
 global hook pointer with the default 0. `cellSpurs.c` calls the
 function at eight places and `spu_channels.c` at one place. A build without a
