@@ -30,6 +30,7 @@ jobs:
         run: |
           python scripts/check_native_mode_guard.py
           python scripts/check_launch_preset.py
+          python scripts/check_window_state.py
           python scripts/check_menu_luminance_gate.py
           python scripts/check_menu_luminance_gate.py
       - name: Runtime execution profile admission (issue 149)
@@ -465,6 +466,7 @@ jobs:
         run: |
           python scripts/check_native_mode_guard.py
           python scripts/check_launch_preset.py
+          python scripts/check_window_state.py
           python scripts/check_menu_luminance_gate.py
           python scripts/check_menu_luminance_gate.py
       - name: Runtime execution profile admission (issue 149)

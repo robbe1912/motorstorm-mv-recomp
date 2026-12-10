@@ -3,16 +3,20 @@ import ctypes
 from ctypes import wintypes
 
 
-def is_ready_window(state, pid, desktop):
+def is_ready_window(state, pid, desktop, allow_minimized=False):
+    """A visible window of the process and of the game class is ready. Without allow_minimized
+    the window must also be unminimized and must intersect the desktop."""
     left, top, right, bottom = state['rect']
     x, y, width, height = desktop
-    return (state['pid'] == pid and state['class_name'] == 'ps3recomp_d3d12'
-            and state['visible'] and not state['minimized']
+    owned = state['pid'] == pid and state['class_name'] == 'ps3recomp_d3d12' and state['visible']
+    if allow_minimized:
+        return owned
+    return (owned and not state['minimized']
             and min(right, x + width) - max(left, x) > 0
             and min(bottom, y + height) - max(top, y) > 0)
 
 
-def visible_native_window(pid):
+def visible_native_window(pid, allow_minimized=False):
     user = ctypes.WinDLL('user32', use_last_error=True)
     callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
     user.EnumWindows.argtypes = [callback_type, wintypes.LPARAM]
@@ -37,7 +41,7 @@ def visible_native_window(pid):
         state = dict(hwnd=int(hwnd), pid=owner.value, class_name=name.value,
                      rect=[rect.left, rect.top, rect.right, rect.bottom],
                      visible=bool(user.IsWindowVisible(hwnd)), minimized=bool(user.IsIconic(hwnd)))
-        if is_ready_window(state, pid, desktop):
+        if is_ready_window(state, pid, desktop, allow_minimized):
             found.append(state)
         return True
 

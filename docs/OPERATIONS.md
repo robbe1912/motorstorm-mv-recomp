@@ -136,6 +136,22 @@ that state. After explicit showing in the D3D12 backend, muted no-input trial
 at its 12 s duration guard. This verifies launch readiness only. The inherited
 hide mechanism was not traced, and this run does not verify menu or race rendering.
 
+`--window-state shown|noactivate|minimized` sets how Windows shows the game
+window at its start. The D3D12 backend needs a window, so this is not a
+headless mode. `shown` is the default. It shows the window and activates it.
+`noactivate` shows the window in its recent size and position and does not
+activate it. `minimized` starts the window minimized and does not activate it.
+Windows applies the value to the first `ShowWindow` call of the game process.
+`launch.json` records the value under `window_state`.
+
+The readiness check accepts a visible owned window only when it is not
+minimized and intersects the desktop. With `--window-state minimized` it also
+accepts a minimized window. The screen gates of the replay read the captured
+back buffers, not the window. `python scripts/check_window_state.py` checks the
+option, the readiness check and the launcher lines.
+
+Measured result: none. No run with this option yet.
+
 Inherited probes are cleared; development SPU_PM_INTERP=1 remains. Six known pre-menu wedge probes are zeroed: SPU_WP, SPU_PM_GATE_TRACE, SPU_PM_RETIRE_GUARD, SPU_PM_PC_RESUME, SPU_PM_FLOW_RESUME, SPU_PM_YIELD_RESUME. Probe-off boots both clean/instrumented menus; individual guilty knob is not isolated. FLOW_FSDBG=1 correlated with early resourcesystem 938 fatal and is omitted. Hooks alone were exonerated for this pre-menu wedge, not permanent stability.
 
 ## Measured launch preset
