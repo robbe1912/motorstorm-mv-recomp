@@ -260,6 +260,13 @@ removes `/Od` and `/Ob0` in directory scope while retaining cached defaults.
 Build identity records `optimized_checked`. A configured or compiled optimized
 binary is not evidence of a speedup, correct graphics or an achieved FPS target.
 
+`python scripts/project.py build --preset race` builds the executable for the launch preset
+`--preset race` of [operations](OPERATIONS.md#measured-launch-preset): the checked optimization
+flags, the release CRT, the native kernels of the particle, vehicle and visibility batch, and the
+depth observer. The preset sets only the options that the command line does not give; a build
+without `--preset` keeps each default. Build identity records `build_preset`.
+
+
 Renderer evaluation can additionally use `--optimize-renderer` with `--optimize`.
 This defaults off and selects O2 (plus automatic `/Ob2` inlining on clang-cl)
 only for eight native video/FIFO translation units. Guest PPU/SPU compilation,

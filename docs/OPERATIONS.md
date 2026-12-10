@@ -159,10 +159,12 @@ and `--vertex-cache 1`. Surfaces: `--cpu-surface-fast 1`, `--cpu-surface-snapsho
 collisions and random, vehicle update, particle kernel and visibility batch. Depth: the depth
 observer and the native depth query.
 
-The last two groups need a build with the matching capability. Build with
-`--native-particle-thresholds --native-particle-collisions --native-particle-random
---native-vehicle-update --native-particle-kernel --native-visibility-batch --depth-observer`.
-An option of these groups stays off when the selected executable lacks its capability. The
+The last two groups need a build with the matching capability. Build the preset with
+`python scripts/project.py build --preset race --build-dir build/race`. The build preset sets the
+checked optimization flags, the release CRT and the native kernels of the launch preset, each
+only where the command line does not give the option. A build without `--preset` keeps each
+default. `build_identity.json` holds `build_preset`.
+An option of the two groups stays off when the selected executable lacks its capability. The
 native depth query also stays off without the observer. `launch.json` holds `preset` and
 `preset_skipped`, the names of the options that stayed off.
 

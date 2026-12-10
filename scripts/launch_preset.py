@@ -108,3 +108,37 @@ def apply(args,given,identity,preset):
             continue
         setattr(args,name,value)
     return stayed_off
+
+
+# Options of "project.py build --preset race": the build for the launch preset of the same name.
+# project.py gives each option the default None (= the command line does not give the option).
+BUILD={'race':{
+    'optimize':True,'optimize_renderer':True,'optimize_guest':True,'optimize_runtime':True,
+    'optimize_native_game':True,'release_crt':True,
+    'native_particle_thresholds':True,'native_particle_collisions':True,'native_particle_random':True,
+    'native_vehicle_update':True,'native_particle_kernel':True,'native_visibility_batch':True,
+    'depth_observer':True,
+}}
+
+
+def mark_build(parser,name):
+    """Gives each option of the build preset the default None. Returns the former defaults. Fails
+    when the parser has no option of the preset."""
+    table=BUILD[name]; former={}
+    for action in parser._actions:
+        if action.dest in table:
+            former[action.dest]=action.default; action.default=None
+    if former.keys()!=table.keys(): raise KeyError(f'build preset {name} has no option {sorted(table.keys()-former.keys())}')
+    return former
+
+
+def fill_build(args,name):
+    """Sets each option of the build preset that the command line does not give."""
+    for option,value in BUILD[name].items():
+        if getattr(args,option) is None: setattr(args,option,value)
+
+
+def unmark_build(args,former):
+    """Puts the former default back into each option that the command line does not give."""
+    for option,value in former.items():
+        if getattr(args,option) is None: setattr(args,option,value)

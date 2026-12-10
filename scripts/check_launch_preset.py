@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Game-free checks of the measured launch preset (--preset race).
+"""Game-free checks of the measured presets (--preset race) of the launcher and of the build.
 
 1. Audits scripts/run.py: the import, the option, the sentinel marks around the parse of the
    command line, the apply call after the admission of the selected executable and before the
@@ -12,9 +12,16 @@
    the native depth query stays off without its observer, and each of these cases names the
    option that stayed off.
 3. Mutants of scripts/launch_preset.py must fail the states of part 2.
+4. Audits the build preset of scripts/project.py: the import, the option, the mark before the
+   parse, the fill after the parse and the field of the build identity. Runs the parser statements
+   of its entry point on authored command lines: the table is the measured build, an option of
+   the command line keeps its value, a build without the preset keeps each default, a missing
+   required option stops the build, a parser without an option of the preset fails. Mutants of
+   project.py and of the module must fail.
 No game input; no performance claim."""
 import argparse
 import ast
+import io
 from pathlib import Path
 import sys
 import types
@@ -38,6 +45,14 @@ RECORD_PRESET = "record['preset']=args.preset"
 RECORD_SKIPPED = "record['preset_skipped']=preset_skipped"
 # Each text must occur in scripts/run.py exactly once, in this order.
 WIRING = [IMPORT, OPTION, MARK, PARSE, RESOLVE, ADMIT, CALL, NATIVE_LOOP, RECORD_PRESET, RECORD_SKIPPED]
+PROJECT_IMPORT = "from launch_preset import BUILD as BUILD_PRESETS, fill_build, mark_build, unmark_build\n"
+PROJECT_OPTION = "    b.add_argument('--preset',choices=tuple(BUILD_PRESETS),"
+PROJECT_MARK = "    if len(sys.argv)>1 and sys.argv[1]=='build': former=mark_build(b,'race')\n"
+PROJECT_FILL = "    if args.cmd=='build': fill_build(args,args.preset) if args.preset else unmark_build(args,former)\n"
+PROJECT_RECORD = "        identity['build_preset']=args.preset\n"
+# Each text must occur in scripts/project.py exactly once, in this order, with PARSE between the
+# mark and the fill.
+PROJECT_WIRING = [PROJECT_IMPORT, PROJECT_OPTION, PROJECT_MARK, PARSE, PROJECT_FILL, PROJECT_RECORD]
 
 EXPECTED = {
     'vsync': '0', 'd3d12_debug': '0', 'submit_draws': 1024, 'drain_overlap': '1', 'prompt_flip': True,
@@ -92,17 +107,45 @@ MODULE_MUTANTS = [
     ("default-not-restored", "        if getattr(args,name) is NOT_GIVEN:setattr(args,name,default)\n", ""),
 ]
 
+FILL_BODY = ("def fill_build(args,name):\n"
+             "    \"\"\"Sets each option of the build preset that the command line does not give.\"\"\"\n"
+             "    for option,value in BUILD[name].items():\n"
+             "        if getattr(args,option) is None: setattr(args,option,value)\n")
+UNMARK_BODY = ("def unmark_build(args,former):\n"
+               "    \"\"\"Puts the former default back into each option that the command line does not give.\"\"\"\n"
+               "    for option,value in former.items():\n"
+               "        if getattr(args,option) is None: setattr(args,option,value)\n")
+MARK_DEFAULT = "            former[action.dest]=action.default; action.default=None\n"
+MARK_COMPLETE = ("    if former.keys()!=table.keys(): raise KeyError("
+                 "f'build preset {name} has no option {sorted(table.keys()-former.keys())}')\n")
+BUILD_MODULE_MUTANTS = [
+    ("build-table-changed", "    'depth_observer':True,\n}}", "    'depth_observer':False,\n}}"),
+    ("build-given-option-overridden", FILL_BODY, FILL_BODY.replace(
+        "        if getattr(args,option) is None: ", "        if True: ")),
+    ("build-mark-keeps-default", MARK_DEFAULT, "            former[action.dest]=action.default\n"),
+    ("build-former-default-lost", MARK_DEFAULT, "            action.default=None\n"),
+    ("build-missing-option-accepted", MARK_COMPLETE, ""),
+    ("build-default-not-restored", UNMARK_BODY, UNMARK_BODY.replace(
+        "    for option,value in former.items():\n        if getattr(args,option) is None: "
+        "setattr(args,option,value)\n", "    pass\n")),
+]
+
 STATES = 5
+BUILD_STATES = 5
+EXPECTED_BUILD = ('optimize', 'optimize_renderer', 'optimize_guest', 'optimize_runtime',
+                  'optimize_native_game', 'release_crt', 'native_particle_thresholds',
+                  'native_particle_collisions', 'native_particle_random', 'native_vehicle_update',
+                  'native_particle_kernel', 'native_visibility_batch', 'depth_observer')
 
 
-def audit(source):
-    """The preset wiring of one run.py text."""
+def audit(source, wiring):
+    """The preset wiring of one launcher text."""
     positions = []
-    for text in WIRING:
+    for text in wiring:
         count = source.count(text)
-        assert count == 1, 'run.py holds the preset wiring text %r %d times' % (text[:60], count)
+        assert count == 1, 'the text %r occurs %d times' % (text[:60], count)
         positions.append(source.index(text))
-    assert positions == sorted(positions), 'the preset wiring of run.py is out of order'
+    assert positions == sorted(positions), 'the preset wiring is out of order'
 
 
 def launcher(source):
@@ -130,6 +173,30 @@ def command(module, source, words):
     defaults = module.mark(parser, 'race')
     args = parser.parse_args(words)
     return args, module.resolve(args, defaults)
+
+
+
+def build_command(source, words, module=launch_preset, drop=None):
+    """The parser statements of the entry point of one project.py text, up to the fill after the
+    parse, on one command line. `drop` removes the parser statement that holds that text."""
+    tree = ast.parse(source)
+    main = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'main')
+    parse = next(i for i, node in enumerate(main.body) if isinstance(node, ast.Assign)
+                 and getattr(node.targets[0], 'id', None) == 'args')
+    body = main.body[:parse + 2]
+    if drop is not None:
+        body = [node for node in body if drop not in ast.unparse(node)]
+    namespace = {'argparse': argparse, 'Path': Path, 'BUILD_PRESETS': module.BUILD, '__doc__': '',
+                 'mark_build': module.mark_build, 'fill_build': module.fill_build,
+                 'unmark_build': module.unmark_build, 'sys': sys}
+    argv, stderr = sys.argv, sys.stderr
+    sys.argv, sys.stderr = ['project.py'] + words, io.StringIO()
+    try:
+        exec(compile(ast.fix_missing_locations(ast.Module(body=body, type_ignores=[])), 'project.py main', 'exec'),
+             namespace)
+    finally:
+        sys.argv, sys.stderr = argv, stderr
+    return namespace['args']
 
 
 def module_from_source(text):
@@ -189,6 +256,57 @@ def behaviour(module, source):
     assert skipped == [], skipped
 
 
+
+def build_behaviour(source, module=launch_preset):
+    """The build preset on authored command lines of project.py."""
+    preset = module.BUILD['race']
+    assert preset == dict.fromkeys(EXPECTED_BUILD, True), 'the build table differs from the measured build'
+    # 1. The preset alone sets each option of the table; the other options keep their defaults.
+    args = build_command(source, ['build', '--preset', 'race'], module)
+    for name, value in preset.items():
+        assert getattr(args, name) == value, 'the build preset did not set ' + name
+    for name in ('native_pvs', 'havok_threads', 'native_visibility', 'lto', 'native_memory_copy', 'capture_jobs'):
+        assert getattr(args, name) is False, name + ' is on with the preset'
+    assert args.ppu_fastmem3 == '1' and args.build_dir is None, 'the preset changed an option outside the table'
+    # 2. An option of the command line keeps its value.
+    args = build_command(source, ['build', '--preset', 'race', '--no-native-vehicle-update',
+                                  '--no-native-particle-collisions'], module)
+    assert args.native_vehicle_update is False and args.native_particle_collisions is False, \
+        'the build preset overrode a given option'
+    assert args.optimize is True and args.native_particle_kernel is True, 'the build preset skipped an option'
+    # 3. Without the preset every option keeps its default.
+    for words in (['build'], ['build', '--native-vehicle-update']):
+        args = build_command(source, words, module)
+        for name in preset:
+            assert getattr(args, name) in (True, False), name + ' is None without the preset'
+    args = build_command(source, ['build'], module)
+    assert not any(getattr(args, name) for name in preset), 'a build without the preset has a preset option on'
+    args = build_command(source, ['build', '--native-vehicle-update'], module)
+    assert args.native_vehicle_update is True and args.optimize is False, 'a build without the preset lost its option'
+    # 4. An option that the command line takes away stops the build.
+    try:
+        build_command(source, ['build', '--preset', 'race', '--optimize-renderer', '--no-optimize'], module)
+    except SystemExit as stop:
+        assert stop.code == 2, stop.code
+    else:
+        raise AssertionError('--no-optimize with --preset race did not stop the build')
+    # 5. A parser without an option of the preset fails.
+    try:
+        build_command(source, ['build', '--preset', 'race'], module, drop="'--depth-observer'")
+    except KeyError:
+        pass
+    else:
+        raise AssertionError('the build preset accepted a parser without --depth-observer')
+
+
+def rejects(name, check, *arguments):
+    """One check of one mutant: each failure rejects the mutant."""
+    try:
+        check(*arguments)
+    except (Exception, SystemExit):  # every failure of the behaviour states rejects the mutant
+        return
+    raise AssertionError('accepted mutant ' + name)
+
 def smoke():
     """The real entry point of the launcher with the preset: it reaches an option validation of
     run.py that needs no game file, and stops with its own message."""
@@ -203,26 +321,32 @@ def smoke():
 
 def main():
     source = (ROOT / 'scripts/run.py').read_text(encoding='utf-8')
+    project_source = (ROOT / 'scripts/project.py').read_text(encoding='utf-8')
     module_source = (ROOT / 'scripts/launch_preset.py').read_text(encoding='utf-8')
-    audit(source)
+    audit(source, WIRING)
     behaviour(launch_preset, source)
     smoke()
+    audit(project_source, PROJECT_WIRING)
+    build_behaviour(project_source)
     for name, old, new in LAUNCHER_MUTANTS:
         assert source.count(old) == 1, 'launcher mutant %s has no anchor' % name
-        try:
-            audit(source.replace(old, new, 1))
-        except AssertionError:
-            continue
-        raise AssertionError('accepted launcher mutant ' + name)
-    for name, old, new in MODULE_MUTANTS:
-        assert module_source.count(old) == 1, 'module mutant %s has no anchor' % name
-        try:
-            behaviour(module_from_source(module_source.replace(old, new, 1)), source)
-        except Exception:  # every failure of the behaviour states rejects the mutant
-            continue
-        raise AssertionError('accepted module mutant ' + name)
-    print('PASS: launch preset wiring, %d states, %d launcher mutants and %d module mutants rejected' % (
-        STATES, len(LAUNCHER_MUTANTS), len(MODULE_MUTANTS)))
+        rejects(name, audit, source.replace(old, new, 1), WIRING)
+    for name, text in zip(('project-import-lost', 'project-option-lost', 'project-mark-lost',
+                           'project-fill-lost', 'project-record-lost'), PROJECT_WIRING):
+        rejects(name, audit, project_source.replace(text, '', 1), PROJECT_WIRING)
+    for mutants, check, arguments in ((MODULE_MUTANTS, behaviour, (source,)),
+                                      (BUILD_MODULE_MUTANTS, build_behaviour, (project_source,))):
+        for name, old, new in mutants:
+            assert module_source.count(old) == 1, 'module mutant %s has no anchor' % name
+            try:
+                mutant = module_from_source(module_source.replace(old, new, 1))
+            except SyntaxError:  # a mutant that does not compile is rejected
+                continue
+            rejects(name, check, *arguments, mutant)
+    print('PASS: launch preset wiring, %d states, %d launcher mutants and %d module mutants rejected; '
+          'build preset wiring, %d states, %d project mutants and %d module mutants rejected' % (
+              STATES, len(LAUNCHER_MUTANTS), len(MODULE_MUTANTS), BUILD_STATES,
+              len(PROJECT_WIRING), len(BUILD_MODULE_MUTANTS)))
 
 
 if __name__ == '__main__':

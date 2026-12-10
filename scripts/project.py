@@ -8,6 +8,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+from launch_preset import BUILD as BUILD_PRESETS, fill_build, mark_build, unmark_build
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOLS = ROOT / 'vendor/ps3recomp/tools'
@@ -102,10 +103,13 @@ def main():
     b.add_argument('--native-memory-copy',action='store_true',help='Bind the native copy of the lifted memcpy (default off: the lifted function copies)')
     b.add_argument('--frame-time',action=argparse.BooleanOptionalAction,default=True,help='Bind the measured game step, race countdown and UI step')
     b.add_argument('--capture-jobs',action='store_true',help='Build bounded atomic, SPU execution, scheduler and verified queue-call capture')
+    b.add_argument('--preset',choices=tuple(BUILD_PRESETS),help='Set each option of the measured build where the command line does not give it')
     g=sub.add_parser('generate'); g.add_argument('--stage',choices=['ppu','spu'],required=True); g.add_argument('--jobs',type=int,default=8)
     g.add_argument('--no-patches',action='store_true',help='PPU stage: lift the ELF words as they are. Default: apply scripts/analysis/patches/<ELF stem>.json when that table exists')
     sub.add_parser('check')
+    if len(sys.argv)>1 and sys.argv[1]=='build': former=mark_build(b,'race')
     args=ap.parse_args()
+    if args.cmd=='build': fill_build(args,args.preset) if args.preset else unmark_build(args,former)
     if args.cmd=='build' and args.optimize_renderer and not args.optimize:
         ap.error('--optimize-renderer requires --optimize')
     if args.cmd=='build' and args.optimize_guest and not args.optimize:
@@ -255,6 +259,7 @@ def main():
         identity['job_capture_module_identity'] = args.capture_jobs
         identity['depth_observer']=args.depth_observer
         identity['native_depth_query']=args.depth_observer
+        identity['build_preset']=args.preset
         identity['havok_threads']=havok_threads
         identity['memory_copy']=memory_copy
         identity['renderer_optimization']=json.loads((binary/'renderer-optimization.json').read_text())
