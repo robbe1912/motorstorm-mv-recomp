@@ -395,11 +395,17 @@ class ExecutionProfileTests(unittest.TestCase):
         self.assertEqual(env.get('PPU_FM_SPINDET'), expected)
         self.assertEqual(record['environment'].get('PPU_FM_SPINDET'), expected)
 
-    def test_fastmem_spin_detector_default_clears_inherited_key(self):
+    def test_fastmem_spin_detector_on_clears_inherited_key(self):
         self.check_fastmem_spin_detector('1')
 
     def test_fastmem_spin_detector_off_sets_and_records_key(self):
         self.check_fastmem_spin_detector('0')
+
+    def test_fastmem_spin_detector_default_is_off(self):
+        with patch.dict(os.environ, {'PPU_FM_SPINDET': '1'}):
+            record, env = self.launch()
+        self.assertEqual(env.get('PPU_FM_SPINDET'), '0')
+        self.assertEqual(record['environment'].get('PPU_FM_SPINDET'), '0')
 
     def check_fastmem_gate(self, mode):
         with patch.dict(os.environ, {'PPU_FM': '0'}):

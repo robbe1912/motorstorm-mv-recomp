@@ -507,11 +507,14 @@ Checks:
 - `scripts/check_rsx_cpu_surface.py`: PASS.
 - `scripts/check_runtime_profile.py`: PASS.
 
-No measured result yet.
+Measured result (2026-12-10, build `w5-k`, exe `8862ab5ee11b`, replay of the
+race start, one run per arm, last 1800 frames): 33.2 ms p50 (mean 33.7) with
+the detector on against 20.4 ms (mean 20.8) with the detector off.
 
-Limits: with `--fastmem-spin-detector 1` (default of `scripts/run.py`), every
-PPU read takes the out-of-line `ppu_fm_readN_out` path. The inline gain
-applies only with `PPU_FM_SPINDET=0` (`--fastmem-spin-detector 0`).
+Limit: with the detector on, every PPU read takes the out-of-line
+`ppu_fm_readN_out` path. `scripts/run.py` gives `--fastmem-spin-detector 0`
+by default since 2026-12-10. A process that starts without the launcher
+keeps the detector on: the definition of `ppu_fm_spin_det` is 1.
 
 ## Fast memory gate and call counter (#348)
 
@@ -598,7 +601,7 @@ both and requires the same result for 3,000,000 addresses.
 The spin detector of the PPU fast memory reads runs while `ppu_fm_spin_det`
 is non-zero. The flag is 1 by default. `ppu_fm_arm` sets it to 0 only for the
 exact environment value `PPU_FM_SPINDET=0`. The launcher option is
-`--fastmem-spin-detector 0`.
+`--fastmem-spin-detector 0|1`; its default `0` turns the detector off.
 
 Check: `python scripts/check_ppu_fastmem_diet.py` passes. It rejects 11
 header mutants and 4 loader mutants. Fork checks: `tests/check_spu_coh_bitmap.py`

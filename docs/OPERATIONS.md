@@ -1076,11 +1076,16 @@ catch a texel that differs by more than one. Without the switches the
 runtime takes the GPU path.
 
 `--fastmem-spin-detector 0|1` controls the spin detector of the PPU fast
-memory reads. The default `1` keeps the detector on. The value `0` sets
-`PPU_FM_SPINDET=0` and the launch record names the key. Without the option
-the launcher clears an inherited `PPU_FM_SPINDET`. Use `0` only for a profile
-of the lifted code. A guest loop that spins on one address then gets no
-yield and no hot-spin report.
+memory reads. The default `0` sets `PPU_FM_SPINDET=0`: a plain read of the
+lifted code stays inline. The launch record names the key. The value `1`
+keeps the detector on; the launcher then clears an inherited
+`PPU_FM_SPINDET`. With the detector off, a guest loop that spins on one
+address gets no yield and no hot-spin report.
+
+Measured on 2026-12-10 (build `w5-k`, exe `8862ab5ee11b`, replay of the race
+start, one run per arm, last 1800 frames): 33.2 ms p50 with the detector on
+against 20.4 ms with the detector off. The table is in section 9.3 of
+`docs/research/RIDE_FRAME_BUDGET.md`.
 
 `--fastmem-gate 0|1` controls the fast memory paths of the PPU lifted code.
 The default `1` keeps them on. The value `0` sets `PPU_FM=0`: each guest
