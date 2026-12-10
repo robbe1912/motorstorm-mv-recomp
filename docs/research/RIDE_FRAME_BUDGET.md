@@ -510,6 +510,38 @@ guest main thread limits the frame.
 
 Limit: one run. The window holds 2 death cams (33 s).
 
+### 8.1 Second run on the K build
+
+Method (2026-12-10): one run of exe `cdb7062d9047` (trial commit `672c9c2d` on
+`main`, full set of section 9) with the renderer phase statistics on (file
+`rsx_phases.csv`). Run `20261210T131813.286781Z`, 21520 rows. Window: the last
+1800 frames.
+
+| Value of the window | Mean | p50 | p90 | p99 | Max |
+|---|---:|---:|---:|---:|---:|
+| CPU time of the RSX thread per frame | 1.357 ms | 1.304 | 2.166 | | 12.956 |
+| Of which: prepare | 0.596 ms | | | | |
+| Of which: replay | 0.366 ms | | | | |
+| Of which: drain | 0.213 ms | | | | |
+| Of which: post, present | 0.087, 0.087 ms | | | | |
+| GPU time per frame | 1.753 ms | 2.083 | 3.152 | 3.830 | 4.559 |
+
+Draws per frame: 579.2 (small draws 61.5), shader resource views 2.4, operations
+580. The GPU time is valid for 1799 of the 1800 frames. The columns
+`gpu_small_ms` and `gpu_other_ms` are 0: that run does not measure them.
+
+Facts:
+
+- The middle 1800 frames give 1.639 ms of CPU time of the RSX thread and 1.439 ms
+  of GPU time (p50 1.204) for 592.9 draws.
+- The frame p50 of the last 1800 frames is 20.6 ms. The RSX thread uses 1.36 ms
+  and the GPU stays below 4.6 ms. The renderer is not the limit. The frame is
+  limited by the CPU time of the guest threads.
+- The GPU time per frame is lower than in section 8 (5.71 ms for 1900 draws).
+  The two runs use different builds. This run does not give the cause.
+
+Limit: one run.
+
 ## 9. Launcher options
 
 Method (2026-12-10): replay of the race start with the throttle hold, one run
