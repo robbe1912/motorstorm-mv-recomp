@@ -627,8 +627,6 @@ static void spurs_api_unlock(struct SpursInst* si)
     ReleaseSRWLockExclusive(&s_workload_registry_lock);
     ReleaseSRWLockExclusive(&si->lock);
 }
-void (*spurs_lane_trace_hook)(unsigned lane, unsigned kind, unsigned wid, unsigned value);
-
 
 /* Coordinator wake-up on explicit publication (opt-in, SPURS_KERNEL_NOTIFY=1).
  *
