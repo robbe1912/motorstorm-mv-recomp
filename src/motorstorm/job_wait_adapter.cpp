@@ -318,8 +318,8 @@ void motorstorm_job_marker_wait(ppu_context* ctx) {
 #if defined(_WIN32) && !defined(MOTORSTORM_JOB_WAIT_FIXTURE)
             const MarkerWakeScope wake(marker);
 #endif
-            const WaitPriority priority;   // the waited job list is cleared when the wait ends
             wait_kick();   // at the start of the wait
+            const WaitPriority priority;   // the waited job list is cleared when the wait ends
             const auto result = motorstorm::game::wait_for_job_marker(
                 {ctx, begin, barrier, active, cooperate}, marker);
             if (runtime->profile) report_wait(caller, object, marker, result, start, start_ok);

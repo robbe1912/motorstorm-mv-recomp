@@ -2150,7 +2150,10 @@ static DWORD WINAPI spurs_kernel_thread(LPVOID p)
     unsigned trace_count=0;
 #endif
     const int notify = spurs_kernel_notify() && si->poll_timer != NULL;
-    uint64_t next_poll = notify ? spurs_kernel_now() + SPURS_KERNEL_POLL_100NS : 0;
+    const uint64_t poll = notify ? spurs_kernel_poll_100ns() : 0;
+    /* The wait ends at the deadline. The limit of the wait is one period. */
+    const DWORD poll_wait_ms = (DWORD)((poll + 9999u) / 10000u);
+    uint64_t next_poll = notify ? spurs_kernel_now() + poll : 0;
     u32 wake_mask = 0;
     AcquireSRWLockExclusive(&si->lock);
     while (!si->stopping) {
@@ -2182,7 +2185,7 @@ static DWORD WINAPI spurs_kernel_thread(LPVOID p)
                 ReleaseSRWLockExclusive(&si->lock);
                 DWORD wait_res = WAIT_OBJECT_0;
                 if (!__atomic_load_n(&si->kicks, __ATOMIC_ACQUIRE))
-                    wait_res = armed ? WaitForSingleObject(si->poll_timer, SPURS_KERNEL_POLL_MS) : WAIT_FAILED;
+                    wait_res = armed ? WaitForSingleObject(si->poll_timer, poll_wait_ms) : WAIT_FAILED;
                 if (!armed || (wait_res != WAIT_OBJECT_0 && wait_res != WAIT_TIMEOUT)) {
                     static int s_timer_fail_logged = 0;
                     if (!s_timer_fail_logged) {
@@ -2197,7 +2200,7 @@ static DWORD WINAPI spurs_kernel_thread(LPVOID p)
             }
             /* Publication never postpones the periodic fallback deadline. */
             timed = now >= next_poll;
-            if (timed) next_poll = now + SPURS_KERNEL_POLL_100NS;
+            if (timed) next_poll = now + poll;
             __atomic_exchange_n(&si->kicks, 0, __ATOMIC_ACQ_REL);
 #if PS3_SPURS_SCHEDULER_OBSERVATION
             /* Observer clocks never run under the instance lock. */

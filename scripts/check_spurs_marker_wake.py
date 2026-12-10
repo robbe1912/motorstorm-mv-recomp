@@ -137,7 +137,8 @@ def build(environment, work, adapter, fixture, vendor_include=True):
     # The adapter registers the wait priority callback of the runtime: the fixture has no runtime.
     stub = work / "runtime_stub.cpp"
     stub.write_text('extern "C" void spurs_wait_priority_set(unsigned long long (*job_list)(void*), void* context)\n'
-                    '{ (void)job_list; (void)context; }\n')
+                    '{ (void)job_list; (void)context; }\n'
+                    'extern "C" void spurs_kick_all(void) {}\n')
     # The lift header is generated and is not in the repository. The stand-in declares the three
     # names that the adapter uses in its production Windows build.
     lift = work / "lift"

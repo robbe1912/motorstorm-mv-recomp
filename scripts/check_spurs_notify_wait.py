@@ -45,20 +45,20 @@ WIRING = [
     ('#include "spurs_notify_wait.h"', 1),
     ('HANDLE poll_timer;', 1),
     ('const int notify = spurs_kernel_notify() && si->poll_timer != NULL;', 1),
-    ('uint64_t next_poll = notify ? spurs_kernel_now() + SPURS_KERNEL_POLL_100NS : 0;', 1),
+    ('uint64_t next_poll = notify ? spurs_kernel_now() + poll : 0;', 1),
     ('            uint64_t now = spurs_kernel_now();', 1),
     ('                const int armed = spurs_poll_arm(si->poll_timer, next_poll);\n'
      '                ReleaseSRWLockExclusive(&si->lock);\n'
      '                DWORD wait_res = WAIT_OBJECT_0;\n'
      '                if (!__atomic_load_n(&si->kicks, __ATOMIC_ACQUIRE))\n'
-     '                    wait_res = armed ? WaitForSingleObject(si->poll_timer, SPURS_KERNEL_POLL_MS) : WAIT_FAILED;\n', 1),
+     '                    wait_res = armed ? WaitForSingleObject(si->poll_timer, poll_wait_ms) : WAIT_FAILED;\n', 1),
     ('                AcquireSRWLockExclusive(&si->lock);\n'
      '                now = spurs_kernel_now();\n', 1),
     ('            timed = now >= next_poll;\n'
-     '            if (timed) next_poll = now + SPURS_KERNEL_POLL_100NS;\n', 1),
+     '            if (timed) next_poll = now + poll;\n', 1),
     ('si->poll_timer = spurs_kernel_notify() ? spurs_poll_timer_create() : NULL;', 1),
     ('if (si->poll_timer) spurs_poll_wake(si->poll_timer);', 1),
-    ('spurs_kick_wake(si);', 6),
+    ('spurs_kick_wake(si);', 7),
     ('spurs_poll_timer_close(si);', 2),
     ('    timer = si->poll_timer; si->poll_timer = NULL;\n'
      '    ReleaseSRWLockExclusive(&si->lock);\n'
@@ -72,12 +72,12 @@ WIRING = [
 
 # One mutant per rule of the coordinator wait: name, text, replacement.
 SOURCE_MUTANTS = [
-    ("tick-clock-at-start", "spurs_kernel_now() + SPURS_KERNEL_POLL_100NS",
+    ("tick-clock-at-start", "spurs_kernel_now() + poll",
      "GetTickCount64() + SPURS_KERNEL_POLL_MS"),
     ("tick-clock-after-wait", "                now = spurs_kernel_now();",
      "                now = GetTickCount64() * 10000u;"),
     ("clock-not-read-after-wait", "                now = spurs_kernel_now();\n", ""),
-    ("period-in-ticks", "next_poll = now + SPURS_KERNEL_POLL_100NS;", "next_poll = now + SPURS_KERNEL_POLL_MS;"),
+    ("period-in-ticks", "next_poll = now + poll;", "next_poll = now + SPURS_KERNEL_POLL_MS;"),
     ("wait-holds-lock",
      '                ReleaseSRWLockExclusive(&si->lock);\n'
      '                DWORD wait_res = WAIT_OBJECT_0;\n',

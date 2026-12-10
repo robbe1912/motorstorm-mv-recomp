@@ -875,6 +875,38 @@ as the texture and as the render target of the draw. The painter
 accumulated the paints of the draw. `756d9f0e` applies the same
 rule as the GPU. It has no run.
 
+## SPURS wait kick and poll period
+
+Fork branch `codex/spurs-demand-kick` on `combined` `da01a9e1`: `3035674f`
+(`spurs_kick_all`), `8373e381` (`SPURS_KERNEL_POLL_US`). Game `67ef5de1`
+carries the first, the commit after it carries the second. Default off.
+
+`spurs_kick_all()` gives each live instance one coordinator kick: a mark
+under the instance lock, then a wake outside it. A call from any thread at
+any time is safe. With `SPURS_WAIT_KICK=1` the job wait adapter calls it at
+the start of a marker wait and before each timed step of the wait. The
+coordinator prints `[SPURS_WAIT_KICK] kicks=N` at most one line per second.
+It does nothing without `SPURS_KERNEL_NOTIFY=1`.
+
+`SPURS_KERNEL_POLL_US` sets the fallback period of the timed pass of the
+coordinator, 50 to 10000 microseconds, default 1000. An invalid value keeps
+the default and prints one line. The variable applies only with
+`SPURS_KERNEL_NOTIFY=1`. In this copy the parser is in
+`libs/spurs/spurs_notify_wait.h`; the fork holds it in `cellSpurs.c`.
+
+Hypothesis: the coordinator learns of job demand that the game publishes
+with inline stores only in its next timed pass. The period of that pass is
+1 ms. Expected effect: a marker wait of the main thread is shorter. No
+measurement exists.
+
+Checks: `python tools/test_spurs_kick.py` and `python
+tools/test_spurs_poll.py` in the fork. `python
+scripts/check_spurs_wait_kick.py` here rejects launcher, source, header and
+adapter mutants. `scripts/check_spurs_notify_wait.py` pins the coordinator
+lines of the new period.
+
+Measured result: none. No run yet.
+
 ## SPURS wait priority (#327)
 
 Fork branch `codex/spurs-wait-priority` on `combined` `79e7bb4c`: `a84237da`

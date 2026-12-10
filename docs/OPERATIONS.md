@@ -1026,6 +1026,17 @@ key. Hypothesis: the main thread waits about 735 us four times per frame on
 the vehicle job list, because of that pass period. No measurement exists.
 Game-free coverage: [check_spurs_wait_kick.py](../scripts/check_spurs_wait_kick.py).
 
+`--spurs-kernel-poll-us US` (default `1000`) sets `SPURS_KERNEL_POLL_US`.
+The value is 50 to 10000. With `--spurs-kernel-notify 1`, it is the fallback
+period of the timed pass of the SPURS coordinator. A pass of that kind finds
+job demand that the game publishes with inline stores. A shorter period finds
+it earlier, but uses more CPU time of the coordinator thread. The option does
+nothing without `--spurs-kernel-notify 1`. The runtime keeps the default and
+prints one line for a value outside the range. Without the option the
+launcher clears an inherited value, because it does not clear the `SPURS_`
+prefix. The launch record names the key. No measurement exists.
+Game-free coverage: [check_spurs_wait_kick.py](../scripts/check_spurs_wait_kick.py).
+
 `--spurs-marker-wake 0|1|2` (default `0`) selects `SPURS_MARKER_WAKE=1` or `2`.
 A marker wait of the game reads the counters of its job list 64 times, then
 sleeps 100 us in a high-resolution timer. On the build machine Windows wakes

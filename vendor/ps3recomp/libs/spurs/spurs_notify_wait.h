@@ -37,6 +37,36 @@
 
 /* Units of 100 ns in one fallback period. */
 #define SPURS_KERNEL_POLL_100NS ((uint64_t)SPURS_KERNEL_POLL_MS * 10000u)
+/* SPURS_KERNEL_NOTIFY=1 only: SPURS_KERNEL_POLL_US sets the fallback period
+ * of a timed pass in microseconds, 50 to 10000. The default is the period of
+ * SPURS_KERNEL_POLL_MS. An empty or invalid value keeps the default and
+ * prints one line. */
+#define SPURS_KERNEL_POLL_US_MIN 50
+#define SPURS_KERNEL_POLL_US_MAX 10000
+static uint64_t spurs_kernel_poll_us(void)
+{
+    static uint64_t period;
+    static int read;
+    if (!read) {
+        read = 1;
+        period = (uint64_t)SPURS_KERNEL_POLL_MS * 1000;
+        const char* e = getenv("SPURS_KERNEL_POLL_US");
+        char* end = NULL;
+        unsigned long long n = e && *e ? strtoull(e, &end, 10) : 0;
+        if (e && *e && end && !*end && n >= SPURS_KERNEL_POLL_US_MIN && n <= SPURS_KERNEL_POLL_US_MAX)
+            period = (uint64_t)n;
+        else if (e && *e)
+            fprintf(stderr, "[SPURS_KERNEL_POLL] SPURS_KERNEL_POLL_US=%s is not %d to %d; the period stays %llu us\n",
+                    e, SPURS_KERNEL_POLL_US_MIN, SPURS_KERNEL_POLL_US_MAX, (unsigned long long)period);
+    }
+    return period;
+}
+/* The fallback period in units of 100 ns. */
+static inline uint64_t spurs_kernel_poll_100ns(void)
+{
+    return spurs_kernel_poll_us() * 10u;
+}
+
 
 /* Time in 100 ns for a counter that read `counter` ticks at `frequency` ticks
  * per second. 0 when the counter has no rate. */

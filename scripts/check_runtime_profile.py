@@ -507,6 +507,38 @@ class ExecutionProfileTests(unittest.TestCase):
     def test_spurs_wait_priority_enabled(self):
         self.check_spurs_wait_priority('1')
 
+    def check_spurs_wait_kick(self, mode):
+        with patch.dict(os.environ, {'SPURS_WAIT_KICK': '1'}):
+            record, env = self.launch('--spurs-wait-kick', mode)
+        expected = '1' if mode == '1' else None
+        self.assertEqual(env.get('SPURS_WAIT_KICK'), expected)
+        self.assertEqual(record['environment'].get('SPURS_WAIT_KICK'), expected)
+
+    def test_spurs_wait_kick_default_clears_inherited_switch(self):
+        self.check_spurs_wait_kick('0')
+
+    def test_spurs_wait_kick_enabled(self):
+        self.check_spurs_wait_kick('1')
+
+    def check_spurs_kernel_poll_us(self, value):
+        with patch.dict(os.environ, {'SPURS_KERNEL_POLL_US': '50'}):
+            record, env = self.launch(*(['--spurs-kernel-poll-us', value] if value else []))
+        expected = value if value not in (None, '1000') else None
+        self.assertEqual(env.get('SPURS_KERNEL_POLL_US'), expected)
+        self.assertEqual(record['environment'].get('SPURS_KERNEL_POLL_US'), expected)
+
+    def test_spurs_kernel_poll_us_default_clears_inherited_value(self):
+        self.check_spurs_kernel_poll_us(None)
+
+    def test_spurs_kernel_poll_us_explicit_default_clears_inherited_value(self):
+        self.check_spurs_kernel_poll_us('1000')
+
+    def test_spurs_kernel_poll_us_minimum(self):
+        self.check_spurs_kernel_poll_us('50')
+
+    def test_spurs_kernel_poll_us_maximum(self):
+        self.check_spurs_kernel_poll_us('10000')
+
     def check_spurs_marker_wake(self, mode):
         with patch.dict(os.environ, {'SPURS_MARKER_WAKE': '1'}):
             record, env = self.launch('--spurs-marker-wake', mode)
