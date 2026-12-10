@@ -7,6 +7,9 @@ Parts:
 2. Two mutants of the reader source must change the output: a wrong kind
    decode (commit and add_job swapped) and a dropped lane.
 3. A file without the magic is refused.
+4. The source list of the `--job-trace` build calls only the `game_original_*`
+   symbol of the AddJob contract. The option binds no other contract, and no CI
+   build has the private inputs that show a missing symbol at link.
 No game runs.
 
 Run: python scripts/check_job_trace.py
@@ -15,6 +18,7 @@ Run: python scripts/check_job_trace.py
 from pathlib import Path
 import contextlib
 import io
+import re
 import struct
 import sys
 import tempfile
@@ -34,6 +38,7 @@ WID = 5
 ROW_0 = '   0      240.0       70.0       0.0        40.0'
 ROW_1 = '   1      280.0        0.0      50.0         0.0'
 ROW_2 = '   2      310.0       10.0       0.0         0.0'
+CMAKE = (ROOT / "src/motorstorm/native_world.cmake").read_text(encoding="utf-8")
 
 
 def event(t, kind, role, value=0, lane=0, flag=0):
@@ -98,6 +103,18 @@ def render(module, path, *argv):
     return out.getvalue()
 
 
+def referenced_originals(cmake):
+    """`game_original_*` symbols of the sources in the `elseif(PORT_JOB_TRACE)` branch."""
+    match = re.search(r"elseif\(PORT_JOB_TRACE\)(.*?)\n    endif\(\)", cmake, re.S)
+    if not match:
+        raise AssertionError("no PORT_JOB_TRACE branch in native_world.cmake")
+    names = set()
+    for source in re.findall(r"/([A-Za-z0-9_]+\.cpp)\"\)", match.group(1)):
+        text = (ROOT / "src/motorstorm" / source).read_text(encoding="utf-8")
+        names |= set(re.findall(r"game_original_(\w+)", text))
+    return names
+
+
 class JobTrace(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -158,6 +175,20 @@ class JobTrace(unittest.TestCase):
             out = io.StringIO()
             with contextlib.redirect_stderr(out), contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(reader.main([str(path)]), 1)
+
+
+class JobTraceBuild(unittest.TestCase):
+    def test_sources_use_only_the_add_job_contract(self):
+        self.assertEqual(referenced_originals(CMAKE), {"add_job"})
+
+    def test_mutant_lifecycle_source(self):
+        # The lifecycle unit also calls the reset and init contracts, which the
+        # trace build does not bind: the link fails.
+        changed = mutant(CMAKE, "job_add_job_trace.cpp", "job_queue_lifecycle.cpp")
+        names = referenced_originals(changed)
+        self.assertIn("queue_init", names)
+        self.assertIn("queue_reset_multi", names)
+        self.assertNotEqual(names, {"add_job"})
 
 
 if __name__ == "__main__":
