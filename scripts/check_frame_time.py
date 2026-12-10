@@ -840,18 +840,27 @@ def main():
         ),
         "substep-low-bound": (
             "fake-clock",
-            "        if (0.014f < frame && frame < 0.028f) {",
-            "        if (0.0167f < frame && frame < 0.028f) {",
+            "        if (0.014f < t1 && t1 < 0.028f) {",
+            "        if (0.0167f < t1 && t1 < 0.028f) {",
         ),
         "substep-high-bound": (
             "fake-clock",
-            "        if (0.014f < frame && frame < 0.028f) {",
-            "        if (0.014f < frame && frame < 0.0208f) {",
+            "        if (0.014f < t1 && t1 < 0.028f) {",
+            "        if (0.014f < t1 && t1 < 0.0208f) {",
         ),
         "substep-numerator-seven": (
             "fake-clock",
+            "            const float forced = 7.5f / (0.5f * t1);",
+            "            const float forced = 7.0f / (0.5f * t1);",
+        ),
+        # The window and the multiplier use the step of T1, not the frame of
+        # the host. The two rows with the time rate 0.5 tell the two apart.
+        "substep-host-frame": (
+            "fake-clock",
+            "        if (0.014f < t1 && t1 < 0.028f) {\n"
+            "            const float forced = 7.5f / (0.5f * t1);",
+            "        if (0.014f < frame && frame < 0.028f) {\n"
             "            const float forced = 7.5f / (0.5f * frame);",
-            "            const float forced = 7.0f / (0.5f * frame);",
         ),
         "substep-other-elf-constant": (
             "fake-clock",
