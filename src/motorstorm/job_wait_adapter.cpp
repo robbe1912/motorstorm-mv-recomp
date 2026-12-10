@@ -22,6 +22,8 @@
 // SPURS_WAIT_PRIORITY=1: the runtime asks for the job list that a PPU thread waits on.
 extern "C" void spurs_wait_priority_set(std::uint64_t (*job_list)(void*), void* context);
 #endif
+// SPURS_WAIT_KICK=1: every live SPURS instance gets one coordinator kick.
+extern "C" void spurs_kick_all();
 #ifndef MOTORSTORM_JOB_WAIT_FIXTURE
 #include "ps3emu/spu_host_line_commit.h"   // SPURS_MARKER_WAKE=1: each commit of a guest line
 #endif
@@ -250,7 +252,26 @@ void barrier(void*) { std::atomic_thread_fence(std::memory_order_seq_cst); }
 std::uint16_t active(void*, std::uint32_t owner, unsigned lane) {
     return vm_read16(owner + 20 + lane*2);
 }
+
+// SPURS_WAIT_KICK=1: the marker wait kicks the coordinator of each SPURS
+// instance at the start of the wait and before each timed step of the wait.
+// The guest publishes some job demand with inline stores only. Without a
+// kick, the coordinator sees that demand in its next timed pass.
+bool wait_kick_on() {
+    static const bool on = [] {
+        const char* mode = std::getenv("SPURS_WAIT_KICK");
+        return mode && !std::strcmp(mode, "1");
+    }();
+    return on;
+}
+void wait_kick() {
+    if (!wait_kick_on()) return;
+#ifndef MOTORSTORM_JOB_WAIT_FIXTURE
+    spurs_kick_all();
+#endif
+}
 void cooperate(void*) {
+    wait_kick();   // before each timed step of the wait
 #ifdef MOTORSTORM_JOB_WAIT_FIXTURE
     native_job_wait_fixture_cooperate();
 #elif defined(_WIN32)
@@ -298,6 +319,7 @@ void motorstorm_job_marker_wait(ppu_context* ctx) {
             const MarkerWakeScope wake(marker);
 #endif
             const WaitPriority priority;   // the waited job list is cleared when the wait ends
+            wait_kick();   // at the start of the wait
             const auto result = motorstorm::game::wait_for_job_marker(
                 {ctx, begin, barrier, active, cooperate}, marker);
             if (runtime->profile) report_wait(caller, object, marker, result, start, start_ok);

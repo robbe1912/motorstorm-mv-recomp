@@ -1012,6 +1012,20 @@ One run counts 114,616 waits and 96,657 boosted jobs (run `20261124T101255`).
 Game-free coverage:
 [check_spurs_wait_priority.py](../scripts/check_spurs_wait_priority.py).
 
+`--spurs-wait-kick 0|1` (default `0`) selects `SPURS_WAIT_KICK=1`. The job
+wait adapter calls `spurs_kick_all()` at the start of each marker wait of the
+game and before each 100 us step of the wait. Each live SPURS instance then
+gets one coordinator kick. The coordinator ends its wait and scans the job
+lists at once. Without the kick, it sees job demand that the game publishes
+with inline stores only in its next timed pass. The period of that pass is
+1 ms with `--spurs-kernel-notify 1`. The kick does nothing without that
+option. The coordinator prints `[SPURS_WAIT_KICK] kicks=N` at most one line
+per second. Without the option the launcher clears an inherited value,
+because it does not clear the `SPURS_` prefix. The launch record names the
+key. Hypothesis: the main thread waits about 735 us four times per frame on
+the vehicle job list, because of that pass period. No measurement exists.
+Game-free coverage: [check_spurs_wait_kick.py](../scripts/check_spurs_wait_kick.py).
+
 `--spurs-marker-wake 0|1|2` (default `0`) selects `SPURS_MARKER_WAKE=1` or `2`.
 A marker wait of the game reads the counters of its job list 64 times, then
 sleeps 100 us in a high-resolution timer. On the build machine Windows wakes

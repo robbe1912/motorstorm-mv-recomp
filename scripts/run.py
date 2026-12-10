@@ -99,6 +99,7 @@ def main():
     ap.add_argument('--cpu-surface-stale',metavar='OFFSETS',help='RSX surface offsets (hex, comma separated, up to 4) whose CPU read returns the last completed copy while the renderer reads the current frame behind it; pass the exposure target 02A30480 (default: every read waits for the current frame)')
     ap.add_argument('--spurs-kernel-notify',choices=('0','1'),default='0',help='Wake the SPURS coordinator when the game publishes job demand, instead of its periodic poll (default 0)')
     ap.add_argument('--spurs-wait-priority',choices=('0','1'),default='0',help='Give a free SPU lane first to the workload of the job list that a marker wait of the game needs (default 0)')
+    ap.add_argument('--spurs-wait-kick',choices=('0','1'),default='0',help='A marker wait of the game kicks the SPURS coordinator at the start of the wait and before each 100 us step, for job demand that the game publishes with inline stores (default 0)')
     ap.add_argument('--spurs-marker-wake',choices=('0','1','2'),default='0',help='End a marker wait of the game when a job list commits, in place of its 100 us timer step: 1 at each commit of a line of the waited job list, 2 only when the commit completes the waited marker (default 0)')
     ap.add_argument('--spurs-lanes',choices=('0','1','2','3','4','5','6'),default='0',help='Lane count for each SPURS instance that requests more than one lane, in place of the count of the game; 0 keeps the count of the game (default 0)')
     ap.add_argument('--rsx-switch',action='append',default=[],metavar='KEY=VALUE',help='Set one RSX_* switch of the runtime (repeatable); the launch record names each switch')
@@ -377,6 +378,8 @@ def main():
     if args.spurs_kernel_notify=='1':env['SPURS_KERNEL_NOTIFY']='1'
     env.pop('SPURS_WAIT_PRIORITY',None)
     if args.spurs_wait_priority=='1':env['SPURS_WAIT_PRIORITY']='1'
+    env.pop('SPURS_WAIT_KICK',None)
+    if args.spurs_wait_kick=='1':env['SPURS_WAIT_KICK']='1'
     env.pop('SPURS_MARKER_WAKE',None)
     if args.spurs_marker_wake!='0':env['SPURS_MARKER_WAKE']=args.spurs_marker_wake
     env.pop('SPURS_LANES',None)
@@ -441,6 +444,7 @@ def main():
     if 'SPU_INTERP_STATS' in env:record['environment']['SPU_INTERP_STATS']=env['SPU_INTERP_STATS']
     if 'PS3_TITLE' in env:record['environment']['PS3_TITLE']=env['PS3_TITLE']
     if 'SPURS_WAIT_PRIORITY' in env:record['environment']['SPURS_WAIT_PRIORITY']=env['SPURS_WAIT_PRIORITY']
+    if 'SPURS_WAIT_KICK' in env:record['environment']['SPURS_WAIT_KICK']=env['SPURS_WAIT_KICK']
     if 'SPURS_MARKER_WAKE' in env:record['environment']['SPURS_MARKER_WAKE']=env['SPURS_MARKER_WAKE']
     if 'SPURS_LANES' in env:record['environment']['SPURS_LANES']=env['SPURS_LANES']
     if 'PPU_WAIT_PROFILE' in env:record['environment']['PPU_WAIT_PROFILE']=env['PPU_WAIT_PROFILE']
