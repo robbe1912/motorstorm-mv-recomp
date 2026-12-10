@@ -167,14 +167,27 @@ default. `build_identity.json` holds `build_preset`.
 
 `--cpu-surface-stale 02A30480` lets the guest CPU read the completed copy of the previous frame of
 the exposure target `02A30480` while the renderer reads the current frame. `native.log` prints
-`[STALE_READ] on: cpu 02A30480`. The option needs no build capability. The frame-time measurement
-of 2026-12-10 on the `main` build of commit `672c9c2d` used 6 matched pairs of full-throttle replay
-runs and the last 1800 frames of each run. With the option on, the p50 frame time fell by 2.04 ms
-(Welch t -2.46) in the ride window and by 2.80 ms (t -2.96) in the race scene. The option won 6 of
-6 pairs. The wait of the vehicle job on the PPU thread fell by 1.96 ms per frame, the wait of the
-PVS job by 0.93 ms and the busy time of the main thread by 0.60 ms. Limit: the guest CPU reads
-state of the CPU-written part of that surface that is one frame old. The visual check of the race
-frames with the option on is open.
+`[CPUSURFACE_STALE] enabled offset=02A30480` in `native.err`. The option needs no build capability.
+The frame-time measurement of 2026-12-10 used one exe (`cdb7062d9047`, the `main` build of commit
+`672c9c2d`), full-throttle replay and 6 valid runs per arm. A negative value is a shorter frame.
+
+| Window | p50 without | p50 with | p50 difference | Welch t | Mean difference | Welch t (mean) |
+|---|---:|---:|---:|---:|---:|---:|
+| Last 1800 frames | 22.39 +- 2.54 ms | 20.35 +- 0.47 ms | -2.04 ms | -1.94 | -2.68 ms | -1.96 |
+| Ride window | 22.00 +- 1.89 ms | 20.97 +- 0.89 ms | -1.04 ms | -1.21 | -1.31 ms | -1.31 |
+| Race scene | 24.36 +- 1.65 ms | 23.63 +- 1.59 ms | -0.73 ms | -0.78 | -0.91 ms | -0.93 |
+| Ride without the death cam seconds | 22.87 +- 1.65 ms | 22.28 +- 0.89 ms | -0.59 ms | -0.77 | -0.98 ms | -1.05 |
+
+The share of the frames over 33 ms in the last 1800 frames is 8.59 % without the option and 2.64 %
+with the option. Limits: the result is not outside the noise at t = 2 in one chain. Three runs
+without the option (stale04, stale05, stale06) contain long frames; they raise the difference of
+the last 1800 frames, and the ride window gives -1.04 ms. An earlier chain with two builds
+(2026-12-08, `build/w3-int-stale` against `build/w3-int-ref`, 3 pairs) gave -2.65 ms, t -2.20.
+A dense sampler comparison of one instrumented run against one instrumented run gives these
+changes per frame: the wait of the vehicle job on the PPU thread falls by 1.96 ms, the PVS job
+wait by 0.93 ms, the main thread busy time by 0.60 ms, and the CPU surface read wait from 2.56 ms
+to 0.03 ms. Limit: the guest CPU reads state of the CPU-written part of that surface that is one
+frame old. The visual check of the race frames with the option on is open.
 An option of the two groups stays off when the selected executable lacks its capability. The
 native depth query also stays off without the observer. `launch.json` holds `preset` and
 `preset_skipped`, the names of the options that stayed off.
