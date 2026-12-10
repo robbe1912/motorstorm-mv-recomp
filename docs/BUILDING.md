@@ -308,6 +308,18 @@ does not change the worker count. The count changes only when the launcher sets
 `python scripts/check_havok_threads.py` checks the registration, the hook and
 the identity of the lifted body.
 
+The Havok SPU task count switch is opt-in: `python scripts/project.py build
+--havok-spu-tasks`. This defaults off. It sets `PORT_HAVOK_SPU_TASKS=ON` only
+for the verified production ELF. The build binds the lifted
+`HavokSystem::HavokSystem` (`0x4F18A0`) to
+`src/motorstorm/havok_spu_tasks.cpp` through the existing native binding.
+Build identity records the flag `havok_spu_tasks` and the binding manifest.
+The build does not change the task count. The count changes only when the
+launcher sets `MS_HAVOK_SPU_TASKS`; see
+[Havok SPU task count](OPERATIONS.md#havok-spu-task-count).
+`python scripts/check_havok_spu_tasks.py` checks the registration, the hook
+and the identity of the lifted body.
+
 The native copy of the lifted `memcpy` and of the lifted `FwMemcpy` is opt-in:
 `python scripts/project.py build --native-memory-copy`. This defaults off. It
 sets `PORT_NATIVE_MEMORY_COPY=ON` only for the verified production ELF. The

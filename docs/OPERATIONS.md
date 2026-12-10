@@ -552,6 +552,34 @@ The hook does not change the step order, the substeps, or the stack size of a
 thread (256 KiB). `python scripts/check_havok_threads.py` checks the launcher
 lines, the registration, the hook and the lifted body.
 
+### Havok SPU task count
+
+The game starts four SPU tasks for the Havok step.
+`HavokSystem::NUM_SPU_THREADS` (`0x10066034`) holds the count. The
+constructor `HavokSystem::HavokSystem` (`0x4F18A0`) reads the count and
+zeroes two arrays of the count. `HavokSystem::startSpursTask` (`0x4EF930`)
+passes one entry of the first array to each task. An opt-in switch raises
+the count.
+
+Build with `python scripts/project.py build --havok-spu-tasks`. This binds
+the lifted function `func_004F18A0` to `src/motorstorm/havok_spu_tasks.cpp`.
+Then start with `--havok-spu-tasks N`, where `N` is 1 to 6.
+`--havok-spu-tasks 0` is the default and keeps the game count. The launcher
+sets `MS_HAVOK_SPU_TASKS=N` and records it in `launch.json`. A count above 0
+needs a build with the identity flag `havok_spu_tasks`. Without that build,
+the launcher stops and starts no process.
+
+The hook writes one line to `native.err` at boot, after the lifted
+constructor: `[HAVOK_SPU_TASKS] game=<n> set=<n> count=<n>`. `game` is the
+count of the game before the call. `set` is the request. `count` is the
+count after the call. The limit of 6 is the size of the first array in the
+object. The hook changes only the count. It does not change the two arrays.
+
+Measured result: none at the time of writing.
+
+`python scripts/check_havok_spu_tasks.py` checks the launcher lines, the
+registration, the hook and the lifted body.
+
 ### Native memory copy
 
 The lifted `memcpy` (`func_00C1F8F8`) costs 0.25 ms of each frame on the main

@@ -161,6 +161,8 @@ jobs:
         run: python scripts/check_native_job_wait.py
       - name: Native memory copy binding, fixture and negative controls
         run: python scripts/check_native_memory_copy.py
+      - name: Havok SPU task count switch, hook and negative controls
+        run: python scripts/check_havok_spu_tasks.py
       - name: Guarded native leaf interpreter dispatch
         run: python scripts/check_native_leaf_dispatch.py
       - name: Ordered record batches and retirement controls
@@ -659,6 +661,8 @@ jobs:
         run: python scripts/check_native_memory_copy.py
       - name: SPURS marker wake on a job commit, fallback and launcher
         run: python scripts/check_spurs_marker_wake.py
+      - name: Havok SPU task count switch, hook and negative controls
+        run: python scripts/check_havok_spu_tasks.py
       - name: SPURS marker wake filter, concurrent signaler and launcher
         run: python scripts/check_spurs_marker_wake_filter.py
       - name: SPURS lane count override, one-lane instances and launcher

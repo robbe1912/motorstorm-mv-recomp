@@ -53,6 +53,11 @@ MENU_LANGUAGE = Contract(PRODUCTION.elf_sha256,
 HAVOK_THREADS = Contract(PRODUCTION.elf_sha256,
     '9a263a15562ae116cbd6d9c252383733477e82c9811a7f8b7f27bc74622e443e',
     'func_00A01220', 'game_original_init_multithreading', 'motorstorm_havok_threads')
+# HavokSystem::HavokSystem() 0x4F18A0 of the same lifted tree. The hook writes
+# the Havok SPU task count before the lifted constructor runs.
+HAVOK_SPU_TASKS = Contract(PRODUCTION.elf_sha256,
+    '271d4a5b2caf258f7c1fe0061c0a13c01f5cc38027bf19233da51e92e029704d',
+    'func_004F18A0', 'game_original_havok_system', 'motorstorm_havok_spu_tasks')
 # The lifted bodies of the tree build/generated/ppu5-mainlift-20261204.
 MEMCPY = Contract(PRODUCTION.elf_sha256,
     'f103e2525ff0bc09cb7580a02d3e2cd2525610deb81eacca5627a6eb74655f25',
@@ -274,7 +279,7 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
         raise ValueError('Unsupported original ELF identity for native game binding')
     known = tuple(known_contracts) if known_contracts is not None else (
         (PRODUCTION, JOB_WAIT, VISIBILITY, VISIBILITY_BATCH, PCM_CUBIC, PARTICLE_RANDOM, PARTICLE_RANDOM_INIT, PARTICLE_COLLISION, VEHICLE_UPDATE,
-         PARTICLE_KERNEL, PVS_JOB, DEPTH_OBSERVER, QUEUE_RESET, QUEUE_RESET_MULTI, QUEUE_INIT, QUEUE_ADD_JOB, FRAME_COUNTDOWN, FRAME_TIME, MENU_VIDEO, MEMCPY, FW_MEMCPY, MENU_LANGUAGE, HAVOK_THREADS) if elf_sha == PRODUCTION.elf_sha256 else selected)
+         PARTICLE_KERNEL, PVS_JOB, DEPTH_OBSERVER, QUEUE_RESET, QUEUE_RESET_MULTI, QUEUE_INIT, QUEUE_ADD_JOB, FRAME_COUNTDOWN, FRAME_TIME, HAVOK_SPU_TASKS, MENU_VIDEO, MEMCPY, FW_MEMCPY, MENU_LANGUAGE, HAVOK_THREADS) if elf_sha == PRODUCTION.elf_sha256 else selected)
     # Older observer copies used the same verified body without byte tracing.
     # Admit only that exact legacy recipe when enabling/disabling this feature.
     known = tuple(dict.fromkeys((*known, *selected,
@@ -403,6 +408,7 @@ def main():
     parser.add_argument('--frame-time', action='store_true',
                         help='Bind the measured game step, race countdown and UI step')
     parser.add_argument('--havok-threads', action='store_true')
+    parser.add_argument('--havok-spu-tasks', action='store_true')
     parser.add_argument('--native-memory-copy', action='store_true')
     parser.add_argument('--queue-call-observation', action='store_true',
                         help='Observe verified queue reset/init/publication calls')
@@ -426,6 +432,8 @@ def main():
         selected.extend((FRAME_COUNTDOWN, FRAME_TIME))
     if args.havok_threads:
         selected.append(HAVOK_THREADS)
+    if args.havok_spu_tasks:
+        selected.append(HAVOK_SPU_TASKS)
     if args.native_memory_copy:
         selected.extend((MEMCPY, FW_MEMCPY))
     if args.depth_observer:

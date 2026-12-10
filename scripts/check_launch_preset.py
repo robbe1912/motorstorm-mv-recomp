@@ -265,7 +265,7 @@ def build_behaviour(source, module=launch_preset):
     args = build_command(source, ['build', '--preset', 'race'], module)
     for name, value in preset.items():
         assert getattr(args, name) == value, 'the build preset did not set ' + name
-    for name in ('native_pvs', 'havok_threads', 'native_visibility', 'lto', 'native_memory_copy', 'capture_jobs'):
+    for name in ('native_pvs', 'havok_threads', 'havok_spu_tasks', 'native_visibility', 'lto', 'native_memory_copy', 'capture_jobs'):
         assert getattr(args, name) is False, name + ' is on with the preset'
     assert args.ppu_fastmem3 == '1' and args.build_dir is None, 'the preset changed an option outside the table'
     # 2. An option of the command line keeps its value.

@@ -3933,6 +3933,30 @@ body. `python scripts/check_runtime_profile.py` covers the launcher option.
 Measured result: none at the time of writing. No run with more than two workers
 exists. `docs/OPERATIONS.md` describes the switch.
 
+## Havok SPU task count switch
+
+The game starts four SPU tasks for the Havok step
+(`HavokSystem::NUM_SPU_THREADS`, `0x10066034`). The game reads the count
+through TOC slot `0x199C` at 13 sites of lifted unit 002. The opt-in switch
+sets the count before the lifted constructor of `HavokSystem` runs. The
+switch is a game-side binding of the lifted function
+`HavokSystem::HavokSystem` (`0x4F18A0`) to
+`src/motorstorm/havok_spu_tasks.cpp`. The binding is `HAVOK_SPU_TASKS` in
+`scripts/native_game_binding.py`. The SHA-256 of the lifted body is
+`271d4a5b2caf258f7c1fe0061c0a13c01f5cc38027bf19233da51e92e029704d`.
+
+The switch needs no change in the fork or in `vendor/ps3recomp`. It has no
+fork hash. The extra tasks are ordinary tasks of the Spurs taskset of the
+game. The object of `HavokSystem` has room for 6 tasks in its first array,
+so the limit is 6.
+
+`python scripts/check_havok_spu_tasks.py` covers the launcher lines, the
+registration, the hook (12 cases, 16 mutants) and the identity of the lifted
+body. `python scripts/check_runtime_profile.py` covers the launcher option.
+
+Measured result: none at the time of writing. `docs/OPERATIONS.md` describes
+the switch.
+
 ## SPU job dump
 
 `SPU_JOB_DUMP=<image>:<entry>[:<max jobs>[:<every n-th job>]]:<directory>`

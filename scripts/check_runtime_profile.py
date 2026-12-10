@@ -1243,6 +1243,36 @@ class ExecutionProfileTests(unittest.TestCase):
         self.assertEqual(record['environment']['MS_HAVOK_THREADS'], '4')
         self.assertIs(record['build_identity']['havok_threads'], True)
 
+    def test_havok_spu_tasks_default_is_game_count_and_rejects_unmatched_build(self):
+        for count in ('-1', '7'):
+            self.rejected('Havok SPU task count must be 0 \\(game count\\) or 1\\.\\.6',
+                          '--havok-spu-tasks', count)
+        self.rejected('requires a matching --havok-spu-tasks build', '--havok-spu-tasks', '6')
+        with patch.dict(os.environ, {'MS_HAVOK_SPU_TASKS': '6'}):
+            record, env = self.launch()
+        self.assertEqual(env['MS_HAVOK_SPU_TASKS'], '0')
+        self.assertEqual(record['environment']['MS_HAVOK_SPU_TASKS'], '0')
+
+    def test_havok_spu_tasks_selection_is_recorded(self):
+        # The flag must come from the record of the selected executable, not
+        # build/native's (the pattern of the worker count test above).
+        default_identity = self.exe.parent / 'build_identity.json'
+        self.exe = self.root / 'selected/ms1_recomp.exe'
+        self.exe.parent.mkdir()
+        self.exe.write_bytes(b'authored inert executable identity; never executed')
+        self.record.update(path=str(self.exe), havok_spu_tasks=False)
+        self.save_record()
+        default_identity.write_text(json.dumps(dict(self.record, havok_spu_tasks=True)))
+        self.rejected('requires a matching --havok-spu-tasks build', '--executable', str(self.exe),
+                      '--havok-spu-tasks', '6')
+        self.record['havok_spu_tasks'] = True
+        self.save_record()
+        with patch.dict(os.environ, {'MS_HAVOK_SPU_TASKS': '2'}):
+            record, env = self.launch('--executable', str(self.exe), '--havok-spu-tasks', '6')
+        self.assertEqual(env['MS_HAVOK_SPU_TASKS'], '6')
+        self.assertEqual(record['environment']['MS_HAVOK_SPU_TASKS'], '6')
+        self.assertIs(record['build_identity']['havok_spu_tasks'], True)
+
     def test_native_memory_copy_default_overrides_inherited_environment(self):
         with patch.dict(os.environ, {'MS_NATIVE_MEMORY_COPY': '1',
                                      'MS_NATIVE_MEMORY_COPY_PROFILE': '1'}):
