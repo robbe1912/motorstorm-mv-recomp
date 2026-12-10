@@ -394,6 +394,8 @@ both directions.
 | Frame clock | `RSX_NO_BATCH_RETIRE=1` (#473) with `RSX_DRAIN_OVERLAP=1` on | 2026-12-09, exe `36921590796e` against the same exe with no switch | 2 / 2 | -1.57 ms, -3.48 | Below the limit of the method: n = 2. Chain M repeats this pair with 6 runs per arm. |
 | Frame clock | The same switch, the chain M repeat of the same pair | 2026-12-09, exe `36921590796e` against the same exe with no switch | 5 / 5 clean runs, of 6 runs per arm | -0.94 ms, -1.73 | Not outside the noise. The window is the ride: 1 s after the acknowledged hold to the end. The last 1800 frames give -1.02 ms, t -1.22. All 6 valid runs per arm give -0.09 ms, t -0.08. Two runs are excluded: other processes used 3.3 and 4.9 cores. |
 | Lane time | The native SPU services arms on top of `RSX_NO_BATCH_RETIRE=1`: `SPU_PM_HOME_PASS=1`, and `SPU_PM_NATIVE_SVC` off with `MS_NATIVE_PVS=1` | 2026-12-09, exe `36921590796e` | 4 / 3 | -1.24 ms, -0.89 | Inconclusive: 8 of 16 runs had 3.1 to 4.8 cores of other processes. Under the 3-core limit the reference arm keeps 1 run and the harness arm 2, so no Welch test exists. The chain record names the lever `RSX_PM_NATIVE_HARNESS`; the launch record of that arm holds `SPU_PM_HOME_PASS=1`. |
+| Vehicle job queue | `SPURS_LANE_CAP=5`: one workload holds at most 5 of the 6 lanes, so one lane stays free for the next kicked job list. Trial commit `6ebd9d1c` on `c9a9c09b` with #482 merged; the switch is not on `main` | 2026-12-10, exe `99992aa81ce6` against the same exe without the switch | 3 / 3 | -0.46 ms, -0.51 | No change. The arm with the switch prints `[SPURS_LANE_CAP] cap=5 nspus=6` in `native.log`. |
+| Vehicle wait | `--spurs-kernel-notify 1`, `--spurs-wait-priority 1`, `--spurs-marker-wake 1`, each alone and all three | 2026-12-10, exe `99992aa81ce6`, one run per option | - | - | Invalid test. The common arguments of the chain guard (`temp/wave2_followup_ab.sh`) carry the three options and `--spurs-lanes 6` for each arm, so each arm ran with the three options on. Mean of the vehicle marker wait `0x8AC670` in the last 30 s: 735, 818, 744, 944 and 903 us in the five runs. This is the run to run noise of one run per arm: 735 to 944 us. The effect of the three options is not measured on this build.
 
 What the profile of `main` adds to the row of the surface read: during the
 2.54 ms per frame of the surface read, the lanes run the PVS job (8.32 lane-ms
@@ -424,3 +426,194 @@ Two failure classes of the #473 rows:
 - `frames.csv` ends 0.92 s before the dump.
 - Lifted SPU functions have no names. Units are image and LS address.
 - The sampler thread is not in the dump as a role; its own time is not counted.
+
+## 7. Marker waits of the main thread
+
+Method (2026-12-10): one run of build `w5-k` (head `6ebd9d1c`, exe `99992aa81ce6`)
+with `--profile-job-waits`. The job wait adapter prints the start time and the
+end time of each marker wait of the game that it completes. Run
+`20261210T002717.736854Z`, window: the last 30 s. The frame p50 of the run is
+20.69 ms. All 70588 waits of the window are on the main thread. At 48 frames
+per second, the main thread completes 49 marker waits in one frame.
+
+| Caller | Waits per frame | Mean | p10 | p50 | p90 | p99 | Max | Time per frame | Markers |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| 0x8AC670, `SpuVehicleHandler::Wait` (job list of image 219) | 4 | 735 us | 387 us | 661 us | 1211 us | 1820 us | 2900 us | 2.88 ms | 0, 15, 30, 45 of 60 |
+| 0x87D2D4 | 33 | 36 us | | | | | 3384 us | 1.21 ms | 16 to 50, step 2 |
+| 0x87EF9C | 0.6 | 487 us | | | | | 1204 us | 0.30 ms | 16, 17 |
+| 0x727258, 0x6F8C60, 0x6F731C | 12 | below 1 us | | | | | 12 us | 0 | |
+
+Facts:
+
+- The four vehicle waits use one object (`0x4004C510`, owner `0x4004C580`).
+  The mean by marker is 667, 797, 879 and 597 us. A wait ends after a mean of
+  89 polls and 25 cooperations of the adapter.
+- Between two vehicle waits, the main thread runs a mean of 366 us.
+- The 33 waits at `0x87D2D4` form a loop: a wait of 36 us, then 46 us of work
+  of the main thread, then the next wait. The loop costs 2.7 ms per frame.
+- The other waits of the profile of `main` (Havok step, CPU surface read, the
+  PPU wait of the PVS job) are not marker waits of the adapter. They are not in
+  this table.
+- The coordinator of the SPURS instance polls the ready bytes and the signal
+  bits of the workloads with `Sleep(1)` when `--spurs-kernel-notify` is off.
+  On Windows a `Sleep(1)` takes 1 to 2 ms. A kick that the game makes with an
+  inline store waits for the next pass of the coordinator
+  [inference: part of each wait].
+
+Limit: one run, with the print cost of the profile (one line per wait).
+
+## 8. GPU time and the frame clock thread
+
+Method (2026-12-10): one run of build `w5-k` (head `c9a9c09b`, exe
+`71c57596eb4a`) with `RSX_PHASE_STATS=1`, the replay of the race start with
+the throttle hold. Run `20261209T234023.469038Z`, window: the last 1800
+presents.
+
+| Value of the window | Result |
+|---|---:|
+| Frame time, p50 (p90, p99, mean) | 19.73 ms (23.58, 31.05, 20.40) |
+| GPU time per present, mean | 5.71 ms |
+| GPU time per report row: p10, p50, p90, max | 3.89, 5.35, 8.32, 9.21 ms |
+| CPU time of the frame clock thread per present | 3.53 ms |
+| Of which: prepare, replay, post, present, drain | 1.77, 1.14, 0.29, 0.23, 0.09 ms |
+| Gap of the frame clock loop per present | 16.87 ms |
+| Draws, small draws, PSO binds per present | 1900, 172, 337 |
+
+Facts:
+
+- The GPU timestamps cover the batches of the backend. The present itself is
+  not in the GPU time.
+- A `[RSXPHASE]` line prints its ms values per counted loop iteration
+  (`frames=`). The ratio `frames / presents` is 3.66 in the window. The
+  counters `ops`, `draws` and `small` are counts of the report row.
+
+Conclusion: the GPU and the frame clock thread do not limit the frame. The
+guest main thread limits the frame.
+
+Limit: one run. The window holds 2 death cams (33 s).
+
+## 9. Launcher options
+
+Method (2026-12-10): replay of the race start with the throttle hold, one run
+per arm, window of the last 1800 frames and the ride without the death cam.
+Each arm of the second chain is the full set of the measured configuration
+with one group removed or one option changed. The commands run
+`scripts/run.py` without the argument set of the chain guard, so each option
+comes from the command line.
+
+Groups of the measured configuration:
+
+| Group | Options |
+|---|---|
+| A | `--d3d12-debug 0 --vsync 0` |
+| B | `--texture-retention 1 --texture-watch 1 --vertex-cache 1` |
+| C | `--submit-draws 1024 --drain-overlap 1 --prompt-flip` |
+| D | `--cpu-surface-fast 1 --cpu-surface-snapshot-fast 1 --surface-prefetch 1 --eager-surface-submit 1` |
+| E | `--depth-observer --native-depth 1 --fastmem-spin-detector 0 --rsx-switch RSX_DEFORM_TARGETS=00A80500 --rsx-switch RSX_DEFORM_BUFFER=1 --rsx-switch RSX_VP_COMPACT=1` |
+| G1 | `--native-owned-jobs --jobmod-header-fnv --pm-native-services --native-policy-pass` |
+| G2 | `--native-particle-thresholds 1 --native-particle-collisions 1 --native-particle-random 1 --native-vehicle-update 1 --native-particle-kernel 1 --native-visibility-batch 1` |
+| SP | `--spurs-kernel-notify 1 --spurs-wait-priority 1 --spurs-marker-wake 1 --spurs-lanes 6 --spu-task-pool 1 --spu-inplace-merge 1` |
+| X | `--native-pcm-cubic 0 --native-pvs 0 --native-visibility 0 --native-compressor-block 0 --texture-cache-mib 512 --texture-mips 0 --havok-threads 0 --rsx-switch RSX_NO_BATCH_RETIRE=1` |
+
+### 9.1 Defaults with one group added
+
+Base: the launcher defaults with `--rsx-switch RSX_NO_BATCH_RETIRE=1`.
+Build of the trial branch, exe `a451456ce173`. Window: the ride without the
+death cam, p50 in ms. One run per arm.
+
+| Arm | p50 ms |
+|---|---:|
+| Defaults | 128.7 |
+| Defaults + G1 | 80.0 |
+| Defaults + G1 G2 | 91.7 |
+| Defaults + G1 G2 SP | 81.5 |
+| Defaults + G1 G2 SP + B | 62.0 |
+| Defaults + G1 G2 SP + C | 162.9 |
+| Defaults + G1 G2 SP + D | 67.4 |
+| Full set (A B C D E G1 G2 SP X) | 18.8 |
+
+No single group added to the defaults gives the frame time of the full set.
+
+### 9.2 Full set with one group removed
+
+Exe `8862ab5ee11b` (the same build flags; PR 483 and an inactive instruction
+counter came in between). Reference arm: all groups.
+
+| Arm | Last 1800 frames, p50 (mean) ms | Ride, p50 (mean) ms | Result |
+|---|---:|---:|---|
+| Reference | 20.4 (20.8) | 20.9 (22.0) | |
+| Without B | 41.9 (73.2) | 104.3 (93.8) | B holds the frame |
+| Without E | 40.0 (40.7) | 38.5 (37.9) | E holds about 19 ms |
+| Without SP | 26.2 (26.3) | 25.5 (25.9) | SP holds about 5 ms |
+| Without G1 | 17.7 (67.4), p90 190.7 | 82.9 (102.5) | 38.4 % of the frames over 33 ms |
+| Without G2 | 21.7 (22.8) | 22.2 (23.5) | About 1 ms, inside the noise |
+| Without A | 20.6 (21.0) | 21.9 (26.5) | No change |
+| Without D | 20.2 (20.6) | 20.1 (22.1) | No change |
+| `--spu-inplace-merge 0` | 19.4 (19.9) | 19.2 (21.3) | No change |
+| `--target-profile deck` | 20.1 (25.6) | 21.0 (27.0) | No change on the test host |
+
+Facts:
+
+- The launcher defaults run the ride at 128.7 ms p50 on this build. The full
+  set runs at 18.8 to 20.9 ms. The presets `--preset race` (launch) and
+  `project.py build --preset race` hold this set; see `docs/OPERATIONS.md`.
+- `--target-profile deck` is not a model of the Steam Deck. It gives no
+  statement about the frame rate on that device.
+- Limit: one run per arm. The noise of the method is about 1.1 ms (section
+  5.7), so a difference below 2 ms has no statement.
+
+### 9.3 One option changed in the full set
+
+Exe `8862ab5ee11b`. Each arm is the full set of section 9 with one option
+changed. One run per arm.
+
+| Arm | Change | Last 1800 frames, p50 (mean) ms | Ride, p50 (mean) ms | Result |
+|---|---|---:|---:|---|
+| Reference | None (section 9.2) | 20.4 (20.8) | 20.9 (22.0) | |
+| Spin detector on | `--fastmem-spin-detector 1` | 33.2 (33.7) | 33.4 (34.1) | +12.8 ms |
+| Deform switches off | no `RSX_DEFORM_TARGETS`, `RSX_DEFORM_BUFFER`, `RSX_VP_COMPACT` | 33.9 (33.6) | 32.4 (32.2) | +13.5 ms |
+| Wake options off | no `--spurs-kernel-notify`, `--spurs-wait-priority`, `--spurs-marker-wake` | 23.9 (24.2) | 23.1 (23.8) | +3.5 ms |
+| Lane count of the game | `--spurs-lanes 0` | 19.5 (20.6) | 19.8 (21.7) | No change |
+| New thread per task | `--spu-task-pool 0` | 20.6 (20.8) | 21.2 (22.3) | No change |
+| No depth observer | no `--depth-observer`, `--native-depth 1` | 19.0 (19.2) | 20.4 (21.8) | No change |
+
+Facts:
+
+- The spin detector of the PPU fast memory reads costs 12.8 ms per frame
+  with the detector on. Each plain read then takes the out-of-line path.
+  The launcher gives `--fastmem-spin-detector 0` by default since this
+  measurement.
+- The three RSX deform switches cost 13.5 ms per frame when they are off.
+  Together with the spin detector on, the frame is at 40.0 ms (section
+  9.2, without E): the two costs overlap in part.
+- The three SPURS wake options hold 2.2 to 3.5 ms.
+- The depth observer, `--spurs-lanes 6` and `--spu-task-pool 1` give no
+  change in one run. The launch preset keeps them because the measured
+  configuration holds them.
+- Limit: one run per arm. Each difference above 2 ms is outside the noise
+  of the method (about 1.1 ms); the other rows have no statement.
+
+### 9.4 Trials without a valid ride
+
+| Trial | Build | Result |
+|---|---|---|
+| `SPURS_LANES=8` (eight host lanes) | Trial branch, exe `a451456ce173` and `8862ab5ee11b` | Two runs. The ride did not start: 745 frames at p50 1.70 ms, and 2493 frames with `menu replay failed: Input receipt missing`. Cause: not determined. |
+| `SPURS_LANE_CAP=5` (at most 5 lanes for one workload) | Trial branch, exe `99992aa81ce6` | Three pairs. p50 21.64 ms off against 21.18 ms on, Welch t -0.51. No change. |
+
+## 10. Frame limit
+
+`--fps-limit N` (PR 483) holds the present of each frame until `1 / N` s
+after the previous present. Two runs with `--fps-limit 30` and one run
+without the limit, build `w5-k`, exe `8862ab5ee11b`, full set of section 9:
+
+| Arm | p50 ms | p90 ms | p99 ms | FPS |
+|---|---:|---:|---:|---:|
+| `--fps-limit 30`, run 1 | 33.63 | 33.97 | 41.68 | 29.53 |
+| `--fps-limit 30`, run 2 | 33.61 | 33.92 | 43.08 | 29.70 |
+| No limit | 19.90 | 23.75 | 32.50 | 48.72 |
+
+The limit works in the game: each limited run prints `[FPSLIMIT] fps=30
+prompt=1`, and the p50 of the frame time is 33.6 ms from 20 s after the
+start to the end. The physics at the limit takes the console pipeline of 30
+FPS (issue #481). The grip at 30 FPS against no limit is not measured; the
+user is the oracle for that comparison.
