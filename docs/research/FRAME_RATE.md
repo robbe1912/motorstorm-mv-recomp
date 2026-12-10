@@ -22,8 +22,35 @@ Sources:
 - Experimental fixed-step accumulator (`MS_FIXED_STEP=1`, default `0`): the main timer T1 steps in a fixed 1/60 s from an accumulator (cap 4 steps per frame), with frame pacing on 1-step frames. Live visual testing at 45 to 50 FPS showed vertical vehicle and camera jitter because the accumulator alternates 1-step (16.7 ms) and 2-step (33.3 ms) frames in a square wave without render-state interpolation. Default `MS_FIXED_STEP=0` keeps the smooth measured step (visually verified jitter-free at 46.6 FPS in Chain D) until render-state interpolation or steady 60 FPS is reached.
 - Later steps: exponential smoothing factors, and transform interpolation between two logic states.
 
+### Fixed step grids of 60 Hz and 240 Hz (2026-12-10)
+
+`docs/research/VEHICLE_STEP_RATE.md` (pull request #490) gives the vehicle step
+model. `HavokUpdate` makes one Havok step with the T1 step. Each of the two
+vehicle half steps runs `count = ceil(half x 479.2f)` sub-steps of
+`half / count`, with `half` = the T1 step / 2 in float32. One sub-step is
+2.0833 ms on the console.
+
+| Grid (`MS_FIXED_STEP`) | Step time | Cap | Sub-steps per frame of `n` steps | Unit |
+|---|---|---|---|---|
+| 60 Hz (`1` or `60`) | 16,667 us | 4 steps | `count = ceil(3.994 n) = 4 n`, so 4 per step | `16667 n / (2 x 4 n)` = 2083.4 us |
+| 240 Hz (`240`) | 4,167 us | 12 steps | `count = ceil(0.99842 n) = n`, so 1 per step | `4167 n / (2 n)` = 2083.5 us |
+
+Both grids give the vehicle sub-step unit of the console for each step count.
+On the 60 Hz grid the frame time alternates between 16.7 ms and 33.3 ms at 45
+to 50 FPS, which causes the jitter above. On the 240 Hz grid the frame time is a
+multiple of 4.167 ms, so the game gets the console unit at each frame rate
+above 30 FPS. A frame of the current build in a ride (p10 17.42 ms, p50
+20.08 ms, p90 28.81 ms) has 4 to 7 steps there.
+
+Measured unit of the current build (measured step, run
+`20261210T125135.301447Z`): mean 1.9014 ms, minimum 1.6710 ms, maximum
+2.0868 ms. 5.9 % of the frames are within 1 % of the console unit.
+
+Open point: the visual check of the 240 Hz grid at 45 to 50 FPS. The grid
+becomes a default only after the visual check of the owner.
+
 ## Change set
 
 | Change | Option | Default | Files |
 |---|---|---|---|
-| Fixed 1/60 s simulation step with accumulator (cap 4 steps, pause reset, frame pacing at the end of a frame with one step) for main timer T1 (`GlobalVars + 0x50`) and the five per-frame ticker words | `MS_FIXED_STEP` (`0` or `1`) | `0` (off; measured step default) | `src/motorstorm/frame_time.cpp`, `scripts/fixtures/frame_time_fixture.cpp`, `scripts/check_frame_time.py` |
+| Fixed simulation step with accumulator (pause reset, frame pacing at the end of a frame with one step) for main timer T1 (`GlobalVars + 0x50`) and the five per-frame ticker words; two grids: 1/60 s (cap 4 steps) and 1/240 s (cap 12 steps, no pacing) | `MS_FIXED_STEP` (`0`, `1`, `60` or `240`) | `0` (off; measured step default) | `src/motorstorm/frame_time.cpp`, `scripts/fixtures/frame_time_fixture.cpp`, `scripts/check_frame_time.py` |

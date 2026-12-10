@@ -42,14 +42,37 @@ bool enabled() {
     return value;
 }
 
-// MS_FIXED_STEP=0 (default) uses the measured step of DT4/DT5/DT6.
-// MS_FIXED_STEP=1 enables the fixed 1/60 s step with an accumulator for T1.
-bool fixedStepEnabled() {
-    static const bool value = [] {
+// MS_FIXED_STEP selects the fixed step of T1 from a grid.
+struct FixedGrid {
+    const char* names[2]; // The values of the switch that select the grid.
+    std::int64_t stepUs;  // The fixed step, in microseconds.
+    std::int64_t maxSteps; // The step cap of one frame.
+    bool pacing; // A frame with one step waits for the end of the step.
+};
+
+// The step time and the step cap of each grid come from this table. The step is
+// 1,000,000 / rate in microseconds, rounded.
+constexpr FixedGrid kFixedGrids[] = {
+    {{"1", "60"}, 16667, 4, true},
+    {{"240", ""}, 4167, 12, false},
+};
+
+// MS_FIXED_STEP=0 (default) uses the measured step of DT4/DT5/DT6. 1 and 60
+// select the grid of 60 Hz. 240 selects the grid of 240 Hz. Another value is
+// off, with one line in the log. Returns 0 when the fixed step is off.
+const FixedGrid* fixedGrid() {
+    static const FixedGrid* value = [] {
         const char* mode = std::getenv("MS_FIXED_STEP");
-        if (mode && std::strcmp(mode, "0") && std::strcmp(mode, "1"))
-            throw std::runtime_error("MS_FIXED_STEP must be 0 or 1");
-        return mode && std::strcmp(mode, "1") == 0;
+        if (!mode || !std::strcmp(mode, "0"))
+            return static_cast<const FixedGrid*>(nullptr);
+        for (const auto& grid : kFixedGrids)
+            for (const auto name : grid.names)
+                if (*name && !std::strcmp(mode, name))
+                    return &grid;
+        std::fprintf(stderr,
+                     "[dt5] MS_FIXED_STEP=%s is not 0, 1, 60 or 240: the fixed step is off\n",
+                     mode);
+        return static_cast<const FixedGrid*>(nullptr);
     }();
     return value;
 }
@@ -165,11 +188,6 @@ constexpr std::uint64_t kGlobalVarsPointerSlot = 0xE829CCu; // TOC 0xE8A6C0 - 0x
 constexpr std::uint32_t kMainTimer = 0x50u;
 constexpr std::uint32_t kTimerStep = 0x10u;
 constexpr std::uint32_t kTimerPaused = 0x1Cu;
-
-// Fixed 1/60 s simulation step (rounded from 1,000,000 / 60 us) and per-frame
-// step cap to prevent a spiral of steps after a stall.
-constexpr std::int64_t kFixedStepUs = 16667;
-constexpr std::int64_t kMaxFixedSteps = 4;
 
 // One line for each second of the thread that calls the frame function: wall
 // microseconds, the sum of the T1 steps, the number of calls, the fixed-step
@@ -471,7 +489,8 @@ void motorstorm_frame_time(ppu_context* context) {
     static thread_local bool lastValid = false;
     static thread_local std::int64_t accumulatorUs = 0;
     const auto now = hostTime();
-    if (!fixedStepEnabled()) {
+    const FixedGrid* grid = fixedGrid();
+    if (!grid) {
         if (lastValid) {
             const auto frameUs =
                 std::chrono::duration_cast<std::chrono::microseconds>(now - last).count();
@@ -517,24 +536,24 @@ void motorstorm_frame_time(ppu_context* context) {
             0, std::chrono::duration_cast<std::chrono::microseconds>(now - last).count());
         accumulatorUs += frameUs;
         const std::int64_t rawSteps =
-            (accumulatorUs >= 0) ? (accumulatorUs + kFixedStepUs / 2) / kFixedStepUs : 0;
-        if (rawSteps > kMaxFixedSteps) {
-            steps = kMaxFixedSteps;
-            droppedUs = accumulatorUs - steps * kFixedStepUs;
+            (accumulatorUs >= 0) ? (accumulatorUs + grid->stepUs / 2) / grid->stepUs : 0;
+        if (rawSteps > grid->maxSteps) {
+            steps = grid->maxSteps;
+            droppedUs = accumulatorUs - steps * grid->stepUs;
             accumulatorUs = 0;
         } else {
             steps = std::max<std::int64_t>(1, rawSteps);
-            accumulatorUs -= steps * kFixedStepUs;
-            pacing = steps == 1 && accumulatorUs < 0;
+            accumulatorUs -= steps * grid->stepUs;
+            pacing = grid->pacing && steps == 1 && accumulatorUs < 0;
         }
-        writeFrameWords(steps * kFixedStepUs, mode, 1.0f);
+        writeFrameWords(steps * grid->stepUs, mode, 1.0f);
     }
     last = now;
     lastValid = true;
     const auto savedModeStep = vm_read64(mode + kTimeModeStep);
     if (vm_read32(mode + kTimeModeStepMode) != kStepModeFixed)
         vm_write32(mode + kTimeModeStepMode, kStepModeFixed);
-    vm_write64(mode + kTimeModeStep, static_cast<std::uint64_t>(steps * kFixedStepUs));
+    vm_write64(mode + kTimeModeStep, static_cast<std::uint64_t>(steps * grid->stepUs));
     game_original_application_processing(context);
     vm_write64(mode + kTimeModeStep, savedModeStep);
     // Frame pacing at the end of a 1-step frame. Account for the wall time
