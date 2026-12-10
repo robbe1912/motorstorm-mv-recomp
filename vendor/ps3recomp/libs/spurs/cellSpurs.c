@@ -647,6 +647,7 @@ static void spurs_api_unlock(struct SpursInst* si)
 #endif
 #include "spurs_notify_wait.h"   /* the wait of the coordinator: clock and timer */
 static int spurs_kernel_notify(void)
+    spurs_lane_trace(0, SPURS_LANE_KICK, 0, 0);
 {
     static _Thread_local int v = -1;
     if (v < 0) { const char* e = getenv("SPURS_KERNEL_NOTIFY"); v = e && e[0] == '1' && !e[1]; }
@@ -662,7 +663,6 @@ static int spurs_kick_mark(struct SpursInst* si)
 }
 static void spurs_kick_wake(struct SpursInst* si)
 {
-    spurs_lane_trace(0, SPURS_LANE_KICK, 0, 0);
     AcquireSRWLockShared(&si->timer_lock);
     if (si->poll_timer) spurs_poll_wake(si->poll_timer);
     ReleaseSRWLockShared(&si->timer_lock);
@@ -2056,11 +2056,11 @@ static DWORD WINAPI spurs_pm_worker(LPVOID p)
         if (slot->busy) spurs_lane_trace(slot->spu_num, SPURS_LANE_WAKE, slot->wid, 0);
         if (si->stopping && !slot->busy) break;
         ReleaseSRWLockExclusive(&si->lock);
+        spurs_lane_trace(slot->spu_num, SPURS_LANE_RUN_BEGIN, slot->wid, 0);
 #if PS3_SPURS_SCHEDULER_OBSERVATION
         spurs_trace_flush(&self_trace, &self_trace_count);
         ps3_spurs_scheduler_worker_begin(&slot->trace);
         int trace_result=
-        spurs_lane_trace(slot->spu_num, SPURS_LANE_RUN_BEGIN, slot->wid, 0);
 #endif
         spu_run_policy_module(slot->fn, slot->image_id, slot->pm, slot->pm_size,
                               slot->data, slot->wid, slot->ea, slot->spu_num);
