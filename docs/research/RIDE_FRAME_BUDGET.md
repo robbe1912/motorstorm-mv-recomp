@@ -396,6 +396,9 @@ both directions.
 | Lane time | The native SPU services arms on top of `RSX_NO_BATCH_RETIRE=1`: `SPU_PM_HOME_PASS=1`, and `SPU_PM_NATIVE_SVC` off with `MS_NATIVE_PVS=1` | 2026-12-09, exe `36921590796e` | 4 / 3 | -1.24 ms, -0.89 | Inconclusive: 8 of 16 runs had 3.1 to 4.8 cores of other processes. Under the 3-core limit the reference arm keeps 1 run and the harness arm 2, so no Welch test exists. The chain record names the lever `RSX_PM_NATIVE_HARNESS`; the launch record of that arm holds `SPU_PM_HOME_PASS=1`. |
 | Vehicle job queue | `SPURS_LANE_CAP=5`: one workload holds at most 5 of the 6 lanes, so one lane stays free for the next kicked job list. Trial commit `6ebd9d1c` on `c9a9c09b` with #482 merged; the switch is not on `main` | 2026-12-10, exe `99992aa81ce6` against the same exe without the switch | 3 / 3 | -0.46 ms, -0.51 | No change. The arm with the switch prints `[SPURS_LANE_CAP] cap=5 nspus=6` in `native.log`. |
 | Vehicle wait | `--spurs-kernel-notify 1`, `--spurs-wait-priority 1`, `--spurs-marker-wake 1`, each alone and all three | 2026-12-10, exe `99992aa81ce6`, one run per option | - | - | Invalid test. The common arguments of the chain guard (`temp/wave2_followup_ab.sh`) carry the three options and `--spurs-lanes 6` for each arm, so each arm ran with the three options on. Mean of the vehicle marker wait `0x8AC670` in the last 30 s: 735, 818, 744, 944 and 903 us in the five runs. This is the run to run noise of one run per arm: 735 to 944 us. The effect of the three options is not measured on this build.
+| Main thread busy | Register promotion of the lifted PPU tree: each function keeps the used context fields in a stack copy (`ppu5-rpp3-20261210`, made from `ppu5-mainlift-20261204`) | 2026-12-10, exe `089a61522672` against exe `cdb7062d9047` | 4 / 4 | -0.56 ms, -1.30 | Not outside the noise. The first reference run ends in the death cam (p50 19.58 ms). Without it: -0.97 ms, -2.40. |
+| Lane time | Home pass of the policy lanes, `--spu-pm-home-pass`, one exe | 2026-12-10, exe `cdb7062d9047` | 6 / 6 | +0.56 ms, +1.09 | No change. The ride window gives +0.04 ms. The dense profile with the home pass shows the same main-thread states (section 11). |
+| Surface read | Stale read of the exposure target, `--cpu-surface-stale 02A30480` (#445), one exe | 2026-12-10, exe `cdb7062d9047` | 6 / 6 | -2.04 ms, -1.94 | Not outside the noise at t = 2. The mean gives -2.68 ms, t -1.96. Frames over 33 ms: 8.59 % against 2.64 %. The ride window gives -1.04 ms, t -1.21. |
 
 What the profile of `main` adds to the row of the surface read: during the
 2.54 ms per frame of the surface read, the lanes run the PVS job (8.32 lane-ms
@@ -461,6 +464,21 @@ Facts:
   [inference: part of each wait].
 
 Limit: one run, with the print cost of the profile (one line per wait).
+
+Second run (2026-12-10): exe `cdb7062d9047` (trial commit `672c9c2d` on `main`, full
+set of section 9 with `--cpu-surface-stale 02A30480`), run
+`20261210T125424.330413Z`, window: the whole run. Frame p50 19.81 ms.
+
+| Caller | Waits | Mean | p50 | p90 | p99 | Max |
+|---|---:|---:|---:|---:|---:|---:|
+| 0x8AC670, vehicle job list | 18008 | 781 us | 727 us | 1213 us | 1643 us | 4106 us |
+| 0x87D2D4 | 149454 | 84 us | 0 us | 299 us | | |
+| 0x87EF9C | 2328 | 497 us | | | | |
+| 0x727258 | about 0 | 0 us | | | | |
+
+At 4 vehicle waits per frame (first run), the vehicle list holds 3.1 ms per frame.
+The mean per wait is inside the run to run noise of the first run (735 to 944 us).
+The stale read does not shorten the vehicle wait.
 
 ## 8. GPU time and the frame clock thread
 
@@ -617,3 +635,101 @@ prompt=1`, and the p50 of the frame time is 33.6 ms from 20 s after the
 start to the end. The physics at the limit takes the console pipeline of 30
 FPS (issue #481). The grip at 30 FPS against no limit is not measured; the
 user is the oracle for that comparison.
+
+## 11. Profile of the full-set build with the dense sampler (2026-12-10)
+
+Method: one run of exe `cdb7062d9047` (trial commit `672c9c2d` on `main`, full set
+of section 9) with the dense sampler on (`PS3_SAMPLE=2`, `PS3_SAMPLE_CHAIN=24`).
+Run `20261210T080859.155924Z`, riding window seconds 19 to 107 after the gameplay
+hold, 2775 frames, 32.07 ms per frame. The sampler makes the frame longer: the
+same build runs at 20.6 ms without it. The shares are valid. Absolute values are
+about 1.55 times too large [inference: the ratio of the two frame times].
+
+### 11.1 States of the main thread
+
+| State | ms per frame | Share of frame | Episodes per frame | Mean episode ms | p90 |
+|---|---:|---:|---:|---:|---:|
+| busy | 16.15 | 50.4 % | 2.57 | 6.28 | 10.69 |
+| job wait, vehicle (image 219) | 4.95 | 15.4 % | 1.23 | 4.03 | 7.01 |
+| Havok step: `waitForStepWorldFinished` | 4.46 | 13.9 % | 0.99 | 4.51 | 6.19 |
+| CPU surface read: `cpu_surface_request` | 2.56 | 8.0 % | 0.64 | 3.98 | 7.05 |
+| job wait, PVS (image 210) | 1.96 | 6.1 % | 0.56 | 3.53 | 5.88 |
+| job wait, transform | 0.61 | 1.9 % | 0.28 | 2.17 | 2.87 |
+| sleep: `rsx_deform_sample` | 0.48 | 1.5 % | 0.17 | 2.81 | 4.22 |
+| semaphore wait: AI thread | 0.42 | 1.3 % | 0.19 | 2.27 | 3.01 |
+| `lv2_spin_usec` (`GcKernel::SyncPreviousFrameInternal`) | 0.29 | 0.9 % | 0.05 | 6.33 | 13.82 |
+| flip wait: `cellGcmSetWaitFlip` | 0.10 | 0.3 % | 0.05 | 2.17 | 2.85 |
+| CPU surface snapshot | 0.08 | 0.3 % | 0.004 | 23.33 | 39.70 |
+
+Facts:
+
+- The busy time has no large leaf. The largest self time of one guest function
+  is 0.79 ms per frame (`SceneObjectListGroup::Evaluate`, 4.8 % of busy).
+  The next are `CalcLocalTransformFromGlobal` 0.53, `reallocalign` 0.42 (called
+  from `VertexBuffer::LockInternal` under `trailMaker::AddTrailMark`),
+  `RenderCommandExecutor::Execute` 0.39 and `DRIVER::GetVehicleToAINodeAvoidanceForce`
+  0.38 ms per frame.
+- Family of the leaf: lifted PPU bodies 14.31 ms (87 %), PPU runtime, HLE and
+  RSX runtime 1.13, memory functions 0.36, system calls 0.34 ms per frame.
+- Inclusive: `Client::Update` 8.25, `Server::Update` 7.75, `viewRenderWorld` 5.21,
+  `RenderCommandExecutor::Execute` 3.81, `CharacterSystem::Update` 1.81,
+  `HavokUpdate` 1.78, `AIRACEMANAGER::Update` 1.55 ms per frame.
+
+### 11.2 Threads and lanes
+
+| Thread class | Busy ms per frame | Busy share |
+|---|---:|---:|
+| six SPURS lanes | 67.39 (all lanes) | 35.0 % |
+| SPU audio thread | 23.53 | 73.4 % |
+| frame clock thread | 18.59 | 58.0 % |
+| guest main thread | 16.44 | 51.3 % |
+| Havok SPU threads (image 2) | 15.49 (4 threads) | 12.1 % |
+| second task set | 12.84 | 40.0 % |
+| two Havok PPU threads | 7.82 | 12.2 % |
+
+Sum: 5.08 cores busy. The SPU audio thread runs lifted decode code (`spu1_LS_03010`
+3.93, `spu1_LS_09D5C` 3.10 ms per frame). It does not spin.
+
+Jobs of the six lanes in lane-ms per frame: PVS (image 210) 24.39, policy service
+without a job 22.05, particle system (image 213) 7.84, vehicle (image 219) 3.64,
+policy module (image 3) 2.49, vertex buffer (image 212) 2.46, MP3 decoder (image
+218) 2.44, constraints (image 211) 1.15.
+
+### 11.3 Limit of the interpreter share
+
+The sampler puts 18.33 lane-ms per frame into the policy interpreter. The timer
+of `--spu-interp-stats` gives another value: six lanes, 1446 to 1569 interpreter
+calls per second per lane, 30 us each, 45 to 48 ms per second per lane. That is
+under 5 % of a lane. The interpreted code is the interrupt entry of the policy
+module (local store lines `0x00A50` to `0x00AC0`, the save and restore loops of
+registers 80 to 127) and the handler lines `0x01A20` to `0x01AB0`, `0x02C20` to
+`0x02C90` and `0x02750` to `0x027A0`. The A/B of the home pass gives no gain
+(section 5.7). The timer value is the better estimate.
+
+### 11.4 The six lanes during the vehicle wait
+
+Method: 2833 wait episodes of the main thread, state "job wait, vehicle", aligned
+to the lane samples of the same pass. Mean count of lanes per state, offsets 0 to
+6 ms of the episode:
+
+| State of a lane | Lanes |
+|---|---:|
+| idle (parked or spin wait) | 1.62 to 2.39 |
+| policy interpreter without a job | 1.52 to 1.81 |
+| native particle kernel (image 213) with its float helpers | 0.90 |
+| vehicle kernel (image 219) | 0.25 (0.15 at 3.75 ms) |
+| dispatch, gate and drain without a job | 0.23 |
+| DMA, channels, local store without a job | 0.24 |
+
+The vehicle job uses 0.25 of 6 lanes while the main thread waits. The wait is a
+latency of the job queue, not compute of the job.
+
+### 11.5 Levers after this profile
+
+| Lever | Clean estimate per frame | State |
+|---|---:|---|
+| Stale read of the exposure target | -2.0 ms | Measured (section 5.7). |
+| Vehicle job queue latency | 3.1 ms of wait | Open. A trace run with `[JOB_TRACE]` lines splits the wait (PR #492). |
+| Havok step: hash of the task image at each `cellSpursCreateTask` | 0.65 of the 0.73 ms launch per step | `--spu-fingerprint-cache 1`; A/B pending. The timeline of one step is in PR #491 (`docs/research/HAVOK_STEP.md`). |
+| Main thread busy time | about 12 ms | Only broad levers: register promotion (-0.56 to -0.97 ms), native copies of hot functions (PRs #456, #458, #459, #461, #469), PGO. |
+| PVS job wait | 1.2 ms of wait | Open. |
