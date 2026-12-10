@@ -30,8 +30,8 @@ MUTANTS = [
      'memcpy(dst + o, ls + o, 16); if (0) {}'),
     ('changed-chunk-dropped', 'if (memcmp(ls + o, snap + o, 16)) memcpy(dst + o, ls + o, 16);',
      'if (memcmp(ls + o, snap + o, 16)) {}'),
-    ('overwritten-record-kept', '        if (r->has && lsa < r->lsa + r->size && r->lsa < lsa + size)\n            r->has = 0;',
-     '        if (r->has && lsa < r->lsa + r->size && r->lsa < lsa + size)\n            {}'),
+    ('overwritten-record-kept', '        if (r->has && lsa < r->lsa + r->size && r->lsa < lsa + size) {\n            r->has = 0;\n            state->active_mask &= ~(1ULL << i);\n        }',
+     '        if (r->has && lsa < r->lsa + r->size && r->lsa < lsa + size) {\n        }'),
     ('address-offset-unchecked', '            ea - r->ea == lsa - r->lsa) {',
      '            1) {'),
     ('snapshot-offset-dropped', '            if (learned && !overlap) return r->snap + offset;',
@@ -49,6 +49,7 @@ MUTANTS = [
      '                   ((uint64_t)ea < (uint64_t)r->ea + r->size &&\n'
      '                    (uint64_t)r->ea < (uint64_t)ea + size)) {\n'
      '            r->has = 0;\n'
+     '            state->active_mask &= ~(1ULL << idx);\n'
      '        }',
      '        } else if ((lsa < r->lsa + r->size && r->lsa < lsa + size) ||\n'
      '                   ((uint64_t)ea < (uint64_t)r->ea + r->size &&\n'
@@ -82,20 +83,32 @@ MUTANTS = [
      '        __atomic_load_n(&spu->ipm_ls_exposed, __ATOMIC_ACQUIRE)) return NULL;'),
     ('flag-at-invalidate-ignored',
      FLAG_AT + '    spu_ipm_state* state = spu_ipm_for(spu);\n'
-     '    for (uint32_t i = 0; i < SPU_IPM_RING; ++i) {\n'
+     '    uint64_t mask = state->active_mask;\n'
+     '    while (mask) {\n'
+     '        uint32_t i = spu_ipm_ctz64(mask);\n'
+     '        mask &= mask - 1u;\n'
      '        spu_ipm_record* r = &state->records[i];\n'
-     '        if (r->has && lsa < r->lsa + r->size && r->lsa < lsa + size)',
+     '        if (r->has && lsa < r->lsa + r->size && r->lsa < lsa + size) {',
      '    spu_ipm_state* state = spu_ipm_for(spu);\n'
-     '    for (uint32_t i = 0; i < SPU_IPM_RING; ++i) {\n'
+     '    uint64_t mask = state->active_mask;\n'
+     '    while (mask) {\n'
+     '        uint32_t i = spu_ipm_ctz64(mask);\n'
+     '        mask &= mask - 1u;\n'
      '        spu_ipm_record* r = &state->records[i];\n'
-     '        if (r->has && lsa < r->lsa + r->size && r->lsa < lsa + size)'),
+     '        if (r->has && lsa < r->lsa + r->size && r->lsa < lsa + size) {'),
     ('flag-at-invalidate-ea-ignored',
      FLAG_AT + '    spu_ipm_state* state = spu_ipm_for(spu);\n'
-     '    for (uint32_t i = 0; i < SPU_IPM_RING; ++i) {\n'
+     '    uint64_t mask = state->active_mask;\n'
+     '    while (mask) {\n'
+     '        uint32_t i = spu_ipm_ctz64(mask);\n'
+     '        mask &= mask - 1u;\n'
      '        spu_ipm_record* r = &state->records[i];\n'
      '        if (r->has && (uint64_t)ea < (uint64_t)r->ea + r->size &&',
      '    spu_ipm_state* state = spu_ipm_for(spu);\n'
-     '    for (uint32_t i = 0; i < SPU_IPM_RING; ++i) {\n'
+     '    uint64_t mask = state->active_mask;\n'
+     '    while (mask) {\n'
+     '        uint32_t i = spu_ipm_ctz64(mask);\n'
+     '        mask &= mask - 1u;\n'
      '        spu_ipm_record* r = &state->records[i];\n'
      '        if (r->has && (uint64_t)ea < (uint64_t)r->ea + r->size &&'),
     ('flag-read-once', '    if (spu->ipm_image != spu->image_id) {',
@@ -112,6 +125,23 @@ MUTANTS = [
      '        0)\n        return 1;'),
     ('span-context-flagged', '        if (spu->resident_code[r].image_id) return 1;',
      '        if (0) return 1;'),
+    ('active-mask-not-set', '    state->active_mask |= (1ULL << idx);',
+     '    (void)idx;'),
+    ('active-mask-wrong-order',
+     '        uint32_t k = spu_ipm_clz64(rot);\n'
+     '        rot &= ~(1ULL << (63u - k));\n'
+     '        uint32_t idx = (newest - k) & (SPU_IPM_RING - 1u);',
+     '        uint32_t idx = spu_ipm_ctz64(rot);\n'
+     '        rot &= rot - 1u;'),
+    ('ea-invalidate-kept',
+     '        if (r->has && (uint64_t)ea < (uint64_t)r->ea + r->size &&\n'
+     '            (uint64_t)r->ea < (uint64_t)ea + size) {\n'
+     '            r->has = 0;\n'
+     '            state->active_mask &= ~(1ULL << i);\n'
+     '        }',
+     '        if (r->has && (uint64_t)ea < (uint64_t)r->ea + r->size &&\n'
+     '            (uint64_t)r->ea < (uint64_t)ea + size) {\n'
+     '        }'),
 ]
 
 
@@ -126,9 +156,22 @@ def source_checks(spu, inc, ctx, reg, chan, dma):
             'only an initial GET can establish a merge baseline')
     require(dma.count('spu_ipm_put_snap_mode(spu, lsa, (uint32_t)ea, size, allow_merge)') == 1,
             'the PUT path selects the snapshot once, only with the switch, with allow_merge')
-    require(dma.count('spu_ipm_copy(ea_ptr, ls_ptr, size, ipm_snap);') == 2,
-            'both PUT copies (reserved-line and plain) go through spu_ipm_copy')
-    require('memcpy(ea_ptr, ls_ptr, size);' not in dma, 'no PUT copy bypasses the merge')
+    # SPU_DMA_FAST adds a second PUT body (mfc_submit_fast). A plain PUT merges
+    # there too, so each of the two PUT bodies must hold both copies.
+    COPY = 'spu_ipm_copy(ea_ptr, ls_ptr, size, ipm_snap);'
+    require(dma.count(COPY) == 4,
+            'every PUT body copies through spu_ipm_copy twice '
+            '(reserved-line and plain), on the ordinary and the fast path')
+    slow, fast = dma[:dma.index('static inline int mfc_submit_fast')], \
+        dma[dma.index('static inline int mfc_submit_fast'):]
+    for where, part in (('ordinary', slow), ('fast', fast)):
+        require(part.count(COPY) == 2,
+                'the ' + where + ' PUT path copies through spu_ipm_copy for the '
+                'reserved-line and the plain span')
+        require('memcpy(ea_ptr, ls_ptr, size);' not in part,
+                'no ' + where + ' PUT copy bypasses the merge')
+    require('spu_ipm_put_snap_mode(spu, lsa, ea32, size, 1)' in fast,
+            'the fast PUT path selects the snapshot with merge allowed, as a plain PUT may')
     require(spu.count('#define SPU_IPM_RING 64u') == 1, 'ring size is defined once')
     require('ipm_ls_exposed' in ctx, 'context holds ipm_ls_exposed')
     require('spu_ipm_state ipm;' in dma, 'the MFC engine owns the merge state')
@@ -143,6 +186,8 @@ def source_checks(spu, inc, ctx, reg, chan, dma):
     require('long long g_spu_ipm_stat[4];' in inc,
             'spu_inplace_merge_runtime.inc defines the merge counters')
     require('#define SPU_IPM_KEYS 4096u' in spu, 'key table size matches its definition')
+    require(ctx.count('int ipm_image;\n    int ipm_image_ok;') == 1,
+            'context holds the image of the flag and the flag')
     require(spu.count(FLAG_AT) == 3,
             'invalidate, invalidate_ea and note_get test the flag first')
     require(spu.count('    if (!spu_ipm_context_eligible(spu)) return NULL;') == 1,

@@ -11,25 +11,20 @@
    dumped jobs executed is marked in its comment. */
 #include "vehicle_update.h"
 #include "spu_helpers.h"
-#include <string.h>
 
 enum { VU_BAIL = 0, VU_RETURNED = 1 };
 typedef int vu_status;
 typedef vu_status (*vu_fn)(MotorstormVehicleState*);
 
 /* The fast path of spu_ls_read128 and spu_ls_write128. The native entry runs the kernel only when
-   the probe gate of the local store is off. A store keeps a copy of each 4 KB page of the local
-   store before the kernel changes it. A stop puts back the state of the entry. */
+   the probe gate of the local store is off. The kernel changes the local store in place. It
+   keeps no copy of it: a stopped run stays in the local store, and the lifted code goes on at
+   the stop (resume, VU_CALL, motorstorm_vehicle_update). */
 static inline u128 vu_read(MotorstormVehicleState* s, uint32_t lsa) {
     return spu_ls_load16(s->ls + (lsa & 0x3ffffu & ~0xfu));
 }
 static inline void vu_write(MotorstormVehicleState* s, uint32_t lsa, u128 v) {
-    const uint32_t offset = lsa & 0x3ffffu & ~0xfu;
-    if (s->saved && !(s->dirty & (1ull << (offset >> 12)))) {
-        s->dirty |= 1ull << (offset >> 12);
-        memcpy(s->saved + (offset & ~0xfffu), s->ls + (offset & ~0xfffu), 0x1000u);
-    }
-    spu_ls_store16(s->ls + offset, v);
+    spu_ls_store16(s->ls + (lsa & 0x3ffffu & ~0xfu), v);
 }
 static vu_status vu_bail(MotorstormVehicleState* s, uint32_t address) {
     s->bail_pc = address;
@@ -867,10 +862,11 @@ static vu_status vu_b_00D5F0(MotorstormVehicleState* s);
 #endif
 
 /* The lifted path tests for a waiting interrupt before each trampoline dispatch. The kernel
-   tests it at each jump target. */
+   tests it at each jump target. s->defer: lifted code left the state of an interrupt. The kernel
+   then stops at the next jump target too, and the lifted code ends the frame. */
 static inline vu_status vu_interrupt(MotorstormVehicleState* s, uint32_t address) {
     const spu_context* ctx = s->ctx;
-    if (ctx && ctx->int_enable && (*(const volatile uint32_t*)&ctx->event_status & ctx->event_mask))
+    if (s->defer || (ctx && ctx->int_enable && (*(const volatile uint32_t*)&ctx->event_status & ctx->event_mask)))
         return vu_bail(s, address);
     return VU_RETURNED;
 }
@@ -878,9 +874,15 @@ static inline vu_status vu_interrupt(MotorstormVehicleState* s, uint32_t address
 /* One call. The callee comes back with the register of its return address in s->pc. The
    caller continues when the callee returned to the return address of the call. Any other
    return address continues there as an entry by address: the drain of the lifted path does
-   the same. */
+   the same.
+   A stop inside the callee comes back here as VU_BAIL: bail_pc is the address, each statement
+   before it is complete, and s->pc is not the return of the call. With a resume, the lifted code
+   runs from bail_pc to the return address of the call. That is the code that the call bracket of
+   the lifted path runs. The caller continues when the lifted code came back at the return
+   address. Without a resume, the stop goes up to the entry. */
 #define VU_CALL(call, ret) \
-    { const vu_status _r = (call); if (_r != VU_RETURNED) return _r; \
+    { const vu_status _r = (call); \
+      if (_r != VU_RETURNED && !(s->resume && s->resume(s, (ret)))) return _r; \
       if ((s->pc & 0x3ffffu) != (ret)) { s->pc &= 0x3ffffu; VU_TAIL return vu_enter(s); } }
 
 /* LS 0x04030, lifted function */
@@ -27079,10 +27081,12 @@ static vu_status vu_enter(MotorstormVehicleState* s) {
 }
 
 /* Returns 1: the extent returned to 0x20CE0. s->gpr, s->ls and s->pc hold the state of the
-   return. Returns 0: the kernel stopped. bail_pc is the address that it could not take. */
+   return. Returns 0: the kernel stopped. bail_pc is the address that it could not take. Each
+   statement before it is complete. s->gpr and s->ls hold the state at the address. With a resume,
+   the stop is in the entry function (VU_CALL). The caller goes on in the lifted code there. */
 int motorstorm_vehicle_update(MotorstormVehicleState* s) {
     s->bail_pc = 0;
-    s->dirty = 0;
+    s->defer = 0;
     s->pc = MOTORSTORM_VEHICLE_ENTRY;
     const vu_status r = vu_b_011FE0(s);
     return r == VU_RETURNED && (s->pc & 0x3ffffu) == MOTORSTORM_VEHICLE_RETURN;

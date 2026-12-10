@@ -135,6 +135,7 @@ def main():
     ap.add_argument('--pm-svc-verify',action='store_true',help='Run each native job manager service call interpreted, then replay the compiled call on a private context and log a line at each mismatch (SPU_PM_SVC_VERIFY=1, default off); needs --pm-native-services')
     ap.add_argument('--native-policy-pass',action='store_true',help='Run the SPURS policy module compiled outside its kernel-home window while its loaded text equals the lifted image (SPU_NATIVE_POLICY_PASS=1, default off); changes task dispatch timing; requires --native-owned-jobs')
     ap.add_argument('--spu-pm-home-pass',action='store_true',help='Run the SPURS policy module home window and its interrupt glue as lifted code while the loaded text equals the lifted image (SPU_PM_HOME_PASS=1, default off); requires --native-owned-jobs')
+    ap.add_argument('--spu-dma-fast',action='store_true',help='Run plain SPU MFC PUT and GET transfers on the short host path mfc_submit_fast (SPU_DMA_FAST=1, default off)')
     ap.add_argument('--min-free-physical-gib',type=physical_reserve,default=4,help='Host free physical RAM reserve, 1..4 GiB (default 4); lower explicitly for concurrent host work')
     ap.add_argument('--havok-threads',type=int,default=0,help='Havok PPU worker threads for the physics step: 0 keeps the game count (2), 1..6; above 0 requires a matching --havok-threads build')
     ap.add_argument('--native-memory-copy',choices=('0','1'),default='0',help='Native copy of the lifted memcpy: 1 uses the native copy; requires a matching --native-memory-copy build')
@@ -333,6 +334,7 @@ def main():
     if args.pm_svc_verify:env['SPU_PM_SVC_VERIFY']='1'
     if args.native_policy_pass:env['SPU_NATIVE_POLICY_PASS']='1'
     if args.spu_pm_home_pass:env['SPU_PM_HOME_PASS']='1'
+    if args.spu_dma_fast:env['SPU_DMA_FAST']='1'
     if args.spu_interp_stats:env['SPU_INTERP_STATS']='1'
     if args.spu_interp_pc_hist:env['SPU_INTERP_PC_HIST']='1'
     if args.spu_interp_pc_hist_write:env['SPU_INTERP_PC_HIST_WRITE']=str(args.spu_interp_pc_hist_write)
@@ -505,7 +507,7 @@ def main():
     record['native_compressor_block']=args.native_compressor_block
     record['replay_observe_seconds']=args.replay_observe_seconds
     record['environment'].update({k:v for k,v in env.items() if k in ('FLIP_LAT','GCM_FLIP_PROMPT','GCM_FLIP_AT_TAKE','GCM_FLIP_LIMIT_FPS','PERF','D3D12_DBG','RSX_VSYNC','RSX_TEXTURE_RETENTION','RSX_TEXTURE_CACHE_MIB','RSX_TEX_MIPS','RSX_CPU_SURFACE_PROFILE','MS_DEPTH_OBSERVER') or k.startswith(('MS_NATIVE_','PS3RECOMP_VM_WRITE_WATCH','RSX_VC_'))})
-    record['environment'].update({k:env[k] for k in ('SPU_TASK_LIFECYCLE_TRACE','SPU_TASK_LIFECYCLE_IMAGE','SPU_INPLACE_MERGE','SPU_INPLACE_MERGE_IMAGES') if k in env})
+    record['environment'].update({k:env[k] for k in ('SPU_TASK_LIFECYCLE_TRACE','SPU_TASK_LIFECYCLE_IMAGE','SPU_INPLACE_MERGE','SPU_INPLACE_MERGE_IMAGES','SPU_DMA_FAST') if k in env})
     (out/'launch.json').write_text(json.dumps(record,indent=2)); print('Owned native PID',p.pid,'output',out,flush=True)
     window_ready=False
     job_capture_armed = not args.capture_jobs

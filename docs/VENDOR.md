@@ -5738,6 +5738,34 @@ same function already holds, `SPURS_PM_CLAIMLOG` and `SPURS_PM_PIPE`; both of
 those were left as they are, because each is read once per process and each
 guards its whole body.
 
+## SPU in-place merge active mask and compact MFC registry
+
+Fork branch `perf/spu-ipm-mfc-fast` carries two atomic changes from
+`robbe1912/ps3recomp` into the game vendor tree:
+
+1. Fork `be5a05a9`: skip in-place merge helpers for single-image contexts whose
+   image is outside `SPU_INPLACE_MERGE_IMAGES`. `spu_context` caches
+   `ipm_image` and `ipm_image_ok`. Contexts whose issuer can change keep the
+   full record path.
+2. Fork `9c8086ce`: track live slots in `spu_ipm_state` with a 64-bit
+   `active_mask` visited by bit-scan (`ctz`/`clz`, newest-first with bit
+   rotation on PUT) instead of scanning all 64 slots linearly. Expand
+   `spu_mfc_registry.h` from 8 to 32 inline slots, split compact `s_mfc_owners`
+   pointers from 64-byte-aligned `s_mfc_engines` slots, and keep generation
+   refreshes lock-free for all 32 inline owners.
+
+Checks:
+- Fork `mv-ci-linux:latest`: `gcc` and `clang` pass `test_spu_mfc_registry`
+  (`checks=12 failures=0 warm_locks=0`) and `tools/test_spu_inplace_merge.py`
+  (30 mutants rejected). CMake `ctest` passes `spu_dispatch_checks`,
+  `spu_float_simd`, and `spu_mfc_registry`. Windows `clang-cl /W4 /WX` passes
+  `test_spu_mfc_registry`.
+- Game worktree: `python scripts/check_spu_mfc_registry.py` (`checks=18
+  failures=0 warm_locks=0`, all 3 mutants rejected) and
+  `python scripts/check_spu_inplace_merge.py` (30 mutants rejected).
+
+Measured result: pending. A/B measurement queued.
+
 ## RSX flip pipeline 1 of 5: the idle pump takes no lock for an empty queue
 
 Fork branch `perf/rsx-flip-pipeline` on `combined`, commit `c34394ae`
@@ -6184,3 +6212,50 @@ detection without the program mask; unit use without the program mask; unit
 use without the draw-target test; draw-target test without the MRT entries;
 failed creation returns a resource; copy count print rule off by one; miss
 report without the program mask; miss report without the pipeline mask.
+
+## SPU plain DMA fast path (SPU_DMA_FAST=1)
+
+Fork branch `perf/havok-dma-path` (fork commits `93d14082` and `adbea740`, fork
+PR 34).
+
+1. Fork `93d14082`: add opt-in `SPU_DMA_FAST=1` (default off) short host path
+   `mfc_fast_on` and `mfc_submit_fast` in `runtime/spu/spu_dma.h`, and call
+   `spu_mfc_fast_write` in `runtime/spu/spu_channels.c` after the six MFC
+   parameter channel latches. Plain `MFC_PUT_CMD` (0x20) and `MFC_GET_CMD`
+   (0x40) transfers bypass the command switch, repeated option latch reads, and
+   command descriptor store when no diagnostic or transfer-altering env var is
+   set.
+2. Vendor carry in `vendor/ps3recomp/runtime/spu/spu_dma.h` and
+   `vendor/ps3recomp/runtime/spu/spu_channels.c`: reconcile `mfc_submit_fast`
+   with the vendor path. The short path calls `sysmem_spu_alias_fixup` first
+   and uses the normalized EA for the form rule, the committed check, the
+   notes and the copy. The repeat bound reads the EA as the command writes
+   it. The short path keeps the two-slot LRU repeat tracker
+   (`spu->dma_rep[0..1]`), the `spu_ipm_on()` guards from PR 453, the vendor
+   reports that need no option (`spu_gread_note`, `spu_pm_store_note`, the
+   `[joblist-c]` line, `spu_wp_note`), and `SPU_MFC_OKLOG` in `s_option[]`.
+   Its halt line has the text of the default path.
+3. Fork `adbea740`: update `scripts/check_spu_inplace_merge.py` to check both
+   the ordinary and fast PUT bodies (4 `spu_ipm_copy` sites total, 2 per body)
+   and update `scripts/check_spu_wrch_registers.py` to splice
+   `spu_mfc_fast_write`.
+4. Wire `--spu-dma-fast` (default off) in `scripts/run.py` to set
+   `SPU_DMA_FAST=1` and record it in `launch.json`. Port the value oracle and
+   the mutant verification into `scripts/check_spu_dma_fast.py` and
+   `scripts/fixtures/spu_dma_fast.c`, and wire it into
+   `.github/workflows/source-audit.yml` (Linux `audit` and Windows
+   `capture-observer`).
+
+Checks:
+- `python scripts/check_spu_dma_fast.py` (Windows `clang-cl`, Linux Docker
+  `gcc`, Linux Docker `clang`): 7 option runs (`plain`, `limit`, `ipm`, `lax`,
+  `diag`, `dump`, `gread`) equal between default and `SPU_DMA_FAST=1`, 12/12
+  mutants caught. The oracle links `runtime/syscalls/spu_ea_alias.c`. Its
+  cases use one arena allocation and its two alias windows. Its digest holds
+  the guest-read ring and the count of each line that the runtime prints.
+- Existing SPU and repository checks: `scripts/check_spu_inplace_merge.py`,
+  `scripts/check_spu_wrch_registers.py`, `scripts/check_spu_mfc_registry.py`,
+  `scripts/check_spu_ls_inline.py`, `scripts/check_runtime_profile.py`,
+  `scripts/check_docs.py`, and `scripts/check_repository.py`.
+
+Measured result: none. No game frame time is measured yet.

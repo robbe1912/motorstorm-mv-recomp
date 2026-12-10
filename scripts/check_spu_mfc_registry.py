@@ -35,7 +35,7 @@ def main():
     cases = [('production', text, None),
              ('cache-disabled', text.replace(
                  'if (s_mfc_cached.ctx == ctx && s_mfc_cached.generation == generation)',
-                 'if (0)'), '32000 warm lookups acquire no registry locks'),
+                 'if (0)'), 'warm lookups acquire no registry locks'),
              ('snapshot-destruction-disabled', text.replace('mfc_engine_destroy(', '(void)sizeof('),
               'registry releases snapshot ownership'),
              ('range-cleanup-disabled', text.replace('owner < hi', 'owner < lo'),
@@ -44,7 +44,7 @@ def main():
         text = args.historical_source.read_text()
         start = text.index('#define SPU_MAX_CONTEXTS 8')
         end = text.index('/* ===========================================================================\n * Atomic reservation', start)
-        cases.append(('historical', text[start:end], '32000 warm lookups acquire no registry locks'))
+        cases.append(('historical', text[start:end], 'warm lookups acquire no registry locks'))
     results = []
     for name, code, failure in cases:
         folder = out/name
