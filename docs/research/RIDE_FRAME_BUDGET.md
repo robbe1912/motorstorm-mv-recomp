@@ -728,7 +728,7 @@ latency of the job queue, not compute of the job.
 
 | Lever | Clean estimate per frame | State |
 |---|---:|---|
-| Stale read of the exposure target | -2.0 ms | Measured (section 5.7). |
+| Stale read of the exposure target | -1.0 to -2.0 ms (Welch t -1.2 to -1.9) | Measured, not outside the noise (section 5.7). The frames over 33 ms fall from 8.59 % to 2.64 %. The surface read wait of the main thread falls from 2.56 ms to 0.03 ms (one instrumented run each). |
 | Vehicle job queue latency | 3.1 ms of wait | Open. A trace run with `[JOB_TRACE]` lines splits the wait (PR #492). |
 | Havok step: hash of the task image at each `cellSpursCreateTask` | 0.65 of the 0.73 ms launch per step | `--spu-fingerprint-cache 1`; A/B pending. The timeline of one step is in PR #491 (`docs/research/HAVOK_STEP.md`). |
 | Main thread busy time | about 12 ms | Only broad levers: register promotion (-0.56 to -0.97 ms), native copies of hot functions (PRs #456, #458, #459, #461, #469), PGO. |
