@@ -171,6 +171,7 @@ jobs:
           python scripts/check_rsx_triangle_capacity.py
           python scripts/check_title_fps.py
           python scripts/check_rsx_surface_upload.py
+          python scripts/check_flip_limit.py
           python scripts/check_rt_feedback_copy.py
       - name: Actual indexed strip restart regression
         run: python scripts/check_rsx_restart.py
@@ -488,6 +489,7 @@ jobs:
           python scripts/check_rsx_triangle_capacity.py
           python scripts/check_title_fps.py
           python scripts/check_rsx_surface_upload.py
+          python scripts/check_flip_limit.py
           python scripts/check_rt_feedback_copy.py
       - name: Actual indexed strip restart regression
         run: python scripts/check_rsx_restart.py

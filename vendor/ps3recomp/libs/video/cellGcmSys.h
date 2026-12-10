@@ -280,6 +280,9 @@ void cellGcmSetVBlankHandler(CellGcmVBlankHandler handler);
  * title-screen state machine from the VBlank handler. */
 void cellGcmTickVBlank(void);
 void cellGcmTickFlip(void);
+/* The test of cellGcm_take_flip_pending_synced without the take: 1 when the
+ * frame clock can present a flip now. Frame clock thread only. */
+int cellGcm_peek_flip_pending_synced(void);
 
 /* NID: 0xF9BFCDA3 */
 void cellGcmSetSecondVHandler(CellGcmSecondVHandler handler);

@@ -110,6 +110,7 @@ def main():
     ap.add_argument('--cpu-surface-flush',choices=('default','0','1'),default='default',help='Submit recorded writes needed by queued CPU reads at the next draw boundary or idle pump')
     ap.add_argument('--prompt-flip',action='store_true',help='Deliver the drained frame completion at take and wake its guest waiter at the original refresh limit')
     ap.add_argument('--profile-flip',action='store_true',help='Record flip wait, vblank and guest delivery latency in groups of 64 waits')
+    ap.add_argument('--fps-limit',type=int,default=0,help='Limit to 1..240 guest frames a second: an early flip waits until 1/N s passed since the previous present (0 = off, the default)')
     ap.add_argument('--drain-overlap',choices=('default','0','1'),default='default',help='Overlap recording with a submitted capacity batch; default preserves backend policy')
     ap.add_argument('--texture-retention',choices=('0','1'),default='0',help='Explicit reference or bounded persistent DX12 texture cache')
     ap.add_argument('--texture-watch',choices=('0','1','verify'),default='0',help='With --texture-retention 1: skip re-hashing held textures whose guest pages are unwritten since the last hash (guest write watch); verify also hashes every skip and reports misses, with strict OS-write checks (default 0: hash every held texture)')
@@ -163,6 +164,7 @@ def main():
             not math.isfinite(args.job_capture_seconds) or not .05 <= args.job_capture_seconds <= 5):
         raise SystemExit('--job-capture-seconds requires --capture-jobs, --menu-replay and a duration of 0.05..5 seconds')
     if args.submit_draws and args.submit_draws<16: raise SystemExit("Submit draw cap must be 0 (off) or at least 16")
+    if not 0<=args.fps_limit<=240: raise SystemExit('Frame limit must be 0 (off) or 1..240; no process launched')
     if args.texture_watch!='0' and args.texture_retention!='1': raise SystemExit('Texture watch needs --texture-retention 1')
     resource_policy=limits(args.min_free_commit_gib, args.min_free_physical_gib)
     if not 0<=args.capture_burst_frames<=120: raise SystemExit('Capture burst must be 0 (disabled) or 1..120 frames')
@@ -388,6 +390,7 @@ def main():
         env['FLIP_LAT'] = '1'
     if args.prompt_flip:
         env.update(GCM_FLIP_PROMPT='1', GCM_FLIP_AT_TAKE='1')
+    if args.fps_limit:env['GCM_FLIP_LIMIT_FPS']=str(args.fps_limit)
     if args.drain_overlap != 'default':env['RSX_DRAIN_OVERLAP']=args.drain_overlap
     env.update(RSX_TEXTURE_RETENTION=args.texture_retention,RSX_TEXTURE_CACHE_MIB=str(args.texture_cache_mib),RSX_TEX_MIPS=args.texture_mips)
     env['RSX_VSYNC']=args.vsync
@@ -472,7 +475,7 @@ def main():
     record['vsync']=args.vsync
     record['native_compressor_block']=args.native_compressor_block
     record['replay_observe_seconds']=args.replay_observe_seconds
-    record['environment'].update({k:v for k,v in env.items() if k in ('FLIP_LAT','GCM_FLIP_PROMPT','GCM_FLIP_AT_TAKE','PERF','D3D12_DBG','RSX_VSYNC','RSX_TEXTURE_RETENTION','RSX_TEXTURE_CACHE_MIB','RSX_TEX_MIPS','RSX_CPU_SURFACE_PROFILE','MS_DEPTH_OBSERVER') or k.startswith(('MS_NATIVE_','PS3RECOMP_VM_WRITE_WATCH','RSX_VC_'))})
+    record['environment'].update({k:v for k,v in env.items() if k in ('FLIP_LAT','GCM_FLIP_PROMPT','GCM_FLIP_AT_TAKE','GCM_FLIP_LIMIT_FPS','PERF','D3D12_DBG','RSX_VSYNC','RSX_TEXTURE_RETENTION','RSX_TEXTURE_CACHE_MIB','RSX_TEX_MIPS','RSX_CPU_SURFACE_PROFILE','MS_DEPTH_OBSERVER') or k.startswith(('MS_NATIVE_','PS3RECOMP_VM_WRITE_WATCH','RSX_VC_'))})
     record['environment'].update({k:env[k] for k in ('SPU_TASK_LIFECYCLE_TRACE','SPU_TASK_LIFECYCLE_IMAGE','SPU_INPLACE_MERGE','SPU_INPLACE_MERGE_IMAGES') if k in env})
     (out/'launch.json').write_text(json.dumps(record,indent=2)); print('Owned native PID',p.pid,'output',out,flush=True)
     window_ready=False

@@ -537,6 +537,38 @@ rule is in [Native memory copy](NATIVE_GAME.md#native-memory-copy).
 `python scripts/check_native_memory_copy.py` checks the launcher lines, the
 registration, the adapter and the two lifted bodies.
 
+### Present limit (issue 481)
+
+The game takes the frame delta of the vehicle physics from real time (issue
+#481). At 30 FPS and at 60 FPS the physics pipeline is the pipeline of the
+console. `scripts/run.py --fps-limit N`, with N from 1 to 240, holds the game
+at a fixed rate. Use it to compare the tyre grip at 30 FPS and at 60 FPS with
+the same replay. The limit presents at most N guest frames a second: a flip
+that comes early waits until `1 / N` s passed from the start of the previous
+present.
+
+The limit holds only the present. The guest main thread waits in
+`cellGcmSetWaitFlip` for the rest of the period, as it waits in each frame.
+The vblank beats and the FIFO drain continue during the hold. A frame that is
+slower than the period is not held. The first flip after a boot, a menu change
+or a pause longer than the period presents at once.
+
+The limit implies the prompt mode: the frame clock delivers the completion of
+a flip when it takes the frame for the present, as with `--prompt-flip`.
+Without it, a vblank beat completes the flip before the take and releases the
+guest main thread, so the game loop keeps its own rate and the limit changes
+only the rate of the presents.
+
+The launcher sets `GCM_FLIP_LIMIT_FPS=N` and records it in `launch.json`.
+`--fps-limit 0` is the default and keeps the behaviour without the limit. The
+frame clock writes `[FPSLIMIT] fps=<N> prompt=1` to `native.err` at the first
+held flip. A value outside 1 to 240 keeps the limit off.
+
+`python scripts/check_flip_limit.py` checks the hold, the beat rule and the
+launcher lines.
+
+Measured result: none. No run yet.
+
 ## Capture discipline
 
 The Havok observer check allows 120 seconds for its compiler/linker and 15

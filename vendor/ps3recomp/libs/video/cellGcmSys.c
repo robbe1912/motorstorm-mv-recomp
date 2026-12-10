@@ -184,6 +184,9 @@ static void flip_lat_edge(u64* edge, u64 now)
  *                        the title through every present, so one slow present
  *                        (225 ms in a traced race) became a ~340 ms frame;
  *                        the beat never waited for the present either.
+ * GCM_FLIP_LIMIT_FPS=<N>  turns both on and holds the present of a frame
+ *                        that came early to 1 / N s a frame (see
+ *                        cellGcm_flip_limit_fps).
  *
  * Generations tie a present to the wait it completes: each new wait
  * (ResetFlipStatus, or a flip request that sets WAITING) opens a generation,
@@ -196,9 +199,48 @@ static SRWLOCK s_flip_lock = SRWLOCK_INIT;
 static u64 s_flip_wait_gen, s_flip_drained_gen, s_flip_present_gen;
 static u64 s_flip_pending_gen, s_flip_last_complete_ns;
 static int s_flip_completion_pending;
+static u64 s_flip_requested_gen;      /* GCM_FLIP_LIMIT_FPS: the wait that holds the latest flip request */
 void ppu_gcm_pump(void);
-static int gcm_flip_prompt(void) { return rsx_env_once("GCM_FLIP_PROMPT") != NULL; }
-static int gcm_flip_at_take(void) { return rsx_env_once("GCM_FLIP_AT_TAKE") != NULL; }
+/* GCM_FLIP_LIMIT_FPS=<N>: at most N guest frames a second. The frame clock
+ * (src/main.cpp) holds the take of a flip that comes early. Returns N, 1..240;
+ * unset, empty, 0 or a value out of range gives 0 (off). Read once. */
+unsigned cellGcm_flip_limit_fps(void)
+{
+    static _Atomic int cached = -1;
+    int fps = atomic_load_explicit(&cached, memory_order_acquire);
+    if (fps >= 0) return (unsigned)fps;
+    fps = 0;
+    const char* value = rsx_env_once("GCM_FLIP_LIMIT_FPS");
+    if (value && *value) {
+        unsigned n = 0;
+        const char* p = value;
+        while (*p >= '0' && *p <= '9' && n <= 240) n = n * 10 + (unsigned)(*p++ - '0');
+        if (p == value || *p || n > 240)
+            fprintf(stderr, "[cellGcmSys] GCM_FLIP_LIMIT_FPS must be a decimal 1..240, got '%s'; the limit is off\n", value);
+        else
+            fps = (int)n;   /* 0 stays off */
+    }
+    atomic_store_explicit(&cached, fps, memory_order_release);
+    return (unsigned)fps;
+}
+/* GCM_FLIP_LIMIT_FPS turns both switches above on. A held take is then a
+ * held guest: the waiter stays in cellGcmSetWaitFlip for the rest of the
+ * period. With the beat completing the flip, the guest would start its next
+ * frame while the held one waits for the present, and the game loop would
+ * keep its own rate. Each switch has one read-once value: its variable, or
+ * the limit. After the first call the test is one load. */
+static int gcm_flip_limit_on(void) { return cellGcm_flip_limit_fps() != 0; }
+static int gcm_flip_switch(_Atomic int* value, const char* name)
+{
+    int on = atomic_load_explicit(value, memory_order_acquire);
+    if (on < 0) {
+        on = rsx_env_once(name) != NULL || gcm_flip_limit_on();
+        atomic_store_explicit(value, on, memory_order_release);
+    }
+    return on;
+}
+static int gcm_flip_prompt(void) { static _Atomic int value = -1; return gcm_flip_switch(&value, "GCM_FLIP_PROMPT"); }
+static int gcm_flip_at_take(void) { static _Atomic int value = -1; return gcm_flip_switch(&value, "GCM_FLIP_AT_TAKE"); }
 /* Caller holds s_flip_lock through the corresponding status/frame publication. */
 static void gcm_flip_wait_opened(void)
 {
@@ -1027,12 +1069,24 @@ static void gcm_flip_ring_waiter(void)
  * nothing to present (a race lost 3-4 frames per 30 s this way). A flip left
  * untaken for GCM_FLIP_BEAT_FALLBACK_NS of beats is completed by the beat as
  * before, so a frame that never drains cannot hold the title. Frame-clock
- * thread only: the beat and the take both run there. */
+ * thread only: the beat and the take both run there.
+ * GCM_FLIP_LIMIT_FPS: a flip that is requested but not taken yet waits for
+ * the take also before the drain reaches its marker. A beat in that gap
+ * released the guest before the hold of the limit began. A wait without a
+ * flip request, and a taken flip whose completion the vblank cap deferred,
+ * are completed by the beat as before. */
 #define GCM_FLIP_BEAT_FALLBACK_NS 1000000000ull
 static u64 s_flip_beat_deferred_ns;   /* first beat that left the pending flip to the take */
+/* GCM_FLIP_LIMIT_FPS: the current wait holds a flip request whose frame the
+ * frame clock did not take yet. Caller holds s_flip_lock. */
+static int gcm_flip_limit_requested(void)
+{
+    return gcm_flip_limit_on() && s_flip_requested_gen == s_flip_wait_gen
+        && s_flip_present_gen != s_flip_wait_gen;
+}
 static int gcm_flip_beat_waits_for_take(u64 now)
 {
-    if (!gcm_flip_at_take() || !s_flip_pending) return 0;
+    if (!gcm_flip_at_take() || (!s_flip_pending && !gcm_flip_limit_requested())) return 0;
     if (!s_flip_beat_deferred_ns) s_flip_beat_deferred_ns = now;
     return now - s_flip_beat_deferred_ns < GCM_FLIP_BEAT_FALLBACK_NS;
 }
@@ -1578,6 +1632,18 @@ int cellGcm_take_flip_pending_synced(void)
     cellGcm_flip_lat_present(0);
     gcm_flip_complete_taken(GCM_VBLANK_PERIOD_NS);
     return 1;
+}
+
+/* The test of cellGcm_take_flip_pending_synced without the take: 1 when that
+ * call would present a flip now. GCM_FLIP_LIMIT_FPS: the frame clock asks
+ * this before it holds a flip for the rest of its period. Frame clock thread
+ * only. */
+int cellGcm_peek_flip_pending_synced(void)
+{
+    if (!s_flip_pending) return 0;
+    u32 put = vm_read32(GCM_CONTROL_GUEST_ADDR + 0);
+    u32 get = vm_read32(GCM_CONTROL_GUEST_ADDR + 4);
+    return get == put || (gcm_flip_hold_enabled() && s_flip_hold);
 }
 
 /* ---- fence (SET_REFERENCE) observability ---------------------------------
@@ -2484,6 +2550,7 @@ static s32 gcm_flip_request(u32 bufferId, int in_fifo)
         s_flip_pending = 1;   /* ticker: present BEFORE the next drain */
         s_flip_request_count++;
     }
+    s_flip_requested_gen = s_flip_wait_gen;   /* GCM_FLIP_LIMIT_FPS: the beat leaves this flip to the take */
     ReleaseSRWLockExclusive(&s_flip_lock);
     s_last_flip_time = get_timestamp_ns();
 

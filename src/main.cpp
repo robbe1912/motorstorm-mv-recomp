@@ -105,6 +105,8 @@ uint64_t ppu_guest_call(uint32_t, uint64_t, uint64_t, uint64_t, uint64_t,
 void     cellGcmTickVBlank(void);
 void     cellGcmTickFlip(void);
 int      cellGcm_take_flip_pending_synced(void);
+int      cellGcm_peek_flip_pending_synced(void);
+unsigned cellGcm_flip_limit_fps(void);       /* GCM_FLIP_LIMIT_FPS; 0 = off */
 void     cellGcm_flip_lat_present(int phase);
 void     cellGcm_flip_lat_iteration(unsigned long long ns);
 int      cellGcm_flip_lat_enabled(void);
@@ -197,11 +199,79 @@ static void present_guest_frame(void)
     InterlockedIncrement(&g_frames_presented);
 }
 
+/* ---------------------------------------------------------------------------
+ * Present limit
+ * -----------------------------------------------------------------------*/
+/* GCM_FLIP_LIMIT_FPS=<N> presents at most N guest frames a second: the frame
+ * clock takes a pending flip only when at least 1 / N s passed since the
+ * start of the previous present. The limit also turns on the prompt flip
+ * completion (cellGcmSys.c), so the guest main thread waits in
+ * cellGcmSetWaitFlip for the rest of the period and the game loop runs at
+ * the limit.
+ *
+ * The hold is a return, never a wait: the loop keeps its vblank beats and
+ * its FIFO drain. A frame slower than the period is not held. The first
+ * flip is not held, so a boot, a menu change or a pause longer than the
+ * period presents its next flip at once. With the limit off (fps 0), these
+ * functions return before they touch anything. */
+static unsigned long long s_flip_limit_present_ns;   /* start of the previous present */
+static unsigned s_flip_limit_presents;               /* guest frames presented */
+static unsigned s_flip_limit_holds;                  /* held flips; the first prints the run log line */
+
+/* Frame clock time in ns, from its first read. Frame clock thread only. */
+static unsigned long long frame_clock_ns(void)
+{
+#ifdef _WIN32
+    static LARGE_INTEGER origin, freq;
+    LARGE_INTEGER now;
+    if (!freq.QuadPart) { QueryPerformanceFrequency(&freq); QueryPerformanceCounter(&origin); }
+    QueryPerformanceCounter(&now);
+    return (unsigned long long)((double)(now.QuadPart - origin.QuadPart) * 1e9 / (double)freq.QuadPart);
+#else
+    static ULONGLONG origin;
+    if (!origin) origin = GetTickCount64();
+    return (GetTickCount64() - origin) * 1000000ull;
+#endif
+}
+
+/* The period of the limit in ns; 0 when the limit is off. */
+static unsigned long long flip_limit_period_ns(unsigned fps)
+{
+    return fps ? 1000000000ull / fps : 0;
+}
+
+/* 1 while a pending flip has to wait for the end of its period. */
+static int flip_limit_holds(unsigned fps)
+{
+    const unsigned long long period = flip_limit_period_ns(fps);
+    if (!period || !s_flip_limit_presents || !cellGcm_peek_flip_pending_synced()) return 0;
+    const unsigned long long now = frame_clock_ns();
+    if (now - s_flip_limit_present_ns >= period) return 0;
+    if (!s_flip_limit_holds++)
+        fprintf(stderr, "[FPSLIMIT] fps=%u prompt=1\n", fps);
+    return 1;
+}
+
+/* Length of the next wait of the loop, in 100 ns units: the slice, or less
+ * when the current period of the limit ends before the slice ends, so that
+ * a held flip is taken at its deadline and not one slice later. The result
+ * is 1 to the slice. */
+static unsigned flip_limit_slice_100ns(unsigned fps, unsigned slice_100ns)
+{
+    const unsigned long long period = flip_limit_period_ns(fps);
+    if (!period || !s_flip_limit_presents) return slice_100ns;
+    const unsigned long long now = frame_clock_ns();
+    const unsigned long long end = s_flip_limit_present_ns + period;
+    if (now >= end) return slice_100ns;
+    const unsigned to_due = (unsigned)((end - now) / 100 + 1);
+    return to_due < slice_100ns ? to_due : slice_100ns;
+}
+
 /* One fast-cadence iteration of the frame loop: pump window messages, drain
  * the FIFO, present a completed flip. Returns 0 when the window died; the
  * caller then stops touching the backend but keeps the vblank beats going,
  * so the guest does not hang behind a closed window. */
-static int frame_clock_iteration(int rsx_ok)
+static int frame_clock_iteration(int rsx_ok, unsigned flip_limit_fps)
 {
     if (!rsx_ok) return 1;
     if (rsx_backend_pump() != 0) return 0;
@@ -211,11 +281,21 @@ static int frame_clock_iteration(int rsx_ok)
      * MotorStorm menu sat at 13-26 fps with a ~33 ms gap between submits
      * because every wait landed on the next 16 ms beat). */
     cellGcm_rsx_process_fifo();
+    /* GCM_FLIP_LIMIT_FPS: a flip that came early waits here for the end of
+     * its period. The return keeps the beats and the drain of the loop
+     * running; the loop ends its next wait at the end of the period. */
+    if (flip_limit_holds(flip_limit_fps)) return 1;
     /* Present once the drain has consumed the flipped frame:
      * take_flip_pending_synced only fires at get==put, so the batch held is
      * exactly the completed frame (the guest blocks in WaitFlip after
      * flipping). */
     if (cellGcm_take_flip_pending_synced()) {
+        /* GCM_FLIP_LIMIT_FPS: the start of this present is the reference of
+         * the next hold. */
+        if (flip_limit_fps) {
+            s_flip_limit_present_ns = frame_clock_ns();
+            s_flip_limit_presents++;
+        }
         present_guest_frame();
         cellGcm_flip_lat_present(1);   /* FLIP_LAT=1 diagnostic only */
         return 1;
@@ -235,6 +315,8 @@ static DWORD WINAPI frame_clock(LPVOID)
     fprintf(stderr, "[rsx] %s backend init %s\n", RSX_BACKEND_NAME,
             rsx_ok ? "OK -- window open" : "FAILED");
 
+    /* GCM_FLIP_LIMIT_FPS, read once: 0 keeps the loop as it is. */
+    const unsigned flip_limit_fps = cellGcm_flip_limit_fps();
 
 #ifdef _WIN32
     /* Vblank beats at the true PS3 rate (59.94 Hz NTSC), accumulated on QPC.
@@ -266,14 +348,19 @@ static DWORD WINAPI frame_clock(LPVOID)
     if (kick)    waits[n_waits++] = kick;
 
     for (;;) {
+        /* One slice of the loop: 1 ms, 100 ns units (2 ms without the
+         * high-resolution timer). GCM_FLIP_LIMIT_FPS ends a slice earlier,
+         * at the end of the period, and the take follows there. Each slice
+         * ticks the beats and drains. */
+        const unsigned slice = flip_limit_slice_100ns(flip_limit_fps, hrtimer ? 10000u : 20000u);
         if (hrtimer) {
-            LARGE_INTEGER due; due.QuadPart = -10000;   /* 1 ms, 100 ns units */
+            LARGE_INTEGER due; due.QuadPart = -(LONGLONG)slice;
             SetWaitableTimer(hrtimer, &due, 0, NULL, NULL, FALSE);
             WaitForMultipleObjects(n_waits, waits, FALSE, 2);
         } else if (kick) {
-            WaitForSingleObject(kick, 2);
+            WaitForSingleObject(kick, (slice + 9999) / 10000);
         } else {
-            Sleep(2);
+            Sleep((slice + 9999) / 10000);
         }
         QueryPerformanceCounter(&qpc_li);
         ULONGLONG now = (ULONGLONG)qpc_li.QuadPart;
@@ -295,7 +382,7 @@ static DWORD WINAPI frame_clock(LPVOID)
                 break;
             }
         }
-        if (!frame_clock_iteration(rsx_ok)) rsx_ok = 0;
+        if (!frame_clock_iteration(rsx_ok, flip_limit_fps)) rsx_ok = 0;
         /* FLIP_LAT=1: how long beats queue behind one iteration. */
         if (cellGcm_flip_lat_enabled()) {
             LARGE_INTEGER done;
@@ -308,7 +395,7 @@ static DWORD WINAPI frame_clock(LPVOID)
      * 17 ms whole-ms beats ~= 58.8 Hz (the smoke titles do not pace on it). */
     ULONGLONG next_tick = GetTickCount64();
     for (;;) {
-        Sleep(2);
+        Sleep((flip_limit_slice_100ns(flip_limit_fps, 20000) + 9999) / 10000);   /* 2 ms; GCM_FLIP_LIMIT_FPS ends it at the end of the period */
         ULONGLONG now = GetTickCount64();
         while ((long long)(now - next_tick) >= 0) {
             cellGcmTickVBlank();
@@ -316,7 +403,7 @@ static DWORD WINAPI frame_clock(LPVOID)
             next_tick += 17;
             if ((long long)(now - next_tick) > 1000) { next_tick = now; break; }
         }
-        if (!frame_clock_iteration(rsx_ok)) rsx_ok = 0;
+        if (!frame_clock_iteration(rsx_ok, flip_limit_fps)) rsx_ok = 0;
     }
 #endif
     return 0;
