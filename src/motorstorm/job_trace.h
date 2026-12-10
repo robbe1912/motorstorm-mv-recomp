@@ -272,7 +272,7 @@ __declspec(selectany)
 #elif defined(__GNUC__) || defined(__clang__)
 __attribute__((weak))
 #endif
-extern void (*spurs_lane_trace_hook)(unsigned, unsigned, unsigned, unsigned);
+extern void (*spurs_lane_trace_hook)(unsigned, unsigned, unsigned, unsigned) = 0;
 }
 
 // Hook of the SPURS lane trace (libs/spurs/spurs_lane_trace.h). A lane event
