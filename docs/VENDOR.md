@@ -6226,3 +6226,44 @@ detection without the program mask; unit use without the program mask; unit
 use without the draw-target test; draw-target test without the MRT entries;
 failed creation returns a resource; copy count print rule off by one; miss
 report without the program mask; miss report without the pipeline mask.
+
+## SPURS kick event for the coordinator wait
+
+Game commit on `perf/spurs-kick-event`, based on `672c9c2d`. Fork commit
+`c3654161c9` on `codex/spurs-kick-event`, based on `4630c6bd`. The fork copy
+of `cellSpurs.c` is older (its coordinator waits without a deadline), so the
+change is ported by hand. Files: `libs/spurs/cellSpurs.c`,
+`libs/spurs/spurs_notify_wait.h`.
+
+Reason: a kick woke the coordinator late. With `SPURS_KERNEL_NOTIFY=1` the
+coordinator waits on a manual-reset high-resolution timer. A kick re-armed the
+timer to expire at once. On Windows 11 that ends the wait at the next system
+tick. Microbenchmark on the test host (6 busy threads and 0 busy threads give
+the same result): timer wake median 522 us, 90 % below 917 us; `SetEvent`
+median 6 us, 90 % below 10 us.
+
+Cost in the game (binary lane trace of run `20261210T192936.185052Z`, 40 s of
+the race, K options): the wait of the vehicle marker (caller `0x8AC670`) has
+a mean duration of 868 us. The first run of the waited workload starts p50
+181 us after the wait start (p90 506 us). A kick reaches the next coordinator
+pass after p50 about 300 us. A lane wake leads to a run start in 0 us. Each
+frame has 3.6 such waits.
+
+Change:
+1. The coordinator waits on two objects: the timer and the new auto-reset
+   event `si->kick_event`. It uses `WaitForMultipleObjects` with the fallback
+   period.
+2. `spurs_kick_wake` sets the event under `timer_lock`. It no longer re-arms
+   the timer. `spurs_poll_wake` is removed.
+3. `spurs_scheduler_start` creates the event with the timer. Without the event
+   the coordinator keeps the `Sleep(1)` cadence. `spurs_poll_timer_close`
+   clears and closes the event under `si->lock`.
+4. The stop path wakes the coordinator through the event.
+
+Switch: none. The change is active with `--spurs-kernel-notify 1`.
+
+Check: `check_spurs_notify_wait.py` compiles a fixture of the header. The
+fixture tests the event from another thread (wait index 1) and the latency of
+200 kicks: the median is below 400 us, and 90 % of the kicks end through the
+event. The check audits the wiring of `cellSpurs.c` (19 mutants) and the
+header (8 mutants). It runs in `source-audit.yml`.
