@@ -64,9 +64,10 @@ of T1 / 2 in float32. A shorter step gives a lower count. `unit` = `half / count
 | 20.000 ms | 50 | 5 | 2.0000 | 400 | 1.800 |
 | 16.667 ms | 60 | 4 | 2.0833 | 360 | 1.750 |
 
-The host switch `MS_VEHICLE_SUBSTEPS=8` stores `7.5 / (0.5 x frame)` in the
-word at each frame time from 14 ms to 28 ms, so the count is 8 at each of
-these step times. The switch is off by default. Two limits:
+The host switch `MS_VEHICLE_SUBSTEPS=8` stores `7.5 / (0.5 x T1 step)` in the
+word at each step of T1 from 14 ms to 28 ms, so the count is 8 at each of
+these step times. At a time rate below 1.0 the step of T1 is shorter than the
+frame of the host. The switch is off by default. Two limits:
 
 - The per-call accumulators `upTorque` and `d` of `calculateForce` run at
   `2 x FPS` at each step time. At a 16.667 ms step they run at twice the
@@ -79,4 +80,4 @@ these step times. The switch is off by default. Two limits:
 | Change | Option | Default | Files |
 |---|---|---|---|
 | Fixed simulation step with accumulator (pause reset, frame pacing at the end of a frame with one step) for main timer T1 (`GlobalVars + 0x50`) and the five per-frame ticker words; two grids: 1/60 s (cap 4 steps) and 1/240 s (cap 12 steps, no pacing) | `MS_FIXED_STEP` (`0`, `1`, `60` or `240`) | `0` (off; measured step default) | `src/motorstorm/frame_time.cpp`, `scripts/fixtures/frame_time_fixture.cpp`, `scripts/check_frame_time.py` |
-| Vehicle sub-step count of the console at each frame time from 14 ms to 28 ms: the wrapper stores the multiplier in GOT `0xE915B8` | `MS_VEHICLE_SUBSTEPS` (`0` or `8`), launcher `--vehicle-substeps 8` | `0` (off) | `src/motorstorm/frame_time.cpp`, `scripts/fixtures/frame_time_fixture.cpp`, `scripts/check_frame_time.py`, `scripts/run.py` |
+| Vehicle sub-step count of the console at each step of T1 from 14 ms to 28 ms: the wrapper stores the multiplier in GOT `0xE915B8` | `MS_VEHICLE_SUBSTEPS` (`0` or `8`), launcher `--vehicle-substeps 8` | `0` (off) | `src/motorstorm/frame_time.cpp`, `scripts/fixtures/frame_time_fixture.cpp`, `scripts/check_frame_time.py`, `scripts/run.py` |

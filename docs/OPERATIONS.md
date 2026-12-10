@@ -506,9 +506,11 @@ launcher flag is `--vehicle-substeps 8`. `launch.json` records the value in
 `applyActionPreUpdate` reads the word and computes
 `count = ceil(half x 479.2)`, with `half` = the step of T1 / 2. The count is 8
 at the console step of 33.333 ms and 4 at a step of 16.667 ms. With the switch
-on and a frame time from 14 ms to 28 ms, the wrapper stores
-`7.5 / (0.5 x frame)`. The game then computes the count 8. Outside that
-window the wrapper stores the constant of the ELF (479.2).
+on and a step of T1 from 14 ms to 28 ms, the wrapper stores
+`7.5 / (0.5 x T1 step)`. The game then computes the count 8. Outside that
+window the wrapper stores the constant of the ELF (479.2). At a time rate
+below 1.0 (the death cam slow motion) the step of T1 is shorter than the
+frame time of the host.
 
 With `MS_FRAME_TIME_LOG=1` the `[dt5] t1` line ends with `substep_k=<n>` when
 the wrapper stores the forced multiplier, for example `substep_k=900` at 60

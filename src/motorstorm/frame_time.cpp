@@ -90,8 +90,7 @@ bool vehicleSubsteps() {
 }
 
 // GOT 0xE915B8. applyActionPreUpdate reads the word with lfs at 0x8A36A4 and
-// computes count = ceil(half x word), with half = frame x 0.5. No other
-// instruction with the TOC as base register reaches the word.
+// computes count = ceil(half x word), with half = the step of T1 x 0.5. No
 constexpr std::uint32_t kSubstepWord = 0xE915B8u;
 constexpr std::uint32_t kSubstepMultiplierBits = 0x43EF999Au; // 479.2f, the constant of the ELF
 // The forced multiplier of the last writeFrameWords on this thread. 0: the
@@ -345,13 +344,16 @@ void writeFrameWords(std::int64_t frameUs, std::uint32_t mode, float rate) {
     std::uint32_t t1Bits = 0;
     std::memcpy(&t1Bits, &t1, sizeof(t1Bits));
     for (const auto word : kFrameSecondWords) vm_write32(word, t1Bits);
-    // The sub-step count of the console. With k = 7.5 / (0.5 x frame) the
-    // guest computes ceil(half x k) = 8 for each frame time in the window.
-    // Outside the window the word holds the constant of the ELF.
+    // The sub-step count of the console. The vehicle code reads the step of
+    // T1, so the window and the multiplier use t1: at a time rate below 1.0
+    // the step of T1 is shorter than the frame of the host. With
+    // k = 7.5 / (0.5 x t1) the guest computes ceil(half x k) = 8 for each
+    // step of T1 in the window. Outside the window the word holds the
+    // constant of the ELF.
     if (vehicleSubsteps()) {
         std::uint32_t substep = 0;
-        if (0.014f < frame && frame < 0.028f) {
-            const float forced = 7.5f / (0.5f * frame);
+        if (0.014f < t1 && t1 < 0.028f) {
+            const float forced = 7.5f / (0.5f * t1);
             std::memcpy(&substep, &forced, sizeof(substep));
         }
         substepBits = substep;

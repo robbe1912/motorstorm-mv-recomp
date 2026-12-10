@@ -906,18 +906,34 @@ static const std::uint32_t substepConstant = 0x43EF999Au;
 // clock: 16,667 us and 20,833 us get the forced multiplier, 33,333 us and a
 // frame of 100 ms (above the clamp) get the constant of the ELF. Each word
 // gives the count 8. The constant of the ELF gives 4 and 5 on the first two.
+// The vehicle code reads the step of T1, so two rows with the time rate 0.5
+// use T1: a frame of 20 ms has T1 = 10 ms and gets the constant of the ELF,
+// a frame of 40 ms has T1 = 20 ms and gets the forced multiplier.
 static void checkSubsteps(bool on) {
     resetFrame(16666);
     store<4>(modeStepMode, 1);
     stepMainTimer = true;
     callApplication();
     check(!written.count(substepWord), "sub-steps: the first call of a thread writes no word");
-    const std::uint64_t frames[] = {16667, 20833, 33333, 100000};
-    for (const auto frame : frames) {
-        fakeTime += std::chrono::microseconds(frame);
-        t1StepUs = frame;
+    struct Row {
+        std::uint64_t frame;
+        std::uint32_t rateBits;
+        bool forced;
+    };
+    static const Row rows[] = {
+        {16667, 0x3F800000u, true},  {20833, 0x3F800000u, true},
+        {33333, 0x3F800000u, false}, {100000, 0x3F800000u, false},
+        {20000, 0x3F000000u, false}, {40000, 0x3F000000u, true},
+    };
+    for (const auto &row : rows) {
+        store<4>(mode + 0x14, row.rateBits);
+        fakeTime += std::chrono::microseconds(row.frame);
+        t1StepUs = row.frame;
         callApplication();
-        const std::string name = std::to_string(frame) + " us: ";
+        // The step of T1: rate x frame, truncated to microseconds (Timer::Step 0x673800).
+        const double rate = bitsFloat(row.rateBits);
+        const auto t1Us = static_cast<std::uint64_t>(rate * static_cast<double>(row.frame));
+        const std::string name = std::to_string(row.frame) + " us at the rate " + std::to_string(rate) + ": ";
         const std::uint32_t word = load<4>(substepWord);
         if (!on) {
             check(!written.count(substepWord) && word == 0,
@@ -925,12 +941,13 @@ static void checkSubsteps(bool on) {
             continue;
         }
         check(written.count(substepWord), "sub-steps: the wrapper writes the word");
-        check(subStepCount(frame, bitsFloat(word)) == 8, (name + "the word gives the count 8").c_str());
-        if (frame <= 20833)
-            check(word != substepConstant && subStepCount(frame, 479.2f) < 8,
-                  (name + "the word is not the constant of the ELF").c_str());
-        else
+        if (!row.forced) {
             check(word == substepConstant, (name + "the word is the constant of the ELF").c_str());
+            continue;
+        }
+        check(subStepCount(t1Us, bitsFloat(word)) == 8, (name + "the word gives the count 8").c_str());
+        check(word != substepConstant && subStepCount(t1Us, 479.2f) < 8,
+              (name + "the word is not the constant of the ELF").c_str());
     }
 }
 
