@@ -77,6 +77,27 @@ const FixedGrid* fixedGrid() {
     return value;
 }
 
+// MS_VEHICLE_SUBSTEPS=8 sets the count of the vehicle sub-steps of each half
+// step to the count of the console. The default (unset or 0) writes no word.
+bool vehicleSubsteps() {
+    static const bool value = [] {
+        const char* mode = std::getenv("MS_VEHICLE_SUBSTEPS");
+        if (mode && std::strcmp(mode, "0") && std::strcmp(mode, "8"))
+            throw std::runtime_error("MS_VEHICLE_SUBSTEPS must be 0 or 8");
+        return mode && std::strcmp(mode, "0") != 0;
+    }();
+    return value;
+}
+
+// GOT 0xE915B8. applyActionPreUpdate reads the word with lfs at 0x8A36A4 and
+// computes count = ceil(half x word), with half = frame x 0.5. No other
+// instruction with the TOC as base register reaches the word.
+constexpr std::uint32_t kSubstepWord = 0xE915B8u;
+constexpr std::uint32_t kSubstepMultiplierBits = 0x43EF999Au; // 479.2f, the constant of the ELF
+// The forced multiplier of the last writeFrameWords on this thread. 0: the
+// last write stored the constant of the ELF, or there was no write.
+thread_local std::uint32_t substepBits = 0;
+
 // MS_FRAME_TIME_LOG=1 prints the rate of the main game timer T1 against the
 // wall clock once per second. An unset value or 0 prints nothing. The log
 // reads guest memory and writes none. It also runs with MS_FRAME_TIME=0.
@@ -214,11 +235,19 @@ void logMainTimer(std::int64_t frameSteps, std::int64_t frameDroppedUs) {
         return;
     const auto wall =
         std::chrono::duration_cast<std::chrono::microseconds>(now - lineStart).count();
+    // The forced multiplier rounds to an integer, as 900 at 60 Hz. The line
+    // prints - when the switch is off or the word holds the constant of the ELF.
+    char substepText[16] = "-";
+    if (vehicleSubsteps() && substepBits) {
+        float forced = 0;
+        std::memcpy(&forced, &substepBits, sizeof(forced));
+        std::snprintf(substepText, sizeof(substepText), "%d", static_cast<int>(forced + 0.5f));
+    }
     std::fprintf(stderr,
-                 "[dt5] t1 wall_us=%lld t1_us=%lld frames=%lld steps=%lld dropped_us=%lld pace_us=%lld\n",
+                 "[dt5] t1 wall_us=%lld t1_us=%lld frames=%lld steps=%lld dropped_us=%lld pace_us=%lld substep_k=%s\n",
                  static_cast<long long>(wall), static_cast<long long>(t1Us),
                  static_cast<long long>(calls), static_cast<long long>(steps),
-                 static_cast<long long>(droppedUs), static_cast<long long>(pacedTotal));
+                 static_cast<long long>(droppedUs), static_cast<long long>(pacedTotal), substepText);
     lineStart = now;
     t1Us = 0;
     calls = 0;
@@ -316,6 +345,18 @@ void writeFrameWords(std::int64_t frameUs, std::uint32_t mode, float rate) {
     std::uint32_t t1Bits = 0;
     std::memcpy(&t1Bits, &t1, sizeof(t1Bits));
     for (const auto word : kFrameSecondWords) vm_write32(word, t1Bits);
+    // The sub-step count of the console. With k = 7.5 / (0.5 x frame) the
+    // guest computes ceil(half x k) = 8 for each frame time in the window.
+    // Outside the window the word holds the constant of the ELF.
+    if (vehicleSubsteps()) {
+        std::uint32_t substep = 0;
+        if (0.014f < frame && frame < 0.028f) {
+            const float forced = 7.5f / (0.5f * frame);
+            std::memcpy(&substep, &forced, sizeof(substep));
+        }
+        substepBits = substep;
+        vm_write32(kSubstepWord, substep ? substep : kSubstepMultiplierBits);
+    }
 }
 
 // DT4 at run time, before the original steps T1 at 0x112DC: one store when the

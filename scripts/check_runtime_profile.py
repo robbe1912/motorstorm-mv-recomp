@@ -545,6 +545,22 @@ class ExecutionProfileTests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             self.launch('--spurs-lanes', '7')
 
+    def check_vehicle_substeps(self, value, expected):
+        with patch.dict(os.environ, {'MS_VEHICLE_SUBSTEPS': '8'}):
+            record, env = self.launch('--vehicle-substeps', value)
+        self.assertEqual(env.get('MS_VEHICLE_SUBSTEPS'), expected)
+        self.assertEqual(record['environment'].get('MS_VEHICLE_SUBSTEPS'), expected)
+
+    def test_vehicle_substeps_default_clears_inherited_switch(self):
+        self.check_vehicle_substeps('0', None)
+
+    def test_vehicle_substeps_eight(self):
+        self.check_vehicle_substeps('8', '8')
+
+    def test_vehicle_substeps_rejects_seven(self):
+        with self.assertRaises(SystemExit):
+            self.launch('--vehicle-substeps', '7')
+
     def check_ppu_wait_profile(self, options):
         with patch.dict(os.environ, {'PPU_WAIT_PROFILE': '1'}):
             record, env = self.launch(*options)
@@ -786,6 +802,23 @@ class ExecutionProfileTests(unittest.TestCase):
     def test_spurs_lanes_rejects_seven(self):
         with self.assertRaises(SystemExit):
             self.launch('--spurs-lanes', '7')
+
+    def check_vehicle_substeps(self, value, expected):
+        with patch.dict(os.environ, {'MS_VEHICLE_SUBSTEPS': '8'}):
+            record, env = self.launch('--vehicle-substeps', value)
+        self.assertEqual(env.get('MS_VEHICLE_SUBSTEPS'), expected)
+        self.assertEqual(record['environment'].get('MS_VEHICLE_SUBSTEPS'), expected)
+
+    def test_vehicle_substeps_default_clears_inherited_switch(self):
+        self.check_vehicle_substeps('0', None)
+
+    def test_vehicle_substeps_eight(self):
+        self.check_vehicle_substeps('8', '8')
+
+    def test_vehicle_substeps_rejects_seven(self):
+        with self.assertRaises(SystemExit):
+            self.launch('--vehicle-substeps', '7')
+
     def check_spu_task_pool(self, mode):
         with patch.dict(os.environ, {'PS3RECOMP_SPU_TASK_POOL': '1'}):
             record, env = self.launch('--spu-task-pool', mode)
