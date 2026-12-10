@@ -8,6 +8,27 @@ from runtime_profile import PROFILES, admit_execution_profile, supports_job_wait
 from launch_preset import PRESETS, chosen, mark, resolve, apply as apply_preset
 from native_resource_guard import commit_reserve, physical_reserve, limits, first_breach
 
+def job_trace_create(out):
+    """Create the empty event file of the binary job trace before the game starts.
+    The game opens job_trace.bin read-write and writes nothing when the file is
+    missing. The file is sparse: it uses space for the written events only."""
+    import importlib.util
+    spec=importlib.util.spec_from_file_location('job_trace_read',Path(__file__).resolve().parent/'analysis/job_trace_read.py')
+    reader=importlib.util.module_from_spec(spec)
+    try: spec.loader.exec_module(reader)
+    except (OSError,SyntaxError) as error: raise SystemExit(f'job_trace_read.py is unreadable: {error}')
+    path=out/'job_trace.bin'
+    size=reader.file_bytes()
+    if path.is_file() and path.stat().st_size==size:return
+    with open(path,'wb') as file:
+        if os.name=='nt':
+            # FSCTL_SET_SPARSE.
+            import msvcrt
+            kernel=ctypes.windll.kernel32
+            returned=ctypes.c_ulong(0)
+            kernel.DeviceIoControl(ctypes.c_void_p(msvcrt.get_osfhandle(file.fileno())),0x000900C4,None,0,None,0,ctypes.byref(returned),None)
+        file.seek(size-1); file.write(b'\0')
+
 def job_trace_header(out):
     """Write job_trace.txt next to job_trace.bin: clock frequency, count per thread
     role, dropped events, count per kind. A missing or partial file writes nothing."""
@@ -446,6 +467,7 @@ def main():
     startup=subprocess.STARTUPINFO()
     startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
     startup.wShowWindow=5  # SW_SHOW
+    if args.profile_job_trace:job_trace_create(out)
     import target_profile
     p=subprocess.Popen([str(exe),str(c['elf'])],cwd=ROOT,env=env,stdout=log,stderr=err,creationflags=subprocess.CREATE_NO_WINDOW,startupinfo=startup)
     proc=psutil.Process(p.pid); start=time.monotonic(); reason='guard tooling failure'; terminated=False
@@ -468,6 +490,7 @@ def main():
     if 'PPU_FM_COUNT' in env:record['environment']['PPU_FM_COUNT']=env['PPU_FM_COUNT']
     if 'PPU_RESV_STORE' in env:record['environment']['PPU_RESV_STORE']=env['PPU_RESV_STORE']
     if 'LLVM_PROFILE_FILE' in env:record['environment']['LLVM_PROFILE_FILE']=env['LLVM_PROFILE_FILE']
+    if 'MS_JOB_TRACE' in env:record['environment']['MS_JOB_TRACE']=env['MS_JOB_TRACE']
     record['ppu_fastmem3']=admitted['build_identity'].get('ppu_fastmem3')
     record['spu_simd']=admitted['build_identity'].get('spu_simd')
     record['spu_float_fast']=admitted['build_identity'].get('spu_float_fast')

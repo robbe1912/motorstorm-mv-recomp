@@ -10,12 +10,15 @@ Parts:
 4. The source list of the `--job-trace` build calls only the `game_original_*`
    symbol of the AddJob contract. The option binds no other contract, and no CI
    build has the private inputs that show a missing symbol at link.
+5. The launcher creates the event file before the game starts, with the size of
+   the reader layout. The reader reads the events of one slot with one read.
 No game runs.
 
 Run: python scripts/check_job_trace.py
 """
 
 from pathlib import Path
+import ast
 import contextlib
 import io
 import re
@@ -67,9 +70,9 @@ SLOTS = [
 ]
 
 
-def write_trace(path):
+def write_trace(path, mode="wb"):
     capacity = 1 << BITS
-    with Path(path).open("wb") as file:
+    with Path(path).open(mode) as file:
         header = bytearray(4096)
         struct.pack_into("<IIIIQI", header, 0, reader.MAGIC, 1, 16, 32, FREQUENCY, BITS)
         file.write(header)
@@ -189,6 +192,82 @@ class JobTraceBuild(unittest.TestCase):
         self.assertIn("queue_init", names)
         self.assertIn("queue_reset_multi", names)
         self.assertNotEqual(names, {"add_job"})
+
+
+class JobTraceLauncher(unittest.TestCase):
+    """The event file must exist before the game starts: the game opens it
+    read-write and writes nothing when the file is missing."""
+
+    @classmethod
+    def setUpClass(cls):
+        sys.path.insert(0, str(ROOT / "scripts"))
+        try:
+            import run as launcher
+        finally:
+            sys.path.remove(str(ROOT / "scripts"))
+        cls.launcher = launcher
+        cls.source = (ROOT / "scripts/run.py").read_text(encoding="utf-8")
+
+    def test_creates_the_file_with_the_layout_size(self):
+        with tempfile.TemporaryDirectory() as temp:
+            out = Path(temp)
+            path = out / "job_trace.bin"
+            self.launcher.job_trace_create(out)
+            self.assertEqual(path.stat().st_size, reader.file_bytes())
+            self.launcher.job_trace_create(out)  # A complete file stays.
+            self.assertEqual(path.stat().st_size, reader.file_bytes())
+            with path.open("r+b") as file:
+                file.truncate(10)
+            self.launcher.job_trace_create(out)  # A file of another size is made again.
+            self.assertEqual(path.stat().st_size, reader.file_bytes())
+
+    def test_reader_reads_the_slots_of_the_full_file(self):
+        with tempfile.TemporaryDirectory() as temp:
+            small = Path(temp) / "small.bin"
+            full = Path(temp) / "job_trace.bin"
+            write_trace(small)
+            self.launcher.job_trace_create(full.parent)
+            write_trace(full, "r+b")
+            self.assertEqual(full.stat().st_size, reader.file_bytes())
+            trace = reader.Trace(full)
+            self.assertEqual(len(trace.events), 13)
+            self.assertEqual(reader.render(trace, CALLER), reader.render(reader.Trace(small), CALLER))
+            with self.assertRaises(OSError):
+                reader.Trace(Path(temp) / "missing.bin")
+            data = small.read_bytes()
+            cut = reader.HEADER_BYTES + 3 * (1 << BITS) * reader.EVENT_BYTES + reader.EVENT_BYTES
+            small.write_bytes(data[:cut])  # The last slot loses its second event.
+            with self.assertRaises(ValueError):
+                reader.Trace(small)
+
+    def assert_file_before_the_game(self, source):
+        main = next(node for node in ast.parse(source).body
+                    if isinstance(node, ast.FunctionDef) and node.name == "main")
+        creates = [node for node in main.body if isinstance(node, ast.If) and any(
+            isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
+            and call.func.id == "job_trace_create" for call in ast.walk(node))]
+        launches = [index for index, node in enumerate(main.body) if any(
+            isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
+            and call.func.attr == "Popen" for call in ast.walk(node))]
+        self.assertEqual(len(creates), 1)
+        self.assertEqual(len(launches), 1)
+        self.assertIn("profile_job_trace", ast.unparse(creates[0].test))
+        self.assertLess(main.body.index(creates[0]), launches[0])
+
+    def test_launcher_creates_the_file_before_the_game_starts(self):
+        self.assert_file_before_the_game(self.source)
+
+    def test_mutant_launcher_without_the_file(self):
+        changed = mutant(self.source, "if args.profile_job_trace:job_trace_create(out)",
+                         "if args.profile_job_trace:pass")
+        with self.assertRaises(AssertionError):
+            self.assert_file_before_the_game(changed)
+
+    def test_mutant_launcher_with_another_guard(self):
+        changed = mutant(self.source, "if args.profile_job_trace:job_trace_create(out)",
+                         "if args.capture_jobs:job_trace_create(out)")
+        with self.assertRaises(AssertionError):
+            self.assert_file_before_the_game(changed)
 
 
 if __name__ == "__main__":

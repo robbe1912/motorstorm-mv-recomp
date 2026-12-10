@@ -19,6 +19,15 @@ MAGIC = 0x4A425431
 HEADER_BYTES = 4096
 RECORD_BASE = 64
 RECORD_BYTES = 64
+# Layout of the file that the game writes (src/motorstorm/job_trace.h): SLOTS
+# slots of 2**EVENT_BITS events of EVENT_BYTES bytes after one header page. The
+# launcher creates a file of this size before the game starts.
+SLOTS, EVENT_BITS, EVENT_BYTES = 32, 22, 16
+
+def file_bytes():
+    """Size of the event file, in bytes."""
+    return HEADER_BYTES + SLOTS * (1 << EVENT_BITS) * EVENT_BYTES
+
 WAIT_START, WAIT_END, KERNEL_ENTER, KERNEL_EXIT, COMMIT, ADD_JOB = 1, 2, 3, 4, 5, 6
 LANE_PICK, LANE_PICK_NONE, LANE_RUN_BEGIN, LANE_RUN_END, LANE_PARK = 10, 11, 12, 13, 14
 LANE_WAKE, LANE_PASS, LANE_KICK, LANE_POLL = 15, 16, 17, 18
@@ -61,28 +70,32 @@ class Trace:
     """All kept events of all threads in time order, plus the header facts."""
 
     def __init__(self, path):
-        data = Path(path).read_bytes()
-        if len(data) < HEADER_BYTES or struct.unpack_from('<I', data)[0] != MAGIC:
-            raise ValueError(f'{path} is not a job_trace.bin file')
-        version, event_size, slots = struct.unpack_from('<III', data, 4)
-        bits = struct.unpack_from('<I', data, 24)[0]
-        self.frequency = struct.unpack_from('<Q', data, 16)[0]
-        if version != 1 or event_size != 16 or not self.frequency or not 0 < bits <= 24:
-            raise ValueError(f'{path}: unsupported job_trace.bin header')
-        capacity = 1 << bits
         self.events, self.lines, self.dropped = [], [], 0
         counts = Counter()
-        for slot in range(slots):
-            count, dropped, role, lane, thread, state = struct.unpack_from('<QQIIII', data, RECORD_BASE + slot * RECORD_BYTES)
-            self.dropped += dropped
-            if count or state:
-                self.lines.append(f'slot={slot} role={role} lane={lane} thread={thread} state={state} count={count} dropped={dropped}')
-            start = max(0, count - capacity)
-            base = HEADER_BYTES + slot * capacity * 16
-            for index in range(start, count):
-                t, code, value = struct.unpack_from('<QII', data, base + (index & (capacity - 1)) * 16)
-                self.events.append(Event(t, code, value))
-            counts[role] += count
+        with Path(path).open('rb') as file:
+            data = file.read(HEADER_BYTES)
+            if len(data) < HEADER_BYTES or struct.unpack_from('<I', data)[0] != MAGIC:
+                raise ValueError(f'{path} is not a job_trace.bin file')
+            version, event_size, slots = struct.unpack_from('<III', data, 4)
+            bits = struct.unpack_from('<I', data, 24)[0]
+            self.frequency = struct.unpack_from('<Q', data, 16)[0]
+            if version != 1 or event_size != EVENT_BYTES or not self.frequency or not 0 < bits <= 24:
+                raise ValueError(f'{path}: unsupported job_trace.bin header')
+            capacity = 1 << bits
+            for slot in range(slots):
+                count, dropped, role, lane, thread, state = struct.unpack_from('<QQIIII', data, RECORD_BASE + slot * RECORD_BYTES)
+                self.dropped += dropped
+                if count or state:
+                    self.lines.append(f'slot={slot} role={role} lane={lane} thread={thread} state={state} count={count} dropped={dropped}')
+                start = max(0, count - capacity)
+                base = HEADER_BYTES + slot * capacity * EVENT_BYTES
+                # One read per slot: the event region of a slot, from its first kept event.
+                file.seek(base + start * EVENT_BYTES)
+                raw = file.read((count - start) * EVENT_BYTES)
+                if len(raw) != (count - start) * EVENT_BYTES:
+                    raise ValueError(f'{path}: slot {slot} ends inside the file')
+                self.events.extend(Event(*fields) for fields in struct.iter_unpack('<QII', raw))
+                counts[role] += count
         for role in sorted(role for role, count in counts.items() if count):
             self.lines.append(f'role={role} count={counts[role]}')
         self.lines.append(f'dropped={self.dropped}')
