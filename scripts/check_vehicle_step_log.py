@@ -176,7 +176,6 @@ FIXTURE = r'''#include "ppu_recomp.h"
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
-#include <string>
 
 void motorstorm_observe_havok_update(ppu_context*);
 void motorstorm_observe_havok_system_update(ppu_context*);
@@ -195,7 +194,7 @@ int reads;
 // The count that the stand-in of applyActionPreUpdate writes.
 std::uint32_t pending;
 // The clock of the fixture: 400 ms for each call.
-std::chrono::steady_clock::duration clock{};
+std::chrono::steady_clock::duration fixtureClock{};
 
 // Events of one frame: steps, velocities, car and bike calls, then the
 // (argument, count) pairs of applyActionPreUpdate. A negative argument ends
@@ -212,46 +211,47 @@ const Frame frames[] = {{1, 3, 2, 1, a, an}, {3, 2, 0, 2, b, bn}, {0, 0, 0, 0, n
                         {3, 2, 0, 2, b, bn}};
 // The frame that game_original_havok_update plays.
 const Frame* current;
+}
 
 // The stand-ins of the six lifted functions count the calls. The stand-in of
 // HavokUpdate plays the events of the frame. r3 and f1 are volatile: the
 // stand-in of applyActionPreUpdate clears them, as a real callee can.
 void game_original_havok_update(ppu_context*) {
-    ++calls[0];
-    for (int index = 0; index != current->steps; ++index) {
+    calls[0] += 1;
+    for (int index = 0; index != current->steps; index += 1) {
         ppu_context context{};
         motorstorm_observe_havok_system_update(&context);
     }
-    for (int index = 0; current->dt && current->dt[index] >= 0.0; ++index) {
+    for (int index = 0; current->dt && current->dt[index] >= 0.0; index += 1) {
         ppu_context context{};
         context.gpr[3] = reinterpret_cast<std::uint64_t>(action);
         context.fpr[1] = current->dt[index];
         pending = static_cast<std::uint32_t>(current->count[index]);
         motorstorm_observe_action_pre_update(&context);
     }
-    for (int index = 0; index != current->velocities; ++index) {
+    for (int index = 0; index != current->velocities; index += 1) {
         ppu_context context{};
         motorstorm_observe_action_post_post_update(&context);
     }
-    for (int index = 0; index != current->cars; ++index) {
+    for (int index = 0; index != current->cars; index += 1) {
         ppu_context context{};
         motorstorm_observe_apply_car_action(&context);
     }
-    for (int index = 0; index != current->bikes; ++index) {
+    for (int index = 0; index != current->bikes; index += 1) {
         ppu_context context{};
         motorstorm_observe_apply_bike_action(&context);
     }
 }
-void game_original_havok_system_update(ppu_context*) { ++calls[1]; }
+void game_original_havok_system_update(ppu_context*) { calls[1] += 1; }
 void game_original_action_pre_update(ppu_context* context) {
-    ++calls[2];
+    calls[2] += 1;
     action[3] = pending;
     context->gpr[3] = 0;
     context->fpr[1] = 0.0;
 }
-void game_original_action_post_post_update(ppu_context*) { ++calls[3]; }
-void game_original_apply_car_action(ppu_context*) { ++calls[4]; }
-void game_original_apply_bike_action(ppu_context*) { ++calls[5]; }
+void game_original_action_post_post_update(ppu_context*) { calls[3] += 1; }
+void game_original_apply_car_action(ppu_context*) { calls[4] += 1; }
+void game_original_apply_bike_action(ppu_context*) { calls[5] += 1; }
 
 std::uint32_t vm_read32(std::uint64_t address) {
     const std::uint64_t base = reinterpret_cast<std::uint64_t>(action);
@@ -259,14 +259,13 @@ std::uint32_t vm_read32(std::uint64_t address) {
         std::fprintf(stderr, "FIXTURE bad read %llx\n", static_cast<unsigned long long>(address));
         std::abort();
     }
-    ++reads;
+    reads += 1;
     return action[3];
-}
 }
 
 std::chrono::steady_clock::time_point motorstorm_vehicle_step_fixture_now() {
-    clock += std::chrono::milliseconds(400);
-    return std::chrono::steady_clock::time_point(clock);
+    fixtureClock += std::chrono::milliseconds(400);
+    return std::chrono::steady_clock::time_point(fixtureClock);
 }
 
 int main() {
@@ -346,10 +345,10 @@ def toolchain():
 def compile_command(compiler, msvc, work, exe, include, sources, syntax_only):
     if msvc:
         command = [compiler, "/nologo", "/std:c++17", "/EHsc", "/W4", "/WX", "/D_CRT_SECURE_NO_WARNINGS"]
-        command += ["/Zs"] if syntax_only else [f"/Fo{work}{os.sep}", f"/Fe:{exe}"]
+        command += ["/Zs"] if syntax_only else [f"/Fo{work}{os.sep}", f"/Fe:{exe}", "/DMOTORSTORM_VEHICLE_STEP_FIXTURE=1"]
     else:
         command = [compiler, "-std=c++17", "-Wall", "-Wextra", "-Werror"]
-        command += ["-fsyntax-only"] if syntax_only else ["-o", str(exe)]
+        command += ["-fsyntax-only"] if syntax_only else ["-o", str(exe), "-DMOTORSTORM_VEHICLE_STEP_FIXTURE=1"]
     for directory in include:
         command += [f"/I{directory}"] if msvc else ["-I", str(directory)]
     return [*command, *map(str, sources)]
