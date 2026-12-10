@@ -6187,7 +6187,7 @@ report without the program mask; miss report without the pipeline mask.
 
 ## SPURS lane trace hook (PR #492)
 
-Own-fork commit `581cb9a0` on branch `codex/spurs-lane-trace` (base `combined`
+Own-fork commits `581cb9a0` and `5f2d3b91` on branch `codex/spurs-lane-trace` (base `combined`
 `da01a9e1`) adds `libs/spurs/spurs_lane_trace.h`. The header holds one inline
 function and a global hook pointer with the default 0. `cellSpurs.c` calls the
 function at eight places and `spu_channels.c` at one place. A build without a
