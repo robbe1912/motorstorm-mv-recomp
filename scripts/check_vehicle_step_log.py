@@ -321,7 +321,7 @@ HOOK_MUTANTS = {
     "step without a step counted as frame": [("if (frame.substeps == 0)", "if (frame.chassis == 0)")],
     "largest chassis count dropped": [("counts.chassis_max = frame.chassis;", "counts.chassis_max = 1;")],
     "fixed limit moved": [("constexpr float fixed_limit = 0.01669449f;", "constexpr float fixed_limit = 0.0f;")],
-    "another word read": [("vm_read32(action + count_offset)", "vm_read32(action + 0x10)")],
+    "another word read": [("vm_read32(action + count_offset)", "vm_read32(action + count_offset + 4)")],
     "action register read after the call": [("const std::uint64_t action = context->gpr[3];",
                                              "const std::uint64_t action = context->gpr[3] * 0;")],
     "last bucket closed": [(": buckets - 1]", ": 0]")],
