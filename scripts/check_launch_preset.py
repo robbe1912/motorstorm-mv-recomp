@@ -58,7 +58,7 @@ EXPECTED = {
     'vsync': '0', 'd3d12_debug': '0', 'submit_draws': 1024, 'drain_overlap': '1', 'prompt_flip': True,
     'texture_retention': '1', 'texture_watch': '1', 'vertex_cache': '1',
     'cpu_surface_fast': '1', 'cpu_surface_snapshot_fast': '1', 'surface_prefetch': '1',
-    'eager_surface_submit': '1', 'spurs_kernel_notify': '1', 'spurs_wait_priority': '1',
+    'cpu_surface_stale': '02A30480', 'eager_surface_submit': '1', 'spurs_kernel_notify': '1', 'spurs_wait_priority': '1',
     'spurs_marker_wake': '1', 'spurs_lanes': '6', 'spu_task_pool': '1',
     'native_owned_jobs': True, 'jobmod_header_fnv': True, 'pm_native_services': True,
     'native_policy_pass': True, 'native_particle_thresholds': '1', 'native_particle_collisions': '1',
@@ -95,6 +95,7 @@ LAUNCHER_MUTANTS = [
 
 MODULE_MUTANTS = [
     ("table-changed", "'submit_draws':1024,", "'submit_draws':0,"),
+    ("stale-read-lost", "    'cpu_surface_stale':'02A30480',\n", ""),
     ("given-option-overridden", "        if name in given:continue\n", "        if False:continue\n"),
     ("capability-not-tested", "        if key is not None and identity.get(key) is not True:\n", "        if False:\n"),
     ("false-capability-admitted", "identity.get(key) is not True:", "identity.get(key) is None:"),
@@ -227,6 +228,7 @@ def behaviour(module, source):
                 '--texture-watch': ['--texture-watch', 'verify'], '--vertex-cache': ['--vertex-cache', '0'],
                 '--spurs-lanes': ['--spurs-lanes', '4'], '--spurs-marker-wake': ['--spurs-marker-wake', '2'],
                 '--native-depth': ['--native-depth', '0'],
+                '--cpu-surface-stale': ['--cpu-surface-stale', ''],
                 '--native-vehicle-update': ['--native-vehicle-update', 'shadow']}
     for name, words in explicit.items():
         option = name[2:].replace('-', '_')

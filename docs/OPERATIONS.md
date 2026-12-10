@@ -153,7 +153,7 @@ default. An option that you pass keeps your value, also a value that equals the 
 The set has four groups. Presentation: `--vsync 0`, `--d3d12-debug 0`, `--submit-draws 1024`,
 `--drain-overlap 1` and `--prompt-flip`. Textures: `--texture-retention 1`, `--texture-watch 1`
 and `--vertex-cache 1`. Surfaces: `--cpu-surface-fast 1`, `--cpu-surface-snapshot-fast 1`,
-`--surface-prefetch 1` and `--eager-surface-submit 1`. Jobs: `--native-owned-jobs`,
+`--cpu-surface-stale 02A30480`, `--surface-prefetch 1` and `--eager-surface-submit 1`. Jobs: `--native-owned-jobs`,
 `--jobmod-header-fnv`, `--pm-native-services`, `--native-policy-pass`, six SPURS lanes,
 `--spu-task-pool 1` and the three SPURS wake options. Native kernels: particle thresholds,
 collisions and random, vehicle update, particle kernel and visibility batch. Depth: the depth
@@ -164,6 +164,17 @@ The last two groups need a build with the matching capability. Build the preset 
 checked optimization flags, the release CRT and the native kernels of the launch preset, each
 only where the command line does not give the option. A build without `--preset` keeps each
 default. `build_identity.json` holds `build_preset`.
+
+`--cpu-surface-stale 02A30480` lets the guest CPU read the completed copy of the previous frame of
+the exposure target `02A30480` while the renderer reads the current frame. `native.log` prints
+`[STALE_READ] on: cpu 02A30480`. The option needs no build capability. The frame-time measurement
+of 2026-12-10 on the `main` build of commit `672c9c2d` used 6 matched pairs of full-throttle replay
+runs and the last 1800 frames of each run. With the option on, the p50 frame time fell by 2.04 ms
+(Welch t -2.46) in the ride window and by 2.80 ms (t -2.96) in the race scene. The option won 6 of
+6 pairs. The wait of the vehicle job on the PPU thread fell by 1.96 ms per frame, the wait of the
+PVS job by 0.93 ms and the busy time of the main thread by 0.60 ms. Limit: the guest CPU reads
+state of the CPU-written part of that surface that is one frame old. The visual check of the race
+frames with the option on is open.
 An option of the two groups stays off when the selected executable lacks its capability. The
 native depth query also stays off without the observer. `launch.json` holds `preset` and
 `preset_skipped`, the names of the options that stayed off.
@@ -911,7 +922,8 @@ races list only the 64x64 HDR exposure target (`02A30480`). Its only reader is
 filter and does not write the surface. Keep `01A80500` and `00A80500` off the
 list: the deformation queries of issue 302 depend on the order of their writes
 and reads, and the launcher refuses them. The option moves the exposure
-feedback of a race by one frame; no frame time was measured with it.
+feedback of a race by one frame. The `race` launch preset passes
+`--cpu-surface-stale 02A30480` (see [Measured launch preset](#measured-launch-preset)).
 `RSX_CPU_SURFACE_PROFILE=1` also prints `[CPUSURFACE_STALE]` kept, landed and
 served counts. The launcher records the list. Game-free coverage:
 [check_cpu_surface_stale.py](../scripts/check_cpu_surface_stale.py).

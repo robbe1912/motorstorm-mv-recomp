@@ -385,6 +385,7 @@ both directions.
 | Lane time | `--spu-dma-fast 1` (#467) | 2026-12-09, exe `4ceb6318f493` against `main` exe `e5ba46679c4d` | 3 / 3 | -0.64 ms, -0.64 | Not outside the noise. |
 | Main thread busy | `--native-vehicle-avoidance 1` (#469) | 2026-12-09, exe `4ceb6318f493` | 3 / 3 | -1.08 ms, -1.34 | No statement. The native body ran once per run and fell back 32767 times, so the arm equals the arm without the switch. |
 | Surface read | Stale read of the exposure target, `--cpu-surface-stale 02A30480` (#445) | 2026-12-08, `build/w3-int-stale` against `build/w3-int-ref` | 3 / 3 | -2.65 ms, -2.20 | The two arms are different builds. The new build with the switch off has no valid run. The switch alone shows no difference (2 excluded runs, p50 22.5 and 23.8 ms). |
+| Surface read | Stale read of the exposure target, `--cpu-surface-stale 02A30480`, on and off in the `main` build of commit `672c9c2d` | 2026-12-10, full-throttle replay, last 1800 frames | 6 / 6 | -2.04 ms, -2.46 | The ride window gives -2.02 ms (t -2.16) and the race scene -2.80 ms (t -2.96). The wait of the vehicle job on the PPU thread falls by 1.96 ms per frame, the PVS job wait by 0.93 ms and the main thread busy time by 0.60 ms (dense sampler run). Limit: the guest CPU reads one frame old state of the CPU-written part of that surface. The option is in the `race` launch preset. |
 | Lane time | `SPU_FLOAT_TRUST_SCOPE` macro on for the whole build (#471), with the code of #473 in the build and its switches off | 2026-12-09, exe `36921590796e` against `main` exe `e5ba46679c4d` | 4 / 4 | -0.55 ms, -1.39 | No change. Another process used about one core of the host during the runs. |
 | Frame clock | `RSX_HEAD_HINT=1` (#473): the pump takes no lock while the surface request queue is empty | 2026-12-09, exe `36921590796e` | 1 / 2 | no statement (n = 1) | No statement. The arm has one valid run, p50 21.59 ms. The other run rides without the target screen. |
 | Frame clock | `RSX_SERVICE_AT_BOUNDARY=1` (#473): the end of a FIFO drain serves the prompt queue | 2026-12-09, exe `36921590796e` | 1 / 2 | no statement (n = 1) | No statement. The arm has one valid run, p50 20.73 ms. The other run stalls in the race load. |
@@ -556,7 +557,8 @@ Facts:
 
 - The launcher defaults run the ride at 128.7 ms p50 on this build. The full
   set runs at 18.8 to 20.9 ms. The presets `--preset race` (launch) and
-  `project.py build --preset race` hold this set; see `docs/OPERATIONS.md`.
+  `project.py build --preset race` hold this set; see `docs/OPERATIONS.md`. The launch preset adds `--cpu-surface-stale 02A30480`
+  (section 5.7).
 - `--target-profile deck` is not a model of the Steam Deck. It gives no
   statement about the frame rate on that device.
 - Limit: one run per arm. The noise of the method is about 1.1 ms (section

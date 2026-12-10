@@ -30,6 +30,7 @@ PRESETS={'race':{
     'cpu_surface_fast':'1',
     'cpu_surface_snapshot_fast':'1',
     'surface_prefetch':'1',
+    'cpu_surface_stale':'02A30480',
     'eager_surface_submit':'1',
     'spurs_kernel_notify':'1',
     'spurs_wait_priority':'1',
