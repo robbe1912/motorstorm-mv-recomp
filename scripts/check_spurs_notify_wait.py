@@ -13,6 +13,7 @@
 No game input; no performance claim."""
 import argparse
 import os
+import platform
 from pathlib import Path
 import re
 import subprocess
@@ -215,11 +216,13 @@ int main(void)
     printf("[SPURS_NOTIFY_WAIT] period ms=%d units=%llu\n", SPURS_KERNEL_POLL_MS,
            (unsigned long long)SPURS_KERNEL_POLL_100NS);
 
-    /* The clock has no system-tick step: two reads around a 2 ms busy wait
-     * differ by about 2 ms, also when the wait lies inside one tick. */
+    /* The clock has no system-tick step: reads around busy waits of 2 ms to
+     * 2.875 ms differ from the wait by less than a 1 ms tick. The wait lengths
+     * move through one tick, so a clock with 1 ms steps fails in half of the
+     * samples. */
     for (int i = 0; i < 8; i++) {
         uint64_t before = spurs_kernel_now();
-        busy_milliseconds(2.0);
+        busy_milliseconds(2.0 + 0.125 * i);
         uint64_t after = spurs_kernel_now();
         printf("[SPURS_NOTIFY_WAIT] busy index=%d elapsed=%llu after_before=%d\n", i,
                (unsigned long long)(after - before), before <= after);
@@ -296,17 +299,27 @@ def audit(source, launcher):
         assert source.count(text) == count, (count, source.count(text), text[:70])
 
 
-def build(environment, work, header, shim):
-    """Compile the fixture with `header` in a tree that has the layout of the vendor copy."""
+def build(environment, work, header, shim, vendor):
+    """Compile the fixture with `header` in a tree that has the layout of the vendor copy.
+    On Windows the fixture calls the Win32 API. Elsewhere it links the POSIX shim of the
+    vendor copy."""
     (work / "libs/spurs").mkdir(parents=True, exist_ok=True)
     (work / "runtime/platform").mkdir(parents=True, exist_ok=True)
     (work / "libs/spurs/spurs_notify_wait.h").write_text(header)
     (work / "runtime/platform/win32_compat.h").write_text(shim)
     source = work / "harness.c"
     source.write_text(FIXTURE)
-    exe = work / "harness.exe"
-    command = [environment["MV_CLANG"], "/nologo", "/O2", "/clang:-Wno-everything", str(source),
-               "/Fo" + str(work) + os.sep, "/Fe" + str(exe)]
+    exe = work / ("harness.exe" if os.name == "nt" else "harness")
+    if os.name == "nt":
+        command = [environment["MV_CLANG"], "/nologo", "/O2", "/clang:-Wno-everything", str(source),
+                   "/Fo" + str(work) + os.sep, "/Fe" + str(exe)]
+    else:
+        command = [environment.get("CC", "cc"), "-std=gnu17", "-D_GNU_SOURCE", "-O2", "-UNDEBUG",
+                   "-Wno-everything", str(source), str(vendor / "runtime/platform/win32_compat.c"),
+                   *["-I" + str(path) for path in (work / "libs/spurs", work / "runtime/platform",
+                                                   vendor / "include", vendor / "runtime/platform",
+                                                   vendor / "libs/spurs")],
+                   "-pthread", "-lm", "-o", str(exe)]
     result = subprocess.run(command, cwd=work, env=environment, capture_output=True, text=True,
                             errors="replace", timeout=300)
     assert result.returncode == 0, result.stdout + result.stderr
@@ -340,13 +353,15 @@ def verify(exe, environment):
     period, = of_kind(records, "period")
     assert int(period["units"]) == int(period["ms"]) * 10000, period
 
-    # The clock has no system-tick step.
+    # The clock has no system-tick step. The eight wait lengths move through
+    # one 1 ms tick: a clock with 1 ms steps misses at least four samples by
+    # 0.4 ms or more.
     busy = of_kind(records, "busy")
     assert len(busy) == 8, records
     assert all(fields["after_before"] == "1" for fields in busy), busy
-    elapsed = sorted(int(fields["elapsed"]) for fields in busy)
-    assert elapsed[0] >= 15000, elapsed
-    assert sum(value < TICK for value in elapsed) >= 4, elapsed
+    errors = sorted(abs(int(fields["elapsed"]) - 20000 - 1250 * int(fields["index"])) for fields in busy)
+    assert errors[4] <= 4000, errors
+    assert errors[3] <= 1500, errors
 
     # The timer ends a wait at its deadline, below the tick.
     timer, = of_kind(records, "timer")
@@ -430,21 +445,23 @@ def main():
     environment = project.build_environment()
     with tempfile.TemporaryDirectory(prefix="spurs-notify-wait-") as directory:
         root = Path(directory)
-        verify(build(environment, root / "actual", header, shim), environment)
+        verify(build(environment, root / "actual", header, shim, args.vendor), environment)
         header_count = 0
         for name, anchor, replacement in HEADER_MUTANTS:
             assert header.count(anchor) == 1, (name, anchor)
             try:
-                verify(build(environment, root / name, header.replace(anchor, replacement), shim), environment)
+                verify(build(environment, root / name, header.replace(anchor, replacement), shim, args.vendor),
+                       environment)
             except AssertionError:
                 header_count += 1
             else:
                 raise AssertionError("header mutant accepted: " + name)
     if os.name == "nt":
         syntax_only(environment, spurs / "cellSpurs.c")
-    print("PASS actual notify wait: clock units, period, no tick step, 2 ms deadline, kick event, "
-          "latency of %d kicks, re-arm, coordinator wiring, launcher, %d audit mutants, %d header mutants, "
-          "syntax-only cellSpurs" % (KICKS, len(mutants) + count, header_count))
+    print("PASS actual notify wait on %s: clock units, period, no tick step, 2 ms deadline, kick event, "
+          "latency of %d kicks, re-arm, coordinator wiring, launcher, %d audit mutants, %d header mutants%s"
+          % (platform.system(), KICKS, len(mutants) + count, header_count,
+             ", syntax-only cellSpurs" if os.name == "nt" else ""))
 
 
 if __name__ == "__main__":
