@@ -3,7 +3,7 @@ import argparse, ctypes, datetime, hashlib, json, math, os, subprocess, threadin
 from pathlib import Path
 import psutil
 from project import ROOT, config
-from native_window import visible_native_window
+from native_window import visible_native_window, minimize_owned_window, native_window_state
 from runtime_profile import PROFILES, admit_execution_profile, supports_job_wait_profile
 from launch_preset import PRESETS, chosen, mark, resolve, apply as apply_preset
 from native_resource_guard import commit_reserve, physical_reserve, limits, first_breach
@@ -44,11 +44,6 @@ def job_dump_directory(value):
     directory=':'.join(fields[i:])
     return directory or None
 
-# STARTUPINFO.wShowWindow of each --window-state value; Windows applies it to the first ShowWindow call of the process.
-def window_show_command(state):
-    """The start command of one --window-state value: SW_SHOW, SW_SHOWNOACTIVATE or SW_SHOWMINNOACTIVE."""
-    return {'shown':5,'noactivate':4,'minimized':7}[state]
-
 def main():
     ap=argparse.ArgumentParser(description=__doc__); ap.add_argument('--seconds',type=int,default=600)
     ap.add_argument('--executable',type=Path,help='Executable with its adjacent build_identity.json')
@@ -69,7 +64,7 @@ def main():
     ap.add_argument('--spu-interp-pc-hist-write',type=int,default=0,help='Seconds between two [spu-pchist] table writes during the run; needs --spu-interp-pc-hist')
     ap.add_argument('--spu-staged-miss-dir',metavar='DIR',help='Diagnostic: SPU_STAGED_MISS_DIR of the runtime, the directory of the local store dumps that a stage probe miss writes (at most 4 per process); DIR is under this worktree temp directory')
     ap.add_argument('--title',default='',help='Base of the game window title: names the run and what it tests (default ps3recomp)')
-    ap.add_argument('--window-state',choices=('shown','noactivate','minimized'),default='shown',help='Start state of the game window: shown shows and activates it (default); noactivate shows it without activation; minimized starts it minimized and without activation; the D3D12 backend still needs a window')
+    ap.add_argument('--window-state',choices=('shown','minimized'),default='shown',help='Window state of the run: shown keeps the window visible and active (default); minimized minimizes the ready window without activation; the D3D12 backend still needs a window')
     ap.add_argument('--trace-task-image',type=int,help='Restrict the lifecycle trace to a registered image ID')
     ap.add_argument('--capture-menu',action='store_true',help='Internal menu frames for screen-gated PAD_FILE reproduction; no desktop capture')
     ap.add_argument('--capture-burst-frames',type=int,default=0,help='Opt-in once-only consecutive presented-frame burst, 1..120; arm via run-local capture-burst.arm')
@@ -433,7 +428,7 @@ def main():
     # Request a GUI window while keeping the launcher console hidden.
     startup=subprocess.STARTUPINFO()
     startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-    startup.wShowWindow=window_show_command(args.window_state)
+    startup.wShowWindow=5  # SW_SHOW
     import target_profile
     p=subprocess.Popen([str(exe),str(c['elf'])],cwd=ROOT,env=env,stdout=log,stderr=err,creationflags=subprocess.CREATE_NO_WINDOW,startupinfo=startup)
     proc=psutil.Process(p.pid); start=time.monotonic(); reason='guard tooling failure'; terminated=False
@@ -520,10 +515,18 @@ def main():
                     reason = 'job capture did not arm within 10 seconds; inspect build and native.err'
                     break
             if not window_ready:
-                window=visible_native_window(p.pid,allow_minimized=args.window_state=='minimized')
+                window=visible_native_window(p.pid)
                 if window and job_capture_armed:
                     window_ready=True
+                    # --window-state minimized: the ready window is minimized without activation, then its state is read again.
+                    if args.window_state=='minimized':
+                        try:
+                            minimize_owned_window(window)
+                            window['minimized_after']=native_window_state(window['hwnd'])['minimized']
+                        except RuntimeError as exc:window['minimized_after']=False;window['minimize_error']=str(exc)
                     (out/'window.json').write_text(json.dumps(dict(window,elapsed=elapsed,create_time=record['create_time']),indent=2))
+                    if window.get('minimized_after') is False:
+                        reason='owned game window is not minimized after the launcher call; run aborted';break
                     print('Visible owned native window verified; ready for screen-gated runtime input' if args.capture_menu or args.menu_replay else 'Visible owned native window verified; ready for manual navigation',flush=True)
                     if args.menu_replay:
                         replay_thread=threading.Thread(target=replay_worker,daemon=True)

@@ -126,8 +126,9 @@ Process creation is reported separately from window readiness. The launcher
 checks the owned D3D12 window is visible, unminimized and intersects the desktop,
 writes `window.json`, then reports readiness for manual navigation. A hidden
 window is a launch failure after 30 seconds even if rendering continues.
-`scripts/native_window.py` performs read-only checks; it sends no input or focus
-commands. `scripts/check_native_window.py` rejects the real hidden-window trial.
+`scripts/native_window.py` sends no input and no activation command. It
+minimizes the owned window only with `--window-state minimized`.
+`scripts/check_native_window.py` rejects the real hidden-window trial.
 
 The correction addresses the prior mistake of reporting visibility from a PID.
 Trial `20261011T151137.499215Z` had an owned hidden window; the regression rejects
@@ -136,21 +137,37 @@ that state. After explicit showing in the D3D12 backend, muted no-input trial
 at its 12 s duration guard. This verifies launch readiness only. The inherited
 hide mechanism was not traced, and this run does not verify menu or race rendering.
 
-`--window-state shown|noactivate|minimized` sets how Windows shows the game
-window at its start. The D3D12 backend needs a window, so this is not a
-headless mode. `shown` is the default. It shows the window and activates it.
-`noactivate` shows the window in its recent size and position and does not
-activate it. `minimized` starts the window minimized and does not activate it.
-Windows applies the value to the first `ShowWindow` call of the game process.
-`launch.json` records the value under `window_state`.
+`--window-state shown|minimized` selects the state of the game window during
+the run. The D3D12 backend needs a window, so this is not a headless mode.
+`shown` is the default. The window stays visible and active, as before this
+option. With `minimized`, the game shows the window and activates it at start
+for about 3 seconds (the boot). Then the launcher finds the ready window, as
+described above, and minimizes it without activation (`ShowWindow` with
+`SW_SHOWMINNOACTIVE`). The focus goes back to the window that had it before.
+The launcher then reads the state of the window again. If the window is not
+minimized, the run stops with one reason line. `launch.json` records the value
+under `window_state`. `window.json` holds the state of the window before the
+minimize call and the result of the call under `minimized_after`.
 
-The readiness check accepts a visible owned window only when it is not
-minimized and intersects the desktop. With `--window-state minimized` it also
-accepts a minimized window. The screen gates of the replay read the captured
-back buffers, not the window. `python scripts/check_window_state.py` checks the
-option, the readiness check and the launcher lines.
+The launcher cannot start the window minimized through `STARTUPINFO`. The
+runtime creates the window with `WS_VISIBLE`, and the game window is not the
+first top-level window of the process, so Windows does not apply `wShowWindow`
+to it. Trial `20261210T163531.500700Z` with that path showed the window visible
+and in the foreground. `STARTUPINFO` stays at `SW_SHOW`.
 
-Measured result: none. No run with this option yet.
+The readiness check is the same for both values: it accepts a visible owned
+window that is not minimized and intersects the desktop. The screen gates of
+the replay read the captured back buffers, not the window. `python
+scripts/check_window_state.py` checks the option, the minimize call and the
+launcher lines without a game run.
+
+Measured result: a minimized window gives the median and the tail of the
+foreground window. 6 paired runs; each difference is foreground minus
+minimized. Median frame time: -0.10 ms, standard deviation 0.77 ms, paired
+t -0.33. p90 frame time: -1.82 ms, paired t -1.15. Share of frames over
+33 ms: -2.5 points (7.3 % foreground, 9.8 % minimized), paired t -1.21.
+Limit: with 6 runs, only a difference with t = 2 or more is outside the
+noise. These three differences are inside the noise.
 
 Inherited probes are cleared; development SPU_PM_INTERP=1 remains. Six known pre-menu wedge probes are zeroed: SPU_WP, SPU_PM_GATE_TRACE, SPU_PM_RETIRE_GUARD, SPU_PM_PC_RESUME, SPU_PM_FLOW_RESUME, SPU_PM_YIELD_RESUME. Probe-off boots both clean/instrumented menus; individual guilty knob is not isolated. FLOW_FSDBG=1 correlated with early resourcesystem 938 fatal and is omitted. Hooks alone were exonerated for this pre-menu wedge, not permanent stability.
 
