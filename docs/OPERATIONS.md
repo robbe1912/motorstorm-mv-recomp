@@ -1469,6 +1469,49 @@ polls/cooperations and QPC start/finish/frequency. It selects native wait mode
 and records `MS_NATIVE_JOB_WAIT=1` and `MS_NATIVE_JOB_WAIT_PROFILE=1` in the owned
 launch packet. The launcher clears inherited values for both selectors.
 
+`--profile-job-trace` records time-stamped events of the job path of the same
+run. It sets `MS_JOB_TRACE=1` and `MS_JOB_TRACE_DIR=<run directory>`. Use it
+together with `--profile-job-waits`: both use the same clock (QPC on Windows).
+The option needs a build made with `--job-trace`. That build binds the job list
+`AddJob`, so each job of a job list gives an event. The launcher stops before it
+starts the game when the build has no `job_trace` identity.
+
+The game writes no text. It stores each event in a buffer of its thread and
+copies the buffers four times a second into one file `job_trace.bin` in the run
+directory. The file has a 4 KB header and one 64 MB region per thread slot.
+`job_trace.txt` holds the header facts: clock frequency, the count of each
+thread (with its role), lost events and the count of each kind.
+
+Event kinds and values:
+
+- `wait_start` with the guest return address of the wait.
+- `wait_end` with the duration in clock counts.
+- `add_job` with the guest address of the job.
+- `kernel_enter` and `kernel_exit` with the SPU image: each call of the native
+  vehicle kernel. A lifted run of the kernel writes no event.
+- `commit` with the guest line address: each commit of a guest line while a
+  marker wait is active. Bit 31 of the code word is 1 when the line is inside
+  the waited range of the job list. These events need `SPURS_MARKER_WAKE=1` or
+  `2`.
+- `pick`, `pick_none`, `run_begin`, `run_end`, `park`, `wake`, `pass`, `kick`
+  and `poll`: the events of the SPURS lanes and the SPURS coordinator thread
+  of the fork runtime (`libs/spurs/spurs_lane_trace.h`).
+
+The event path does no I/O. The hook adds a small cost to each lane run.
+
+Read the file offline:
+
+    python scripts/analysis/job_trace_read.py temp/runs/<run>/job_trace.bin --caller 0x8AC670 --last 20
+
+The reader prints the count of each kind, then one block per wait of the
+caller: the duration, the time to the first commit of the waited range, the
+commits, the kernel runs and one row per SPURS lane with its idle time, its
+run time with the waited workload, its run time with another workload and its
+vehicle kernel time. `--caller` takes the guest return address in hexadecimal
+(`0x8AC670` is the vehicle job list wait). `--last N` keeps the last N waits.
+`python scripts/check_job_trace.py` writes a small synthetic file and checks
+the reader on it.
+
 Admission uses the selected executable's adjacent identity. New builds record
 `native_job_wait_profile` alongside `native_job_wait`. Preserved earlier builds
 are admitted when their native wait is enabled and their recorded adapter hash

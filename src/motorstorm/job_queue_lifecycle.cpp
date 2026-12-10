@@ -1,5 +1,6 @@
 #include "ppu_recomp.h"
 #include "job_queue_lifecycle.h"
+#include "job_trace.h"
 #include <atomic>
 #include <cstdint>
 
@@ -54,5 +55,8 @@ void motorstorm_observe_queue_init(ppu_context* ctx) {
     invoke(ctx, job_queue_operation::init, game_original_queue_init);
 }
 void motorstorm_observe_add_job(ppu_context* ctx) {
+    // r3 is the job list (AddJob writes its head at +4) and r5 is the payload that
+    // AddJob stores in the head slot: lifted func_00C5C6A0.
+    motorstorm::job_trace_event(motorstorm::job_trace::kAddJob, static_cast<std::uint32_t>(ctx->gpr[5]));
     invoke(ctx, job_queue_operation::add_job, game_original_add_job);
 }

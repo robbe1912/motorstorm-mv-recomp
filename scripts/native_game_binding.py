@@ -406,6 +406,8 @@ def main():
     parser.add_argument('--native-memory-copy', action='store_true')
     parser.add_argument('--queue-call-observation', action='store_true',
                         help='Observe verified queue reset/init/publication calls')
+    parser.add_argument('--job-trace', action='store_true',
+                        help='Bind the verified job list AddJob for the binary job trace')
     parser.add_argument('--particle-random', action='store_true',
                         help='Bind the verified particle random generator of SPU image 213')
     parser.add_argument('--particle-collisions', action='store_true',
@@ -432,6 +434,8 @@ def main():
         selected.append(DEPTH_OBSERVER)
     if args.queue_call_observation:
         selected.extend((QUEUE_RESET, QUEUE_RESET_MULTI, QUEUE_INIT, QUEUE_ADD_JOB))
+    if args.job_trace:
+        selected.append(QUEUE_ADD_JOB)
     if args.particle_random:
         selected.extend((PARTICLE_RANDOM, PARTICLE_RANDOM_INIT))
     if args.particle_collisions:

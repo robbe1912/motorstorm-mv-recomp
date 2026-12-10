@@ -16,6 +16,8 @@ jobs:
         run: python scripts/check_native_window.py
       - name: Screen-gated menu replay regression
         run: python scripts/check_menu_replay.py
+      - name: Binary job trace reader and build wiring
+        run: python scripts/check_job_trace.py
       - name: PPU instruction patch list
         run: python scripts/check_ppu_lifter_patches.py
       - name: Native menu boot policy

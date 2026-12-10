@@ -1,5 +1,5 @@
 """Muted native run with unique output ownership and resource guards."""
-import argparse, ctypes, datetime, hashlib, json, math, os, subprocess, threading, time
+import argparse, ctypes, datetime, hashlib, json, math, os, struct, subprocess, threading, time
 from pathlib import Path
 import psutil
 from project import ROOT, config
@@ -7,6 +7,41 @@ from native_window import visible_native_window
 from runtime_profile import PROFILES, admit_execution_profile, supports_job_wait_profile
 from launch_preset import PRESETS, chosen, mark, resolve, apply as apply_preset
 from native_resource_guard import commit_reserve, physical_reserve, limits, first_breach
+
+def job_trace_create(out):
+    """Create the empty event file of the binary job trace before the game starts.
+    The game opens job_trace.bin read-write and writes nothing when the file is
+    missing. The file is sparse: it uses space for the written events only."""
+    import importlib.util
+    spec=importlib.util.spec_from_file_location('job_trace_read',Path(__file__).resolve().parent/'analysis/job_trace_read.py')
+    reader=importlib.util.module_from_spec(spec)
+    try: spec.loader.exec_module(reader)
+    except (OSError,SyntaxError) as error: raise SystemExit(f'job_trace_read.py is unreadable: {error}')
+    path=out/'job_trace.bin'
+    size=reader.file_bytes()
+    if path.is_file() and path.stat().st_size==size:return
+    with open(path,'wb') as file:
+        if os.name=='nt':
+            # FSCTL_SET_SPARSE.
+            import msvcrt
+            kernel=ctypes.windll.kernel32
+            returned=ctypes.c_ulong(0)
+            kernel.DeviceIoControl(ctypes.c_void_p(msvcrt.get_osfhandle(file.fileno())),0x000900C4,None,0,None,0,ctypes.byref(returned),None)
+        file.seek(size-1); file.write(b'\0')
+
+def job_trace_header(out):
+    """Write job_trace.txt next to job_trace.bin: clock frequency, count per thread
+    role, dropped events, count per kind. A missing or partial file writes nothing."""
+    import importlib.util
+    path=out/'job_trace.bin'
+    if not path.is_file():return
+    spec=importlib.util.spec_from_file_location('job_trace_read',Path(__file__).resolve().parent/'analysis/job_trace_read.py')
+    reader=importlib.util.module_from_spec(spec)
+    try:
+        spec.loader.exec_module(reader)
+        (out/'job_trace.txt').write_text('\n'.join(reader.header_lines(reader.Trace(path)))+'\n',encoding='utf-8')
+    except (OSError,ValueError,struct.error) as error:
+        (out/'job_trace.txt').write_text(f'job_trace.bin unreadable: {error}\n',encoding='utf-8')
 
 class Memory(ctypes.Structure):
     _fields_=[('length',ctypes.c_ulong),('load',ctypes.c_ulong)]+[(x,ctypes.c_ulonglong) for x in ('total_phys','available_phys','total_commit','available_commit','total_virtual','available_virtual','available_extended')]
@@ -89,6 +124,7 @@ def main():
     ap.add_argument('--vsync',choices=('0','1'),default='1',help='Host D3D12 Present sync: 1 waits for vertical blank (default); 0 disables vsync and enables tearing when supported')
     ap.add_argument('--profile-textures',action='store_true',help='Existing aggregate DX12 texture phases and cache outcomes; adds timing overhead')
     ap.add_argument('--profile-job-waits',action='store_true',help='Record completed native marker waits with owner, caller, threshold and QPC timing; requires selected build support')
+    ap.add_argument('--profile-job-trace',action='store_true',help='Write the binary job trace job_trace.bin (wait start/end, add_job, kernel enter/exit, marker commit, SPURS lane events); needs a --job-trace build; read with scripts/analysis/job_trace_read.py')
     ap.add_argument('--profile-ppu-waits',action='store_true',help='Record the wall time of guest waits ([PPU_WAIT_PROFILE] lines: cond, semaphore, mutex, event queue, event flag)')
     ap.add_argument('--profile-cpu-surfaces',action='store_true',help='Existing per-request CPU surface read queue, match, copy and fence diagnostics; adds timing and logging overhead')
     ap.add_argument('--surface-prefetch',choices=('0','1'),default='0',help='Copy the race feedback surfaces (deformation 01A80500, 1280x720 00A80500, exposure 02A30480) ahead of coherent CPU reads (default 0: copy on read)')
@@ -210,6 +246,8 @@ def main():
     elf_sha256=hashlib.sha256(c['elf'].read_bytes()).hexdigest()
     try: admitted=admit_execution_profile(args.execution_profile,exe,elf_sha256)
     except (OSError,ValueError) as error: raise SystemExit(str(error))
+    if args.profile_job_trace and admitted['build_identity'].get('job_trace') is not True:
+        raise SystemExit('Job trace requires a matching build made with --job-trace; no process launched')
     preset_skipped=[]
     if args.preset:
         preset_skipped=apply_preset(args,preset_given,admitted['build_identity'],args.preset)
@@ -302,12 +340,13 @@ def main():
     if args.d3d12_debug != 'default':env['D3D12_DBG']=args.d3d12_debug
     # Clear inherited diagnostics before applying the documented booting configuration.
     for key in list(env):
-        if key.startswith(('SPU_','FLOW_','RSX_','GCM_','PAD_','FPS_','PM_','CAP_HAVOK','CAP_BIKE','LOADTIME_','AUDIO_','TEX_')) or key in ('FLIP_LAT','FP_PICK','SCREEN_AS_TEX','RD_WWSJOB_SHIM','VDEC_TRACE','FS_READ_ALL','SEMTID','SEM_WAITDBG','PS3_FSLOG','MS_JOB_CAPTURE_DIR','MS_JOB_CAPTURE_EXECUTION_PCS','MS_BOOT_MENU','MS_NATIVE_JOB_WAIT','MS_NATIVE_JOB_WAIT_PROFILE'):env.pop(key)
+        if key.startswith(('SPU_','FLOW_','RSX_','GCM_','PAD_','FPS_','PM_','CAP_HAVOK','CAP_BIKE','LOADTIME_','AUDIO_','TEX_')) or key in ('FLIP_LAT','FP_PICK','SCREEN_AS_TEX','RD_WWSJOB_SHIM','VDEC_TRACE','FS_READ_ALL','SEMTID','SEM_WAITDBG','PS3_FSLOG','MS_JOB_CAPTURE_DIR','MS_JOB_CAPTURE_EXECUTION_PCS','MS_BOOT_MENU','MS_NATIVE_JOB_WAIT','MS_NATIVE_JOB_WAIT_PROFILE','MS_JOB_TRACE','MS_JOB_TRACE_DIR'):env.pop(key)
     env.update(PATH=str(c['ffmpeg']/'bin')+os.pathsep+env.get('PATH',''),PS3_VFS_ROOT=str(c['disc']),PS3_HDD0_ROOT=str(c['userdata']),PS3_SAVEDATA_ROOT=str(c['userdata']/'home/00000001/savedata'),AUDIO_MUTE='1',SCREEN_AS_TEX='0',PAD_FILE=str(out/'pad.txt'),FPS_STATS='1',FPS_STATS_CSV=str(out/'frames.csv'),RECOMP_TITLE='MotorStorm MV native')
     env.update(admitted['execution_environment'])
     env['MS_BOOT_MENU'] = '1' if menu_boot else '0'
     if args.profile_job_waits:
         env.update(MS_NATIVE_JOB_WAIT='1', MS_NATIVE_JOB_WAIT_PROFILE='1')
+    if args.profile_job_trace:env.update(MS_JOB_TRACE='1',MS_JOB_TRACE_DIR=str(out))
     if args.jobmod_dispatch_log:env['SPU_JOBMOD_DISPATCH_LOG']='1'
     if args.native_owned_jobs:env['SPU_NATIVE_OWNED_JOBS']='1'
     if args.native_owned_image is not None:
@@ -428,6 +467,7 @@ def main():
     startup=subprocess.STARTUPINFO()
     startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
     startup.wShowWindow=5  # SW_SHOW
+    if args.profile_job_trace:job_trace_create(out)
     import target_profile
     p=subprocess.Popen([str(exe),str(c['elf'])],cwd=ROOT,env=env,stdout=log,stderr=err,creationflags=subprocess.CREATE_NO_WINDOW,startupinfo=startup)
     proc=psutil.Process(p.pid); start=time.monotonic(); reason='guard tooling failure'; terminated=False
@@ -450,6 +490,7 @@ def main():
     if 'PPU_FM_COUNT' in env:record['environment']['PPU_FM_COUNT']=env['PPU_FM_COUNT']
     if 'PPU_RESV_STORE' in env:record['environment']['PPU_RESV_STORE']=env['PPU_RESV_STORE']
     if 'LLVM_PROFILE_FILE' in env:record['environment']['LLVM_PROFILE_FILE']=env['LLVM_PROFILE_FILE']
+    if 'MS_JOB_TRACE' in env:record['environment']['MS_JOB_TRACE']=env['MS_JOB_TRACE']
     record['ppu_fastmem3']=admitted['build_identity'].get('ppu_fastmem3')
     record['spu_simd']=admitted['build_identity'].get('spu_simd')
     record['spu_float_fast']=admitted['build_identity'].get('spu_float_fast')
@@ -477,6 +518,7 @@ def main():
     record.update(admitted)
     record['environment'].update(admitted['execution_environment'])
     record['profile_job_waits']=args.profile_job_waits
+    record['profile_job_trace']=args.profile_job_trace
     record['preset']=args.preset
     record['preset_skipped']=preset_skipped
     record['profile_ppu_waits']=args.profile_ppu_waits
@@ -558,6 +600,7 @@ def main():
         record.update(reason=reason,elapsed=time.monotonic()-start,returncode=p.returncode,terminated_by_guard=terminated,window_ready=window_ready)
         log.close()
         err.close()
+        if args.profile_job_trace:job_trace_header(out)
         if args.capture_jobs:
             capture_log = (out/'native.err').read_text(encoding='utf-8',errors='replace')
             record['job_capture_armed'] = '[job-capture] armed ' in capture_log
