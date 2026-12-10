@@ -526,13 +526,40 @@ resets the accumulator. A switch becomes a default only after the visual check
 of the owner. `docs/research/FRAME_RATE.md` states the reason for the 240 Hz
 grid.
 
+`MS_VEHICLE_SUBSTEPS` sets the count of the vehicle sub-steps of the game to
+the count of the console. The default is off.
+
+| Value | Result |
+|---|---|
+| `0` or unset | Off. The wrapper does not write the word. |
+| `8` | On. At each frame the wrapper stores one word at guest address `0xE915B8`. |
+
+Another value stops the run with `MS_VEHICLE_SUBSTEPS must be 0 or 8`. The
+launcher flag is `--vehicle-substeps 8`. `launch.json` records the value in
+`environment`.
+
+`applyActionPreUpdate` reads the word and computes
+`count = ceil(half x 479.2)`, with `half` = the step of T1 / 2. The count is 8
+at the console step of 33.333 ms and 4 at a step of 16.667 ms. With the switch
+on and a frame time from 14 ms to 28 ms, the wrapper stores
+`7.5 / (0.5 x frame)`. The game then computes the count 8. Outside that
+window the wrapper stores the constant of the ELF (479.2).
+
+With `MS_FRAME_TIME_LOG=1` the `[dt5] t1` line ends with `substep_k=<n>` when
+the wrapper stores the forced multiplier, for example `substep_k=900` at 60
+FPS. The line ends with `substep_k=-` when the switch is off or the wrapper
+stores the constant of the ELF.
+
 `python scripts/check_frame_time.py` checks the step mode of T1, the countdown,
 the five words, the three 1/30 s words, the accelerator ramp, the UI step rule
-with forced frame times at both baselines, the base arm, the T1 log and the
-fixed step with its frame pacing. Mutants of each rule must fail. The command
+with forced frame times at both baselines, the base arm, the T1 log, the
+fixed step with its frame pacing and the vehicle sub-step word with its log
+line. Mutants of each rule must fail. The command
 with `--elf <debug ELF>` also decodes the twelve sites of the 1/30 s and 1/60 s
 constants and proves that each of the eight words has its sites as the only
-instructions that reach it with the TOC as base register.
+instructions that reach it with the TOC as base register, and it proves that
+GOT `0xE915B8` lies in a section with `SHF_WRITE` and that the `lfs` at
+`0x8A36A4` is its only reader.
 
 The death cam sets the time rate of TimeMode A to 0.2 for its slow motion
 (`GagActionDeathCam::Update`, store 0x19A75C). The destructor of the action sets

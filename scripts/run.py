@@ -102,6 +102,7 @@ def main():
     ap.add_argument('--spurs-wait-priority',choices=('0','1'),default='0',help='Give a free SPU lane first to the workload of the job list that a marker wait of the game needs (default 0)')
     ap.add_argument('--spurs-marker-wake',choices=('0','1','2'),default='0',help='End a marker wait of the game when a job list commits, in place of its 100 us timer step: 1 at each commit of a line of the waited job list, 2 only when the commit completes the waited marker (default 0)')
     ap.add_argument('--spurs-lanes',choices=('0','1','2','3','4','5','6'),default='0',help='Lane count for each SPURS instance that requests more than one lane, in place of the count of the game; 0 keeps the count of the game (default 0)')
+    ap.add_argument('--vehicle-substeps',choices=('0','8'),default='0',help='8: MS_VEHICLE_SUBSTEPS=8 sets the count of the vehicle sub-steps to the count of the console at each step time from 14 to 28 ms; 0 keeps the count of the game (default 0)')
     ap.add_argument('--rsx-switch',action='append',default=[],metavar='KEY=VALUE',help='Set one RSX_* switch of the runtime (repeatable); the launch record names each switch')
     ap.add_argument('--fastmem-spin-detector',choices=('0','1'),default='0',help='0: PPU_FM_SPINDET=0 turns the fast memory spin detector off (default); 1: the detector runs')
     ap.add_argument('--fastmem-gate',choices=('0','1'),default='1',help='1: the PPU fast memory paths run (default); 0: PPU_FM=0 sends each guest memory access of the lifted code through the out-of-line family')
@@ -390,6 +391,8 @@ def main():
     if args.spurs_marker_wake!='0':env['SPURS_MARKER_WAKE']=args.spurs_marker_wake
     env.pop('SPURS_LANES',None)
     if args.spurs_lanes!='0':env['SPURS_LANES']=args.spurs_lanes
+    env.pop('MS_VEHICLE_SUBSTEPS',None)
+    if args.vehicle_substeps!='0':env['MS_VEHICLE_SUBSTEPS']=args.vehicle_substeps
     env.pop('PPU_WAIT_PROFILE',None)
     if args.profile_ppu_waits:env['PPU_WAIT_PROFILE']='1'
     env.pop('PPU_FM_SPINDET',None)
@@ -456,6 +459,7 @@ def main():
     if 'SPURS_WAIT_PRIORITY' in env:record['environment']['SPURS_WAIT_PRIORITY']=env['SPURS_WAIT_PRIORITY']
     if 'SPURS_MARKER_WAKE' in env:record['environment']['SPURS_MARKER_WAKE']=env['SPURS_MARKER_WAKE']
     if 'SPURS_LANES' in env:record['environment']['SPURS_LANES']=env['SPURS_LANES']
+    if 'MS_VEHICLE_SUBSTEPS' in env:record['environment']['MS_VEHICLE_SUBSTEPS']=env['MS_VEHICLE_SUBSTEPS']
     if 'PPU_WAIT_PROFILE' in env:record['environment']['PPU_WAIT_PROFILE']=env['PPU_WAIT_PROFILE']
     if 'PPU_WAIT_PROFILE_MIN_US' in env:record['environment']['PPU_WAIT_PROFILE_MIN_US']=env['PPU_WAIT_PROFILE_MIN_US']
     if 'PPU_FM_SPINDET' in env:record['environment']['PPU_FM_SPINDET']=env['PPU_FM_SPINDET']

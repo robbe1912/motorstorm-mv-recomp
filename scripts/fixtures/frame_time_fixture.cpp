@@ -359,7 +359,7 @@ static void checkT1Log(bool words, bool logged, const char *capture) {
     const bool fixedOn = words && fixedEnv && std::strcmp(fixedEnv, "1") == 0;
     const std::string line = "[dt5] t1 wall_us=" + std::to_string(60 * 16667) + " t1_us=" +
                              std::to_string(61 * 16667) + " frames=61 steps=" +
-                             std::to_string(fixedOn ? 61 : 0) + " dropped_us=0 pace_us=0\n";
+                             std::to_string(fixedOn ? 61 : 0) + " dropped_us=0 pace_us=0 substep_k=-\n";
     for (unsigned n = 1; n <= 60; ++n)
         call();
     check(captureText(capture).empty(), "no line before the first full second");
@@ -400,7 +400,7 @@ static void checkT1PaceLog(const char *capture) {
     check(captureText(capture).empty(), "no line before the first full second");
     call();
     const std::string line = "[dt5] t1 wall_us=1000020 t1_us=1016687 frames=61 steps=61 dropped_us=0 "
-                             "pace_us=400020\n";
+                             "pace_us=400020 substep_k=-\n";
     check(captureText(capture) == line, "the line counts the waits of 60 frames of 10 ms");
     check(appCalls == 61, "each call reaches the original");
 }
@@ -719,6 +719,25 @@ static void checkFixedStep() {
 }
 
 // The grids of MS_FIXED_STEP. rate is 60 or 240.
+// The float32 of the bits of a word.
+static float bitsFloat(std::uint32_t bits) {
+    float value = 0;
+    std::memcpy(&value, &bits, sizeof(value));
+    return value;
+}
+
+// The count of the guest in float32: half = frame x 0.5, with frame from the
+// microseconds of T1 in double and clamped, then count = ceil(half x multiplier).
+// A half step of at least 0.01669449 s gives the fixed count 8.
+static std::uint32_t subStepCount(std::uint64_t t1Us, float multiplier) {
+    float frame = static_cast<float>(static_cast<double>(t1Us) * 1e-6);
+    frame = std::min(frame, bitsFloat(0x3D50456Cu));
+    const float half = frame * 0.5f;
+    if (half >= 0.01669449f)
+        return 8;
+    return static_cast<std::uint32_t>(std::ceil(half * multiplier));
+}
+
 // The vehicle half step of the game (docs/research/VEHICLE_STEP_RATE.md): each
 // of the two half steps of a frame runs ceil(half x 479.2f) sub-steps, with
 // half = T1 / 2 in seconds (4 on the 60 Hz grid, 1 on the 240 Hz grid). The
@@ -852,7 +871,7 @@ static void checkGridLog(const char *capture) {
     // 100000 - 12 x 4167 = 49996 us.
     check(captureText(capture) ==
               "[dt5] t1 wall_us=1000000 t1_us=504207 frames=11 steps=121 dropped_us=499960 "
-              "pace_us=0\n",
+              "pace_us=0 substep_k=-\n",
           "grid 240: the line counts the capped steps and the dropped time");
 }
 
@@ -878,13 +897,80 @@ static void checkGridInvalid(const char *capture) {
     check(captureText(capture) == line, "invalid value: one line in the log");
 }
 
+// GOT 0xE915B8, the sub-step multiplier of applyActionPreUpdate (0x8A36A4).
+// The ELF holds 479.2f.
+static const std::uint64_t substepWord = 0xE915B8;
+static const std::uint32_t substepConstant = 0x43EF999Au;
+
+// MS_VEHICLE_SUBSTEPS=8, and the switch off. Measured frames on the fake
+// clock: 16,667 us and 20,833 us get the forced multiplier, 33,333 us and a
+// frame of 100 ms (above the clamp) get the constant of the ELF. Each word
+// gives the count 8. The constant of the ELF gives 4 and 5 on the first two.
+static void checkSubsteps(bool on) {
+    resetFrame(16666);
+    store<4>(modeStepMode, 1);
+    stepMainTimer = true;
+    callApplication();
+    check(!written.count(substepWord), "sub-steps: the first call of a thread writes no word");
+    const std::uint64_t frames[] = {16667, 20833, 33333, 100000};
+    for (const auto frame : frames) {
+        fakeTime += std::chrono::microseconds(frame);
+        t1StepUs = frame;
+        callApplication();
+        const std::string name = std::to_string(frame) + " us: ";
+        const std::uint32_t word = load<4>(substepWord);
+        if (!on) {
+            check(!written.count(substepWord) && word == 0,
+                  "sub-steps off: the wrapper does not write the word");
+            continue;
+        }
+        check(written.count(substepWord), "sub-steps: the wrapper writes the word");
+        check(subStepCount(frame, bitsFloat(word)) == 8, (name + "the word gives the count 8").c_str());
+        if (frame <= 20833)
+            check(word != substepConstant && subStepCount(frame, 479.2f) < 8,
+                  (name + "the word is not the constant of the ELF").c_str());
+        else
+            check(word == substepConstant, (name + "the word is the constant of the ELF").c_str());
+    }
+}
+
+// MS_FRAME_TIME_LOG=1 with MS_VEHICLE_SUBSTEPS=8: the line holds the rounded
+// multiplier for the forced frames and - for the constant of the ELF.
+static void checkSubstepsLog(const char *capture) {
+    resetFrame(16666);
+    store<4>(modeStepMode, 1);
+    stepMainTimer = true;
+    if (!std::freopen(capture, "w", stderr))
+        std::exit(3);
+    callApplication();
+    const auto call = [](std::uint64_t frame) {
+        fakeTime += std::chrono::microseconds(frame);
+        t1StepUs = frame;
+        callApplication();
+        std::fflush(stderr);
+    };
+    for (unsigned n = 0; n < 60; ++n)
+        call(16667);
+    const std::string forced = "[dt5] t1 wall_us=1000020 t1_us=1016687 frames=61 steps=0 dropped_us=0 "
+                               "pace_us=0 substep_k=900\n";
+    check(captureText(capture) == forced, "sub-step log: the line holds substep_k=900");
+    // The first call of a period starts the clock, so 32 calls cover 31 frames.
+    for (unsigned n = 0; n < 32; ++n)
+        call(33333);
+    const std::string constant = "[dt5] t1 wall_us=1033323 t1_us=1066656 frames=32 steps=0 "
+                                 "dropped_us=0 pace_us=0 substep_k=-\n";
+    check(captureText(capture) == forced + constant,
+          "sub-step log: the line holds - for the constant of the ELF");
+}
+
 static int runFixture(int argc, char **argv) {
     const bool scale = !std::strcmp(argv[1], "scale");
     const bool t1 = !std::strcmp(argv[1], "t1-log") || !std::strcmp(argv[1], "t1-log-original") ||
                     !std::strcmp(argv[1], "t1-no-log") || !std::strcmp(argv[1], "t1-pace-log");
     const bool grid = !std::strcmp(argv[1], "grid-60") || !std::strcmp(argv[1], "grid-240") ||
                       !std::strcmp(argv[1], "grid-240-log") || !std::strcmp(argv[1], "grid-invalid");
-    check(argc == (t1 || grid ? 3 : scale ? 10 : 2), "fixture arguments");
+    check(argc == (t1 || grid || !std::strcmp(argv[1], "substeps-log") ? 3 : scale ? 10 : 2),
+          "fixture arguments");
     if (!std::strcmp(argv[1], "countdown"))
         checkCountdown();
     else if (!std::strcmp(argv[1], "transitions"))
@@ -915,6 +1001,12 @@ static int runFixture(int argc, char **argv) {
         checkGridLog(argv[2]);
     else if (!std::strcmp(argv[1], "grid-invalid"))
         checkGridInvalid(argv[2]);
+    else if (!std::strcmp(argv[1], "substeps"))
+        checkSubsteps(true);
+    else if (!std::strcmp(argv[1], "substeps-off"))
+        checkSubsteps(false);
+    else if (!std::strcmp(argv[1], "substeps-log"))
+        checkSubstepsLog(argv[2]);
     else
         check(false, "fixture mode");
     std::puts("PASS native frame time");
