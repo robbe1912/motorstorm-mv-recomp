@@ -89,6 +89,7 @@ def main():
     ap.add_argument('--vsync',choices=('0','1'),default='1',help='Host D3D12 Present sync: 1 waits for vertical blank (default); 0 disables vsync and enables tearing when supported')
     ap.add_argument('--profile-textures',action='store_true',help='Existing aggregate DX12 texture phases and cache outcomes; adds timing overhead')
     ap.add_argument('--profile-job-waits',action='store_true',help='Record completed native marker waits with owner, caller, threshold and QPC timing; requires selected build support')
+    ap.add_argument('--profile-job-trace',action='store_true',help='Write [JOB_TRACE] lines (add_job, kernel enter/exit, marker commit) with QPC time stamps; use together with --profile-job-waits for one job list split')
     ap.add_argument('--profile-ppu-waits',action='store_true',help='Record the wall time of guest waits ([PPU_WAIT_PROFILE] lines: cond, semaphore, mutex, event queue, event flag)')
     ap.add_argument('--profile-cpu-surfaces',action='store_true',help='Existing per-request CPU surface read queue, match, copy and fence diagnostics; adds timing and logging overhead')
     ap.add_argument('--surface-prefetch',choices=('0','1'),default='0',help='Copy the race feedback surfaces (deformation 01A80500, 1280x720 00A80500, exposure 02A30480) ahead of coherent CPU reads (default 0: copy on read)')
@@ -302,12 +303,13 @@ def main():
     if args.d3d12_debug != 'default':env['D3D12_DBG']=args.d3d12_debug
     # Clear inherited diagnostics before applying the documented booting configuration.
     for key in list(env):
-        if key.startswith(('SPU_','FLOW_','RSX_','GCM_','PAD_','FPS_','PM_','CAP_HAVOK','CAP_BIKE','LOADTIME_','AUDIO_','TEX_')) or key in ('FLIP_LAT','FP_PICK','SCREEN_AS_TEX','RD_WWSJOB_SHIM','VDEC_TRACE','FS_READ_ALL','SEMTID','SEM_WAITDBG','PS3_FSLOG','MS_JOB_CAPTURE_DIR','MS_JOB_CAPTURE_EXECUTION_PCS','MS_BOOT_MENU','MS_NATIVE_JOB_WAIT','MS_NATIVE_JOB_WAIT_PROFILE'):env.pop(key)
+        if key.startswith(('SPU_','FLOW_','RSX_','GCM_','PAD_','FPS_','PM_','CAP_HAVOK','CAP_BIKE','LOADTIME_','AUDIO_','TEX_')) or key in ('FLIP_LAT','FP_PICK','SCREEN_AS_TEX','RD_WWSJOB_SHIM','VDEC_TRACE','FS_READ_ALL','SEMTID','SEM_WAITDBG','PS3_FSLOG','MS_JOB_CAPTURE_DIR','MS_JOB_CAPTURE_EXECUTION_PCS','MS_BOOT_MENU','MS_NATIVE_JOB_WAIT','MS_NATIVE_JOB_WAIT_PROFILE','MS_JOB_TRACE'):env.pop(key)
     env.update(PATH=str(c['ffmpeg']/'bin')+os.pathsep+env.get('PATH',''),PS3_VFS_ROOT=str(c['disc']),PS3_HDD0_ROOT=str(c['userdata']),PS3_SAVEDATA_ROOT=str(c['userdata']/'home/00000001/savedata'),AUDIO_MUTE='1',SCREEN_AS_TEX='0',PAD_FILE=str(out/'pad.txt'),FPS_STATS='1',FPS_STATS_CSV=str(out/'frames.csv'),RECOMP_TITLE='MotorStorm MV native')
     env.update(admitted['execution_environment'])
     env['MS_BOOT_MENU'] = '1' if menu_boot else '0'
     if args.profile_job_waits:
         env.update(MS_NATIVE_JOB_WAIT='1', MS_NATIVE_JOB_WAIT_PROFILE='1')
+    if args.profile_job_trace:env['MS_JOB_TRACE']='1'
     if args.jobmod_dispatch_log:env['SPU_JOBMOD_DISPATCH_LOG']='1'
     if args.native_owned_jobs:env['SPU_NATIVE_OWNED_JOBS']='1'
     if args.native_owned_image is not None:
@@ -477,6 +479,7 @@ def main():
     record.update(admitted)
     record['environment'].update(admitted['execution_environment'])
     record['profile_job_waits']=args.profile_job_waits
+    record['profile_job_trace']=args.profile_job_trace
     record['preset']=args.preset
     record['preset_skipped']=preset_skipped
     record['profile_ppu_waits']=args.profile_ppu_waits

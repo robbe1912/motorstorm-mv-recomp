@@ -1469,6 +1469,25 @@ polls/cooperations and QPC start/finish/frequency. It selects native wait mode
 and records `MS_NATIVE_JOB_WAIT=1` and `MS_NATIVE_JOB_WAIT_PROFILE=1` in the owned
 launch packet. The launcher clears inherited values for both selectors.
 
+`--profile-job-trace` adds time-stamped events of the marker wait path to the
+same run. It sets `MS_JOB_TRACE=1`. Use it together with `--profile-job-waits`:
+the wait lines give the begin and the end of each wait on the same clock, and
+the event lines give the points between. Each event is one `[JOB_TRACE]` line on
+stderr, with the thread and the raw QPC count (`t=`), in this order:
+
+- `event=add_job` with `list=` and `job=`: each call of the job list `AddJob`.
+- `event=kernel_enter` and `event=kernel_exit` with `image=`: each call of the
+  native vehicle kernel (mode `1`). A lifted run of the kernel writes no line.
+- `event=commit` with `line=` and `wanted=`: each commit of a guest line while
+  a marker wait is active. `wanted=1` says that the line is inside the waited
+  range of the job list. These lines need `SPURS_MARKER_WAKE=1` or `2`.
+
+`add_job` lines need a build with queue call observation. Without it, the
+binding calls the original `AddJob` directly. The kernel lines name no job list:
+the analysis counts the kernel calls of all vehicle jobs in the time of a wait.
+The lines add I/O cost to the run. Do not use the frame time of a traced run as
+a measurement.
+
 Admission uses the selected executable's adjacent identity. New builds record
 `native_job_wait_profile` alongside `native_job_wait`. Preserved earlier builds
 are admitted when their native wait is enabled and their recorded adapter hash

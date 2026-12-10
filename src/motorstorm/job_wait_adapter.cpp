@@ -4,6 +4,7 @@
 #include "ppu_recomp.h"
 #endif
 #include "job_wait.h"
+#include "job_trace.h"
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
@@ -178,7 +179,11 @@ struct MarkerWakeScope {
 void marker_wake_commit(std::uint32_t line) noexcept {
     const std::uint32_t owner = marker_wake_owner.load(std::memory_order_acquire);
     const std::uint32_t number = line >> 7;
-    if (!owner || number < ((owner + 18) >> 7) || number > ((owner + 31) >> 7)) return;
+    if (!owner) return;
+    const bool inside = number >= ((owner + 18) >> 7) && number <= ((owner + 31) >> 7);
+    motorstorm::job_trace_line("commit", "line=0x%llx wanted=%d",
+        static_cast<unsigned long long>(line), inside ? 1 : 0);
+    if (!inside) return;
     // SPURS_MARKER_WAKE=2: a commit that does not complete the waited marker does not signal. The
     // waiter reads the counters again after each signal and after the timer, so a wrong "no"
     // costs one timer step and a wrong "yes" costs one poll.

@@ -25,6 +25,7 @@
 #include "spu_context.h"
 #include "spu_coherency.h"
 #include "vehicle_update.h"
+#include "job_trace.h"
 
 #include <atomic>
 #include <cstddef>
@@ -175,7 +176,10 @@ bool run_kernel(spu_context* ctx) {
     state.ls = ctx->ls;
     state.saved = storage().saved;
     std::memcpy(state.gpr, ctx->gpr, sizeof state.gpr);
-    if (!motorstorm_vehicle_update(&state)) {
+    motorstorm::job_trace_line("kernel_enter", "image=%d", kImageId);
+    const bool done = motorstorm_vehicle_update(&state) != 0;
+    motorstorm::job_trace_line("kernel_exit", "image=%d", kImageId);
+    if (!done) {
         const uint8_t* saved = state.saved;
         for (uint32_t page = 0; page < kPages; ++page)
             if (state.dirty & (1ull << page))
