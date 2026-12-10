@@ -176,9 +176,9 @@ bool run_kernel(spu_context* ctx) {
     state.ls = ctx->ls;
     state.saved = storage().saved;
     std::memcpy(state.gpr, ctx->gpr, sizeof state.gpr);
-    motorstorm::job_trace_line("kernel_enter", "image=%d", kImageId);
+    motorstorm::job_trace_event(motorstorm::job_trace::kKernelEnter, static_cast<std::uint32_t>(kImageId));
     const bool done = motorstorm_vehicle_update(&state) != 0;
-    motorstorm::job_trace_line("kernel_exit", "image=%d", kImageId);
+    motorstorm::job_trace_event(motorstorm::job_trace::kKernelExit, static_cast<std::uint32_t>(kImageId));
     if (!done) {
         const uint8_t* saved = state.saved;
         for (uint32_t page = 0; page < kPages; ++page)

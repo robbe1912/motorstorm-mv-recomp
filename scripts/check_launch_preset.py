@@ -38,6 +38,8 @@ MARK = "    if chosen() in PRESETS:preset_defaults=mark(ap,chosen())\n"
 PARSE = "    args=ap.parse_args()\n"
 RESOLVE = "    preset_given=resolve(args,preset_defaults)\n"
 ADMIT = "    except (OSError,ValueError) as error: raise SystemExit(str(error))"
+JOB_TRACE_GATE = ("    if args.profile_job_trace and admitted['build_identity'].get('job_trace') is not True:\n"
+               "        raise SystemExit('Job trace requires a matching build made with --job-trace; no process launched')\n")
 CALL = ("    if args.preset:\n"
         "        preset_skipped=apply_preset(args,preset_given,admitted['build_identity'],args.preset)\n")
 NATIVE_LOOP = "for selected,flag,description in ((args.native_pcm_cubic"
@@ -78,8 +80,8 @@ LAUNCHER_MUTANTS = [
     ("apply-without-preset", "    if args.preset:\n        preset_skipped=apply_preset(",
      "    if True:\n        preset_skipped=apply_preset("),
     ("apply-before-admission",
-     "    try: admitted=admit_execution_profile(args.execution_profile,exe,elf_sha256)\n" + ADMIT + "\n    preset_skipped=[]\n" + CALL,
-     CALL + "    try: admitted=admit_execution_profile(args.execution_profile,exe,elf_sha256)\n" + ADMIT + "\n    preset_skipped=[]\n"),
+     "    try: admitted=admit_execution_profile(args.execution_profile,exe,elf_sha256)\n" + ADMIT + "\n" + JOB_TRACE_GATE + "    preset_skipped=[]\n" + CALL,
+     CALL + "    try: admitted=admit_execution_profile(args.execution_profile,exe,elf_sha256)\n" + ADMIT + "\n" + JOB_TRACE_GATE + "\n    preset_skipped=[]\n"),
     ("apply-after-native-loop",
      CALL,
      "    for selected,flag,description in ((args.native_pcm_cubic,'native_pcm_cubic','PCM DSP'),:\n        pass\n" + CALL),

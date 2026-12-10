@@ -11,6 +11,7 @@
 
 #include "cellSpurs.h"
 #include "../../include/ps3emu/spurs_scheduler_observer.h"
+#include "spurs_lane_trace.h"   /* diagnostic lane trace hook; default off */
 #include "../../runtime/platform/win32_compat.h"
 #include "../../runtime/ps3_log.h"
 #include "spu_workload.h"   /* SPU image -> lifted-entry dispatch (runtime/spu) */
@@ -626,6 +627,8 @@ static void spurs_api_unlock(struct SpursInst* si)
     ReleaseSRWLockExclusive(&s_workload_registry_lock);
     ReleaseSRWLockExclusive(&si->lock);
 }
+void (*spurs_lane_trace_hook)(unsigned lane, unsigned kind, unsigned wid, unsigned value);
+
 
 /* Coordinator wake-up on explicit publication (opt-in, SPURS_KERNEL_NOTIFY=1).
  *
@@ -665,6 +668,7 @@ static void spurs_kick_wake(struct SpursInst* si)
     if (si->poll_timer) spurs_poll_wake(si->poll_timer);
     ReleaseSRWLockShared(&si->timer_lock);
 }
+    spurs_lane_trace(0, SPURS_LANE_KICK, 0, 0);
 
 /* SPU lock-line commit publication wake (upstream 84a8cddf). Runs outside
  * si->lock when an SPU PUTLLC/PUTLLUC commits a write to the request line
@@ -1622,8 +1626,13 @@ s32 cellSpursAddWorkload(CellSpurs* spurs, CellSpursWorkloadId* wid,
 
             /* wid out-param is guest BE */
             vm_write32((u32)(uintptr_t)wid, i);
-            printf("[cellSpurs] AddWorkload(wid=%u, pm=%p, size=%u)\n",
-                   i, pm, sizePm);
+            printf("[cellSpurs] AddWorkload(wid=%u, pm=%p, size=%u, maxcont=%u, priority="
+                   "%02X%02X%02X%02X%02X%02X%02X%02X%02X%02X%02X%02X%02X%02X%02X%02X)\n",
+                   i, pm, sizePm, vm_read8(spurs_ea + SPURS_WKL_MAXCONT + i),
+                   vm_base[info + 0x18 + 0], vm_base[info + 0x18 + 1], vm_base[info + 0x18 + 2], vm_base[info + 0x18 + 3],
+                   vm_base[info + 0x18 + 4], vm_base[info + 0x18 + 5], vm_base[info + 0x18 + 6], vm_base[info + 0x18 + 7],
+                   vm_base[info + 0x18 + 8], vm_base[info + 0x18 + 9], vm_base[info + 0x18 + 10], vm_base[info + 0x18 + 11],
+                   vm_base[info + 0x18 + 12], vm_base[info + 0x18 + 13], vm_base[info + 0x18 + 14], vm_base[info + 0x18 + 15]);
 #if PS3_SPURS_SCHEDULER_OBSERVATION
             ps3_spurs_dispatch_info trace=spurs_trace_info(si,i);
 #endif
@@ -2012,9 +2021,11 @@ static int spurs_pick(struct SpursInst* si, struct SpursPmSlot* slot, int wanted
         *trace_count_out = trace_count;
 #endif
         if ((int)wid == wanted) spurs_wait_priority_job();
+        spurs_lane_trace(sn, SPURS_LANE_PICK, wid, (unsigned)mode | ((unsigned)(wanted & 0xFF) << 8));
         slot->busy = 1;
         return 1;
     }
+    spurs_lane_trace(sn, SPURS_LANE_PICK_NONE, 0, (unsigned)mode);
     return 0;
 }
 
@@ -2039,10 +2050,12 @@ static DWORD WINAPI spurs_pm_worker(LPVOID p)
     AcquireSRWLockExclusive(&si->lock);
     for (;;) {
         while (!slot->busy && !si->stopping) {
+            spurs_lane_trace(slot->spu_num, SPURS_LANE_PARK, 0, 0);
             SleepConditionVariableSRW(&slot->wake, &si->lock, INFINITE, 0);
             if (!slot->busy && !si->stopping)
                 __atomic_fetch_add(&s_spurs_idle_worker_wakes, 1, __ATOMIC_RELAXED);
         }
+        if (slot->busy) spurs_lane_trace(slot->spu_num, SPURS_LANE_WAKE, slot->wid, 0);
         if (si->stopping && !slot->busy) break;
         ReleaseSRWLockExclusive(&si->lock);
 #if PS3_SPURS_SCHEDULER_OBSERVATION
@@ -2050,9 +2063,11 @@ static DWORD WINAPI spurs_pm_worker(LPVOID p)
         ps3_spurs_scheduler_worker_begin(&slot->trace);
         int trace_result=
 #endif
+        spurs_lane_trace(slot->spu_num, SPURS_LANE_RUN_BEGIN, slot->wid, 0);
         spu_run_policy_module(slot->fn, slot->image_id, slot->pm, slot->pm_size,
                               slot->data, slot->wid, slot->ea, slot->spu_num);
         unsigned polls = g_spurs_pm_polls;
+        spurs_lane_trace(slot->spu_num, SPURS_LANE_RUN_END, slot->wid, polls);
 #if PS3_SPURS_SCHEDULER_OBSERVATION
         ps3_spurs_scheduler_worker_return(trace_result,polls);
         uint64_t self_trace_begin = ps3_spurs_scheduler_clock();
@@ -2177,6 +2192,8 @@ static DWORD WINAPI spurs_kernel_thread(LPVOID p)
         const int wanted = spurs_wait_priority_workload(spurs_wait_priority_job_list(),
                                                         spurs_wait_priority_data, (void *)(uintptr_t)ea);
         const int mode = timed ? SPURS_PICK_FULL : SPURS_PICK_KICK;
+        spurs_lane_trace(0, SPURS_LANE_PASS, (unsigned)(wanted < 0 ? 0xFF : wanted),
+                         (unsigned)timed | (si->pass_no << 1));
         for (u32 sn = 0; sn < si->nspus; sn++) {
             struct SpursPmSlot* slot = &si->slots[sn];
             if (slot->busy) continue;
