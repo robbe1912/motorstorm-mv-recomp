@@ -75,9 +75,10 @@ def stage(out, ref=None, sources=None):
     return d
 
 
-def build(d, out, mains=(HARNESS, LIFTED)):
+def build(d, out, mains=((HARNESS, False), (LIFTED, True)), runtime=RUNTIME):
     """Compiles the runtime units, the stubs and the main units with the flags of the
-    game build, and links them. Returns (the executable, the exit code, the log)."""
+    game build, and links them. A main unit is (source, lifted): a lifted unit gets the
+    flags of a generated SPU unit. Returns (the executable, the exit code, the log)."""
     windows = os.name == 'nt'
     if windows:
         compiler = os.environ.get('MV_CLANG') or shutil.which('clang-cl')
@@ -100,8 +101,9 @@ def build(d, out, mains=(HARNESS, LIFTED)):
         exe = out / 'spu_drain_bench'
     # A lifted-style unit gets the flags of a generated SPU unit.
     lifted_extra = ['/clang:-mssse3'] if windows else ['-mssse3']
-    units = [(d / 'vendor/ps3recomp' / name, defines, False) for name in RUNTIME]
-    units += [(STUBS, defines, False), (mains[0], defines, False), (mains[1], defines + lifted_defines, True)]
+    units = [(d / 'vendor/ps3recomp' / name, defines, False) for name in runtime]
+    units += [(STUBS, defines, False)] + [(source, defines + (lifted_defines if lifted else []), lifted)
+                                         for source, lifted in mains]
     objects, log = [], ''
     for index, (source, extra, lifted) in enumerate(units):
         obj = out / ('unit%d.obj' % index if windows else 'unit%d.o' % index)

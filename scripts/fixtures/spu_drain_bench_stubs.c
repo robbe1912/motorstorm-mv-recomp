@@ -19,6 +19,10 @@ int bench_svc_answer = 0;
 long bench_svc_calls, bench_drain_done_calls, bench_resolver_calls, bench_stack_calls;
 long bench_tick_calls, bench_restart_calls, bench_halt_calls, bench_probe_calls;
 long bench_lookup_calls, bench_interp_calls, bench_enter_calls, bench_leave_calls;
+/* A stand-in for an event that another thread signals between the gate of a hop and
+ * the interrupt take. When it is set, the stack-reset stub makes an event pending
+ * when the launch check runs at that pc. */
+uint32_t bench_raise_at_pc = 0;
 
 void bench_clear_counts(void)
 {
@@ -81,6 +85,10 @@ void spu_indirect_branch(spu_context* ctx)
 void spu_restart_dispatch(spu_context* ctx) { (void)ctx; bench_restart_calls++; }
 void spu_halt(spu_context* ctx) { (void)ctx; bench_halt_calls++; }
 void yz_lockstep_tick(spu_context* ctx) { (void)ctx; bench_tick_calls++; }
-void spu_check_stack_reset(spu_context* ctx, void (*fn)(spu_context*)) { (void)ctx; (void)fn; bench_stack_calls++; }
+void spu_check_stack_reset(spu_context* ctx, void (*fn)(spu_context*)) { (void)fn;
+    if (bench_raise_at_pc && (ctx->pc & SPU_LS_MASK) == bench_raise_at_pc) {
+        ctx->int_enable = 1; ctx->event_status = 1; ctx->event_mask = 1;
+    }
+    bench_stack_calls++; }
 uint32_t spu_interp_run_until(spu_context* ctx, uint32_t start_lsa, uint32_t stop_lsa)
 { (void)ctx; (void)start_lsa; (void)stop_lsa; bench_interp_calls++; return 0; }

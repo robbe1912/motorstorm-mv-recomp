@@ -27,6 +27,8 @@ void bench_spu_func_02000(spu_context* ctx);
 void bench_spu_func_02040(spu_context* ctx);
 void bench_spu_func_02100(spu_context* ctx);
 extern int bench_svc_answer;            /* the answer of spu_pm_svc_can_run */
+/* The pc at which the stack-reset stub makes an event pending, or 0. */
+extern uint32_t bench_raise_at_pc;
 
 /* Counters, cleared by bench_clear_counts. */
 extern long bench_svc_calls, bench_drain_done_calls, bench_resolver_calls, bench_stack_calls;
