@@ -8,7 +8,9 @@ python scripts/run.py --seconds 600 --capture-havok
 python scripts/run.py --seconds 600 --capture-havok-only
 ```
 
-Each invocation creates a unique temp/runs/UTC_TIMESTAMP with launch.json, stdout/stderr logs, resources.jsonl, frames.csv, pad.txt and final.json after closure. Launch identity includes EXE/ELF hashes, PID/create_time and capture profile. It uses configured isolated userdata and mutes host audio. `--capture-havok` activates existing hooks if present plus graphics/audio probes and sparse RSX capture. `--capture-havok-only` enables the existing Havok observer without those additional probes. The flags are mutually exclusive; empty output does not prove those boundaries executed.
+Each invocation creates a unique temp/runs/UTC_TIMESTAMP with launch.json, stdout/stderr logs, resources.jsonl, threads.jsonl, frames.csv, pad.txt and final.json after closure. Launch identity includes EXE/ELF hashes, PID/create_time and capture profile. It uses configured isolated userdata and mutes host audio. `--capture-havok` activates existing hooks if present plus graphics/audio probes and sparse RSX capture. `--capture-havok-only` enables the existing Havok observer without those additional probes. The flags are mutually exclusive; empty output does not prove those boundaries executed.
+
+`threads.jsonl` holds one row per sample of the resource guard (about 2 s): `elapsed`, `main` and `threads`. `threads` is a list of `[id, user, system]` for each thread of the game process, with the CPU time of the thread in seconds; it is `null` when the guard cannot read the threads. `main` is the host thread id of the game main thread: the primary thread of the process, taken at the launch when the process has one thread. It is `null` when other threads exist at that read. `launch.json` holds the same value as `main_tid`. Thread names are in `native.err` as `[thr] tid=<id> name=<name>`. A difference of the CPU time between two rows over their time span is the CPU share of one thread in that window.
 
 `--spu-interp-pc-hist` turns on the histogram of the guest pcs that the SPU
 interpreter steps. Each host thread that interprets writes `[spu-pchist]`
