@@ -18,7 +18,7 @@ Sources:
 
 ### Consequence for MotorStorm
 
-- The game was made for a locked frame rate. Havok gets `n = ceil(dt * 59)` substeps of `dt / n`. On the console one substep is 16.7 ms. With the measured step at 40 to 50 FPS one substep is 10 to 12.5 ms, so the vehicle behavior changes with the frame rate.
+- The game was made for a locked frame rate. `HavokUpdate` (`0x4F0BF0`) runs one Havok step for each frame with the full frame time. The loop with `n = ceil(dt * 59)` substeps of `dt / n` is in the function and is not reached, because the data byte `forceOneIteration` is 1. Each step runs two vehicle half steps of `dt / 2`. A half step runs `ceil(half * 479.2)` iterations of 2.08 ms: 8 iterations at 30 FPS, 6 at 40 FPS and 4 at 60 FPS. See [Vehicle Step Rate and the Frame Time](VEHICLE_STEP_RATE.md).
 - Experimental fixed-step accumulator (`MS_FIXED_STEP=1`, default `0`): the main timer T1 steps in a fixed 1/60 s from an accumulator (cap 4 steps per frame), with frame pacing on 1-step frames. Live visual testing at 45 to 50 FPS showed vertical vehicle and camera jitter because the accumulator alternates 1-step (16.7 ms) and 2-step (33.3 ms) frames in a square wave without render-state interpolation. Default `MS_FIXED_STEP=0` keeps the smooth measured step (visually verified jitter-free at 46.6 FPS in Chain D) until render-state interpolation or steady 60 FPS is reached.
 - Later steps: exponential smoothing factors, and transform interpolation between two logic states.
 

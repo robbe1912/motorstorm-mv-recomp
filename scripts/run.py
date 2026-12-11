@@ -138,6 +138,7 @@ def main():
     ap.add_argument('--spu-dma-fast',action='store_true',help='Run plain SPU MFC PUT and GET transfers on the short host path mfc_submit_fast (SPU_DMA_FAST=1, default off)')
     ap.add_argument('--min-free-physical-gib',type=physical_reserve,default=4,help='Host free physical RAM reserve, 1..4 GiB (default 4); lower explicitly for concurrent host work')
     ap.add_argument('--havok-threads',type=int,default=0,help='Havok PPU worker threads for the physics step: 0 keeps the game count (2), 1..6; above 0 requires a matching --havok-threads build')
+    ap.add_argument('--vehicle-step-log',choices=('0','1'),default='0',help='Vehicle step rate log: 1 prints one [vstep] line per second on the game thread; requires a matching --vehicle-step-log build')
     ap.add_argument('--native-memory-copy',choices=('0','1'),default='0',help='Native copy of the lifted memcpy: 1 uses the native copy; requires a matching --native-memory-copy build')
     ap.add_argument('--native-memory-copy-profile',action='store_true',help='Count the native copies and the reference calls; the [native-memory-copy] line at exit reports both; requires --native-memory-copy 1')
     ap.add_argument('--job-dump',metavar='IMAGE:ENTRY[:MAX[:EVERY]]:DIR',help='Diagnostic: SPU_JOB_DUMP of the runtime, a dump of jobs that enter ENTRY of image IMAGE (at most MAX jobs, 64 by default; EVERY n-th job) into DIR inside this worktree temp directory; slows SPU threads, do not time that run')
@@ -253,6 +254,10 @@ def main():
         identity=admitted['build_identity']
         if not identity.get('havok_threads') or identity.get('sha256') != admitted['exe_sha256']:
             raise SystemExit('Havok thread count above 0 requires a matching --havok-threads build; no process launched')
+    if args.vehicle_step_log != '0':
+        identity=admitted['build_identity']
+        if not identity.get('vehicle_step_log') or identity.get('sha256') != admitted['exe_sha256']:
+            raise SystemExit('Vehicle step log requires a matching --vehicle-step-log build; no process launched')
     if args.native_memory_copy != '0':
         identity=admitted['build_identity']
         if not identity.get('memory_copy') or identity.get('sha256') != admitted['exe_sha256']:
@@ -292,6 +297,7 @@ def main():
     env['MS_DEPTH_OBSERVER']='1' if args.depth_observer else '0'
     env['MS_NATIVE_DEPTH']=args.native_depth
     env['MS_HAVOK_THREADS']=str(args.havok_threads)
+    env['MS_VEHICLE_STEP_LOG']=args.vehicle_step_log
     env['MS_NATIVE_MEMORY_COPY']=args.native_memory_copy
     env['MS_NATIVE_MEMORY_COPY_PROFILE']='1' if args.native_memory_copy_profile else '0'
     # A --pgo-generate build writes its raw profile to the directory of its build identity.
@@ -471,6 +477,7 @@ def main():
     record['resource_guard_sha256']=hashlib.sha256(Path(__file__).with_name('native_resource_guard.py').read_bytes()).hexdigest()
     record['environment']['MS_BOOT_MENU'] = env['MS_BOOT_MENU']
     record['environment']['MS_HAVOK_THREADS'] = env['MS_HAVOK_THREADS']
+    record['environment']['MS_VEHICLE_STEP_LOG'] = env['MS_VEHICLE_STEP_LOG']
     record['environment']['MS_NATIVE_MEMORY_COPY'] = env['MS_NATIVE_MEMORY_COPY']
     record['environment']['MS_NATIVE_MEMORY_COPY_PROFILE'] = env['MS_NATIVE_MEMORY_COPY_PROFILE']
     record['capture_jobs'] = args.capture_jobs
