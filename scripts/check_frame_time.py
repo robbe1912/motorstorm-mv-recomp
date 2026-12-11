@@ -808,10 +808,12 @@ def main():
             "writeFrameWords(steps * grid->stepUs, mode, rate);",
             "writeFrameWords(steps * grid->stepUs, mode, 1.0f);",
         ),
+        # The zero factor keeps stepRate in use: the build stops on an unused
+        # variable.
         "fixed-step-mode-without-rate": (
             "fake-clock",
             "fixedStepUs(steps * grid->stepUs, stepRate)",
-            "fixedStepUs(steps * grid->stepUs, 1.0f)",
+            "fixedStepUs(steps * grid->stepUs, 1.0f + 0.0f * stepRate)",
         ),
         "fixed-step-mode-rounded": (
             "fake-clock",
