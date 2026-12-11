@@ -769,3 +769,104 @@ latency of the job queue, not compute of the job.
 | Havok step: hash of the task image at each `cellSpursCreateTask` | 0.65 of the 0.73 ms launch per step | `--spu-fingerprint-cache 1`; A/B pending. The timeline of one step is in PR #491 (`docs/research/HAVOK_STEP.md`). |
 | Main thread busy time | about 12 ms | Only broad levers: register promotion (-0.56 to -0.97 ms), native copies of hot functions (PRs #456, #458, #459, #461, #469), PGO. |
 | PVS job wait | 1.2 ms of wait | Open. |
+
+## 12. Low-rate profile ride (2026-12-11)
+
+Method (2026-12-11 03:58Z to 04:01Z): one run of the standing line
+`build/w5-ke` with the sampler at a low rate (`PS3_SAMPLE=20`). Run
+`temp/runs/20261211T035841.895023Z`, 7371 frames. The dump
+`briefs/lane_ke_slow_20261211_samples.txt` (102.5 MB) with its ride part
+`briefs/lane_ke_slow_20261211_samples.txt.ride` (247,181 lines) and the reader
+output `ab_logs/pslow_20261211_cycles.log` stay in the private work log.
+The chain script did not run the reader (the same `dir=` defect as the jd
+chain); the reader ran by hand.
+
+### 12.1 Frame time
+
+| Window | Frames | p10 ms | p50 ms | p90 ms | p99 ms | Mean ms |
+|---|---:|---:|---:|---:|---:|---:|
+| Whole run | 7371 | 13.51 | 19.32 | 27.34 | 39.75 | 19.81 |
+| Last 1800 frames | | | 26.49 | 35.50 | | |
+
+### 12.2 Main thread
+
+First table: mean per cycle of 126.12 ms over 739 cycles, in the state names of
+the cycle line. Second table: the same ride per 20 ms frame, in the short names
+of the per-frame line. Each row copies its number from that line; the two lines
+name the same waits differently.
+
+| State of the main thread | ms per cycle of 126.12 ms |
+|---|---:|
+| Busy | 70.7 |
+| `client_b` | 34.04 |
+| `server_b` | 30.98 |
+| `present_b` | 5.23 |
+| `other` | 0.43 |
+| Waits | 55.3 |
+| `client_w_pvs` | 16.12 |
+| `server_w_havok` | 15.12 |
+| `server_w_vehicle` | 13.41 |
+| `server_w_other` | 4.91 |
+| `present_w_flip` | 4.80 |
+| `client_w_other` | 0.95 |
+
+| State of the main thread | ms per 20 ms frame |
+|---|---:|
+| Busy | 11.2 |
+| Waits | 8.8 |
+| PVS | 2.55 |
+| Havok | 2.40 |
+| Vehicle | 2.13 |
+| Other | 0.78 |
+| Flip | 0.76 |
+
+This agrees with the dense model (busy 12.0, waits 8.0).
+
+### 12.3 The six lanes
+
+Lane compute per 20 ms frame, all 6 lanes summed.
+
+| Job image | lane-ms per 20 ms frame |
+|---|---:|
+| 210 (PVS) | 15.6 |
+| 213 | 7.7 |
+| 219 (vehicle) | 7.5 |
+| 3 | 6.3 |
+| Host | 3.0 |
+| 212 | 2.2 |
+| 211 | 0.9 |
+| 215 | 0.4 |
+| Sum | 43.6 of 120 |
+
+Facts:
+
+- Lanes are 36 % busy (274.93 of 756 ms).
+- Spread over 6 lanes the lane work is 7.3 ms per frame, about the same as the
+  wait of main (8.8 ms). So the waits are lane work on the frame path, not
+  only latency.
+- Open: how much of the lane time is kernel compute, DMA copies, MFC emulation
+  and the policy module.
+
+### 12.4 Frame clock thread and audio SPU threads
+
+The frame clock thread is busy 81.27 of 126.12 ms (64 %).
+
+| Unit | ms per cycle of 126.12 ms |
+|---|---:|
+| `d3d12_draw_indexed` | 21.84 |
+| `submit_record_capacity` | 21.63 |
+| `gcm_rsx_process_fifo_unlocked` | 21.60 |
+| Other | 6.59 |
+| `d3d12_draw_arrays` | 6.53 |
+| `present_guest_frame` | 2.68 |
+
+Main waits for the flip 0.76 ms per frame.
+
+| Thread class | Busy ms per 126 ms |
+|---|---:|
+| Audio SPU threads (`spuasync`, 5 threads) | 140.11 |
+| Image 1 | 80.54 |
+| Image 2 | 50.38 |
+
+Limit: one run, one window of 3 minutes. Every row of this section is the run
+`20261211T035841.895023Z` of the build directory `build/w5-ke`.
