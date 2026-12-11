@@ -140,6 +140,10 @@ Chain: `MotorStorm::Update` < `HavokUpdate` < `HavokSystem::Update` <
 `SleepConditionVariableCS`. It is not a surface wait. During the wait 3.52 of 4 Havok SPU threads and
 1.74 of 2 Havok PPU threads are busy; 0.23 lanes.
 
+The timeline of one step is in [HAVOK_STEP.md](HAVOK_STEP.md). In run K (dense sampler) the launch of
+the four tasks costs 0.73 ms of the 4.51 ms of a step, and the tasks run in parallel: all four are
+awake in 78 % of the wait samples.
+
 Busy time of the four Havok SPU threads in the riding pool: 15.31 ms per frame (3.83 per thread).
 
 | Unit | ms/frame | % of Havok SPU time |
@@ -290,8 +294,8 @@ Largest self-time symbols of the lanes: `spu_step` 10.5 %, `interp_run_until_imp
   (`[SPURS_WAIT_PRIORITY] waits=207725 boosted_jobs=102040` for the run), but it gives a lane only
   when a lane is free. In 84 % of the queue ticks 5 or 6 lanes are busy.
 - PVS job 6.20: one serial unit 2.70 (13.78 in phase D), parallel batch 2.84.
-- Havok step 4.32: the step is a serial chain over four lifted tasks; the spin wait of one task for
-  the others is 13 % of the Havok SPU time.
+- Havok step 4.32: the spin wait of a task is 13 % of the Havok SPU time. The four tasks do not
+  form a serial chain: all four are awake in 78 % of the wait samples ([HAVOK_STEP.md](HAVOK_STEP.md)).
 
 ### 5.2 CPU surface readback: 3.61 ms per frame (+0.17 snapshot, +0.47 deformation delay)
 
@@ -337,7 +341,7 @@ lists). The word copy loop of the adapter copies 4 bytes per `std::memcpy` with 
 | 1. Vehicle job waits in the queue | 3.79 of the 6.51 wait (main-thread limit) | SPURS admission: `vendor/ps3recomp/libs/spurs/cellSpurs.c`, `spurs_wait_priority.h`, `src/motorstorm/job_wait_adapter.cpp` | Hold one lane for the job list of a marker wait while `wait_priority_owner` is set (particle workload on at most 5 lanes) | Particle work moves to the frame end; lanes are at 2.83 of 3 cores; a later wait can get longer. The dump cannot decide this. |
 | 2. Serial PVS unit on one lane | 2.70 (13.78 in phase D) of the 6.20 wait | PVS image: `build/generated/spu-tree-hk3/spu/jobmod_056ac0eea1a6_e12270` (LS 044F8, 0AFE0, 097E8, 0AEE8); `src/motorstorm/visibility_batch.c` | Host float operations instead of the exact float helper calls on this path, or the native PVS kernel (`--native-pvs`) | Visibility can classify differently (objects pop); the helper calls come from lifted code. |
 | 3. Scene evaluate copies on the main thread | 1.65 of 17.20 busy | `src/motorstorm/scene_hierarchy.cpp` | Word-wise byte-swapped copy without a 4-byte `memcpy` per word | Low: same bytes; the adapter is compared with the original. |
-| 4. Havok step | 4.32 wait | Havok task image (lifted, `spu_0001_at_00F06000`) | Native port of the semaphore wait and the local store store path of the task image | The step is a serial chain over 4 tasks: the slowest task must get shorter. More PPU workers gave no gain and a stop ([Operations](../OPERATIONS.md)). |
+| 4. Havok step | 4.32 wait | Havok task image (lifted, `spu_0001_at_00F06000`); task launch in `vendor/ps3recomp/libs/spurs/cellSpurs.c` | `--spu-fingerprint-cache 1` for the launch (0.65 ms per step, not measured); native port of the semaphore wait and the local store store path of the task image | The tasks and the two PPU workers wait for each other ([HAVOK_STEP.md](HAVOK_STEP.md)): 1.09 ms per step the workers, 0.92 ms the tasks. More PPU workers gave no gain and a stop ([Operations](../OPERATIONS.md)). |
 | 5. CPU surface readback | 3.61 (+0.17 snapshot) | `vendor/ps3recomp/libs/video/rsx_cpu_surface.inc` (`cpu_surface_request`), `rsx_d3d12_backend.c` (`cpu_surface_flush_recorded`, `wait_for_gpu`), `scripts/run.py` | Read the copy of the previous frame when the current copy is not ready, or put the draws before the read into their own command list | Exposure lags one frame; a command list split changes the state tracking of the backend. |
 | 6. Render command path of the main thread | 2.60 of 17.20 busy | Lifted renderer guest code (`RenderCommandExecutor::Execute`, `Technique::Start`, `DrawIndexed`) | Native binding of the command list executor | Large surface; each draw changes guest state. |
 | 7. Vehicle job run time | 2.72 of the 6.51 wait | `src/motorstorm/vehicle_update.c` (native kernel, 18 exact float helper calls) | Host float operations for the helper calls of the kernel | Vehicle dynamics can differ (fallbacks and mismatches are 0 today). |
