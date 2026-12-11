@@ -967,7 +967,7 @@ static void spu_drain_call_scoped_body_impl(spu_context* ctx, uint32_t return_pc
 /* Timed entry of the drain body. A nested body restores the dispatch time of
  * its parent and adds nothing: the dispatch that runs the body holds that
  * time. The report waits for the end of the outermost body. */
-static void spu_drain_call_scoped_body(spu_context* ctx, uint32_t return_pc)
+__attribute__((noinline)) static void spu_drain_call_scoped_body(spu_context* ctx, uint32_t return_pc)
 {
     double disp_saved, a, inc;
     if (!lt_enabled()) { spu_drain_call_scoped_body_impl(ctx, return_pc); return; }
@@ -987,29 +987,73 @@ static void spu_drain_call_scoped_body(spu_context* ctx, uint32_t return_pc)
 #else
 #define spu_drain_call_scoped_body(ctx, return_pc) spu_drain_call_scoped_body_impl(ctx, return_pc)
 #endif
-void spu_drain_call(spu_context* ctx, uint32_t return_pc) {
-    /* Fast return (upstream PR #888): a direct lifted call that returned
-     * cleanly to return_pc with no explicit trampoline pending and well below
-     * the recursion guard skips MXCSR save/restore, setjmp frame setup, and
-     * the depth-guard ring write. Still clears drain_ret_pc and notifies
-     * g_spu_pm_svc_on on exit. */
-    uint32_t dlim = spu_depth_limit();
-    if (__builtin_expect(
-            (uint32_t)ctx->host_depth < (dlim >> 1) &&
-            (ctx->pc & SPU_LS_MASK) == (return_pc & SPU_LS_MASK) &&
-            (!g_spu_trampoline_fn || g_spu_trampoline_fn == spu_indirect_branch)
-#ifdef _WIN32
-            && !lt_enabled()
-#endif
-            , 1)) {
-        g_spu_trampoline_fn = 0;
-        ctx->drain_ret_pc = 0;
-        if (__builtin_expect(g_spu_pm_svc_on != 0, 0))
-            spu_pm_svc_drain_done(ctx, return_pc);
-        return;
-    }
+/* Fast return of spu_drain_call (upstream PR #888): a direct lifted call that
+ * returned cleanly to return_pc with no explicit trampoline pending and well
+ * below the recursion guard skips MXCSR save/restore, setjmp frame setup, and
+ * the depth-guard ring write. It still clears drain_ret_pc and notifies
+ * g_spu_pm_svc_on on exit. `timing_off` is the resolved timing switch of the
+ * thread: 1 when SPU_INTERP_STATS is off. */
+static inline int spu_drain_call_fast_ok(spu_context* ctx, uint32_t return_pc, uint32_t dlim,
+                                         void (*tramp)(spu_context*), int timing_off) {
+    return (uint32_t)ctx->host_depth < (dlim >> 1) &&
+           (ctx->pc & SPU_LS_MASK) == (return_pc & SPU_LS_MASK) &&
+           (!tramp || tramp == spu_indirect_branch) && timing_off;
+}
+static inline void spu_drain_call_fast_exit(spu_context* ctx, uint32_t return_pc) {
+    g_spu_trampoline_fn = 0;
+    ctx->drain_ret_pc = 0;
+    if (__builtin_expect(g_spu_pm_svc_on != 0, 0))
+        spu_pm_svc_drain_done(ctx, return_pc);
+}
+
+/* Slow path: the body runs in the SIMD scope of the thread. `timing_off` is
+ * the resolved timing switch of the thread, read by spu_drain_call. The timing
+ * wrapper is called only when timing is on: its frame holds XMM saves. */
+static __attribute__((noinline, cold)) void spu_drain_call_slow(spu_context* ctx, uint32_t return_pc, int timing_off) {
     uint64_t saved=spu_sf_simd_enter();
+#ifdef _WIN32
+    if (timing_off) spu_drain_call_scoped_body_impl(ctx,return_pc);
+    else spu_drain_call_scoped_body(ctx,return_pc);
+#else
+    (void)timing_off;
     spu_drain_call_scoped_body(ctx,return_pc);
+#endif
     spu_sf_simd_leave(saved);
     if (g_spu_pm_svc_on) spu_pm_svc_drain_done(ctx,return_pc);
+}
+
+/* Call of a thread whose depth limit or timing switch is not read. It reads
+ * both and makes the same decision as spu_drain_call. */
+static __attribute__((noinline, cold)) void spu_drain_call_cold(spu_context* ctx, uint32_t return_pc) {
+    uint32_t dlim = spu_depth_limit();
+    int timing_off = 1;
+#ifdef _WIN32
+    timing_off = !lt_enabled();
+#endif
+    if (__builtin_expect(spu_drain_call_fast_ok(ctx, return_pc, dlim, g_spu_trampoline_fn, timing_off), 1)) {
+        spu_drain_call_fast_exit(ctx, return_pc);
+        return;
+    }
+    spu_drain_call_slow(ctx, return_pc, timing_off);
+}
+
+/* Call of a lifted direct call that returned. The hot path is a leaf without a
+ * stack frame. Every other case is a tail call of a cold function. */
+void spu_drain_call(spu_context* ctx, uint32_t return_pc) {
+    const int depth_read = s_depth_max_init;
+    const uint32_t dlim = s_depth_max;
+    void (*const tramp)(spu_context*) = g_spu_trampoline_fn;
+    int timing_off = 1;
+    int thread_ready = depth_read != 0;
+#ifdef _WIN32
+    const int timing = lt_on;
+    timing_off = timing == 0;
+    thread_ready &= timing >= 0;
+#endif
+    if (__builtin_expect(!thread_ready, 0)) { spu_drain_call_cold(ctx, return_pc); return; }
+    if (__builtin_expect(spu_drain_call_fast_ok(ctx, return_pc, dlim, tramp, timing_off), 1)) {
+        spu_drain_call_fast_exit(ctx, return_pc);
+        return;
+    }
+    spu_drain_call_slow(ctx, return_pc, timing_off);
 }
