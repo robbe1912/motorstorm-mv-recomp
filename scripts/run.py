@@ -434,6 +434,10 @@ def main():
     import target_profile
     p=subprocess.Popen([str(exe),str(c['elf'])],cwd=ROOT,env=env,stdout=log,stderr=err,creationflags=subprocess.CREATE_NO_WINDOW,startupinfo=startup)
     proc=psutil.Process(p.pid); start=time.monotonic(); reason='guard tooling failure'; terminated=False
+    # The new process has one thread here: its primary thread runs the game main thread.
+    try: born=proc.threads()
+    except (psutil.Error,AttributeError,NotImplementedError): born=[]
+    main_tid=born[0].id if len(born)==1 else None
     budget=None; samples=0
     if args.target_profile!='none':
         # A budget that cannot be applied leaves no running game behind.
@@ -456,6 +460,7 @@ def main():
     record['ppu_fastmem3']=admitted['build_identity'].get('ppu_fastmem3')
     record['spu_simd']=admitted['build_identity'].get('spu_simd')
     record['spu_float_fast']=admitted['build_identity'].get('spu_float_fast')
+    record['main_tid']=main_tid
     if 'SPU_JOB_DUMP' in env:record['environment']['SPU_JOB_DUMP']=env['SPU_JOB_DUMP']
     if 'PS3RECOMP_SPU_TASK_POOL' in env:record['environment']['PS3RECOMP_SPU_TASK_POOL']=env['PS3RECOMP_SPU_TASK_POOL']
     if 'SPU_FINGERPRINT_CACHE' in env:record['environment']['SPU_FINGERPRINT_CACHE']=env['SPU_FINGERPRINT_CACHE']
@@ -538,6 +543,9 @@ def main():
             if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m)):raise OSError('Memory guard unavailable')
             private=proc.memory_info().private
             cpu=threads=read_b=-1
+            cpu_threads=None
+            try:cpu_threads=[[t.id,t.user_time,t.system_time] for t in proc.threads()]
+            except (psutil.Error,AttributeError,NotImplementedError):pass
             try:
                 cpu=round(proc.cpu_percent(None),1);threads=proc.num_threads();read_b=proc.io_counters().read_bytes
             except (psutil.Error,AttributeError,NotImplementedError):pass
@@ -546,6 +554,7 @@ def main():
             if samples%6==0:row['gpu_memory']=target_profile.gpu_memory_bytes(p.pid)
             samples+=1
             with (out/'resources.jsonl').open('a') as f:f.write(json.dumps(row)+'\n')
+            with (out/'threads.jsonl').open('a') as f:f.write(json.dumps({'elapsed':elapsed,'main':main_tid,'threads':cpu_threads})+'\n')
             if (out/'stop.txt').exists():reason='explicit stop marker';break
             if replay_result:
                 ok,value,finished=replay_result[0]
