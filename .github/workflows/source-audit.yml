@@ -260,6 +260,8 @@ jobs:
         run: python scripts/check_spurs_task_image_size.py
       - name: SPURS wake coalescing and inline self-pick
         run: python scripts/check_spurs_wakes.py
+      - name: SPURS notify coordinator wait and kick event
+        run: python scripts/check_spurs_notify_wait.py
       - name: SPU signal polling under spin detectors
         run: python scripts/check_spu_signal_poll.py
       - name: Scalar-u64 SPURS policy arguments
