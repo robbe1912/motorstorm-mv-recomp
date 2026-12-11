@@ -6424,8 +6424,8 @@ Checks:
 
 Fork carry: branch `perf/spu-host-diet` in `robbe1912/ps3recomp` (draft PR #48,
 base `combined` `da01a9e1`), commits `2fe05e6f` (lean drain call slow path),
-`ca76b268` (depth guard stack frame), and `16651bcb` (skip drain gate on
-resolver hops).
+`ca76b268` (depth guard stack frame), `16651bcb` (skip drain gate on resolver
+hops), and `d477fc64` (non-x86 `spu_sf_csr_is_spu` stub).
 
 Measured result: none. No game frame time is measured yet. The benchmark
 gives host nanoseconds per call only.
