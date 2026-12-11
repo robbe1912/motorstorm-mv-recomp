@@ -1037,6 +1037,11 @@ class ExecutionProfileTests(unittest.TestCase):
                     output.write_bytes(b'authored inert build output; never executed')
                 if change_during_build:
                     self.write_source(self.source, UNSUPPORTED)
+        # The authored trees are lifts of this checkout: stamp them so the lift gate (#424) passes.
+        import lift_manifest
+        for stage in ('ppu', 'spu'):
+            (self.cfg['generated'] / stage).mkdir(parents=True, exist_ok=True)
+            lift_manifest.write(self.cfg['generated'] / stage, lift_manifest.manifest(stage))
         with patch.object(project, 'ROOT', self.root), patch.object(project, 'config', return_value=self.cfg), \
              patch.object(project, 'build_environment', return_value={}), \
              patch.object(project, 'logged_run', side_effect=compile_boundary), \

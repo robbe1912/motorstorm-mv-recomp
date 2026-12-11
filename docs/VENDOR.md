@@ -6267,3 +6267,60 @@ fixture tests the event from another thread (wait index 1) and the latency of
 200 kicks: the median is below 400 us, and 90 % of the kicks end through the
 event. The check audits the wiring of `cellSpurs.c` (19 mutants) and the
 header (8 mutants). It runs in `source-audit.yml`.
+
+## Live FF-composite GET guard (#468)
+
+`mfc_do_transfer_mode` in `spu_dma.h` now skips an image-200 policy GET
+whose EA high word is `0xFFFFFFFF`. This restores the existing M49 rule.
+The samples in #468 do not establish that the game uses this encoding for
+an unfilled buffer-table slot.
+The alias fixup at the top of the function keeps the low 32 bits of the EA,
+so the guard's test of `ea >> 32`
+after it was always 0 and the guard never fired. The function now saves the
+high word as the command wrote it (`MFC_EAH`) before the fixup, and the guard
+tests that. The `[mfc] FF-composite table GET consumed` line prints the
+saved high word.
+
+Two diagnostic races in #468 recorded no GET with `MFC_EAH` equal to
+`0xFFFFFFFF`. These samples do not prove that other workloads omit this
+encoding. They do not measure the cost of the now-active guard.
+No frame-time A/B result accompanies this change yet.
+
+Fork commit: [`9169ffd8164a221d052982f7006f916d06e0d6df`](https://github.com/robbe1912/ps3recomp/commit/9169ffd8164a221d052982f7006f916d06e0d6df),
+based on `combined`. Draft port: [ps3recomp #47](https://github.com/robbe1912/ps3recomp/pull/47).
+The fork base has no title alias fixup. Its port tests the incoming high word.
+check: game check script passes on Windows.
+
+Check: `check_spu_ff_composite_guard.py` runs the production function in
+`fixtures/spu_ff_composite_guard.c`. It checks the consumed GET, five
+neighbours that transfer, and a three-element list. A consumed GET returns
+success, so the list reaches its later stall and preserves the remaining
+element. The check rejects 5 mutants: the test after the fixup, the save
+after the fixup, the image test dropped, the GET test dropped, and the
+consumed GET returning an error.
+
+## Notice when observation keeps native-owned jobs interpreted (#345)
+
+`spu_native_owned_observed` in `spu_channels.c` returns 1 when execution or
+atomic observation is compiled in, or when an SPU trace option is set. Then
+`spu_native_owned_stop_reason` sends every job to the interpreter, and
+`SPU_NATIVE_OWNED_JOBS=1` has no effect. The function now prints one line on
+`stderr` in that case, the first time it is read:
+`[spu] SPU_NATIVE_OWNED_JOBS=1 has no effect: <cause> keeps every SPU job
+interpreted (#345)`. The cause is the compiled-in observation or the first
+option of its list that is set. The returned value is unchanged, and no line
+comes when native-owned jobs are off.
+
+Measured result: none. The change adds a diagnostic line only.
+
+Fork commit: [`be92425b4cc6bc2fc4bb53d4f69c96664621e18b`](https://github.com/robbe1912/ps3recomp/commit/be92425b4cc6bc2fc4bb53d4f69c96664621e18b),
+based on `combined`. Draft port: [ps3recomp #46](https://github.com/robbe1912/ps3recomp/pull/46).
+check: game check script passes on Windows.
+
+Check: `check_spu_owned_observed_notice.py` compiles the production atomic
+helpers, `spu_native_owned_enabled` and `spu_native_owned_observed` with
+observation off and on. It runs 8 option sets and synchronizes 8 first callers.
+Only the caller that publishes the cached value prints a notice.
+The check also compiles and runs the MSVC intrinsic helper branch.
+It rejects 5 mutants: the enabled test dropped, the notice dropped, the
+observed value lost, the cache reset, and publication after the notice.

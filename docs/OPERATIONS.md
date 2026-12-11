@@ -1647,8 +1647,12 @@ turns those capture options off.
 Never time a capture build. Its capture filter stays on the SPU path for the
 whole run and keeps every SPU job in the interpreter
 ([#345](https://github.com/robbe1912/motorstorm-mv-recomp/issues/345)). The
-launcher refuses `--native-owned-jobs` on a capture build. For timing, build
-without `--capture-jobs` and pass `--native-owned-jobs --jobmod-header-fnv`.
+launcher refuses `--native-owned-jobs` on a capture build. The runtime prints
+one line when `SPU_NATIVE_OWNED_JOBS=1` is set and the jobs stay interpreted:
+`[spu] SPU_NATIVE_OWNED_JOBS=1 has no effect: <cause> keeps every SPU job
+interpreted (#345)`. The cause is a capture build or the first SPU trace option
+that is set (`SPU_TRACE`, `SPU_LS_WATCH`, `SPU_PCHIST` and others). For timing,
+build without `--capture-jobs` and pass `--native-owned-jobs --jobmod-header-fnv`.
 Report the frame-interval spread with every FPS number: the median and the
 95th percentile of `dt` in `frames.csv`. An average hides uneven motion.
 

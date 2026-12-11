@@ -75,6 +75,7 @@ retail table. Each entry holds the `address`, the word of the ELF (`expect`), th
 holds a different word at the address, so a table cannot patch a wrong build.
 The lifted tree holds the comment `/* patch <name>: was 0x........ */` before
 each patched statement. `--no-patches` lifts the ELF words as they are.
+
 An entry can also name its instructions for the check: `was` is the
 instruction of `expect` and `now` is the instruction of `word`, in the text of
 capstone.
@@ -222,6 +223,51 @@ Additional scripts accept explicit inputs/outputs; inspect `--help`:
 - `scripts/analysis/audit_ms1_asset_names.py`: requires `--ra-tool`, `--index`, `--elf`; optional `--dat`, `--cnk`, `--extract`, `--out-dir` for explicit read-only extraction.
 
 Guest inputs/output belong in ignored folders. Debug and retail modules are not interchangeable. Firmware/PM/DSP extraction is not yet one automated pipeline: the archived private recipes and [translation evidence](research/TRANSLATION.md) provide context, not a clean-clone completeness claim.
+
+### Lift manifest
+
+Each generation step writes `lift.json` into its tree. It records the
+SHA-256 of the stage inputs, the patch table (PPU), the ELF, the game commit
+and the time.
+
+The PPU input hash covers `ppu_lifter.py`, `ppu_disasm.py`, `elf_parser.py`,
+`ppu_loader.py` and `scripts/analysis/debug_elf_functions.py`.
+The SPU input hash covers `spu_lifter.py`, `spu_disasm.py`,
+`find_spu_functions.py`, `elf_parser.py`, `build_spu_workloads.py`,
+`lift_jobmods.py`, `wrap_spu_elf.py`, `extract_spu_images.py`,
+`scripts/spu/extract_ms1_named.py`, `scripts/spu/lift_ms1_jobmods.py`,
+`scripts/spu/jobmod_meta.json` and `scripts/spu/jobmod_extra_funcs.json`.
+Tool names without a path are under `vendor/ps3recomp/tools`.
+Both stages also hash `scripts/project.py`, which sets generation arguments.
+`STAGE_FILES` in `scripts/lift_manifest.py` lists these inputs.
+
+`build` reads the manifest of the PPU and the SPU tree before the compile. It
+warns once per tree when a manifest is absent and continues. This keeps
+existing unstamped trees usable. `--require-lift-manifest` makes an absent
+manifest fatal, even with `--allow-stale-lift`.
+An existing manifest stops the build when its input hash differs from this
+checkout, or when the PPU patch table differs from the table that
+`generate --stage ppu` would apply now. The message names both input hashes
+and the changed files. `--allow-stale-lift` permits a stale manifest for a
+trial tree or a `--no-patches` lift. The build identity records both tree
+manifests and the gate options in `lift`. An unstamped tree records `null`.
+
+A tree from before the manifest gets one without a new tree:
+
+```powershell
+python scripts/project.py generate --stage ppu --stamp-existing
+```
+
+This lifts into `temp/lift-stamp-<stage>-<time>/` and compares every file with
+the existing tree. When all are equal it writes `lift.json` into the existing
+tree; otherwise it names the files that differ and writes nothing. The
+comparison lift stays in `temp/`.
+
+`python scripts/check_lift_manifest.py` proves the gate without the game.
+It checks changed lifter and metadata inputs, changed patch tables, and
+byte comparisons for `--stamp-existing`. Its build cases replace CMake.
+They check default warnings, required manifests, stale manifests and the
+explicit stale-manifest override.
 
 ## Build
 
