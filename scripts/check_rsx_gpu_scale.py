@@ -225,7 +225,7 @@ COUNTS = {
 ORDER = {
     'render_frame': ['gpu_scale_begin(s_d3d.cmd_list);', 'phase_gpu_begin();', 'phase_gpu_end();',
                      'gpu_scale_end(s_d3d.cmd_list, gscale);', 'submit_recorded_commands();', 'gpu_scale_submitted(gscale, fi);',
-                     'gpu_scale_present_wait();', '->Present(', 'gpu_scale_presented(fi);', 'move_to_next_frame();',
+                     'gpu_scale_present_wait();', '->Present(', 'gpu_scale_presented(fi);', 'move_to_next_frame(s_present_this_frame);',
                      'cpu_surface_prefetch_refresh();', 'cpu_surface_frame_complete();'],
     'move_to_next_frame': ['GetCurrentBackBufferIndex(', 'WaitForSingleObject(', 'gpu_scale_drained(s_d3d.frame_index);',
                            's_d3d.fence_values[s_d3d.frame_index] = current_fence + 1;'],

@@ -6399,3 +6399,51 @@ Checks:
   `scripts/check_docs.py`, and `scripts/check_repository.py`.
 
 Measured result: none. No game frame time is measured yet.
+
+## Headless D3D12 offscreen mode (RSX_HEADLESS=1)
+
+Fork branch `feat/rsx-d3d12-headless` (fork commit [`7a4f299d`](https://github.com/robbe1912/ps3recomp/commit/7a4f299ddfc147d5601ea2dc3196dec63ec648b4), based on `combined`).
+
+1. Fork `7a4f299d`: add opt-in `RSX_HEADLESS=1` (default off) to
+   `libs/video/rsx_d3d12_backend.c`. Strict parser `rsx_headless_parse` and
+   read-once helper `rsx_headless_read_once` accept unset, empty, or `"0"` as
+   windowed default and `"1"` as headless offscreen; any other non-empty value
+   logs `[D3D12] ERROR: invalid RSX_HEADLESS='<val>' (expected 0 or 1)` and
+   fails backend initialization. When `RSX_HEADLESS=1` is set, backend init skips
+   `create_window` and DXGI swap-chain creation, allocates `FRAME_COUNT`
+   `D3D12_HEAP_TYPE_DEFAULT` `DXGI_FORMAT_R8G8B8A8_UNORM` offscreen render
+   targets with `D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET` in initial state
+   `D3D12_RESOURCE_STATE_PRESENT`, creates matching RTVs, skips swap-chain
+   `Present`, advances `frame_index` in `move_to_next_frame(int presented)` on
+   presented frames, drains the GPU in `rsx_d3d12_backend_shutdown`, and keeps
+   `cpu_surface` pumping active in `rsx_d3d12_backend_pump_messages` while
+   guarding `PeekMessageA` on `s_d3d.hwnd != NULL`. Also add opt-in
+   `RSX_D3D12_WARP=1` adapter selection and `tools/test_rsx_headless.py`.
+2. Vendor carry in `vendor/ps3recomp/libs/video/rsx_d3d12_backend.c`: port the
+   exact `RSX_HEADLESS` and `RSX_D3D12_WARP` changes while keeping vendor
+   `RSX_VSYNC`, `gpu_scale`, `rsx_fps_stats`, and `rsx_flip_batch_signalled`
+   hooks intact.
+3. Wire `--headless` (default off) in `scripts/run.py` to set
+   `RSX_HEADLESS=1`, set `STARTUPINFO.wShowWindow` to `0` (`SW_HIDE`), record
+   `headless` and `environment['RSX_HEADLESS']` in `launch.json` /
+   `final.json`, reject `--headless` with non-`shown` `--window-state` and
+   `--rsx-switch RSX_HEADLESS=...`, and satisfy `window_ready` without a
+   window so `--capture-menu` and `--menu-replay` run cleanly. Update pinned
+   anchors in `scripts/check_rsx_vsync.py`, `scripts/check_rsx_gpu_scale.py`,
+   and `scripts/check_window_state.py`.
+4. Add `scripts/check_rsx_headless.py` and wire it into
+   `.github/workflows/source-audit.yml` (Linux `audit` and Windows
+   `capture-observer` with `--warp`).
+
+Checks:
+- Fork `tools/test_rsx_headless.py --warp`, `tools/test_cpu_surface_prompt.py`,
+  `tools/test_rsx_snapshot_preflight.py`, `tools/test_rsx_texture_retention.py`,
+  and `tools/test_rsx_cpu_surface_snapshot.py`.
+- Game `scripts/check_rsx_headless.py --warp`, `scripts/check_rsx_vsync.py`,
+  `scripts/check_rsx_gpu_scale.py`, `scripts/check_window_state.py`,
+  `scripts/check_cpu_surface_prompt.py`, `scripts/check_rsx_env_once.py`,
+  `scripts/check_rsx_pso_retention.py`, `scripts/check_menu_boot.py`,
+  `scripts/check_menu_replay.py`, `scripts/check_runtime_profile.py`,
+  `scripts/check_docs.py`, and `scripts/check_repository.py`.
+
+Measured result: none. Live headless race capture and frame time verification are separate.
