@@ -6422,5 +6422,10 @@ Checks:
   `scripts/check_spu_mfc_registry.py`, `scripts/check_spu_inplace_merge.py`,
   `scripts/check_docs.py`, and `scripts/check_repository.py`.
 
+Fork carry: branch `perf/spu-host-diet` in `robbe1912/ps3recomp` (draft PR #48,
+base `combined` `da01a9e1`), commits `2fe05e6f` (lean drain call slow path),
+`ca76b268` (depth guard stack frame), and `16651bcb` (skip drain gate on
+resolver hops).
+
 Measured result: none. No game frame time is measured yet. The benchmark
 gives host nanoseconds per call only.
