@@ -63,15 +63,17 @@ ZERO = ('differences_after_drain', 'trampoline_differences', 'pre_state_differen
 STOP_KERNEL = (KERNEL, r'(static vu_status vu_b_011FE0\(MotorstormVehicleState\* s\) \{)',
                r'\1 vu_write(s, 0x30000, spu_il(1)); return vu_bail(s, 0x11FE4);')
 MUTANTS = [
-    ('no_register_commit', ADAPTER, r'std::memcpy\(ctx->gpr, state\.gpr, sizeof ctx->gpr\);', ';', ()),
-    ('no_pc', ADAPTER, r'ctx->pc = state\.gpr\[0\]._u32\[0\];', ';', ()),
-    ('no_restore', ADAPTER, r'if \(state\.dirty & \(1ull << page\)\)', 'if (false)', ('--expect-stopped',)),
+    # The kernel works on the registers of the context and stores to its local store. A kernel that
+    # works on a copy of the registers does not put the registers of the return into the context.
+    ('no_register_commit', ADAPTER, r'state\.gpr = ctx->gpr;',
+     r'static thread_local u128 copy_registers[128]; std::memcpy(copy_registers, ctx->gpr, sizeof copy_registers);'
+     r'\n    state.gpr = copy_registers;', ()),
+    ('no_pc', ADAPTER, r'ctx->pc = state\.gpr\[0\]\._u32\[0\];', ';', ()),
     ('no_code_identity', ADAPTER, r'if \(!game_vehicle_update_code_matches\(ctx\)\) return "code identity";', ';',
      ('--corrupt', '--expect-stopped')),
-    ('trampoline_set', ADAPTER, r'ctx->pc = state\.gpr\[0\]._u32\[0\];',
+    ('trampoline_set', ADAPTER, r'ctx->pc = state\.gpr\[0\]\._u32\[0\];',
      r'\g<0> g_spu_trampoline_fn = spu_indirect_branch;', ()),
-    ('int_enable_cleared', ADAPTER, r'std::memcpy\(ctx->gpr, state\.gpr, sizeof ctx->gpr\);',
-     r'\g<0> ctx->int_enable = 0;', ()),
+    ('int_enable_cleared', ADAPTER, r'ctx->pc = state\.gpr\[0\]\._u32\[0\];', r'\g<0> ctx->int_enable = 0;', ()),
     ('overlay_accepted', ADAPTER, r'span\.image_id != kImageId', 'false', ('--overlay', '--expect-stopped')),
     ('pm_service_refused', ADAPTER, r'if \(!image_is_plain\(ctx\)\) return "resident overlay";',
      r'if (g_spu_pm_svc_on) return "PM service"; \g<0>', ('--pm-services',)),
