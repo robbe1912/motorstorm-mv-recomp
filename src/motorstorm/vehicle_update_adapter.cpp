@@ -13,9 +13,19 @@
    g_spu_trampoline_fn, host_depth or drain_ret_pc. The call bracket of the lifted code then runs
    spu_drain_call(ctx, 0x20CE0), which returns on its normal path.
 
-   The lifted code runs when the mode is off, when the admission refuses the context, or when the
-   kernel stops before the return address. A stop puts back the local store pages that the kernel
-   changed (copy on write).
+   The lifted code runs when the mode is off or when the admission refuses the context. It runs
+   the entry from its first statement then. A kernel that stops does not put the lifted code back
+   to the entry: the kernel changed the registers and the local store, and lifted code inside the
+   extent can have sent a DMA command. The lifted code goes on at the stop address:
+   - A stop inside a function that the entry calls (resume): the lifted code runs from the stop
+     address to the return address of the call, in the frame of the kernel. The kernel goes on
+     after the call. The report counts that as resumed.
+   - A stop in the entry function: pc is the stop address and g_spu_trampoline_fn is the lifted
+     function there. That is the state of the lifted path at the end of the block before the
+     jump. The call bracket goes on there. The report counts that as a stop.
+   - A return of the entry to another address: pc is that address and the trampoline is clear.
+     The drain of the call bracket goes on there, as after a return of lifted code.
+   Each statement before a stop address is complete.
 
    MS_NATIVE_VEHICLE_UPDATE selects the mode. Absent or "0": lifted code only. "1": kernel.
    "shadow": the kernel runs on a copy and the lifted code runs on the live context. Shadow
@@ -24,6 +34,7 @@
    to temp/vehicle-shadow/ (the first four of the process). */
 #include "spu_context.h"
 #include "spu_coherency.h"
+#include "spu_interp.h"
 #include "vehicle_update.h"
 
 #include <atomic>
@@ -42,6 +53,9 @@ int game_vehicle_update_code_matches(const spu_context* ctx);
 extern int g_spu_pm_svc_on; /* the PM service switch of the SPU runtime (spu_native_owned.h) */
 void motorstorm_vehicle_update_entry(spu_context* ctx) noexcept;
 uint64_t motorstorm_vehicle_update_native_runs() noexcept;
+/* The counters of the report line in its order: completed, stops, resumed, compared, fallbacks,
+   mismatches. */
+void motorstorm_vehicle_update_counters(uint64_t* out) noexcept;
 }
 
 namespace {
@@ -49,8 +63,6 @@ namespace {
 constexpr uint32_t kImage = 0x4000; /* image 219 fills 0x4000..0x21400 of the local store */
 constexpr uint32_t kImageEnd = 0x21400;
 constexpr int kImageId = 219; /* id of the image registry of the runtime */
-constexpr uint32_t kPage = 0x1000;
-constexpr uint32_t kPages = MOTORSTORM_VEHICLE_LS_SIZE / kPage;
 
 enum class Mode { reference, shadow, native };
 
@@ -63,7 +75,7 @@ Mode mode() {
     return value;
 }
 
-std::atomic<uint64_t> g_calls, g_native, g_compared, g_fallbacks, g_mismatches;
+std::atomic<uint64_t> g_calls, g_native, g_stops, g_resumed, g_compared, g_fallbacks, g_mismatches;
 
 struct alignas(64) Box {
     spu_context context;
@@ -72,11 +84,9 @@ struct alignas(64) Box {
 /* Storage of one thread. A thread runs one SPU context at a time. The thread frees the storage
    when it ends. */
 struct Storage {
-    uint8_t* saved = static_cast<uint8_t*>(std::calloc(MOTORSTORM_VEHICLE_LS_SIZE, 1));
     Box* boxes = nullptr; /* entry and kernel copies */
     unsigned depth = 0; /* 1 while a shadow compare runs on this thread */
     ~Storage() {
-        std::free(saved);
         delete[] boxes;
     }
 };
@@ -89,8 +99,12 @@ Storage& storage() {
 void report() {
     const uint64_t calls = g_calls.load(std::memory_order_relaxed);
     if (calls != 1 && calls % 256 != 0) return;
-    std::fprintf(stderr, "[native-vehicle-update] completed=%llu compared=%llu fallbacks=%llu mismatches=%llu\n",
+    std::fprintf(stderr,
+                 "[native-vehicle-update] completed=%llu stops=%llu resumed=%llu compared=%llu fallbacks=%llu "
+                 "mismatches=%llu\n",
                  (unsigned long long)g_native.load(std::memory_order_relaxed),
+                 (unsigned long long)g_stops.load(std::memory_order_relaxed),
+                 (unsigned long long)g_resumed.load(std::memory_order_relaxed),
                  (unsigned long long)g_compared.load(std::memory_order_relaxed),
                  (unsigned long long)g_fallbacks.load(std::memory_order_relaxed),
                  (unsigned long long)g_mismatches.load(std::memory_order_relaxed));
@@ -146,15 +160,18 @@ bool image_is_plain(const spu_context* ctx) {
 }
 
 /* The kernel runs only in the state of the kernel pairs: the call bracket of the job, image 219
-   alone in the local store, no pending interrupt, no local store probe. The kernel loads and
-   stores without the probe path of the lifted accessors. Returns the reason of a refusal. */
+   alone in the local store, no pending interrupt, no state of an interrupt, no local store probe.
+   The kernel loads and stores without the probe path of the lifted accessors. Returns the reason
+   of a refusal. */
 const char* admission(const spu_context* ctx) {
     if (!game_vehicle_update_code_matches(ctx)) return "code identity";
     if (!ctx->host_depth) return "not inside a call";
     if ((ctx->gpr[0]._u32[0] & 0x3ffffu) != MOTORSTORM_VEHICLE_RETURN) return "return address";
     if (!ctx->policy_mode || ctx->ls != ctx->ls_store || ctx->status != SPU_STATUS_RUNNING)
         return "context policy";
-    if (ctx->list_stall_mask || !ctx->int_enable || (ctx->event_mask & ~2u) || ctx->irq_saved)
+    /* irq_saved or irq_frame: the code is inside an interrupt. The lifted code must end it. */
+    if (ctx->list_stall_mask || !ctx->int_enable || (ctx->event_mask & ~2u) || ctx->irq_saved ||
+        ctx->irq_frame)
         return "interrupt state";
     /* A reservation of the context is not a condition: the extent has no atomic operation, so
        the kernel does not read or change it. The call holds a reservation in the game. */
@@ -162,29 +179,73 @@ const char* admission(const spu_context* ctx) {
     if (g_spu_ls_gate < 0) spu_ls_gate_init();
     if (g_spu_ls_gate != 0) return "local store probe";
     if (!image_is_plain(ctx)) return "resident overlay";
+    /* A stop of the kernel sets the trampoline of the lifted path. No transfer of another path
+       may wait there. The lifted path calls the entry from a drain loop, which leaves no
+       trampoline. */
+    if (g_spu_trampoline_fn) return "pending trampoline";
     return nullptr;
 }
 
-/* Runs the kernel on the local store of ctx. Returns true: the registers of the return are in
-   ctx->gpr and ctx->pc is set. Returns false: the kernel stopped. The local store is then as it
-   was at the entry. */
-bool run_kernel(spu_context* ctx) {
-    MotorstormVehicleState state;
-    std::memset(&state, 0, sizeof state);
-    state.ctx = ctx;
+/* The state of the lifted path at the end of a block that goes to address: pc is the address and
+   the trampoline is the lifted function of the address, or the indirect resolver. */
+void aim(spu_context* ctx, uint32_t address) {
+    const spu_lifted_fn fn = spu_lifted_lookup(ctx, address);
+    ctx->pc = address;
+    g_spu_trampoline_fn = fn ? fn : spu_indirect_branch;
+}
+
+/* The kernel stopped inside a call: a function of the callee is not ported, or a jump target of
+   the callee needs the lifted path. The lifted code goes on at the stop address and runs to the
+   return address of the call. That is the code that the call bracket of the lifted path runs.
+   host_depth, drain_ret_pc and image_id get the values of that bracket for that time. Returns 1
+   when the lifted code came back at the return address: the kernel goes on after the call. */
+int resume(MotorstormVehicleState* state, uint32_t ret) {
+    spu_context* const ctx = const_cast<spu_context*>(state->ctx);
+    if (ctx->status != SPU_STATUS_RUNNING) return 0; /* lifted code ended the context */
+    const int32_t image = (int32_t)ctx->image_id;
+    const uint32_t drain = ctx->drain_ret_pc, depth = ctx->host_depth;
+    aim(ctx, state->bail_pc);
+    ctx->drain_ret_pc = ret;
+    ctx->host_depth = depth + 1;
+    spu_drain_call(ctx, ret);
+    ctx->host_depth = depth;
+    ctx->drain_ret_pc = drain;
+    spu_img_restore(ctx, image);
+    ++g_resumed;
+    /* Lifted code left the state of an interrupt: the kernel stops at its next jump target. */
+    state->defer = ctx->irq_saved || ctx->irq_frame ? 1u : 0u;
+    if (ctx->status != SPU_STATUS_RUNNING) return 0; /* a stop or a halt in the lifted code */
+    state->bail_pc = 0u; /* the stop is resolved: a later stop in the entry names its own address */
+    state->pc = ctx->pc;
+    return 1;
+}
+
+enum class Run { stopped, completed, handed };
+
+/* Runs the kernel on the registers and the local store of ctx. The kernel copies nothing and
+   keeps no copy.
+   completed: the extent returned. The registers of the return are in ctx->gpr and ctx->pc is
+   set. handed (live only): the kernel stopped in the entry function. A stop at an address sets
+   ctx->pc and g_spu_trampoline_fn to the state of the lifted path before the jump there. The call
+   bracket of the lifted code then runs spu_drain_call(ctx, MOTORSTORM_VEHICLE_RETURN), which goes
+   on there. A return to another address sets ctx->pc to that address and no trampoline: the drain
+   goes on there as it does after a lifted return. The report counts both as a stop.
+   stopped: the kernel stopped and the lifted code does not go on. That is a stop on the copy of
+   the shadow mode, or lifted code of a resume that ended the context. */
+Run run_kernel(spu_context* ctx, const bool live) {
+    MotorstormVehicleState state{};
+    state.gpr = ctx->gpr;
     state.ls = ctx->ls;
-    state.saved = storage().saved;
-    std::memcpy(state.gpr, ctx->gpr, sizeof state.gpr);
-    if (!motorstorm_vehicle_update(&state)) {
-        const uint8_t* saved = state.saved;
-        for (uint32_t page = 0; page < kPages; ++page)
-            if (state.dirty & (1ull << page))
-                std::memcpy(ctx->ls + kPage * page, saved + kPage * page, kPage);
-        return false;
+    state.ctx = ctx;
+    if (live) state.resume = resume;
+    if (motorstorm_vehicle_update(&state)) {
+        ctx->pc = state.gpr[0]._u32[0]; /* SPU_RET of the lifted path: pc is word 0 of r0 */
+        return Run::completed;
     }
-    std::memcpy(ctx->gpr, state.gpr, sizeof ctx->gpr);
-    ctx->pc = state.gpr[0]._u32[0]; /* SPU_RET of the lifted path: pc is word 0 of r0 */
-    return true;
+    if (!live || ctx->status != SPU_STATUS_RUNNING) return Run::stopped;
+    if (state.bail_pc) aim(ctx, state.bail_pc);
+    else ctx->pc = state.pc; /* the extent returned to another address */
+    return Run::handed;
 }
 
 constexpr unsigned kMaxSaved = 4;
@@ -231,7 +292,7 @@ bool shadow(spu_context* ctx) {
     entry->ls = entry->ls_store;
     std::memcpy(candidate, entry, sizeof *candidate);
     candidate->ls = candidate->ls_store;
-    if (!run_kernel(candidate)) return false;
+    if (run_kernel(candidate, false) != Run::completed) return false;
     game_original_vehicle_update(ctx);
     spu_drain_call(ctx, MOTORSTORM_VEHICLE_RETURN);
     /* The drain of the call bracket, on the copy with the kernel result. It returns at once. It
@@ -284,17 +345,25 @@ bool shadow(spu_context* ctx) {
 
 extern "C" void motorstorm_vehicle_update_entry(spu_context* ctx) noexcept {
     try {
-        if (mode() == Mode::reference) {
+        const Mode now = mode();
+        if (now == Mode::reference) {
             game_original_vehicle_update(ctx);
             return;
         }
         ++g_calls;
         const char* reason = admission(ctx);
         if (!reason) {
-            const bool done = mode() == Mode::native ? run_kernel(ctx) : shadow(ctx);
-            if (done) ++g_native;
-            if (mode() == Mode::shadow && done) ++g_compared;
-            if (!done) reason = "kernel stopped";
+            if (now == Mode::native) {
+                const Run run = run_kernel(ctx, true);
+                if (run == Run::completed) ++g_native;
+                else if (run == Run::handed) ++g_stops;
+                /* Run::stopped: lifted code of a resume ended the context. The lifted path
+                   unwinds in the same way. The lifted entry must not run again. */
+            } else if (shadow(ctx)) {
+                ++g_compared;
+            } else {
+                reason = "kernel stopped";
+            }
         }
         if (reason) {
             ++g_fallbacks;
@@ -314,4 +383,13 @@ extern "C" void motorstorm_vehicle_update_entry(spu_context* ctx) noexcept {
 /* The number of calls that the kernel completed. The checks read it. */
 extern "C" uint64_t motorstorm_vehicle_update_native_runs() noexcept {
     return g_native.load(std::memory_order_relaxed);
+}
+
+extern "C" void motorstorm_vehicle_update_counters(uint64_t* out) noexcept {
+    out[0] = g_native.load(std::memory_order_relaxed);
+    out[1] = g_stops.load(std::memory_order_relaxed);
+    out[2] = g_resumed.load(std::memory_order_relaxed);
+    out[3] = g_compared.load(std::memory_order_relaxed);
+    out[4] = g_fallbacks.load(std::memory_order_relaxed);
+    out[5] = g_mismatches.load(std::memory_order_relaxed);
 }

@@ -29,6 +29,7 @@ static uint8_t bitmap[BITMAP];
 static uint16_t line_pairs[LINES];
 static uint16_t reg_pairs[WORDS];
 static MotorstormVehicleState state;
+static u128 regs[128]; /* the registers of a kernel run */
 
 static int read_exact(FILE* f, void* p, size_t n) { return fread(p, 1, n, f) == n; }
 
@@ -54,7 +55,8 @@ static int check(const char* path) {
 
     memcpy(entry_copy, entry_ls, sizeof entry_copy);
     memset(&state, 0, sizeof state);
-    memcpy(state.gpr, entry_regs, sizeof state.gpr);
+    memcpy(regs, entry_regs, sizeof regs); /* the registers of the entry */
+    state.gpr = regs;
     state.ls = entry_ls;
     const int done = motorstorm_vehicle_update(&state);
     unsigned k_ls = 0, k_ls_first = 0, k_reg = 0;
