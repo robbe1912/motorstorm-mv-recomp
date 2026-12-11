@@ -6358,3 +6358,69 @@ Checks:
   `scripts/check_docs.py`, and `scripts/check_repository.py`.
 
 Measured result: none. No game frame time is measured yet.
+
+## SPU drain call: less host work in the slow path
+
+A lifted guest function call ends in `spu_drain_call` in
+`vendor/ps3recomp/runtime/spu/spu_drain.c`. A low-rate sampler profile of a
+race ride puts 11.11 of 43.58 lane-ms per 20 ms in host runtime under lifted
+frames. `spu_drain_call_scoped_body_impl` and `spu_native_owned_run_ok` in
+`vendor/ps3recomp/runtime/spu/spu_native_owned.h` hold 3.46 ms of it by one
+count. PR #506 (`perf/spu-drain-diet`) cut the entry of the call and was
+neutral in the frame time. This change cuts work in the slow path only. It
+does not repeat a change of PR #506.
+
+The changes in `spu_drain.c` and `spu_native_owned.h`:
+1. `spu_drain_call` leaves the SIMD scope only when the entry did not hold
+   the scope, or when the MXCSR of the entry was not in SPU mode. The
+   top-level run holds the scope for the whole run. The nested enter then
+   stores the same scope value, and the leave is an identity.
+2. `spu_drain_call_scoped_body_impl` does not zero `f.prev`, `f.depth` and
+   `f.image_id`. An interrupt writes the three fields when it links the
+   frame.
+3. `spu_depth_guard` keeps a small stack frame. The ring of drain sites is
+   at file scope, and the report and the halt are in `spu_depth_trip`
+   (`noinline`, `cold`).
+4. The gate of the drain loop skips `spu_native_owned_run_ok` on a hop that
+   names `spu_indirect_branch` and has no effect that the resolver does not
+   make again. The resolver runs the admission of a policy context again
+   (`spu_native_owned_miss`). `spu_owned_gate_effects` names the two effects:
+   the probe of the job dump, and the call of the policy service in a service
+   scope of this context. The gate stays for a hop that names a lifted
+   function.
+
+A cache of the admission is a fixture only:
+`scripts/fixtures/spu_owned_cache.h`. It is not in the runtime. The cache
+holds the answer of the owner scan of one context over one range of the pc.
+A process-wide generation counter makes the cache stale. Each writer of
+`ctx->resident_code[]` must add one to the counter: `spu_context_init` in
+`spu_context.h`, `spu_overlay_note_get` and `spu_indirect_branch` in
+`spu_channels.c`. The oracle `scripts/fixtures/spu_owned_cache_oracle.c`
+compares the cache with `spu_native_owned_run_ok`.
+
+Steps to adopt the cache:
+1. Add the field `owned_cache` to `spu_context` and the counter
+   `g_spu_owned_generation` to `spu_native_owned.h`. Move the text of the
+   fixture header into `spu_native_owned.h`.
+2. Add one to the counter at the six writers of `resident_code[]`: the
+   `memset` of `spu_context_init`, the three writes of
+   `spu_overlay_note_get`, and the two writes of `spu_indirect_branch`.
+3. Remove `SPU_OWNED_CACHE_BENCH` from the fixture and from
+   `scripts/bench_spu_call_path.py`.
+
+Checks:
+- `python scripts/check_spu_host_diet.py` (Windows `clang-cl`): the oracle
+  runs 4 seeds of 40000 steps. It reaches the two cache kinds and the four
+  writer functions of the fixture. The behavior fixture
+  `scripts/fixtures/spu_host_diet.c` runs 10 scenarios. With `--mutants` the
+  check builds one mutant per rule and needs a failing oracle or a failing
+  scenario for each.
+- `python scripts/bench_spu_call_path.py --against <base>`: host
+  nanoseconds per lifted call before and after.
+- Existing SPU and repository checks: `scripts/check_runtime_profile.py`,
+  `scripts/check_spu_kernel_direct.py`, `scripts/check_spu_dma_fast.py`,
+  `scripts/check_spu_mfc_registry.py`, `scripts/check_spu_inplace_merge.py`,
+  `scripts/check_docs.py`, and `scripts/check_repository.py`.
+
+Measured result: none. No game frame time is measured yet. The benchmark
+gives host nanoseconds per call only.
