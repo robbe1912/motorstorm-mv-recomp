@@ -651,6 +651,9 @@ static void spu_drain_call_scoped_body_impl(spu_context* ctx, uint32_t return_pc
     double lt_snap_child = 0, lt_snap_disp = 0, lt_snap_t = 0;
 #endif
     spu_depth_guard(ctx);
+    /* The callers pass the context of the running SPU. The loop reads it
+     * without a null test. */
+    if (!ctx) __builtin_unreachable();
     /* The frame an interrupt taken in THIS loop returns to. It stays armed
      * after the handler's first host function returns -- the handler keeps
      * running as trampolines of this loop -- until its iret fires or the
@@ -890,7 +893,10 @@ static void spu_drain_call_scoped_body_impl(spu_context* ctx, uint32_t return_pc
                             lt_snap_child = lt_child_ms; lt_snap_disp = lt_disp_ms; lt_snap_t = lt_now();
                         }
 #endif
-                        if (owned && !spu_native_owned_run_ok(ctx,ctx->pc))
+                        /* The policy test again: owned does not live across the
+                         * hop. No guest code ran since the test at the top of
+                         * the iteration, so the value is the same. */
+                        if (spu_native_owned_policy(ctx) && !spu_native_owned_run_ok(ctx,ctx->pc))
                             vf=spu_indirect_branch;
                         PS3_SPU_DISPATCH(ctx, vf);
                     vf(ctx);
