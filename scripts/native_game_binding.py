@@ -255,9 +255,28 @@ def source_root(roots, relative):
         holders.sort(key=lambda root: root != roots[1])
     return holders[0]
 
+RESTRICT_FROM = b'ppu_context* ctx)'
+RESTRICT_TO = b'ppu_context* __restrict ctx)'
+
+
+def restrict_ppu(source):
+    """The definition `ppu_context* ctx)` of a lifted unit, with `__restrict` on the context.
+
+    Host codegen only. Lifted code reaches the context through `ctx` alone, and
+    guest memory sits outside the context, so the promise holds for every
+    access that a lifted unit makes. The restricted text does not contain the
+    original form, so a second replace reverses the change.
+    """
+    return source.replace(RESTRICT_FROM, RESTRICT_TO)
+
+
+def unrestrict_ppu(source):
+    return source.replace(RESTRICT_TO, RESTRICT_FROM)
+
+
 
 def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=None, known_contracts=None,
-            spu_generated=None):
+            spu_generated=None, ppu_restrict=False):
     generated, output, elf, manifest = map(lambda p: Path(p).resolve(), (generated, output, elf, manifest))
     spu_root = generated if spu_generated is None else Path(spu_generated).resolve()
     # The lifted SPU images of one build come from one tree: the second, where it is given.
@@ -267,8 +286,8 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
            for root in roots):
         raise ValueError('Binding outputs must be separate from original inputs')
     selected = tuple(contracts) if contracts is not None else (contract,)
-    if not selected or len({c.symbol for c in selected}) != len(selected):
-        raise ValueError('Expected nonempty unique native bindings')
+    if len({c.symbol for c in selected}) != len(selected):
+        raise ValueError('Expected unique native bindings')
     elf_sha = digest(elf)
     if any(elf_sha != c.elf_sha256 for c in selected):
         raise ValueError('Unsupported original ELF identity for native game binding')
@@ -361,26 +380,36 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
         if not (output/entry).exists():
             (output/entry).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source_root(roots, entry)/entry, output/entry)
+    ppu_units = tuple(entry for entry in files if entry.parts[:1] == ('ppu',) and entry.suffix in {'.c', '.cpp'})
+    if ppu_restrict and not ppu_units:
+        raise ValueError('Expected the lifted PPU units below ppu for the context restriction')
     for entry, sha in files.items():
         destination = output/entry
         expected = hashlib.sha256(changes[entry]).hexdigest() if entry in changes else sha
-        actual = digest(destination)
+        if entry in ppu_units:
+            # The copy may hold the restricted form from an earlier flag state; its identity is that of the lifted text.
+            actual = hashlib.sha256(unrestrict_ppu(destination.read_bytes())).hexdigest()
+        else:
+            actual = digest(destination)
         if actual not in {expected, sha, *allowed.get(entry, ())}:
             raise ValueError(f'Prepared input copy changed or stale: {entry}. '
                              'The generated tree changed, or an edit touched the copy. '
                              f'Move {output} away and configure again.')
     # Feature changes may restore only a known, identity-verified transform.
     # Unknown edits still fail before any copy is written.
-    for entry in allowed:
+    for entry in dict.fromkeys((*allowed, *ppu_units)):
         destination = output/entry
         expected = changes.get(entry)
         if expected is None:
             expected = (source_root(roots, entry)/entry).read_bytes()
+        if ppu_restrict:
+            expected = restrict_ppu(expected)
         if destination.read_bytes() != expected:
             destination.write_bytes(expected)
     if any(digest(source_root(roots, entry)/entry) != sha for entry, sha in files.items()):
         raise ValueError('Original inputs changed during preparation')
-    result = dict(bindings[0], elf_sha256=elf_sha, bindings=bindings,
+    result = dict(bindings[0] if bindings else {}, elf_sha256=elf_sha, bindings=bindings, ppu_restrict=bool(ppu_restrict),
+                  ppu_restrict_units=sorted(entry.as_posix() for entry in ppu_units),
                   input_files={str(p): sha for p, sha in files.items()})
     encoded = json.dumps(result, indent=2)+'\n'
     manifest.parent.mkdir(parents=True, exist_ok=True)
@@ -418,6 +447,8 @@ def main():
                         help='Bind the native kernel of the PVS job main of SPU image 210')
     parser.add_argument('--spu-generated', type=Path,
                         help='Second generated tree that holds the lifted SPU images')
+    parser.add_argument('--ppu-restrict', action='store_true',
+                        help='__restrict on the context parameter of every lifted PPU unit in the copy')
     args = parser.parse_args()
     selected = ([] if args.without_world_transforms else [PRODUCTION]) + ([JOB_WAIT] if args.job_wait else []) + ([VISIBILITY] if args.visibility else []) + ([PCM_CUBIC] if args.pcm_cubic else []) + ([VISIBILITY_BATCH] if args.visibility_batch else [])
     if args.menu_boot:
@@ -442,9 +473,13 @@ def main():
         selected.append(PARTICLE_KERNEL)
     if args.native_pvs:
         selected.append(PVS_JOB)
+    if not selected and not args.ppu_restrict:
+        parser.error('no binding selected: pass a binding option or --ppu-restrict')
     result = prepare(args.generated, args.output, args.elf, args.manifest, contracts=selected,
-                     spu_generated=args.spu_generated)
+                     spu_generated=args.spu_generated, ppu_restrict=args.ppu_restrict)
     print('Verified native game bindings:', ', '.join(b['symbol'] for b in result['bindings']))
+    if args.ppu_restrict:
+        print('Restricted PPU units:', ', '.join(result['ppu_restrict_units']))
 
 
 if __name__ == '__main__':

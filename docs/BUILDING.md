@@ -366,6 +366,17 @@ changes only when the launcher sets `MS_NATIVE_MEMORY_COPY`; see
 `python scripts/check_native_memory_copy.py` checks the registration, the
 adapter and the identity of the two lifted bodies.
 
+The `__restrict` qualifier on the context parameter of every lifted PPU
+function is opt-in: `python scripts/project.py build --ppu-restrict`. This
+defaults off. The lifter emits each lifted function as
+`void <name>(ppu_context* ctx)`. The build rewrites the copy of the lifted
+PPU units in the build directory to `ppu_context* __restrict ctx`. The
+generated tree does not change. Lifted code reaches the context through
+`ctx` only. Build identity records the flag `ppu_restrict` and the binding
+manifest. No launcher option exists: the change is in the compiled code.
+`python scripts/check_ppu_restrict.py` checks the rewrite, the identity of a
+restricted copy and the wiring of the flag.
+
 The frame time natives are on by default: `python scripts/project.py build
 --no-frame-time` builds the base arm without them, for a comparison build. The
 build sets `PORT_NATIVE_FRAME_TIME=ON` only for the verified production ELF.

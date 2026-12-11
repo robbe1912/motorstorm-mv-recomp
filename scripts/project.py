@@ -102,6 +102,8 @@ def main():
                    help='Build the verified native particle command kernel of SPU image 213 (default off)')
     b.add_argument('--native-pvs',action=argparse.BooleanOptionalAction,default=False,
                    help='Build the native kernel of the PVS job main of SPU image 210 (default off)')
+    b.add_argument('--ppu-restrict',action=argparse.BooleanOptionalAction,default=False,
+                   help='__restrict on the context parameter of every lifted PPU unit in the build copy (default off)')
     b.add_argument('--native-compressor-block',action=argparse.BooleanOptionalAction,default=False,
                    help='Build the native leaf of the mstream compressor block loop of SPU image 20 (default off)')
     b.add_argument('--native-particle-thresholds',action=argparse.BooleanOptionalAction,default=False,
@@ -249,6 +251,7 @@ def main():
                         f'-DPORT_NATIVE_VEHICLE_UPDATE={"ON" if args.native_vehicle_update else "OFF"}',
                         f'-DPORT_NATIVE_PARTICLE_KERNEL={"ON" if args.native_particle_kernel else "OFF"}',
                         f'-DPORT_NATIVE_PVS={"ON" if args.native_pvs else "OFF"}',
+                        f'-DPORT_PPU_RESTRICT={"ON" if args.ppu_restrict else "OFF"}',
                         f'-DPORT_NATIVE_COMPRESSOR_BLOCK={"ON" if args.native_compressor_block else "OFF"}',
                         f'-DPORT_DEFORMATION_DEPTH_OBSERVER={"ON" if args.depth_observer else "OFF"}',
                         f'-DPORT_HAVOK_THREADS={"ON" if havok_threads else "OFF"}',
@@ -279,6 +282,7 @@ def main():
         identity['native_vehicle_update']=args.native_vehicle_update
         identity['native_particle_kernel']=args.native_particle_kernel
         identity['native_pvs']=args.native_pvs
+        identity['ppu_restrict']=args.ppu_restrict
         identity['native_compressor_block']=args.native_compressor_block
         identity['menu_boot']=menu_boot
         identity['frame_time']=frame_time
@@ -329,7 +333,7 @@ def main():
         if args.native_particle_thresholds:
             identity['native_particle_binding']=json.loads((binary/'native-particle-input/identity.json').read_text())
             identity['native_particle_binding_generator_sha256']=hashlib.sha256((ROOT/'scripts/native_particle_binding.py').read_bytes()).hexdigest()
-        if menu_boot or havok_threads or args.native_world_transforms or args.native_job_wait or args.native_visibility or args.native_pcm_cubic or args.native_particle_random or args.native_particle_collisions or args.native_visibility_batch or args.native_vehicle_update or args.native_particle_kernel or args.native_pvs or args.depth_observer or args.capture_jobs or memory_copy or frame_time:
+        if menu_boot or havok_threads or args.native_world_transforms or args.native_job_wait or args.native_visibility or args.native_pcm_cubic or args.native_particle_random or args.native_particle_collisions or args.native_visibility_batch or args.native_vehicle_update or args.native_particle_kernel or args.native_pvs or args.ppu_restrict or args.depth_observer or args.capture_jobs or memory_copy or frame_time:
             identity['native_world_binding']=json.loads((binary/'native-world-binding.json').read_text())
             identity['native_world_sources_sha256']={str(p.relative_to(ROOT)):hashlib.sha256(p.read_bytes()).hexdigest()
                 for p in sorted((ROOT/'src/motorstorm').glob('*')) if p.is_file()}
