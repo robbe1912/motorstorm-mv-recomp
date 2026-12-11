@@ -646,9 +646,12 @@ static void spu_drain_call_scoped_body_impl(spu_context* ctx, uint32_t return_pc
 {
 #ifdef _WIN32
     /* Timing state at the interrupt frame of this body. The iret landing
-     * abandons every timed frame that is deeper than that frame. */
-    uint32_t lt_snap_depth = 0, lt_snap_bodies = 0;
-    double lt_snap_child = 0, lt_snap_disp = 0, lt_snap_t = 0;
+     * abandons every timed frame that is deeper than that frame.
+     * volatile: a value written at one hop is read after a later hop. The
+     * variables live in memory, so no host register carries a value from one
+     * hop to the next. */
+    volatile uint32_t lt_snap_depth = 0, lt_snap_bodies = 0;
+    volatile double lt_snap_child = 0, lt_snap_disp = 0, lt_snap_t = 0;
 #endif
     spu_depth_guard(ctx);
     /* The callers pass the context of the running SPU. The loop reads it
