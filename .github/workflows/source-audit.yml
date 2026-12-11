@@ -89,6 +89,8 @@ jobs:
         run: python scripts/check_spu_mfc_registry.py
       - name: MFC register writes without engine lookup
         run: python scripts/check_spu_wrch_registers.py
+      - name: Live FF-composite GET guard (#468)
+        run: python scripts/check_spu_ff_composite_guard.py
       - name: Checked baseline SPU shuffle dispatch and fallback
         run: python scripts/check_spu_shufb_dispatch.py --require-simd-code
       - name: Exact native SPU call return boundaries
@@ -803,6 +805,8 @@ jobs:
         run: python scripts/check_spu_inplace_merge.py
       - name: MFC register writes without engine lookup
         run: python scripts/check_spu_wrch_registers.py
+      - name: Live FF-composite GET guard (#468)
+        run: python scripts/check_spu_ff_composite_guard.py
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -184,7 +184,10 @@ static inline int mfc_do_transfer_mode(spu_context* spu, uint32_t lsa, uint64_t 
     /* LV1 dual mapping: an SPU EA in the +0x05000000 window over a registered
      * allocation is the same physical pages under the alias (the SPURS kernel
      * computes work-area EAs as base|0x05000000 and never syscalls for it).
-     * Normalize before any other path dereferences the address. */
+     * Normalize before any other path dereferences the address. The fixup
+     * keeps the low word only, so save the high word as the command wrote
+     * it (MFC_EAH) first: the M49 guard below tests it (#468). */
+    const uint32_t ea_hi = (uint32_t)(ea >> 32);
     { extern uint32_t sysmem_spu_alias_fixup(uint32_t);
       ea = sysmem_spu_alias_fixup((uint32_t)ea); }
     /* Slow-quantum ring (spu_channels.c): record GET-family reads of the
@@ -381,14 +384,14 @@ static inline int mfc_do_transfer_mode(spu_context* spu, uint32_t lsa, uint64_t 
      * loop is finite (one pass over the table's gather elements), so this
      * cannot become the M46 unbounded-spin class. */
     if (__builtin_expect(spu->policy_mode && spu->image_id == 200 &&
-                         (ea >> 32) == 0xFFFFFFFFull && mfc_is_get(cmd), 0)) {
+                         ea_hi == 0xFFFFFFFFu && mfc_is_get(cmd), 0)) {
         static int _n = 0;
         if (_n++ < 8)
             fprintf(stderr, "[mfc] FF-composite table GET consumed: pc=0x%05X"
-                            " lsa=0x%05X ea=0x%016llX size=%u\n",
+                            " lsa=0x%05X ea=0x%08X%08X size=%u\n",
                     (uint32_t)spu->pc & SPU_LS_MASK, lsa,
-                    (unsigned long long)ea, size);
-        return 1;
+                    ea_hi, (uint32_t)ea, size);
+        return 0;
     }
     /* SPU_DMACHK=1: report transfers that break the MFC rules the guest's own
      * dma.h asserts on -- size 0 or > 16 KB, size not a multiple of 16 for
