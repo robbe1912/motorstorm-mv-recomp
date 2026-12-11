@@ -509,6 +509,23 @@ frame has lasted one step of wall time. A frame with two or more steps keeps a
 rest of less than half a step for the next frame and does not wait. The
 `[dt5] t1` log line appends `steps=<K> dropped_us=<D> pace_us=<P>`.
 
+`MS_FIXED_STEP` has these values:
+
+| Value | Grid | Step | Cap | Frame pacing |
+|---|---|---|---|---|
+| `0` or unset | None: the measured step | Measured frame time | None | No |
+| `1` or `60` | 60 Hz | 16,667 us | 4 steps | Yes, on a 1-step frame |
+| `240` | 240 Hz | 4,167 us | 12 steps | No |
+
+Another value turns the fixed step off and prints one line:
+`[dt5] MS_FIXED_STEP=<value> is not 0, 1, 60 or 240: the fixed step is off`.
+On the 240 Hz grid a frame of `n` steps advances T1 and the eight time words by
+`n x 4,167 us`. The accumulator carries the remainder to the next frame. A
+remainder above 12 steps is dropped once and counted in `dropped_us`. A pause
+resets the accumulator. A switch becomes a default only after the visual check
+of the owner. `docs/research/FRAME_RATE.md` states the reason for the 240 Hz
+grid.
+
 `python scripts/check_frame_time.py` checks the step mode of T1, the countdown,
 the five words, the three 1/30 s words, the accelerator ramp, the UI step rule
 with forced frame times at both baselines, the base arm, the T1 log and the
@@ -528,6 +545,13 @@ original of each frame with the measured step, the wrapper stores 1.0 to the
 rate (`TimeMode + 0x14`) when the rate is below 1.0. It stores no other field.
 The game sets the rate inside the frame. Thus the ramp and the first frame of
 each hold keep their slow rate. The default (unset or `1`) changes nothing.
+On a fixed grid (`MS_FIXED_STEP` = `1`, `60` or `240`) the wrapper sets the
+step mode of T1 to the fixed step for the frame. `Timer::Step` then copies the
+fixed step without the time rate. Thus `MS_DEATH_CAM_SLOWMO=0` changes nothing
+on a fixed grid: the wrapper stores the full rate only on the measured step.
+The death cam slow motion does not slow T1 and the eight time words on a fixed
+grid. `MS_DEATH_CAM_LOG=1` prints its line on each path; on a fixed grid its
+`stepmode` is `0`.
 
 `MS_DEATH_CAM_LOG=1` prints one line for each second on the thread of
 `ApplicationProcessing`:

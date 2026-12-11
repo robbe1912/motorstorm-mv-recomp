@@ -384,6 +384,10 @@ def main():
             ["MOTORSTORM_FRAME_TIME_FIXTURE"],
             (
                 ("fixed-step", fixed_on),
+                ("grid-60", dict(on, MS_FIXED_STEP="60")),
+                ("grid-240", dict(on, MS_FIXED_STEP="240")),
+                ("grid-240-log", dict(on, MS_FIXED_STEP="240", MS_FRAME_TIME_LOG="1")),
+                ("grid-invalid", dict(on, MS_FIXED_STEP="61")),
                 ("t1-log", dict(fixed_on, MS_FRAME_TIME_LOG="1")),
                 ("t1-log-original", dict(base, MS_FRAME_TIME_LOG="1")),
                 ("t1-no-log", measured),
@@ -408,8 +412,8 @@ def main():
         failures, results = [], []
         for mode, environment in cases:
             arguments = [str(exe), mode]
-            if mode.startswith("t1-"):
-                # The T1 modes hold the stderr of the native in a file.
+            if mode.startswith("t1-") or mode.startswith("grid-"):
+                # The T1 and grid modes hold the stderr of the native in a file.
                 arguments.append(str(out / f"{label}-{mode}.stderr"))
             if mode == "scale":
                 arguments += [f"{word:X}" for word in words + list(SECOND_WORDS)]
@@ -438,7 +442,8 @@ def main():
         results += found
         commands.append(built_command)
     # Each switch alone: an unset MS_FRAME_TIME enables the wrappers, and a
-    # value other than 0 or 1 stops the run with the name of the switch.
+    # value other than 0 or 1 stops the run with the name of the switch. A
+    # value of MS_FIXED_STEP that is no grid is off: the grid-invalid case.
     unset = env.copy()
     unset.pop("MS_FRAME_TIME", None)
     assert subprocess.run(
@@ -447,8 +452,7 @@ def main():
     clock = [str(executable("native", "clock")), "countdown"]
     invalid_env = dict(env, MS_FRAME_TIME="1")
     fake = [str(executable("native", "fake-clock")), "t1-no-log", str(out / "invalid.stderr")]
-    fixed = [str(executable("native", "fake-clock")), "fixed-step"]
-    for name, arguments in (("MS_FRAME_TIME", clock), ("MS_FRAME_TIME_LOG", fake), ("MS_FIXED_STEP", fixed)):
+    for name, arguments in (("MS_FRAME_TIME", clock), ("MS_FRAME_TIME_LOG", fake)):
         invalid = subprocess.run(
             arguments, env=dict(invalid_env, **{name: "invalid"}), capture_output=True
         )
@@ -610,10 +614,10 @@ def main():
             "    lineStart = now;\n    t1Us = 0;\n    calls = 0;\n    steps = 0;\n    droppedUs = 0;",
             "    lineStart = now;",
         ),
-        "fixed-step-no-cap": (
+        "grid-60-no-cap": (
             "fake-clock",
-            "constexpr std::int64_t kMaxFixedSteps = 4;",
-            "constexpr std::int64_t kMaxFixedSteps = 100;",
+            '{{"1", "60"}, 16667, 4, true},',
+            '{{"1", "60"}, 16667, 100, true},',
         ),
         "fixed-step-no-pause-reset": (
             "fake-clock",
@@ -622,26 +626,54 @@ def main():
         ),
         "fixed-step-ignored-switch": (
             "fake-clock",
-            '            throw std::runtime_error("MS_FIXED_STEP must be 0 or 1");\n'
-            '        return mode && std::strcmp(mode, "1") == 0;',
-            '            throw std::runtime_error("MS_FIXED_STEP must be 0 or 1");\n'
-            "        return false;",
+            "                    return &grid;",
+            "                    return static_cast<const FixedGrid*>(nullptr);",
         ),
         "fixed-step-default-on": (
             "fake-clock",
-            '            throw std::runtime_error("MS_FIXED_STEP must be 0 or 1");\n'
-            '        return mode && std::strcmp(mode, "1") == 0;',
-            '            throw std::runtime_error("MS_FIXED_STEP must be 0 or 1");\n'
-            '        return !mode || std::strcmp(mode, "0") != 0;',
+            '        if (!mode || !std::strcmp(mode, "0"))\n'
+            "            return static_cast<const FixedGrid*>(nullptr);",
+            "        return &kFixedGrids[0];",
+        ),
+        # The grid of 240 Hz.
+        "grid-240-wrong-step": (
+            "fake-clock",
+            '{{"240", ""}, 4167, 12, false},',
+            '{{"240", ""}, 16667, 12, false},',
+        ),
+        "grid-240-wrong-name": (
+            "fake-clock",
+            '{{"240", ""}, 4167, 12, false},',
+            '{{"241", ""}, 4167, 12, false},',
+        ),
+        "grid-240-no-cap": (
+            "fake-clock",
+            '{{"240", ""}, 4167, 12, false},',
+            '{{"240", ""}, 4167, 48, false},',
+        ),
+        "grid-240-pacing": (
+            "fake-clock",
+            '{{"240", ""}, 4167, 12, false},',
+            '{{"240", ""}, 4167, 12, true},',
+        ),
+        "grid-lost-remainder": (
+            "fake-clock",
+            "            accumulatorUs -= steps * grid->stepUs;",
+            "            accumulatorUs = 0;",
+        ),
+        "grid-drop-not-counted": (
+            "fake-clock",
+            "            droppedUs = accumulatorUs - steps * grid->stepUs;",
+            "            droppedUs = 0;",
         ),
         "fixed-step-no-pacing": (
             "fake-clock",
-            "            pacing = steps == 1 && accumulatorUs < 0;",
+            "            pacing = grid->pacing && steps == 1 && accumulatorUs < 0;",
             "            pacing = false;",
         ),
         "fixed-step-pacing-after-two-steps": (
             "fake-clock",
-            "            pacing = steps == 1 && accumulatorUs < 0;",
+            "            pacing = grid->pacing && steps == 1 && accumulatorUs < 0;",
             "            pacing = accumulatorUs < 0;",
         ),
         "fixed-step-pacing-keeps-debt": (
@@ -715,13 +747,13 @@ def main():
         ),
         "fixed-step-words-one-step": (
             "fake-clock",
-            "writeFrameWords(steps * kFixedStepUs, mode, 1.0f);",
-            "writeFrameWords(kFixedStepUs, mode, 1.0f);",
+            "writeFrameWords(steps * grid->stepUs, mode, 1.0f);",
+            "writeFrameWords(grid->stepUs, mode, 1.0f);",
         ),
         "fixed-step-words-with-rate": (
             "fake-clock",
-            "writeFrameWords(steps * kFixedStepUs, mode, 1.0f);",
-            "writeFrameWords(steps * kFixedStepUs, mode, rate);",
+            "writeFrameWords(steps * grid->stepUs, mode, 1.0f);",
+            "writeFrameWords(steps * grid->stepUs, mode, rate);",
         ),
         # The accelerator ramp word on its own: the fixture reads it with the
         # other 1/30 s words, counts the frames of the ramp, and holds the
@@ -740,12 +772,12 @@ def main():
         ),
         "ramp-word-fixed-step-with-rate": (
             "fake-clock",
-            "writeFrameWords(steps * kFixedStepUs, mode, 1.0f);",
-            "writeFrameWords(steps * kFixedStepUs, mode, 1.0f);\n"
+            "writeFrameWords(steps * grid->stepUs, mode, 1.0f);",
+            "writeFrameWords(steps * grid->stepUs, mode, 1.0f);\n"
             "        if (rate != 1.0f) {\n"
             "            const float scaled = std::min(\n"
             "                static_cast<float>(static_cast<double>(rate) *\n"
-            "                                   static_cast<double>(steps * kFixedStepUs) * 1e-6),\n"
+            "                                   static_cast<double>(steps * grid->stepUs) * 1e-6),\n"
             "                0.050847456f);\n"
             "            std::uint32_t scaledBits = 0;\n"
             "            std::memcpy(&scaledBits, &scaled, sizeof(scaledBits));\n"
@@ -775,10 +807,14 @@ def main():
     for line in scale["stdout"].splitlines():
         if line.startswith(("scale ", "ramp ")):
             print(line)
+    grid = next(case for case in results if case["mode"] == "grid-240")
+    for line in grid["stdout"].splitlines():
+        if line.startswith("grid 240: "):
+            print(line)
     print(
         "PASS native frame time: step mode of T1, countdown, ticker words by the mode "
-        f"step, three 1/30 s words with the time of T1 in seconds, base arm, T1 rate log and "
-        f"{len(rejected)} mutants"
+        f"step, three 1/30 s words with the time of T1 in seconds, base arm, T1 rate log, "
+        f"the grids of 60 Hz and 240 Hz and {len(rejected)} mutants"
     )
 
 
