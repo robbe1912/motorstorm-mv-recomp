@@ -39,7 +39,10 @@ static bool stepMainTimer; // The fake ApplicationProcessing steps T1 like 0x112
 // fixed step count, +0x1C the 32 bit step mode (TimeMode::TimeMode 0x673134).
 static const std::uint64_t mainTimerMode = globalVars + 0x50 + 0x18;
 static const std::uint64_t mainTimerPaused = globalVars + 0x50 + 0x1C;
-static const std::uint64_t mode = 0x0FEFFD00;
+// TimeMode A is GlobalVars + 0x00, as in death_cam_fixture.cpp. g_pGlobalVars
+// is the address of the mode, so the full-rate switch of the native reaches
+// the mode of T1.
+static const std::uint64_t mode = globalVars;
 static const std::uint64_t modeStep = mode + 0x00;
 static const std::uint64_t modeStepCount = mode + 0x18;
 static const std::uint64_t modeStepMode = mode + 0x1C;
@@ -282,6 +285,13 @@ static float decode(std::uint64_t word) {
     float seconds = 0;
     std::memcpy(&seconds, &bits, sizeof(seconds));
     return seconds;
+}
+
+// The 1/30 s word for a step of T1 in microseconds: the form of the native,
+// microseconds to seconds in double with one rounding to float, stopped at
+// the clamp of HavokUpdate.
+static float secondsWord(std::uint64_t us) {
+    return std::min(static_cast<float>(static_cast<double>(us) * 1e-6), 0.050847456f);
 }
 
 // The 1/30 s words hold one value.
@@ -639,15 +649,50 @@ static void checkFixedStep() {
     check(wall == 22000 + 28000 + 22000 + 3 * 10000 + 14669,
           "fixed step: the waits are part of the wall time of the frames");
 
-    // The death cam rate in the mode. In the step mode 0, Timer::Step 0x673778
-    // copies the fixed step without the rate. T1 and the 1/30 s words hold the
-    // fixed steps.
-    store<4>(mode + 0x14, 0x3E4CCCCDu);
-    fakeTime += std::chrono::microseconds(22000);
-    callApplication();
-    check(load<8>(mainTimerStep) == 16667 &&
-              std::abs(decode(secondWords[0]) - 1.0f / 60.0f) < 1e-5f && oneSecondWord(),
-          "fixed step: the 1/30 s words hold 1 fixed step at the time rate 0.2");
+    // The time rate in the mode. TimeMode::updateValues 0x672CC8 stores the
+    // fixed step with the rate: float32 rate x float32 step, truncated to
+    // microseconds. SetTimeRate 0x672E68 calls the update. In the step mode 0,
+    // Timer::Step 0x673778 copies that step to Timer + 0x10. T1 and the 1/30 s
+    // words hold the step of the grid with the rate: 3333 us at the rate 0.2
+    // (0.2 x 16667 = 3333.4) and 11666 us at the rate 0.7 (0.7 x 16667 =
+    // 11666.9: the product is truncated, not rounded).
+    const char *slowMotion = std::getenv("MS_DEATH_CAM_SLOWMO");
+    const bool fullRate = slowMotion && !std::strcmp(slowMotion, "0");
+    if (fullRate) {
+        // MS_DEATH_CAM_SLOWMO=0 on the fixed step: the wrapper sets the rate of
+        // the mode to 1.0 before the original, and T1 steps the full step.
+        store<4>(mode + 0x14, 0x3E4CCCCDu);
+        fakeTime += std::chrono::microseconds(22000);
+        callApplication();
+        check(load<4>(mode + 0x14) == 0x3F800000u,
+              "fixed step: MS_DEATH_CAM_SLOWMO=0 sets the time rate to 1.0");
+        check(load<8>(mainTimerStep) == 16667,
+              "fixed step: MS_DEATH_CAM_SLOWMO=0: T1 steps by the full step");
+    } else {
+        store<4>(mode + 0x14, 0x3E4CCCCDu);
+        fakeTime += std::chrono::microseconds(22000);
+        callApplication();
+        check(load<8>(mainTimerStep) == 3333, "fixed step: T1 steps by 3333 us at the time rate 0.2");
+        check(decode(secondWords[0]) == secondsWord(3333) && oneSecondWord(),
+              "fixed step: the 1/30 s words hold the time of T1 at the time rate 0.2");
+        check(load<8>(modeStep) == 16667, "fixed step: the mode step is restored at the time rate 0.2");
+        // The accelerator ramp of ApplyInputs (0x651ABC) takes one second of
+        // game time: 300 frames at the rate 0.2, within one frame.
+        float pedal = 0.0f;
+        unsigned frames = 0;
+        while (pedal < 1.0f && frames < 100000) {
+            pedal += decode(secondWords[2]);
+            ++frames;
+        }
+        check(frames + 1 >= 300u && frames <= 301u,
+              "fixed step: the accelerator ramp takes one second of game time at the time rate 0.2");
+        store<4>(mode + 0x14, 0x3F333333u);
+        fakeTime += std::chrono::microseconds(11334);
+        callApplication();
+        check(load<8>(mainTimerStep) == 11666, "fixed step: T1 steps by 11666 us at the time rate 0.7");
+        check(decode(secondWords[0]) == secondsWord(11666) && oneSecondWord(),
+              "fixed step: the 1/30 s words hold the time of T1 at the time rate 0.7");
+    }
     store<4>(mode + 0x14, 0x3F800000u);
 
     // Stall of 200 ms: clamped to 4 steps and drops the rest (no spiral of steps).
@@ -1009,6 +1054,8 @@ static int runFixture(int argc, char **argv) {
     else if (!std::strcmp(argv[1], "t1-pace-log"))
         checkT1PaceLog(argv[2]);
     else if (!std::strcmp(argv[1], "fixed-step"))
+        checkFixedStep();
+    else if (!std::strcmp(argv[1], "fixed-step-slowmo"))
         checkFixedStep();
     else if (!std::strcmp(argv[1], "grid-60"))
         checkGrid(60, argv[2]);

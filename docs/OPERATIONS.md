@@ -462,7 +462,9 @@ executable then holds both arms of an A/B test.
   the UI step and without the baseline. `rate` is the time rate of T1
   (`TimeMode + 0x14`, float; 1.0 is the default). The product is truncated to
   microseconds, as `Timer::Step` does (0x6737FC, `fctidz` at 0x673800).
-  `MS_FIXED_STEP=1` writes `n x 16,667 us`: the fixed step has no rate.
+  A fixed grid (`MS_FIXED_STEP` = `1`, `60` or `240`) writes
+  `min(rate x n x step, 0.05084746)`: the time of T1 holds the rate on a
+  grid too.
   - At 30 FPS the word is the guest constant `0x3D088889` up to a difference
     of 1e-5.
   - At another frame time each site gets the time of its frame. The angle and
@@ -502,12 +504,13 @@ oscillation (16.7 ms alternating with 33.3 ms per frame) that caused vertical
 vehicle and camera jitter under the accumulator mode.
 `MS_FIXED_STEP=1` opts in to the fixed 1/60 s microsecond accumulator on the
 host clock: it advances the main timer T1 and the eight time words by `n` fixed
-steps of 16,667 us (`n = round(acc / 16667)`, clamped to 1..4). A stall above 4
-steps drops the rest. A pause (`SetGamePause` 0x38DD88, `Timer + 0x1C`) resets
-the accumulator. Frame pacing: a frame with one step waits at its end until the
-frame has lasted one step of wall time. A frame with two or more steps keeps a
-rest of less than half a step for the next frame and does not wait. The
-`[dt5] t1` log line appends `steps=<K> dropped_us=<D> pace_us=<P>`.
+steps of 16,667 us (`n = round(acc / 16667)`, clamped to 1..4) with the time
+rate of T1. A stall above 4 steps drops the rest. A pause (`SetGamePause`
+0x38DD88, `Timer + 0x1C`) resets the accumulator. Frame pacing: a frame with
+one step waits at its end until the frame has lasted one step of wall time. A
+frame with two or more steps keeps a rest of less than half a step for the
+next frame and does not wait. The `[dt5] t1` log line appends
+`steps=<K> dropped_us=<D> pace_us=<P>`.
 
 `MS_FIXED_STEP` has these values:
 
@@ -570,16 +573,21 @@ T1 by that rate (0x6737FC). One death cam holds the rate for about 16 s of wall
 time: 0.5 s of ramp, 15 s of hold and 1 s of fade.
 
 `MS_DEATH_CAM_SLOWMO=0` keeps TimeMode A at the time rate 1.0. Before the
-original of each frame with the measured step, the wrapper stores 1.0 to the
-rate (`TimeMode + 0x14`) when the rate is below 1.0. It stores no other field.
-The game sets the rate inside the frame. Thus the ramp and the first frame of
-each hold keep their slow rate. The default (unset or `1`) changes nothing.
+original of each frame, the wrapper stores 1.0 to the rate (`TimeMode + 0x14`)
+when the rate is below 1.0. It stores no other field. The game sets the rate
+inside the frame. Thus the ramp and the first frame of each hold keep their
+slow rate. The default (unset or `1`) changes nothing.
 On a fixed grid (`MS_FIXED_STEP` = `1`, `60` or `240`) the wrapper sets the
-step mode of T1 to the fixed step for the frame. `Timer::Step` then copies the
-fixed step without the time rate. Thus `MS_DEATH_CAM_SLOWMO=0` changes nothing
-on a fixed grid: the wrapper stores the full rate only on the measured step.
-The death cam slow motion does not slow T1 and the eight time words on a fixed
-grid. `MS_DEATH_CAM_LOG=1` prints its line on each path; on a fixed grid its
+step mode of T1 to the fixed step for the frame and writes the time of the
+frame to `TimeMode + 0x00`. `Timer::Step` then copies that step (`0x673778`).
+The time of the frame holds the time rate: `float(rate) x float(n x step)`,
+truncated to microseconds. This is the form of `TimeMode::updateValues`
+(`0x672CC8`) for the fixed step of the mode. `SetTimeRate` (`0x672E68`) calls
+that update. Thus the death cam slow motion acts on a fixed grid: the step of
+T1 and the three 1/30 s words hold `rate x n x step`. `MS_DEATH_CAM_SLOWMO=0`
+acts there in the same way as on the measured step: the wrapper stores the
+full rate before the original, and the step of T1 uses that rate.
+`MS_DEATH_CAM_LOG=1` prints its line on each path; on a fixed grid its
 `stepmode` is `0`.
 
 `MS_DEATH_CAM_LOG=1` prints one line for each second on the thread of

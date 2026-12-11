@@ -7,8 +7,13 @@ between two calls, stopped at the clamp of HavokUpdate. baseline is the fixed
 step of the TimeMode. The wrapper also stores three 1/30 s words with the time
 of T1 in the frame: frame x the time rate of TimeMode + 0x14, truncated to
 microseconds and stopped at the clamp after the rate. One of them is the
-accelerator ramp of GameVehicleSystem::ApplyInputs (0x651ABC). Each mutant of
-the script must fail one case.
+accelerator ramp of GameVehicleSystem::ApplyInputs (0x651ABC).
+On a fixed grid (MS_FIXED_STEP) the wrapper writes the time of the frame to
+TimeMode + 0x00, and Timer::Step copies it. The time holds the time rate of
+the mode, in the form of TimeMode::updateValues 0x672CC8: float32 rate x
+float32 step, truncated to microseconds. The 1/30 s words hold the same time.
+MS_DEATH_CAM_SLOWMO=0 sets the rate to 1.0 on a grid as on the measured step.
+Each mutant of the script must fail one case.
 With --elf ELF, the script also reads the game ELF. It decodes the twelve
 instructions that load a 1/30 s or a 1/60 s constant, and it proves that only
 the sites of a word reach that word through the TOC register.
@@ -418,6 +423,7 @@ def main():
             ["MOTORSTORM_FRAME_TIME_FIXTURE"],
             (
                 ("fixed-step", fixed_on),
+                ("fixed-step-slowmo", dict(fixed_on, MS_DEATH_CAM_SLOWMO="0")),
                 ("grid-60", dict(on, MS_FIXED_STEP="60")),
                 ("grid-240", dict(on, MS_FIXED_STEP="240")),
                 ("grid-240-log", dict(on, MS_FIXED_STEP="240", MS_FRAME_TIME_LOG="1")),
@@ -790,17 +796,44 @@ def main():
         ),
         "fixed-step-words-one-step": (
             "fake-clock",
-            "writeFrameWords(steps * grid->stepUs, mode, 1.0f);",
-            "writeFrameWords(grid->stepUs, mode, 1.0f);",
-        ),
-        "fixed-step-words-with-rate": (
-            "fake-clock",
-            "writeFrameWords(steps * grid->stepUs, mode, 1.0f);",
             "writeFrameWords(steps * grid->stepUs, mode, rate);",
+            "writeFrameWords(grid->stepUs, mode, rate);",
+        ),
+        # The time of the frame on a grid holds the time rate, as the fixed
+        # step of TimeMode::updateValues 0x672CC8 does. The rows at the rates
+        # 0.2 and 0.7 tell the mutants apart: 0.7 x 16667 = 11666.9 gives
+        # 11666.
+        "fixed-step-words-without-rate": (
+            "fake-clock",
+            "writeFrameWords(steps * grid->stepUs, mode, rate);",
+            "writeFrameWords(steps * grid->stepUs, mode, 1.0f);",
+        ),
+        "fixed-step-mode-without-rate": (
+            "fake-clock",
+            "fixedStepUs(steps * grid->stepUs, stepRate)",
+            "fixedStepUs(steps * grid->stepUs, 1.0f)",
+        ),
+        "fixed-step-mode-rounded": (
+            "fake-clock",
+            "    return static_cast<std::int64_t>(rate * static_cast<float>(frameUs));",
+            "    return static_cast<std::int64_t>(rate * static_cast<float>(frameUs) + 0.5f);",
+        ),
+        # MS_DEATH_CAM_SLOWMO=0 on a grid: the wrapper stores the full rate,
+        # and the step of T1 uses that rate.
+        "fixed-step-slowmo-off": (
+            "fake-clock",
+            "    if (deathCamSlowMotionOff()) {\n        forceFullRate();\n"
+            "        stepRate = rateOf(mode);\n    }\n",
+            "    if (deathCamSlowMotionOff()) {\n        stepRate = rate;\n    }\n",
+        ),
+        "fixed-step-slowmo-entry-rate": (
+            "fake-clock",
+            "        stepRate = rateOf(mode);",
+            "        stepRate = rate;",
         ),
         # The accelerator ramp word on its own: the fixture reads it with the
-        # other 1/30 s words, counts the frames of the ramp, and holds the
-        # fixed step at the time rate 0.2.
+        # other 1/30 s words and counts the frames of the ramp on the fixed
+        # step at the time rate 0.2.
         "ramp-word-not-in-table": (
             "fake-clock",
             "0xE87558u, 0xE8F2B8u, 0xE8E314u};",
@@ -813,10 +846,12 @@ def main():
             "    { std::uint32_t hostBits = 0; std::memcpy(&hostBits, &frame, sizeof(hostBits));\n"
             "      vm_write32(0xE8E314u, hostBits); }",
         ),
-        "ramp-word-fixed-step-with-rate": (
+        # The time of the fixed step already holds the rate. A second product
+        # for the ramp word alone gives three different words.
+        "ramp-word-fixed-step-rate-twice": (
             "fake-clock",
-            "writeFrameWords(steps * grid->stepUs, mode, 1.0f);",
-            "writeFrameWords(steps * grid->stepUs, mode, 1.0f);\n"
+            "writeFrameWords(steps * grid->stepUs, mode, rate);",
+            "writeFrameWords(steps * grid->stepUs, mode, rate);\n"
             "        if (rate != 1.0f) {\n"
             "            const float scaled = std::min(\n"
             "                static_cast<float>(static_cast<double>(rate) *\n"
@@ -897,7 +932,7 @@ def main():
     print(
         "PASS native frame time: step mode of T1, countdown, ticker words by the mode "
         f"step, three 1/30 s words with the time of T1 in seconds, base arm, T1 rate log, "
-        f"the grids of 60 Hz and 240 Hz and {len(rejected)} mutants"
+        f"the grids of 60 Hz and 240 Hz with the time rate and {len(rejected)} mutants"
     )
 
 

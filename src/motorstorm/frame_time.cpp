@@ -290,7 +290,12 @@ constexpr std::uint32_t kFrameSecondWords[] = {0xE87558u, 0xE8F2B8u, 0xE8E314u};
 // stores the fixed step in TimeMode + 0x00, in microseconds: fixed step count
 // x 1,000,000 / refresh rate. The value does not depend on the step mode. It
 // is 16,666 us at one step of 60 Hz, 33,333 us at two steps (the vehicle
-// preview) and in the frames of ProgressUpdate (refresh 30).
+// preview) and in the frames of ProgressUpdate (refresh 30). The update then
+// multiplies that step by the time rate (+0x14) in float32 and truncates the
+// product to microseconds (fctidz, then Time::SetTimeMicroSeconds 0x671654,
+// called at 0x672D30). TimeMode::SetTimeRate 0x672E68 calls the update. Thus
+// the fixed step of the mode holds the time rate, and Timer::Step in the step
+// mode 0 gives T1 the time of that rate.
 constexpr std::uint32_t kTimerMode = 0x18u;
 constexpr std::uint32_t kTimeModeStep = 0x00u;
 
@@ -318,9 +323,9 @@ std::uint32_t mainTimerMode() {
 // Microseconds in double, then one rounding to float: the form of
 // Time::GetSeconds 0x67173C. A frame that equals the baseline gives equal
 // floats, so the word is the guest constant.
-// rate is the time rate of T1 for a measured frame. The fixed step path
-// passes 1.0: in the step mode 0, Timer::Step 0x673778 copies the fixed step
-// without the rate.
+// rate is the time rate of T1 in the frame. The measured step and the fixed
+// grids pass the rate of the mode: the 1/30 s words hold the time that T1
+// advances in the frame, rate x frame, on each path.
 void writeFrameWords(std::int64_t frameUs, std::uint32_t mode, float rate) {
     float clamp = 0.0f, step = 0.0f;
     std::memcpy(&clamp, &kFrameClampBits, sizeof(clamp));
@@ -361,6 +366,15 @@ void writeFrameWords(std::int64_t frameUs, std::uint32_t mode, float rate) {
     }
 }
 
+// Microseconds of T1 in the step mode 0 for a frame of n grid steps. The form
+// is that of TimeMode::updateValues 0x672CC8: the time rate times the fixed
+// step, both in float32, then a truncation to microseconds (fctidz). The
+// product 0.7 x 16667 = 11666.9 gives 11666. With the rate 1.0 the step is the
+// frame of the grid.
+std::int64_t fixedStepUs(std::int64_t frameUs, float rate) {
+    return static_cast<std::int64_t>(rate * static_cast<float>(frameUs));
+}
+
 // DT4 at run time, before the original steps T1 at 0x112DC: one store when the
 // step mode of the mode is not 1. The fixed step count (TimeMode + 0x18) keeps
 // its value.
@@ -374,10 +388,12 @@ void forceMeasuredStep(std::uint32_t mode) {
 // 0x672E68); the destructor stores 1.0 (0x19ADE4). Timer::Step 0x6737FC
 // multiplies the measured time by the rate of the mode of its timer, so T1
 // runs at one fifth of the wall clock in the hold. TimeMode A is GlobalVars
-// + 0x00. The rate has no second field: updateValues 0x672CC8 computes the
-// minimum interval of TimeMode + 0x08 from +0x18, +0x10, +0x20 and +0x21, and
-// Timer::Step 0x673704 does not read +0x08. One store of the rate is the full
-// change.
+// + 0x00, and T1 holds its address (GlobalVars + 0x68). The rate also stands
+// in the fixed step of the mode (TimeMode + 0x00, see kTimeModeStep), which
+// Timer::Step reads in the step mode 0 only. On the measured step one store of
+// the rate is the full change. updateValues 0x672CC8 computes the minimum
+// interval of TimeMode + 0x08 from +0x18, +0x10, +0x20 and +0x21, and
+// Timer::Step 0x673704 does not read +0x08.
 constexpr std::uint32_t kTimeModeRate = 0x14u;
 
 float rateOf(std::uint32_t mode) {
@@ -589,14 +605,26 @@ void motorstorm_frame_time(ppu_context* context) {
             accumulatorUs -= steps * grid->stepUs;
             pacing = grid->pacing && steps == 1 && accumulatorUs < 0;
         }
-        writeFrameWords(steps * grid->stepUs, mode, 1.0f);
+        writeFrameWords(steps * grid->stepUs, mode, rate);
     }
     last = now;
     lastValid = true;
+    // The death cam cannot hold the game in slow motion. With the switch the
+    // wrapper sets the rate to 1.0 before the original, and the step of T1
+    // uses that rate.
+    float stepRate = rate;
+    if (deathCamSlowMotionOff()) {
+        forceFullRate();
+        stepRate = rateOf(mode);
+    }
+    // Timer::Step 0x673778 copies TimeMode + 0x00 to Timer + 0x10 in the step
+    // mode 0. The wrapper puts the time of the frame there: n steps of the
+    // grid with the time rate, in the form of TimeMode::updateValues.
     const auto savedModeStep = vm_read64(mode + kTimeModeStep);
     if (vm_read32(mode + kTimeModeStepMode) != kStepModeFixed)
         vm_write32(mode + kTimeModeStepMode, kStepModeFixed);
-    vm_write64(mode + kTimeModeStep, static_cast<std::uint64_t>(steps * grid->stepUs));
+    vm_write64(mode + kTimeModeStep,
+               static_cast<std::uint64_t>(fixedStepUs(steps * grid->stepUs, stepRate)));
     game_original_application_processing(context);
     vm_write64(mode + kTimeModeStep, savedModeStep);
     // Frame pacing at the end of a 1-step frame. Account for the wall time
