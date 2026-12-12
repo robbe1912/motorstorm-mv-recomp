@@ -759,6 +759,7 @@ def code_size(path):
     total = 0
     for index in range(sections):
         name, virtual, _, raw = struct.unpack_from('<8sIII', data, first + 40*index)
+        name = name.rstrip(b'\0')
         if name.startswith(b'/'):
             begin = int(name[1:])
             name = data[strings + begin:data.index(b'\0', strings + begin)]
