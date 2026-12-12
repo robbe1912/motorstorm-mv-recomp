@@ -313,6 +313,41 @@ PVS_STOP_LOG_MUTANTS = {
         'if (stop_log()) note_stop(*ctx, state);',
         'if (stop_log()) note_stop(*ctx, MotorstormPvsState{});',
     ),
+    'repeat-key-wrong': (
+        'stop-table-record',
+        'site.address == state.bail_pc',
+        'site.address != state.bail_pc',
+    ),
+    'repeat-updates-wrong-slot': (
+        'stop-table-record',
+        '++g_stop_sites[i].count;',
+        '++g_stop_sites[0].count;',
+    ),
+    'free-slot-never-selected': (
+        'stop-table-record',
+        'if (i < free) free = i;',
+        '(void)0;',
+    ),
+    'copy-erases-table': (
+        'stop-table-record',
+        'copy[i] = g_stop_sites[i];',
+        'copy[i] = {};',
+    ),
+    'record-count-narrowed': (
+        'stop-table-record',
+        'uint64_t count;',
+        'uint32_t count;',
+    ),
+    'row-uses-first-site': (
+        'stop-site-print',
+        'const StopSite& site = copy[order[i]];',
+        'const StopSite& site = copy[0];',
+    ),
+    'row-never-runs': (
+        'stop-site-print',
+        'for (unsigned i = 0; i < n; ++i) {',
+        'for (unsigned i = 0; false; ++i) {',
+    ),
 }
 # Harmless edits of the adapter: renames of local names, whitespace, comments and literals that
 # mention a helper. Each must still pass the stop-log audit. One entry is a list of
@@ -374,6 +409,19 @@ PVS_STOP_LOG_POSITIVE = {
     'harmless-stop-log-overload': [(
         'void print_stop_sites();',
         'uint32_t stop_log(int) { return 0; }\nvoid print_stop_sites();')],
+    'renamed-scan-local': [(
+        'for (unsigned i = 0; i < 64; ++i) {\n'
+        '        const StopSite& site = g_stop_sites[i];\n'
+        '        if (site.count == 0) {\n'
+        '            if (i < free) free = i;\n'
+        '        } else if (site.address == state.bail_pc && site.reason == state.stop_reason && site.events == events) {\n'
+        '            ++g_stop_sites[i].count;',
+        'for (unsigned slot = 0; slot < 64; ++slot) {\n'
+        '        const StopSite& site = g_stop_sites[slot];\n'
+        '        if (site.count == 0) {\n'
+        '            if (slot < free) free = slot;\n'
+        '        } else if (site.address == state.bail_pc && site.reason == state.stop_reason && site.events == events) {\n'
+        '            ++g_stop_sites[slot].count;')],
 }
 
 
@@ -1041,6 +1089,16 @@ def edited_source(source, edits, label):
 # The documented row of the stop-site table: the label of each field in the format, then the field
 # of StopSite that fills it. The order of the two is the printed contract.
 STOP_SITE_FIELDS = ('address', 'reason', 'events', 'count')
+STOP_SITE_DECL = (
+    ('uint32_t', 'address'),
+    ('uint32_t', 'reason'),
+    ('uint32_t', 'events'),
+    ('uint64_t', 'count'),
+)
+NOTE_PARAM_SPECS = (
+    (['const', 'spu_context', '&'], 'ctx'),
+    (['const', 'MotorstormPvsState', '&'], 'state'),
+)
 STOP_ROW_LABELS = ('site=%05X', 'reason=%s', 'events=%03X', 'count=%llu')
 STOP_ROW_FORMAT = '"[native-pvs] stop site=%05X reason=%s events=%03X count=%llu\\n"'
 STOP_SUMMARY_FORMAT = '"[native-pvs] stop sites=%u other=%llu\\n"'
@@ -1227,64 +1285,145 @@ def assert_stop_log(tokens, flat):
         'stop-log-exact-1: stop_log() does not return 1u only for exact "1" and 0u otherwise')
 
 
-def assert_stop_table(tokens, capacity):
+def body_statements(tokens, start):
+    """The direct statements of a brace block or a single non-block statement starting at start."""
+    if tokens[start] == '{':
+        return statements(tokens, start + 1, match_brace(tokens, start) - 1)
+    return [(start, statement_end(tokens, start))]
+
+
+def assert_stop_table(tokens, flat, capacity):
     """The fixed capacity of the stop table, the record it writes, and the row and order it prints."""
     _, decl = one_token(tokens, ['StopSite', 'g_stop_sites', '[', ('num', 'cap'), ']', '=', '{', '}'],
                         tag='stop-table-capacity')
     assert decl['cap'] == str(capacity), f'stop-table-capacity: g_stop_sites declares {decl["cap"]}'
-    note = body_of(tokens, ['void', 'note_stop', '('])
-    prnt = body_of(tokens, ['void', 'print_stop_sites', '('])
-    struct = body_of(tokens, ['struct', 'StopSite'])
-    fields = [env['name'] for _, env in find_tokens(struct, [('v', 'type'), ('v', 'name'), ';'])]
-    assert tuple(fields) == STOP_SITE_FIELDS, f'stop-table-record: StopSite fields {fields}'
+    note_range, note_params = one_free_definition(
+        tokens, flat, ['void'], 'note_stop', NOTE_PARAM_SPECS, 'stop-table-record',
+        'void note_stop(const spu_context&, const MotorstormPvsState&)')
+    assert note_params.get('ctx') and note_params.get('state'), (
+        'stop-table-record: note_stop() does not bind its context and state parameters')
+    prnt_range, _ = one_free_definition(
+        tokens, flat, ['void'], 'print_stop_sites', [], 'stop-site-print', 'void print_stop_sites()')
 
-    _, free_decl = one_token(note, ['unsigned', ('v', 'free'), '=', ('num', 'cap'), ';'], decl,
-                             tag='stop-table-capacity')
-    scan = ['for', '(', 'unsigned', 'i', '=', '0', ';', 'i', '<', ('num', 'cap'), ';', '++', 'i', ')']
-    assert len(find_tokens(note, scan, free_decl)) == 1, (
-        f'stop-table-capacity: note_stop() does not scan the {capacity} slots once')
-    assert len(find_tokens(prnt, scan, decl)) == 2, (
-        f'stop-table-capacity: print_stop_sites() does not copy and number the {capacity} slots')
-    one_token(prnt, ['StopSite', ('v', 'copy'), '[', ('num', 'cap'), ']', ';'], decl,
-              tag='stop-table-capacity')
-    _, order_decl = one_token(
-        prnt, ['unsigned', ('v', 'order'), '[', ('num', 'cap'), ']', ',', ('v', 'n'), '=', '0', ';'], decl,
-        tag='stop-table-capacity')
+    struct = body_of(tokens, ['struct', 'StopSite'])
+    struct_stmts = statements(struct, 0, len(struct))
+    fields = tuple((struct[s], struct[s + 1]) for s, e in struct_stmts if e - s == 3 and struct[s + 2] == ';')
+    assert len(struct_stmts) == len(STOP_SITE_DECL) and fields == STOP_SITE_DECL, (
+        f'stop-table-record: StopSite fields {fields} != {STOP_SITE_DECL}')
+
+    note_stmts = statements(tokens, note_range[0], note_range[1])
+    ctx_name, state_name = note_params['ctx'], note_params['state']
+    events_pat = ['const', 'uint32_t', ('v', 'events'), '=', ctx_name, '.', 'event_status',
+                  '&', ctx_name, '.', 'event_mask', ';']
+    events_hits = [m for s, e in note_stmts if (m := match_statement(tokens, s, e, events_pat))]
+    assert len(events_hits) == 1, 'stop-table-record: note_stop() does not compute pending event bits'
+    events = events_hits[0]
+
+    free_pat = ['unsigned', ('v', 'free'), '=', ('num', 'cap'), ';']
+    free_hits = [(s, m) for s, e in note_stmts if (m := match_statement(tokens, s, e, free_pat, decl))]
+    assert len(free_hits) == 1, (
+        f'stop-table-capacity: note_stop() does not initialize the free slot to {capacity}')
+    free_at, free_decl = free_hits[0]
+
+    scan_pat = ['for', '(', 'unsigned', ('v', 'i'), '=', '0', ';', ('v', 'i'), '<', ('num', 'cap'), ';', '++', ('v', 'i'), ')']
+    note_loops = [(s, e) for s, e in note_stmts if tokens[s] == 'for']
+    assert len(note_loops) == 1, f'stop-table-capacity: note_stop() does not scan the {capacity} slots once'
+    scan_start, _ = note_loops[0]
+    scan_env = match_at(tokens, scan_pat, scan_start, {**free_decl, **events})
+    assert scan_env and free_at < scan_start, (
+        f'stop-table-capacity: note_stop() does not scan the {capacity} slots once after free initialization')
+    scan_inner = body_statements(tokens, scan_start + len(scan_pat))
+    assert len(scan_inner) == 2, 'stop-table-record: note_stop() scan does not read and match each slot'
+    site_env = match_statement(
+        tokens, scan_inner[0][0], scan_inner[0][1],
+        ['const', 'StopSite', '&', ('v', 'site'), '=', 'g_stop_sites', '[', ('v', 'i'), ']', ';'], scan_env)
+    assert site_env, 'stop-table-record: note_stop() scan does not bind the current slot'
+    if_start = scan_inner[1][0]
+    free_head = ['if', '(', ('v', 'site'), '.', 'count', '==', '0', ')']
+    assert match_at(tokens, free_head, if_start, site_env), (
+        'stop-table-record: note_stop() scan does not check for a free slot')
+    then_start = if_start + len(free_head)
+    then_stmts = body_statements(tokens, then_start)
+    assert len(then_stmts) == 1 and match_statement(
+        tokens, then_stmts[0][0], then_stmts[0][1],
+        ['if', '(', ('v', 'i'), '<', ('v', 'free'), ')', ('v', 'free'), '=', ('v', 'i'), ';'], site_env), (
+        'stop-table-record: note_stop() scan does not select the first free slot')
+    else_at = statement_end(tokens, then_start)
+    key_head = ['else', 'if', '(', ('v', 'site'), '.', 'address', '==', state_name, '.', 'bail_pc', '&&',
+                ('v', 'site'), '.', 'reason', '==', state_name, '.', 'stop_reason', '&&',
+                ('v', 'site'), '.', 'events', '==', ('v', 'events'), ')']
+    assert match_at(tokens, key_head, else_at, site_env), (
+        'stop-table-record: note_stop() scan does not match address, reason and event bits')
+    hit_stmts = body_statements(tokens, else_at + len(key_head))
+    assert hit_stmts and match_statement(
+        tokens, hit_stmts[0][0], hit_stmts[0][1],
+        ['++', 'g_stop_sites', '[', ('v', 'i'), ']', '.', 'count', ';'], site_env), (
+        'stop-table-record: a repeat hit does not increment the matching slot count')
+
+    note = tokens[note_range[0]:note_range[1]]
     insert = ['if', '(', ('v', 'free'), '<', ('num', 'cap'), ')', 'g_stop_sites', '[',
               ('v', 'free'), ']', '=', 'StopSite', '{']
     one_token(note, insert, free_decl, tag='stop-table-capacity')
-
-    # A repeat hit must add to the stored count.
-    one_token(note, ['++', 'g_stop_sites', '[', ('v', 'i'), ']', '.', 'count', ';'], tag='stop-table-record')
-
-    # The record of a new site: address, reason, events, count 1, in the field order of StopSite.
-    _, events = one_token(note, ['const', 'uint32_t', ('v', 'events'), '=', 'ctx', '.', 'event_status',
-                                 '&', 'ctx', '.', 'event_mask', ';'], tag='stop-table-record')
-    one_token(note, insert + STOP_RECORD, {**decl, **free_decl, **events}, tag='stop-table-record')
+    record_tail = [state_name, '.', 'bail_pc', ',', state_name, '.', 'stop_reason', ',', ('v', 'events'), ',', '1', '}']
+    one_token(note, insert + record_tail, {**decl, **free_decl, **events}, tag='stop-table-record')
     one_token(note, ['else', '++', 'g_stop_other', ';'], tag='stop-table-overflow')
     one_token(tokens, ['uint64_t', 'g_stop_other', '=', '0', ';'], tag='stop-table-overflow')
 
+    # print_stop_sites(): snapshot copy, active-slot selection, sort, rows and summary.
+    prnt_stmts = statements(tokens, prnt_range[0], prnt_range[1])
+    copy_hits = [m for s, e in prnt_stmts if (m := match_statement(
+        tokens, s, e, ['StopSite', ('v', 'copy'), '[', ('num', 'cap'), ']', ';'], decl))]
+    assert len(copy_hits) == 1, f'stop-table-capacity: print_stop_sites() does not declare a {capacity}-slot copy'
+    order_hits = [m for s, e in prnt_stmts if (m := match_statement(
+        tokens, s, e, ['unsigned', ('v', 'order'), '[', ('num', 'cap'), ']', ',', ('v', 'n'), '=', '0', ';'], decl))]
+    assert len(order_hits) == 1, f'stop-table-capacity: print_stop_sites() does not declare a {capacity}-slot order'
+    prnt_env = {**copy_hits[0], **order_hits[0]}
+
+    prnt_loops = [(s, e) for s, e in prnt_stmts if tokens[s] == 'for']
+    assert len(prnt_loops) == 4, 'stop-site-print: print_stop_sites() does not have copy, select, sort and row loops'
+    copy_env = match_at(tokens, scan_pat, prnt_loops[0][0], prnt_env)
+    assert copy_env, f'stop-table-capacity: print_stop_sites() does not copy the {capacity} slots'
+    copy_body = body_statements(tokens, prnt_loops[0][0] + len(scan_pat))
+    assert len(copy_body) == 1 and match_statement(
+        tokens, copy_body[0][0], copy_body[0][1],
+        [('v', 'copy'), '[', ('v', 'i'), ']', '=', 'g_stop_sites', '[', ('v', 'i'), ']', ';'], copy_env), (
+        'stop-table-record: print_stop_sites() does not copy each stored stop site')
+
+    sel_env = match_at(tokens, scan_pat, prnt_loops[1][0], prnt_env)
+    assert sel_env, f'stop-table-capacity: print_stop_sites() does not scan the {capacity} slots to number active sites'
+    sel_body = body_statements(tokens, prnt_loops[1][0] + len(scan_pat))
+    assert len(sel_body) == 1 and match_statement(
+        tokens, sel_body[0][0], sel_body[0][1],
+        ['if', '(', ('v', 'copy'), '[', ('v', 'i'), ']', '.', 'count', ')',
+         ('v', 'order'), '[', ('v', 'n'), '++', ']', '=', ('v', 'i'), ';'], sel_env), (
+        'stop-site-print: print_stop_sites() does not collect each active slot index')
+
     # The summary line keeps the count of the stops beyond capacity.
+    prnt = tokens[prnt_range[0]:prnt_range[1]]
     one_token(prnt, ['const', 'uint64_t', ('v', 'other'), '=', 'g_stop_other', ';'],
               tag='stop-table-overflow')
     one_token(prnt, ['fprintf', '(', 'stderr', ',', STOP_SUMMARY_FORMAT, ',', ('v', 'n'), ',', 'static_cast',
                      '<', 'unsigned', 'long', 'long', '>', '(', ('v', 'other'), ')', ')', ';'],
-              {**decl, **order_decl}, tag='stop-table-overflow')
+              prnt_env, tag='stop-table-overflow')
 
-    # The row line: one format, then the four fields in the order of the labels.
-    row_index, _ = one_token(prnt, ['fprintf', '(', 'stderr', ',', STOP_ROW_FORMAT], tag='stop-site-print')
-    close = skip_parens(prnt, row_index + 1)
-    _, site = one_token(prnt, ['const', 'StopSite', '&', ('v', 'site'), '='], tag='stop-site-print')
-    name = site['site']
-    args = split_args(prnt, row_index + 5, close - 1)
-    want = [
-        [name, '.', 'address'],
-        ['stop_name', '(', name, '.', 'reason', ')'],
-        [name, '.', 'events'],
-        ['static_cast', '<', 'unsigned', 'long', 'long', '>', '(', name, '.', 'count', ')'],
-    ]
-    assert len(args) == 4 and args == want, (
-        f'stop-site-print: the row does not print {STOP_ROW_LABELS} of {STOP_SITE_FIELDS} in order: {args}')
+    # The row loop: cover all n selected sites, bind copy[order[i]], and print the four fields in order.
+    row_head = ['for', '(', 'unsigned', ('v', 'i'), '=', '0', ';', ('v', 'i'), '<', ('v', 'n'), ';', '++', ('v', 'i'), ')']
+    row_env = match_at(tokens, row_head, prnt_loops[3][0], prnt_env)
+    assert row_env, 'stop-site-print: row loop does not iterate over all selected stop sites'
+    row_stmts = body_statements(tokens, prnt_loops[3][0] + len(row_head))
+    assert len(row_stmts) == 2, 'stop-site-print: row loop does not bind and print each selected site'
+    row_site = match_statement(
+        tokens, row_stmts[0][0], row_stmts[0][1],
+        ['const', 'StopSite', '&', ('v', 'site'), '=', ('v', 'copy'), '[', ('v', 'order'), '[', ('v', 'i'), ']', ']', ';'],
+        row_env)
+    assert row_site, 'stop-site-print: row does not read copy[order[i]]'
+    row_print = ['fprintf', '(', 'stderr', ',', STOP_ROW_FORMAT, ',',
+                 ('v', 'site'), '.', 'address', ',',
+                 'stop_name', '(', ('v', 'site'), '.', 'reason', ')', ',',
+                 ('v', 'site'), '.', 'events', ',',
+                 'static_cast', '<', 'unsigned', 'long', 'long', '>', '(', ('v', 'site'), '.', 'count', ')', ')', ';']
+    assert match_statement(tokens, row_stmts[1][0], row_stmts[1][1], row_print, row_site), (
+        f'stop-site-print: the row does not print {STOP_ROW_LABELS} of {STOP_SITE_FIELDS} in order')
 
     # The order: the comparison of two .count values must put the larger count first. The copy of
     # the table and the count field keep the search away from every other comparison.
@@ -1342,7 +1481,7 @@ def audit_pvs_stop_log(source):
     assert len(caps) == 1 and caps[0].isdigit() and int(caps[0]) > 0, (
         'stop-table-capacity: g_stop_sites does not declare a fixed positive capacity')
     capacity = int(caps[0])
-    assert_stop_table(tokens, capacity)
+    assert_stop_table(tokens, flat, capacity)
     return capacity
 
 
