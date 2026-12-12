@@ -224,12 +224,13 @@ def decode_operands(decoder, word, address):
     """The mnemonic and the numbers of the GPR operands of one X-form instruction, or
     (None, []) when the decoder is absent or does not know the instruction. The decoder
     must give the operands. Each word decodes once for each state of the decoder."""
-    key = (word, decoder is not None)
+    if decoder is None:
+        return None, []
+    key = (word, True)
     if key not in OPERANDS:
         import capstone
         mnemonic, registers = None, []
-        instruction = (next(decoder.disasm(word.to_bytes(4, "big"), address), None)
-                       if decoder else None)
+        instruction = next(decoder.disasm(word.to_bytes(4, "big"), address), None)
         if instruction is not None:
             mnemonic = instruction.mnemonic
             for operand in instruction.operands:
@@ -568,7 +569,12 @@ def track_self_test():
     assert hits == [base + 8, base + 12] and unresolved == [(base + 28, "undecoded")], (hits, unresolved)
     # With the decoder: the shift amount and the vector register of an instruction are not GPR
     # operands, a load through a kept address stays unresolved, and a compare is safe.
-    import capstone
+    try:
+        import capstone
+    except ModuleNotFoundError:
+        print("PASS: the tracking pass reaches a word through addi, a second addi step, mr and one "
+              "addi step from a far root, and reports an indexed access (decoder skipped: no capstone)")
+        return
     decoder = capstone.Cs(capstone.CS_ARCH_PPC, capstone.CS_MODE_64 | capstone.CS_MODE_BIG_ENDIAN)
     decoder.detail = True
 
