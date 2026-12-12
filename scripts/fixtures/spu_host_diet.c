@@ -28,7 +28,7 @@
  *    SPU at the limit, and halts again after its one-time report.
  * Each scenario prints one line `PASS <name>` or `FAIL <name> <detail>`. The exit code
  * is 1 when one scenario fails. */
-#include <intrin.h>
+#include <emmintrin.h>
 #include <setjmp.h>
 #include <stdint.h>
 #include <stdio.h>

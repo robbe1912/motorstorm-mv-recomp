@@ -21,7 +21,7 @@
  *   0x3000 and 0x3040  one named hop; the interrupt is pending before the second function;
  *   0x3100             the interrupt handler: it acknowledges the event and makes a call;
  *   0x3140             the called function: an iret. */
-#include <intrin.h>
+#include <emmintrin.h>
 #include "spu_context.h"
 #include "spu_helpers.h"
 #include "spu_host_diet.h"
