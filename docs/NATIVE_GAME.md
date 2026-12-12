@@ -1013,3 +1013,76 @@ guest RAM.
 Build and check. Build with `python scripts/project.py build --native-vehicle-batch`
 and run with `python scripts/run.py --vehicle-batch verify`. Check with
 `python scripts/check_native_vehicle_batch.py`.
+
+## Register promotion
+
+Each lifted PPU function reads and writes its registers through `ctx`. The
+pass `scripts/ppu_register_promotion.py` gives each function a local copy
+`ppu_context rpp_c;` of the context. Inside the function, `ctx->field` becomes
+`rpp_c.field`. The pass writes each changed field back to `ctx` before each
+`return`, before and after each call that receives `ctx`, and at the function
+end. The compiler then keeps the fields of the local copy in host registers
+between two calls.
+
+Limits. The reservation fields `reserve_addr`, `reserve_value` and
+`reserve_valid` stay on the context. `ppu_stwcx32` and `ppu_stdcx64` read
+`reserve_addr` of the active context through `g_active_ctx`, and another
+thread can change it (`ppu_resv_break`). A scratch tree with cached
+reservation fields did not boot: an atomic loop of the game did not end.
+The pass skips three forms of function and leaves their text as it is:
+
+- a pinned function. A native binding replaces its body. `keep` is each
+  function of the unit with an entry in `known_contracts` of
+  `scripts/native_game_binding.py`, selected or not;
+- a function without a context field;
+- a function with a control form outside the goto model: `try`, a loop or a
+  `switch` over more than one line, `break`, `continue`.
+
+Four rules keep the behavior of the guest code. Each rule is one bug class of
+the first form of the scratch pass:
+
+- a `return` inside a line gets its write-back;
+- on a call line, the write-back comes after the text that follows the calls;
+- the goto targets of a call line get the dirty set of the line;
+- the reservation fields stay on the context.
+
+Build: `python scripts/project.py build --register-promotion`. This defaults
+off. The build sets `PORT_REGISTER_PROMOTION=ON`. The binding step requires
+the verified production ELF, as before. It passes `--register-promotion` and
+promotes each lifted PPU unit of the generated tree into the prepared copy
+below the build directory. The generated tree does not change. A promoted
+unit is 1.6 to 2.3 times the size of its source. The pass takes about 257 s
+in one process for the 10 units of the tree `ppu5-mainlift-20261204`. With
+the option on, the binding step uses up to 4 processes. Build identity
+records the flag `register_promotion` and the binding manifest. The manifest
+has the key `register_promotion` and the list `promoted_units` with the
+SHA-256 of each promoted unit. The launcher has no option for the pass. One
+build directory serves both forms of the option. The binding step restores
+each unit to the form of the build. See
+[Register promotion](OPERATIONS.md#register-promotion).
+
+Proof: the pass must rebuild the statement stream of each original function
+without the local copy (`roundtrip`). The scratch form of the pass made tree 3
+(`ppu5-rpp3-20261210`) from `ppu5-mainlift-20261204`. The module gives the
+same bytes as that tree for each of its 10 units, with the 14 pinned
+functions of 2026-12-10.
+
+Check: `python scripts/check_ppu_register_promotion.py`. It has four parts.
+Part 1 runs unit tests on synthetic lifted functions. It also compiles the
+synthetic unit in the original form and in the promoted form. Each of the 6
+controls must fail one unit test: the four bug classes, a promoted pinned
+function, and a dropped goto dirty set. Part 2 is a differential fuzz with
+fixed seeds. Each generated function runs in the original form and in each
+promoted form from the same start context. The observation hash and the end
+context must be equal. Part 3 needs `--tree DIR`. It compares each unit of a
+lifted tree with its promoted form: the header, the function sets, the pinned
+functions and the round trip of each promoted function. Part 4 needs
+`--tree DIR --size`. It compiles unit 003 in both forms and prints the size
+of the code of each object. The check does not fail on a size change.
+
+Measured result: -0.56 ms p50 (Welch t -1.30) with 4 runs in each arm. The
+result is not outside the noise. Without one death cam run of the reference
+arm: -0.97 ms, t -2.40. The rides used the scratch tree on 2026-12-10, exe
+`089a61522672` against exe `cdb7062d9047`. See section 5.7 of
+[Ride Frame Budget](research/RIDE_FRAME_BUDGET.md#57-measured-effect-on-the-frame-time).
+No ride used a build of this option.
