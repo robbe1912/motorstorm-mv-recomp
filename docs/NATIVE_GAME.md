@@ -977,3 +977,52 @@ tree below `build/generated`, it also verifies the identity of the two lifted
 bodies and compiles the adapter with the real generated header.
 
 Measured result: none. No run yet.
+
+
+## Native Havok synchronization
+
+Havok workers use `hkSemaphoreBusyWait` on the PPU (`func_00B15968`,
+`func_00B159D4`) and on SPU image 2 (`spu_0001_at_00F06000`, `0x0AA90`,
+`0x0AB50`). SPU image 2 also uses `cellSyncMutexLock` (`0x0AE98`) and
+`cellSyncMutexUnlock` (`0x0B050`). The lifted functions run 1,000-iteration
+delay loops and GETLLAR/PUTLLC spin loops. The opt-in binding
+`src/motorstorm/havok_sync.cpp` replaces these six functions with host atomic
+operations and wait/wake calls.
+
+Guest wire protocol. The semaphore word at `ea` is a big-endian 32-bit count.
+PPU entries read `ea` from `this + 4` in guest memory. SPU entries read `ea`
+from `this_ls + 4` in local store and verify 128-byte alignment of
+`this_ls + 128`. `acquire` decrements a positive count or spins briefly and
+parks on the guest word with a 1 ms fallback timeout (`WaitOnAddress` on
+Windows, `futex` on Linux). `release(count)` returns immediately when
+`count <= 0`, adds `count` in one atomic transaction, and wakes one waiter for
+`count == 1` or all waiters otherwise. `cellSyncMutexLock` and
+`cellSyncMutexUnlock` use the big-endian ticket layout of `cellSync.c`
+(`m_freed` in the high 16 bits, `m_order` in the low 16 bits), return
+`0x80410110` on bad alignment and `0x80410111` on null EA in lifted check
+order, broadcast the return code across all four words of `r3`, and return via
+`SPU_RET`.
+
+Coherency and fallback. Every atomic write runs inside `spu_lockline_lock()`
+and calls `spu_coh_notify_write(ea)` when `spu_coh_is_reserved(ea)` is
+nonzero. Mode `0`, an unset `MS_NATIVE_HAVOK_SYNC`, a failed SPU local-store
+code matcher, bad alignment, a nonzero high 32-bit EA, or an address outside
+valid guest RAM falls back to the renamed lifted original function.
+
+Switches and build. Build with
+`python scripts/project.py build --native-havok-sync`, which sets
+`PORT_NATIVE_HAVOK_SYNC=ON` for the verified production ELF and records
+`native_havok_sync` in `build_identity.json`. Launch with
+`python scripts/run.py --native-havok-sync 1` (default `0`). The launcher sets
+`MS_NATIVE_HAVOK_SYNC` and rejects mode `1` on a build without
+`native_havok_sync`. Any value of `MS_NATIVE_HAVOK_SYNC` other than `0` or `1`
+prints an error to `stderr` and exits nonzero. Counter lines print as
+`[native-havok-sync] ppu_acq=A ppu_park=B ppu_rel=C spu_acq=D spu_park=E spu_rel=F spu_lock=G spu_unlock=H fallbacks=K`.
+See [Native Havok sync](OPERATIONS.md#native-havok-sync).
+
+Check: `python scripts/check_native_havok_sync.py`. It audits the wiring,
+launcher, contracts, multi-threaded PPU and SPU semaphore and mutex stress
+tests, coherency locking, fallback rules, source mutants, and lifted body
+identities when generated trees exist.
+
+Measured result: none. No game run yet.
