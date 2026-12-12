@@ -719,6 +719,32 @@ rule is in [Native memory copy](NATIVE_GAME.md#native-memory-copy).
 `python scripts/check_native_memory_copy.py` checks the launcher lines, the
 registration, the adapter and the two lifted bodies.
 
+### Native Havok sync
+
+Four Havok SPU tasks (`spu_0001_at_00F06000`, image 2) and two Havok PPU
+workers spend spin time in lifted `hkSemaphoreBusyWait` delay loops and SPU
+`cellSyncMutexLock` spin loops. An opt-in binding replaces those six lifted
+functions with host atomics and wait/wake primitives while keeping guest
+memory wire compatibility.
+
+Build with `python scripts/project.py build --native-havok-sync`. This binds
+the six functions (`func_00B15968`, `func_00B159D4`, `0x0AA90`, `0x0AB50`,
+`0x0AE98`, `0x0B050`) to `src/motorstorm/havok_sync.cpp` and records
+`native_havok_sync` in `build_identity.json`. Start with
+`--native-havok-sync 1`. `--native-havok-sync 0` is the default and keeps the
+lifted functions. The launcher sets `MS_NATIVE_HAVOK_SYNC` and records it in
+`launch.json`. Mode `1` requires a build with `native_havok_sync`. Without
+that build, the launcher stops and starts no process.
+
+When active, the adapter prints counters to `native.err` at power-of-2
+checkpoints and at exit:
+`[native-havok-sync] ppu_acq=A ppu_park=B ppu_rel=C spu_acq=D spu_park=E spu_rel=F spu_lock=G spu_unlock=H fallbacks=K`.
+Details are in [Native Havok synchronization](NATIVE_GAME.md#native-havok-synchronization).
+
+`python scripts/check_native_havok_sync.py` checks the launcher lines, the
+registration, the adapter, cross-thread stress tests, coherency locking,
+mutants, and the six lifted bodies.
+
 ### Present limit (issue 481)
 
 The game takes the frame delta of the vehicle physics from real time (issue

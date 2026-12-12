@@ -85,6 +85,43 @@ MEMCPY = Contract(PRODUCTION.elf_sha256,
 FW_MEMCPY = Contract(PRODUCTION.elf_sha256,
     '82a55632dbbb03ea053a49c2fca299f31cfa7f332712ff12a5ff568208a1e894',
     'func_00C7C724', 'game_original_fw_memcpy', 'motorstorm_fw_memcpy')
+# Native Havok busy-wait semaphore (PPU and SPU image 2) and SPU cellSyncMutex.
+HAVOK_SEM_PPU_ACQUIRE = Contract(PRODUCTION.elf_sha256,
+    '04aba1431d5f77ba9a2807afa749e4bd6a5305f84fdf3f5a191a76f131eb9d2f',
+    'func_00B15968', 'game_original_havok_sem_ppu_acquire', 'motorstorm_havok_sem_ppu_acquire')
+HAVOK_SEM_PPU_RELEASE = Contract(PRODUCTION.elf_sha256,
+    '1737cf7c7f8852424bc25834af06cc8bec1621020bad70982ed731b23f97931e',
+    'func_00B159D4', 'game_original_havok_sem_ppu_release', 'motorstorm_havok_sem_ppu_release')
+HAVOK_SEM_SPU_ACQUIRE = Contract(PRODUCTION.elf_sha256,
+    '414cc7b03694fba44daf3a6e7b95ab08e6c498ff0ebf020648b8ea2ddb1cb58e',
+    'spu_0001_at_00F06000_spu_func_0000AA90',
+    'game_original_havok_sem_spu_acquire', 'motorstorm_havok_sem_spu_acquire',
+    context='spu_context', directory='spu/spu_0001_at_00F06000',
+    matcher='game_havok_sem_spu_acquire_code_matches',
+    windows=((0xf0db90, 0xaa90, 188),))
+HAVOK_SEM_SPU_RELEASE = Contract(PRODUCTION.elf_sha256,
+    '0687bfa722a9e65e67f4404d2b804010a6630b5c8e60728617f7397b394d1604',
+    'spu_0001_at_00F06000_spu_func_0000AB50',
+    'game_original_havok_sem_spu_release', 'motorstorm_havok_sem_spu_release',
+    context='spu_context', directory='spu/spu_0001_at_00F06000',
+    matcher='game_havok_sem_spu_release_code_matches',
+    windows=((0xf0dc50, 0xab50, 156),))
+HAVOK_MUTEX_SPU_LOCK = Contract(PRODUCTION.elf_sha256,
+    '90453605b0d8f4813d1394bd26ba5aa5e5ba815afcfc391ad0df1c3b19e77f40',
+    'spu_0001_at_00F06000_spu_func_0000AE98',
+    'game_original_havok_mutex_spu_lock', 'motorstorm_havok_mutex_spu_lock',
+    context='spu_context', directory='spu/spu_0001_at_00F06000',
+    matcher='game_havok_mutex_spu_lock_code_matches',
+    windows=((0xf0df98, 0xae98, 440),))
+HAVOK_MUTEX_SPU_UNLOCK = Contract(PRODUCTION.elf_sha256,
+    'f2698c01fc30a315d95b2429041326c2a52e8fbfe2a56c1333401f98c01c8cfe',
+    'spu_0001_at_00F06000_spu_func_0000B050',
+    'game_original_havok_mutex_spu_unlock', 'motorstorm_havok_mutex_spu_unlock',
+    context='spu_context', directory='spu/spu_0001_at_00F06000',
+    matcher='game_havok_mutex_spu_unlock_code_matches',
+    windows=((0xf0e150, 0xb050, 292),))
+HAVOK_SYNC = (HAVOK_SEM_PPU_ACQUIRE, HAVOK_SEM_PPU_RELEASE, HAVOK_SEM_SPU_ACQUIRE,
+    HAVOK_SEM_SPU_RELEASE, HAVOK_MUTEX_SPU_LOCK, HAVOK_MUTEX_SPU_UNLOCK)
 # DT4 and DT5 of issue #341: the main game timer, the countdown and the 1/60 s UI
 # step use measured time.
 FRAME_COUNTDOWN = Contract(PRODUCTION.elf_sha256,
@@ -298,7 +335,7 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
         raise ValueError('Unsupported original ELF identity for native game binding')
     known = tuple(known_contracts) if known_contracts is not None else (
         (*VEHICLE_STEP_OBSERVERS, PRODUCTION, JOB_WAIT, VISIBILITY, VISIBILITY_BATCH, PCM_CUBIC, PARTICLE_RANDOM, PARTICLE_RANDOM_INIT, PARTICLE_COLLISION, VEHICLE_UPDATE,
-         PARTICLE_KERNEL, PVS_JOB, DEPTH_OBSERVER, QUEUE_RESET, QUEUE_RESET_MULTI, QUEUE_INIT, QUEUE_ADD_JOB, FRAME_COUNTDOWN, FRAME_TIME, MENU_VIDEO, MEMCPY, FW_MEMCPY, MENU_LANGUAGE, HAVOK_THREADS) if elf_sha == PRODUCTION.elf_sha256 else selected)
+         PARTICLE_KERNEL, PVS_JOB, *HAVOK_SYNC, DEPTH_OBSERVER, QUEUE_RESET, QUEUE_RESET_MULTI, QUEUE_INIT, QUEUE_ADD_JOB, FRAME_COUNTDOWN, FRAME_TIME, MENU_VIDEO, MEMCPY, FW_MEMCPY, MENU_LANGUAGE, HAVOK_THREADS) if elf_sha == PRODUCTION.elf_sha256 else selected)
     # Older observer copies used the same verified body without byte tracing.
     # Admit only that exact legacy recipe when enabling/disabling this feature.
     known = tuple(dict.fromkeys((*known, *selected,
@@ -428,6 +465,8 @@ def main():
                         help='Bind the measured game step, race countdown and UI step')
     parser.add_argument('--havok-threads', action='store_true')
     parser.add_argument('--native-memory-copy', action='store_true')
+    parser.add_argument('--native-havok-sync', action='store_true',
+                        help='Bind the native Havok busy-wait semaphore and SPU sync mutex')
     parser.add_argument('--queue-call-observation', action='store_true',
                         help='Observe verified queue reset/init/publication calls')
     parser.add_argument('--particle-random', action='store_true',
@@ -456,6 +495,8 @@ def main():
         selected.extend(VEHICLE_STEP_OBSERVERS)
     if args.native_memory_copy:
         selected.extend((MEMCPY, FW_MEMCPY))
+    if args.native_havok_sync:
+        selected.extend(HAVOK_SYNC)
     if args.depth_observer:
         selected.append(DEPTH_OBSERVER)
     if args.queue_call_observation:
