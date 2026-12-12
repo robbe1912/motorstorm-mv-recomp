@@ -1073,34 +1073,72 @@ static void checkDynamicFps(const char *capture) {
     check(text.find("steps=241 dropped_us=0 pace_us=0 substep_k=720") != std::string::npos,
           "dynamic-fps: [dt5] line shows 240 Hz grid and forced substep_k=720");
 
-    // Model of the guest code at 0x8A34BC (VehicleAction::applyActionPreUpdate):
-    // half = T1_step * 0.5f. If half > cap: count = 8, unit = half / 8.
+    // Model of the guest code at 0x8A34BC (VehicleAction::applyActionPreUpdate)
+    // with the Havok clamp (0x3D50456C = 0.050847456 s) and the fixed cap unit
+    // word at GOT 0xE915B4 (0x3B08C2E2 = 0.00208681f s).
+    // When half > cap: count = 8, unit = 0.00208681f (fixed word at 0xE915B4).
     // Else: count = ceil(half * k), unit = half / count.
-    // With MS_DYNAMIC_FPS=1 (grid 240 + uncap, or measured + uncap), check
-    // each T1 step from 4 ms to 60 ms; for 8.3 ms to 50 ms on the 240 Hz grid
-    // (quantized to multiples of 4.167 ms) with uncap, unit is in [2.00 ms, 2.09 ms].
+    // Mode 8 (MS_VEHICLE_SUBSTEPS=8) writes k = 7.5 / half for 14 ms < t1 < 28 ms
+    // (14,000 us < stepUs < 28,000 us), else restores elfK = 479.200012f.
+    const float havokClamp = bitsFloat(0x3D50456Cu);
     const float elfCap = 0.01669449f;
+    const float elfCapUnit = bitsFloat(0x3B08C2E2u);
     const float infCap = bitsFloat(substepCapUncapBits);
     const float elfK = 479.200012f;
-    const double stepsMs[] = {4.0, 8.334, 12.501, 16.668, 20.835, 25.002,
-                              29.169, 33.336, 37.503, 41.670, 45.837, 50.004, 60.0};
-    for (const double ms : stepsMs) {
-        const float t1 = static_cast<float>(ms * 1e-3);
+    struct ModelRow {
+        const char *label;
+        double rawMs;
+        bool onGrid240;
+        bool mode8;
+        bool uncap;
+        int expectedCount;
+        double expectedUnitMs;
+    };
+    const ModelRow rows[] = {
+        // Base (measured, mode 0, cap on): above cap -> count 8, fixed unit 2.0868 ms.
+        {"base 16.668 ms", 16.668, false, false, false, 4, 2.0835},
+        {"base 33.336 ms", 33.336, false, false, false, 8, 2.0835},
+        {"base 50.000 ms", 50.000, false, false, false, 8, 2.0868},
+        {"base 66.667 ms (clamped)", 66.667, false, false, false, 8, 2.0868},
+        // Uncap only (measured, mode 0, uncap on): Havok clamp caps count at 13.
+        {"uncap 16.668 ms", 16.668, false, false, true, 4, 2.0835},
+        {"uncap 50.000 ms", 50.000, false, false, true, 12, 2.0833},
+        {"uncap 66.667 ms (clamped)", 66.667, false, false, true, 13, 1.9557},
+        // Preset (240 Hz grid, mode 8, uncap on):
+        // - 16.668 ms and 20.835 ms are in (14 ms, 28 ms) -> mode 8 gives count 8, unit = half / 8.
+        // - 50.004 ms (cap 12 steps) -> count 12, unit 2.0835 ms.
+        // - 66.667 ms on 240 Hz grid caps at 12 steps (50.004 ms) -> count 12, unit 2.0835 ms.
+        {"preset 8.334 ms", 8.334, true, true, true, 2, 2.0835},
+        {"preset 16.668 ms (mode 8)", 16.668, true, true, true, 8, 1.0418},
+        {"preset 20.835 ms (mode 8)", 20.835, true, true, true, 8, 1.3022},
+        {"preset 33.336 ms", 33.336, true, true, true, 8, 2.0835},
+        {"preset 50.004 ms", 50.004, true, true, true, 12, 2.0835},
+        {"preset 66.667 ms (grid cap)", 66.667, true, true, true, 12, 2.0835},
+        // Preset with explicit MS_VEHICLE_SUBSTEPS=0 (240 Hz grid, mode 0, uncap on).
+        {"preset-no-mode8 16.668 ms", 16.668, true, false, true, 4, 2.0835},
+        // Preset with explicit MS_VEHICLE_SUBSTEP_UNCAP=0 (240 Hz grid, mode 8, cap on).
+        {"preset-capped 50.004 ms", 50.004, true, true, false, 8, 2.0868},
+    };
+    for (const ModelRow &row : rows) {
+        double stepMs = row.rawMs;
+        if (row.onGrid240) {
+            const long long steps = std::llround(stepMs * 1000.0 / 4167.0);
+            const long long clampedSteps = steps > 12 ? 12 : (steps < 1 ? 1 : steps);
+            stepMs = static_cast<double>(clampedSteps * 4167) * 1e-3;
+        }
+        float t1 = static_cast<float>(stepMs * 1e-3);
+        if (t1 > havokClamp)
+            t1 = havokClamp;
         const float half = 0.5f * t1;
-        // Base (no uncap, elfK)
-        const int baseCount = (half > elfCap) ? 8 : static_cast<int>(std::ceil(half * elfK));
-        const double baseUnitMs = (half / static_cast<float>(baseCount)) * 1000.0;
-        // Uncap only (infCap, elfK)
-        const int uncapCount = (half > infCap) ? 8 : static_cast<int>(std::ceil(half * elfK));
-        const double uncapUnitMs = (half / static_cast<float>(uncapCount)) * 1000.0;
-        if (ms >= 8.3 && ms <= 50.1) {
-            check(uncapUnitMs >= 2.00 && uncapUnitMs <= 2.09,
-                  "model 0x8A34BC: preset unit is in [2.00 ms, 2.09 ms] for 8.3..50 ms");
-        }
-        if (ms > 34.0) {
-            check(baseUnitMs > 2.09 && uncapCount > 8,
-                  "model 0x8A34BC: below 30 FPS base unit grows while uncap raises count");
-        }
+        const float cap = row.uncap ? infCap : elfCap;
+        const bool inMode8 = row.mode8 && (stepMs > 14.0 && stepMs < 28.0);
+        const float k = inMode8 ? (7.5f / half) : elfK;
+        const int count = (half > cap) ? 8 : static_cast<int>(std::ceil(half * k));
+        const double unitMs =
+            ((half > cap) ? static_cast<double>(elfCapUnit) : static_cast<double>(half / static_cast<float>(count))) *
+            1000.0;
+        check(count == row.expectedCount, row.label);
+        check(std::fabs(unitMs - row.expectedUnitMs) < 0.001, row.label);
     }
 }
 

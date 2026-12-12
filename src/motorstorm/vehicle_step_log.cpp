@@ -43,37 +43,48 @@ bool logging() {
 }
 
 // VehicleAction::applyActionPreUpdate(float) 0x8A34BC stores the iteration
-// count of Vehicle::update at this + 0x0C (stw at 0x8A3558 and 0x8A36FC).
+// count of Vehicle::update at this + 0x0C (stw at 0x8A3558 and 0x8A36FC) and
+// the step unit in seconds at this + 0x10.
 constexpr std::uint64_t count_offset = 0x0C;
+constexpr std::uint64_t unit_offset = 0x10;
 // An argument above this value selects the fixed count 8 (lfs at 0x8A34E0).
 constexpr float fixed_limit = 0.01669449f;
-// Buckets 0..6 hold exact counts. Bucket 7 holds 7 and more.
+// Substep buckets 0..6 hold exact counts; bucket 7 holds 7 and more.
 constexpr std::size_t buckets = 8;
+// Iteration count buckets 0..12 hold exact counts; bucket 13 holds 13 and more.
+constexpr std::size_t count_buckets = 14;
+
+float bitsToFloat(std::uint32_t bits) {
+    float value = 0.0f;
+    std::memcpy(&value, &bits, sizeof(value));
+    return value;
+}
 
 struct Counts {
-    std::uint64_t frames = 0;           // HavokUpdate calls with one step or more
-    std::uint64_t skipped = 0;          // HavokUpdate calls without a step
-    std::uint64_t substeps[buckets]{};  // HavokSystem::Update calls per frame
-    std::uint64_t pre = 0;              // applyActionPreUpdate calls
-    std::uint64_t fixed = 0;            // of them with an argument above fixed_limit
-    std::uint64_t counts[buckets]{};    // iteration count of Vehicle::update
-    std::uint64_t velocities = 0;       // applyActionPostPostUpdate calls
-    std::uint64_t car = 0;              // applyCarAction calls
-    std::uint64_t bike = 0;             // applyBikeAction calls
-    std::uint32_t chassis_max = 0;      // car + bike calls of one frame
-    double dt_sum = 0.0, dt_max = 0.0;  // argument of applyActionPreUpdate, seconds
+    std::uint64_t frames = 0;                 // HavokUpdate calls with one step or more
+    std::uint64_t skipped = 0;                // HavokUpdate calls without a step
+    std::uint64_t substeps[buckets]{};        // HavokSystem::Update calls per frame
+    std::uint64_t pre = 0;                    // applyActionPreUpdate calls
+    std::uint64_t fixed = 0;                  // of them with an argument above fixed_limit
+    std::uint64_t counts[count_buckets]{};    // iteration count of Vehicle::update (0..13+)
+    std::uint64_t velocities = 0;             // applyActionPostPostUpdate calls
+    std::uint64_t car = 0;                    // applyCarAction calls
+    std::uint64_t bike = 0;                   // applyBikeAction calls
+    std::uint32_t chassis_max = 0;            // car + bike calls of one frame
+    double dt_sum = 0.0, dt_max = 0.0;        // argument of applyActionPreUpdate, seconds
+    double unit_sum = 0.0, unit_max = 0.0;    // stored unit at action + 0x10, seconds
 };
 Counts counts{};
 // Calls since the start of the HavokUpdate call that runs now.
 struct Frame { std::uint32_t substeps = 0, chassis = 0; } frame;
 
-void add(std::uint64_t* histogram, std::uint64_t value) {
-    ++histogram[value < buckets ? static_cast<std::size_t>(value) : buckets - 1];
+void add(std::uint64_t* histogram, std::size_t size, std::uint64_t value) {
+    ++histogram[value < size ? static_cast<std::size_t>(value) : size - 1];
 }
 
-void histogram(char* text, std::size_t capacity, const std::uint64_t* values) {
+void histogram(char* text, std::size_t capacity, const std::uint64_t* values, std::size_t size) {
     std::size_t used = 0;
-    for (std::size_t index = 0; index != buckets; ++index) {
+    for (std::size_t index = 0; index != size; ++index) {
         const int written = std::snprintf(text + used, capacity - used, index == 0 ? "%llu" : "/%llu",
                                           static_cast<unsigned long long>(values[index]));
         if (written < 0 || static_cast<std::size_t>(written) >= capacity - used)
@@ -84,16 +95,18 @@ void histogram(char* text, std::size_t capacity, const std::uint64_t* values) {
 
 // One line for each second of the thread that calls HavokUpdate: the frame
 // count, the two histograms, the call counts, and the mean and the maximum of
-// the half step in milliseconds. The first line comes after the first full
-// second.
+// the half step and stored unit in milliseconds. The first line comes after the
+// first full second.
 void print(std::int64_t elapsedUs) {
-    char substeps[192], countsText[192];
-    histogram(substeps, sizeof(substeps), counts.substeps);
-    histogram(countsText, sizeof(countsText), counts.counts);
+    char substeps[192], countsText[256];
+    histogram(substeps, sizeof(substeps), counts.substeps, buckets);
+    histogram(countsText, sizeof(countsText), counts.counts, count_buckets);
     const double mean = counts.pre ? counts.dt_sum / static_cast<double>(counts.pre) : 0.0;
+    const double unitMean = counts.pre ? counts.unit_sum / static_cast<double>(counts.pre) : 0.0;
     std::fprintf(stderr,
                  "[vstep] wall_us=%lld frames=%llu skip=%llu substeps=%s pre=%llu fixed=%llu n=%s "
-                 "vel=%llu chassis=%llu car=%llu bike=%llu chassis_max_frame=%u pre_dt_ms=%.3f/%.3f\n",
+                 "vel=%llu chassis=%llu car=%llu bike=%llu chassis_max_frame=%u "
+                 "pre_dt_ms=%.3f/%.3f unit_ms=%.3f/%.3f\n",
                  static_cast<long long>(elapsedUs),
                  static_cast<unsigned long long>(counts.frames),
                  static_cast<unsigned long long>(counts.skipped), substeps,
@@ -104,7 +117,7 @@ void print(std::int64_t elapsedUs) {
                  static_cast<unsigned long long>(counts.car),
                  static_cast<unsigned long long>(counts.bike),
                  static_cast<unsigned>(counts.chassis_max), mean * 1000.0,
-                 counts.dt_max * 1000.0);
+                 counts.dt_max * 1000.0, unitMean * 1000.0, counts.unit_max * 1000.0);
     counts = Counts{};
 }
 } // namespace
@@ -120,7 +133,7 @@ void motorstorm_observe_havok_update(ppu_context* context) {
         ++counts.skipped;
     else
         ++counts.frames;
-    add(counts.substeps, frame.substeps);
+    add(counts.substeps, buckets, frame.substeps);
     if (frame.chassis > counts.chassis_max) counts.chassis_max = frame.chassis;
     frame = Frame{};
     static std::chrono::steady_clock::time_point lineStart{};
@@ -156,7 +169,10 @@ void motorstorm_observe_action_pre_update(ppu_context* context) {
     if (dt > fixed_limit) ++counts.fixed;
     counts.dt_sum += dt;
     if (dt > counts.dt_max) counts.dt_max = dt;
-    add(counts.counts, vm_read32(action + count_offset));
+    add(counts.counts, count_buckets, vm_read32(action + count_offset));
+    const double unit = bitsToFloat(vm_read32(action + unit_offset));
+    counts.unit_sum += unit;
+    if (unit > counts.unit_max) counts.unit_max = unit;
 }
 
 // VehicleAction::applyActionPostPostUpdate() 0x8A3CEC: sets the velocity of

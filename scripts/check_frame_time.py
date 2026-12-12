@@ -68,13 +68,16 @@ SITES = (
 # The words of the first seven sites, the readers of 1/30 s: three words. The
 # wrapper writes the time of T1 in the frame, in seconds, into each.
 SECOND_WORDS = (SITES[0][2], SITES[1][2], SITES[6][2])
-# opcode: mnemonic of the D-form loads and stores, and of the two forms that
+# opcode: mnemonic of the D-form loads and stores, and of the forms that
 # make an address from the TOC register.
 D_FORM = {32: "lwz", 33: "lwzu", 34: "lbz", 35: "lbzu", 36: "stw", 37: "stwu", 38: "stb", 39: "stbu",
-          40: "lhz", 41: "lhzu", 42: "lha", 44: "sth", 45: "sthu", 48: "lfs", 49: "lfsu", 50: "lfd",
-          51: "lfdu", 52: "stfs", 53: "stfsu", 54: "stfd", 55: "stfdu", 14: "addi", 12: "addic", 15: "addis"}
-DOUBLE = {50, 54}  # lfd, stfd: 8 bytes
-DS_FORM = {44: "lwa", 58: "ld", 62: "std"}  # displacement = field * 4; ld and std read 8 bytes
+          40: "lhz", 41: "lhzu", 42: "lha", 43: "lhau", 44: "sth", 45: "sthu", 46: "lmw", 47: "stmw",
+          48: "lfs", 49: "lfsu", 50: "lfd", 51: "lfdu", 52: "stfs", 53: "stfsu", 54: "stfd", 55: "stfdu",
+          14: "addi", 12: "addic", 13: "addic.", 15: "addis"}
+DOUBLE = {50, 51, 54, 55}  # lfd, lfdu, stfd, stfdu: 8 bytes
+MULTIPLE = {46, 47}  # lmw, stmw: (32 - RT) * 4 bytes
+# DS-form loads and stores: primary opcode 58 (ld=0, ldu=1, lwa=2) and 62 (std=0, stdu=1).
+DS_FORM = {58, 62}
 # opcode 56, 57, 60 and 61 are the paired-single loads and stores of the PPU.
 # The displacement is not read here, so each one is an access without a displacement.
 PSQ = {56, 57, 60, 61}
@@ -119,11 +122,14 @@ class Elf:
     def word(self, address):
         return struct.unpack(">I", self.read(address, 4))[0]
 
-    def words(self, header):
+    def words_range(self, address, size):
         words = array.array("I")
-        words.frombytes(self.read(header[3], header[5] & ~3))
+        words.frombytes(self.read(address, size & ~3))
         words.byteswap()
         return words
+
+    def words(self, header):
+        return self.words_range(header[3], header[5])
 
     def functions(self):
         """The starts of the function symbols with a size, and their names."""
@@ -143,38 +149,74 @@ class Elf:
         return dict(struct.iter_unpack(">II", self.read(section[3], section[5] & ~7)))
 
 
+def sign16(value):
+    return value - 0x10000 if value >= 0x8000 else value
+
+
+def decode_ds(word):
+    """Return (mnemonic, signed_displacement, width) for a DS-form word."""
+    opcode = word >> 26
+    xo = word & 0x3
+    disp = sign16(word & 0xFFFC)
+    if opcode == 58:
+        if xo == 2:
+            return ("lwa", disp, 4)
+        return ("ldu" if xo == 1 else "ld", disp, 8)
+    return ("stdu" if xo == 1 else "std", disp, 8)
+
+
+def touches_word(start, width, displacement):
+    """Does an access of width bytes at start overlap the 4-byte word at displacement?"""
+    return start < displacement + 4 and start + width > displacement
+
+
 def reaches(hit, displacement):
     """Does a load or a store with the TOC as base register touch the word at the displacement?"""
     _, mnemonic, field, width = hit
     if mnemonic == "addis":
         # addis rD, r2, 0 gives the TOC address. Any other value lies more than 32 KiB away.
         return field == 0
-    return field == displacement or (width == 8 and field == displacement - 4)
+    return touches_word(field, width, displacement)
 
 
 def formed(elf, starts, hit, displacement):
-    """addi rD, r2, d makes an address. Does a load or a store of the rest of the
-    function through rD touch the word? The scan stops at the next function."""
+    """addi/addic/addic. rD, r2, d makes an address. Does a load or a store of
+    the rest of the function through rD (or a register copied from rD) touch the
+    word? Unresolved indexed accesses through a derived register return True so
+    the gate never certifies a sole reader on an incomplete scan."""
     address, _, field, _ = hit
     target = elf.word(address) >> 21 & 0x1F
     following = bisect.bisect_right(starts, address)
     end = min(starts[following], address + 0x4000) if following < len(starts) else address + 0x4000
     if target == 0:  # r0 is no base register in the D form: an indexed access is possible
         return True
+    derived = {target}
     for other in range(address + 4, end, 4):
         word = elf.word(other)
         opcode = word >> 26
-        if word >> 16 & 0x1F != target:
+        ra = word >> 16 & 0x1F
+        rt = word >> 21 & 0x1F
+        rb = word >> 11 & 0x1F
+        # Track register copies (mr rA, rS is ori/or rA, rS, rS -> opcode 31, xo 444).
+        if opcode == 31 and (word >> 1 & 0x3FF) == 444 and rt == rb and rt in derived:
+            derived.add(ra)
             continue
-        if opcode in D_FORM and opcode not in (12, 14, 15):
-            offset = word & 0xFFFF
-            offset = offset - 0x10000 if offset >= 0x8000 else offset
+        if opcode == 31 and (ra in derived or (rb in derived and (word >> 1 & 0x3FF) not in NO_INDEX)):
+            # Indexed load/store through a TOC-derived register: cannot bound statically.
+            xo = word >> 1 & 0x3FF
+            if xo in (23, 55, 87, 119, 151, 183, 215, 247, 279, 311, 343, 375, 407, 439,
+                      535, 567, 599, 631, 663, 695, 727, 759, 341, 373, 21, 53, 149, 181):
+                return True
+        if ra not in derived:
+            continue
+        if opcode in D_FORM and opcode not in (12, 13, 14, 15):
+            offset = sign16(word & 0xFFFF)
+            width = (32 - rt) * 4 if opcode in MULTIPLE else (8 if opcode in DOUBLE else 4)
         elif opcode in DS_FORM:
-            offset = word & 0xFFFC
+            _, offset, width = decode_ds(word)
         else:
             continue
-        wide = opcode in DOUBLE or opcode in DS_FORM and opcode != 44
-        if field + offset == displacement or (wide and field + offset == displacement - 4):
+        if touches_word(field + offset, width, displacement):
             return True
     return False
 
@@ -216,20 +258,38 @@ def check_sites(path):
         f"0x{ramp + 4:06X} does not add the ramp word and store it to +0x04: {after}")
     print(f"PASS: 0x{ramp:06X} adds the word and stores it to +0x04")
 
-    # 2. Each instruction of the executable sections with r2 as a base register.
+    # 2. Each instruction of every executable PT_LOAD segment with r2 as a base register.
+    # Non-SHF_EXECINSTR sections that share a PF_X PT_LOAD page (.eh_frame,
+    # .gcc_except_table, .rodata.*) hold data, not instructions; unsectioned
+    # bytes inside PF_X PT_LOAD remain in scope.
+    non_exec_sections = [
+        (header[3], header[3] + header[5])
+        for header in elf.headers
+        if header[5] > 0 and header[3] > 0 and not (header[2] & 0x4)
+    ]
+
+    def in_non_exec_section(va):
+        return any(start <= va < end for start, end in non_exec_sections)
+
     hits, unknown, callers = [], [], defaultdict(set)
-    for header in elf.headers:
-        if not header[2] & 4:  # SHF_EXECINSTR
+    for segment in elf.loads:
+        if not segment[1] & 1:  # PF_X
             continue
-        for index, word in enumerate(elf.words(header)):
-            address, opcode = header[3] + 4 * index, word >> 26
+        seg_vaddr, seg_filesz = segment[3], segment[5]
+        for index, word in enumerate(elf.words_range(seg_vaddr, seg_filesz)):
+            address, opcode = seg_vaddr + 4 * index, word >> 26
+            if in_non_exec_section(address):
+                continue
             base = word >> 16 & 0x1F  # RA: the base register of the D, DS and W forms
             field = word & 0xFFFF
             if opcode in D_FORM and base == 2:
-                displacement = field - 0x10000 if field >= 0x8000 else field
-                hits.append((address, D_FORM[opcode], displacement, 8 if opcode in DOUBLE else 4))
+                displacement = sign16(field)
+                rt = word >> 21 & 0x1F
+                width = (32 - rt) * 4 if opcode in MULTIPLE else (8 if opcode in DOUBLE else 4)
+                hits.append((address, D_FORM[opcode], displacement, width))
             elif opcode in DS_FORM and base == 2:
-                hits.append((address, DS_FORM[opcode], word & 0xFFFC, 4 if opcode == 44 else 8))
+                mnemonic, displacement, width = decode_ds(word)
+                hits.append((address, mnemonic, displacement, width))
             elif opcode in PSQ and base == 2:
                 unknown.append(address)
             elif opcode == 31 and (base == 2 or (word >> 11 & 0x1F == 2 and word >> 1 & 0x3FF not in NO_INDEX)):
@@ -240,7 +300,7 @@ def check_sites(path):
                 li = word & 0x3FFFFFC
                 callers[owner(address + (li - 0x4000000 if li >= 0x2000000 else li))].add(owner(address))
     # An indexed access reaches any word: its address is not in the instruction.
-    assert not unknown, f"an indexed or a paired load or store uses r2: {[f'0x{a:06X}' for a in unknown]}"
+    assert not unknown, f"unresolved indexed or paired load/store uses r2: {[f'0x{a:06X}' for a in unknown]}"
 
     # The TOC of a function is the TOC of its descriptor, else the TOC of its callers.
     tocs = dict(elf.descriptors())
@@ -263,7 +323,7 @@ def check_sites(path):
                 if function in tocs and tocs[function] != base:
                     continue
                 displacement = word - base
-                if hit[1] in ("addi", "addic"):
+                if hit[1] in ("addi", "addic", "addic."):
                     reached = (0 <= displacement - hit[2] <= ADDRESS_WINDOW
                                and formed(elf, starts, hit, displacement))
                 else:
