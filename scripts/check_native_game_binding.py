@@ -244,13 +244,13 @@ def main():
         # A second SPU tree: the spu directory of the first tree is not an input of that build.
         (source/'spu').mkdir()
         (source/'spu'/'spu_recomp.c').write_text('int first_tree_image;\n')
-        second = base/'second'
-        (second/'spu').mkdir(parents=True)
-        (second/'spu'/'spu_recomp.c').write_text('int second_tree_image;\n')
-        prepare(source, base/'split', elf, base/'split.json', contract, spu_generated=second)
+        second_spu = base/'second'
+        (second_spu/'spu').mkdir(parents=True)
+        (second_spu/'spu'/'spu_recomp.c').write_text('int second_tree_image;\n')
+        prepare(source, base/'split', elf, base/'split.json', contract, spu_generated=second_spu)
         assert (base/'split'/'spu'/'spu_recomp.c').read_text() == 'int second_tree_image;\n'
         rejects(lambda: prepare(source, base/'split', elf, base/'split.json', contract), 'changed or stale')
-        prepare(source, base/'split', elf, base/'split.json', contract, spu_generated=second)
+        prepare(source, base/'split', elf, base/'split.json', contract, spu_generated=second_spu)
         # The same root for both trees is one input.
         prepare(source, base/'one-root', elf, base/'one-root.json', contract, spu_generated=source/'spu'/'..')
         assert (base/'one-root'/'spu'/'spu_recomp.c').read_text() == 'int first_tree_image;\n'
@@ -260,7 +260,11 @@ def main():
         (lifted/'ppu').mkdir(parents=True)
         (lifted/'ppu/ppu_recomp.h').write_text(
             '#pragma once\n#include <cstdint>\n'
-            'struct ppu_context { int value; uint64_t gpr[32]; uint32_t cr, reserve_addr; };\n')
+            'struct ppu_context { int value; uint64_t gpr[32]; uint32_t cr, reserve_addr; };\n'
+            'void callee(ppu_context*);\n'
+            'void func_006BEAE0(ppu_context*);\n'
+            'void func_00111111(ppu_context*);\n'
+            'void func_00111112(ppu_context*);\n')
         first_unit = lifted/'ppu/ppu_recomp.cpp_000.cpp'
         first_code = (b'#include "ppu_recomp.h"\n'+body+b'\n'+second_body+b'\n'
             b'void func_00111111(ppu_context* ctx) {\n ctx->gpr[1] = ctx->gpr[1] + 1;\n callee(ctx); ctx->gpr[2] = 3;\n}\n')
@@ -321,6 +325,7 @@ def main():
         assert (copy/'ppu/ppu_recomp.cpp_001.cpp').read_bytes() == forms['ppu_recomp.cpp_001.cpp']+b'// unauthorized\n'
         assert first_unit.read_bytes() == first_code and second_unit.read_bytes() == second_code
         # The promoted copy compiles and gives the result of the original functions.
+        (copy/'ppu/ppu_recomp.cpp_001.cpp').write_bytes(forms['ppu_recomp.cpp_001.cpp'])
         promoted_copy(True)
         promotion_exe = base/('promotion-fixture.exe' if os.name=='nt' else 'promotion-fixture')
         caller = base/'promotion-caller.cpp'
