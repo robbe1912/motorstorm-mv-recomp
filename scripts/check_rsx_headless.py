@@ -77,6 +77,9 @@ def check_source_contract(text: str) -> None:
     pos_guard = init_body.index("if (!s_d3d.headless)")
     pos_win = init_body.index("create_window(width, height, title)")
     assert pos_read < pos_guard < pos_win, "create_window must be guarded by !s_d3d.headless after rsx_headless_read_once"
+    pos_init = init_body.index("if (init_d3d12(width, height) != 0)")
+    pos_unwind = init_body.index("release_d3d12_core_resources();", pos_init)
+    assert pos_win < pos_init < pos_unwind, "failed init_d3d12 must unwind core resources"
 
     d3d_body = slice_between(text, "static int init_d3d12(u32 width, u32 height)", "\n}\n")
     assert "if (!s_d3d.headless)" in d3d_body, "init_d3d12 must guard swap chain creation with !s_d3d.headless"
@@ -741,10 +744,43 @@ int main(int argc, char** argv) {
         CHECK(errors == 0);
     }
 
+    ID3D12Resource* rt0 = st->render_targets[0];
+    ID3D12Resource* rt1 = st->render_targets[1];
+    rt0->lpVtbl->AddRef(rt0);
+    rt1->lpVtbl->AddRef(rt1);
+
     rsx_d3d12_backend_shutdown();
+    CHECK(st->device == NULL);
+    CHECK(st->cmd_queue == NULL);
+    CHECK(st->rtv_heap == NULL);
+    CHECK(st->render_targets[0] == NULL);
+    CHECK(st->render_targets[1] == NULL);
+    CHECK(st->cmd_allocators[0] == NULL);
+    CHECK(st->cmd_allocators[1] == NULL);
+    CHECK(st->cmd_list == NULL);
+    CHECK(st->fence == NULL);
+    CHECK(st->fence_event == NULL);
+    CHECK(rt0->lpVtbl->Release(rt0) == 0);
+    CHECK(rt1->lpVtbl->Release(rt1) == 0);
+
     g_found_backend_windows = 0;
     EnumThreadWindows(GetCurrentThreadId(), count_backend_windows, 0);
     CHECK(g_found_backend_windows == 0);
+
+    /* Partial headless init failure (oversized offscreen target > 16384):
+     * device, cmd_queue, and rtv_heap succeed, then CreateCommittedResource
+     * fails. Unwind must release and clear every created core resource. */
+    int fail_rc = rsx_d3d12_backend_init(65536, 65536, "ms1-headless-fail");
+    CHECK(fail_rc == -1);
+    CHECK(st->device == NULL);
+    CHECK(st->cmd_queue == NULL);
+    CHECK(st->rtv_heap == NULL);
+    CHECK(st->render_targets[0] == NULL);
+    CHECK(st->render_targets[1] == NULL);
+    CHECK(st->cmd_allocators[0] == NULL);
+    CHECK(st->cmd_list == NULL);
+    CHECK(st->fence == NULL);
+    CHECK(st->fence_event == NULL);
     return 0;
 }
 """
