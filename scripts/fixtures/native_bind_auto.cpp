@@ -96,14 +96,18 @@ void reset_counters() {
     g_original_calls = 0;
 }
 
-#if MOTORSTORM_BIND_AUTO_HAS_LIFTED
-/* The counters of one run: family reads, family writes, sync dispatches, coherence notices. */
+/* The counters of one run and the index of each group in the array. */
 constexpr int kCounts = 13;
+constexpr int kFamilyRead = 0;    /* 4 slots: vm_read8, 16, 32, 64 */
+constexpr int kFamilyWrite = 4;   /* 4 slots: vm_write8, 16, 32, 64 */
+constexpr int kCoherence = 8;     /* 1 slot: spu_coh_notify_write */
+constexpr int kReadSync = 9;      /* 4 slots: vm_read_sync_dispatch of 1, 2, 4, 8 bytes */
+
 void take_counts(std::uint64_t out[kCounts]) {
-    for (int i = 0; i < 4; ++i) out[i] = g_fr[i];
-    for (int i = 0; i < 4; ++i) out[4 + i] = g_fw[i];
-    out[8] = g_coh;
-    for (int i = 0; i < 4; ++i) out[9 + i] = g_sync[i];
+    for (int i = 0; i < 4; ++i) out[kFamilyRead + i] = g_fr[i];
+    for (int i = 0; i < 4; ++i) out[kFamilyWrite + i] = g_fw[i];
+    out[kCoherence] = g_coh;
+    for (int i = 0; i < 4; ++i) out[kReadSync + i] = g_sync[i];
 }
 
 /* Text of the counters: "fr=.. fw=.. coh=.. sync=.." */
@@ -112,11 +116,156 @@ std::string counts_text(const std::uint64_t c[kCounts]) {
     std::snprintf(buf, sizeof(buf), "fr=%llu,%llu,%llu,%llu fw=%llu,%llu,%llu,%llu coh=%llu sync=%llu,%llu,%llu,%llu",
                   (unsigned long long)c[0], (unsigned long long)c[1], (unsigned long long)c[2], (unsigned long long)c[3],
                   (unsigned long long)c[4], (unsigned long long)c[5], (unsigned long long)c[6], (unsigned long long)c[7],
-                  (unsigned long long)c[8], (unsigned long long)c[9], (unsigned long long)c[10], (unsigned long long)c[11],
-                  (unsigned long long)c[12]);
+                  (unsigned long long)c[kCoherence],
+                  (unsigned long long)c[kReadSync], (unsigned long long)c[kReadSync + 1],
+                  (unsigned long long)c[kReadSync + 2], (unsigned long long)c[kReadSync + 3]);
     return std::string(buf);
 }
-#endif
+
+/* The route counters of the native run against the ones of the lifted run. */
+bool compare_route_counts(const char* config, const std::uint64_t (&l)[kCounts],
+                          const std::uint64_t (&n)[kCounts], std::string& diff) {
+    const auto fail = [&]() {
+        diff = " counts lifted[" + counts_text(l) + "] native[" + counts_text(n) + "]";
+        return false;
+    };
+    // plain and routed must never hit vm_read*/vm_write*, sync or coh.
+    if (std::strcmp(config, "plain") == 0 || std::strcmp(config, "routed") == 0) {
+        for (int i = 0; i < kCounts; ++i)
+            if (n[i] != 0) return fail();
+        return true;
+    }
+    // family: native must route reads through vm_read* whenever lifted did,
+    // and never trigger sync or coh.
+    if (std::strcmp(config, "family") == 0) {
+        std::uint64_t lifted_reads = 0, native_reads = 0;
+        for (int w = 0; w < 4; ++w) {
+            lifted_reads += l[kFamilyRead + w];
+            native_reads += n[kFamilyRead + w];
+        }
+        if ((lifted_reads > 0 && native_reads == 0) || n[kCoherence]) return fail();
+        for (int w = 0; w < 4; ++w)
+            if (n[kReadSync + w]) return fail();
+        return true;
+    }
+    // sync marks only live non-stack data pages: every width hit by lifted
+    // must also be hit by native, and native must hit no width that lifted
+    // did not.
+    if (std::strcmp(config, "sync") == 0) {
+        for (int w = 0; w < 4; ++w)
+            if ((l[kReadSync + w] > 0) != (n[kReadSync + w] > 0)) return fail();
+        return true;
+    }
+    // coh marks only CMD_BUF: every command-buffer write must trigger
+    // spu_coh_notify_write the exact same number of times.
+    if (n[kCoherence] != l[kCoherence]) return fail();
+    return true;
+}
+
+/* Mode "route_selftest": compare_route_counts on authored counter arrays.
+ * The comparator must accept equal counters. It must reject one dropped
+ * dispatch of each sync width (also the 8-byte width) and one dropped
+ * coherence notice when all other slots are equal. */
+int run_route_selftest() {
+    int cases = 0;
+    int bad = 0;
+    std::string diff;
+    const auto expect = [&](bool ok, const char* what) {
+        ++cases;
+        if (!ok) {
+            ++bad;
+            std::printf("DIFF route_selftest case=%s%s\n", what, diff.c_str());
+        }
+        diff.clear();
+    };
+    const auto text = [](char (&what)[80], const char* format, int value) {
+        std::snprintf(what, 80, format, value);
+    };
+    std::uint64_t lifted[kCounts] = {};
+    std::uint64_t native_counts[kCounts] = {};
+    // take_counts: each counter lands in its named slot.
+    reset_counters();
+    g_fr[1] = 2;
+    g_fw[3] = 3;
+    g_coh = 4;
+    g_sync[3] = 5;
+    std::memset(lifted, 0, sizeof(lifted));
+    take_counts(lifted);
+    for (int slot = 0; slot < kCounts; ++slot) {
+        std::uint64_t expected = 0;
+        if (slot == kFamilyRead + 1) expected = 2;
+        if (slot == kFamilyWrite + 3) expected = 3;
+        if (slot == kCoherence) expected = 4;
+        if (slot == kReadSync + 3) expected = 5;
+        char what[80];
+        text(what, "take_counts slot %d", slot);
+        expect(lifted[slot] == expected, what);
+    }
+    reset_counters();
+    const auto fill = [](std::uint64_t (&c)[kCounts], std::uint64_t coherence, std::uint64_t sync) {
+        for (int w = 0; w < 4; ++w) {
+            c[kFamilyRead + w] = 10 + w;
+            c[kFamilyWrite + w] = 20 + w;
+            c[kReadSync + w] = sync;
+        }
+        c[kCoherence] = coherence;
+    };
+    // Equal counters pass in the configurations that count routes.
+    fill(lifted, 7, 3);
+    std::memcpy(native_counts, lifted, sizeof(lifted));
+    for (const char* config : {"sync", "coh"})
+        expect(compare_route_counts(config, lifted, native_counts, diff) && diff.empty(), "equal counters");
+    fill(lifted, 0, 0);
+    fill(native_counts, 0, 0);
+    expect(compare_route_counts("family", lifted, native_counts, diff) && diff.empty(), "equal counters");
+    // One dropped sync width at a time, also when only lifted lacks it.
+    fill(lifted, 7, 3);
+    for (int w = 0; w < 4; ++w) {
+        char what[80];
+        std::memcpy(native_counts, lifted, sizeof(lifted));
+        native_counts[kReadSync + w] = 0;
+        text(what, "native drops the %d-byte read sync", 1 << w);
+        expect(!compare_route_counts("sync", lifted, native_counts, diff), what);
+        native_counts[kReadSync + w] = 3;
+        lifted[kReadSync + w] = 0;
+        text(what, "lifted drops the %d-byte read sync", 1 << w);
+        expect(!compare_route_counts("sync", lifted, native_counts, diff), what);
+        lifted[kReadSync + w] = 3;
+    }
+    // The coherence count must be exact.
+    std::memcpy(native_counts, lifted, sizeof(lifted));
+    --native_counts[kCoherence];
+    expect(!compare_route_counts("coh", lifted, native_counts, diff), "native drops a coherence notice");
+    native_counts[kCoherence] += 2;
+    expect(!compare_route_counts("coh", lifted, native_counts, diff), "native adds a coherence notice");
+    // plain and routed: each route counter of the native run is a diff.
+    for (int slot = 0; slot < kCounts; ++slot) {
+        std::memset(native_counts, 0, sizeof(native_counts));
+        native_counts[slot] = 1;
+        char what[80];
+        text(what, "native counts slot %d in plain or routed", slot);
+        expect(!compare_route_counts("plain", lifted, native_counts, diff), what);
+        expect(!compare_route_counts("routed", lifted, native_counts, diff), what);
+    }
+    std::memset(lifted, 0, sizeof(lifted));
+    std::memcpy(native_counts, lifted, sizeof(lifted));
+    expect(compare_route_counts("plain", lifted, native_counts, diff) && diff.empty(), "plain without routes");
+    expect(compare_route_counts("routed", lifted, native_counts, diff) && diff.empty(), "routed without routes");
+    // family: a coherence notice or a sync dispatch of the native run is a diff.
+    for (int w = 0; w < 4; ++w) lifted[kFamilyRead + w] = 5;
+    for (int slot : {kCoherence, kReadSync, kReadSync + 1, kReadSync + 2, kReadSync + 3}) {
+        std::memcpy(native_counts, lifted, sizeof(lifted));
+        native_counts[slot] = 1;
+        char what[80];
+        text(what, "native counts slot %d in family", slot);
+        expect(!compare_route_counts("family", lifted, native_counts, diff), what);
+    }
+    std::memcpy(native_counts, lifted, sizeof(lifted));
+    for (int w = 0; w < 4; ++w) native_counts[kFamilyRead + w] = 0;
+    expect(!compare_route_counts("family", lifted, native_counts, diff), "native skips the read family");
+    std::printf("route_selftest cases=%d diffs=%d\n", cases, bad);
+    return bad ? 1 : 0;
+}
 
 std::uint8_t rd8(const std::uint8_t* m, std::uint32_t a) { return a < MEM_SIZE ? m[a] : 0; }
 std::uint16_t rd16(const std::uint8_t* m, std::uint32_t a) {
@@ -279,6 +428,13 @@ void vm_read_sync_dispatch(std::uint32_t, std::uint32_t bytes) {
 }
 void spu_coh_notify_write(std::uint32_t) { ++g_coh; }
 
+/* The write family of the runtime (runtime/ppu/ppu_memory.h) tells the SPU
+ * coherency owner about each write to an armed line. */
+void fixture_note_coherence(std::uint32_t a) {
+    const std::uint32_t line = a >> PPU_FM_COH_LINE_SHIFT;
+    if (g_spu_coh_armed && ((g_spu_coh_bitmap[line >> 3] >> (line & 7)) & 1)) spu_coh_notify_write(a);
+}
+
 void ppu_fm_count_hit(unsigned) {}
 int spu_coh_is_reserved(std::uint32_t) { return 0; }
 void spu_coh_set_mark_hook(void (*)(std::uint32_t)) {}
@@ -292,10 +448,26 @@ std::uint8_t vm_read8(std::uint64_t a) { ++g_fr[0]; return rd8(g_mem, static_cas
 std::uint16_t vm_read16(std::uint64_t a) { ++g_fr[1]; return rd16(g_mem, static_cast<std::uint32_t>(a)); }
 std::uint32_t vm_read32(std::uint64_t a) { ++g_fr[2]; return rd32(g_mem, static_cast<std::uint32_t>(a)); }
 std::uint64_t vm_read64(std::uint64_t a) { ++g_fr[3]; return rd64(g_mem, static_cast<std::uint32_t>(a)); }
-void vm_write8(std::uint64_t a, std::uint8_t v) { ++g_fw[0]; wr8(g_mem, static_cast<std::uint32_t>(a), v); }
-void vm_write16(std::uint64_t a, std::uint16_t v) { ++g_fw[1]; wr16(g_mem, static_cast<std::uint32_t>(a), v); }
-void vm_write32(std::uint64_t a, std::uint32_t v) { ++g_fw[2]; wr32(g_mem, static_cast<std::uint32_t>(a), v); }
-void vm_write64(std::uint64_t a, std::uint64_t v) { ++g_fw[3]; wr64(g_mem, static_cast<std::uint32_t>(a), v); }
+void vm_write8(std::uint64_t a, std::uint8_t v) {
+    ++g_fw[0];
+    fixture_note_coherence(static_cast<std::uint32_t>(a));
+    wr8(g_mem, static_cast<std::uint32_t>(a), v);
+}
+void vm_write16(std::uint64_t a, std::uint16_t v) {
+    ++g_fw[1];
+    fixture_note_coherence(static_cast<std::uint32_t>(a));
+    wr16(g_mem, static_cast<std::uint32_t>(a), v);
+}
+void vm_write32(std::uint64_t a, std::uint32_t v) {
+    ++g_fw[2];
+    fixture_note_coherence(static_cast<std::uint32_t>(a));
+    wr32(g_mem, static_cast<std::uint32_t>(a), v);
+}
+void vm_write64(std::uint64_t a, std::uint64_t v) {
+    ++g_fw[3];
+    fixture_note_coherence(static_cast<std::uint32_t>(a));
+    wr64(g_mem, static_cast<std::uint32_t>(a), v);
+}
 void ppu_fm_refpoll() {}
 
 void ps3_indirect_call(ppu_context* ctx) {
@@ -583,7 +755,8 @@ ppu_context make_entry() {
  * sync:   the read route bit and a read-sync mark on the data pages. Each
  *         scalar read of a marked page calls vm_read_sync_dispatch.
  * coh:    the write route bit on every page and an armed coherence bitmap on
- *         the command buffer. Each scalar write there calls spu_coh_notify_write. */
+ *         the command buffer. Each scalar write there goes to the vm_write
+ *         family, which calls spu_coh_notify_write. */
 void set_config(const char* config) {
     std::memset(ppu_fm_kind, 0, sizeof(ppu_fm_kind));
     ppu_fm_slow = 0;
@@ -1120,49 +1293,6 @@ void show_memory_diffs(std::string& text) {
     }
 }
 
-bool compare_route_counts(const char* config, const std::uint64_t (&l)[kCounts],
-                          const std::uint64_t (&n)[kCounts], std::string& diff) {
-    // plain and routed must never hit vm_read*/vm_write*, sync or coh.
-    if (std::strcmp(config, "plain") == 0 || std::strcmp(config, "routed") == 0) {
-        for (int i = 0; i < kCounts; ++i) {
-            if (n[i] != 0) {
-                diff = " counts lifted[" + counts_text(l) + "] native[" + counts_text(n) + "]";
-                return false;
-            }
-        }
-        return true;
-    }
-    // family: native must route reads through vm_read* whenever lifted did,
-    // and never trigger sync or coh.
-    if (std::strcmp(config, "family") == 0) {
-        const std::uint64_t lr = l[0] + l[1] + l[2] + l[3];
-        const std::uint64_t nr = n[0] + n[1] + n[2] + n[3];
-        if ((lr > 0 && nr == 0) || n[8] || n[9] || n[10] || n[11] || n[12]) {
-            diff = " counts lifted[" + counts_text(l) + "] native[" + counts_text(n) + "]";
-            return false;
-        }
-        return true;
-    }
-    // sync marks only live non-stack data pages: every width hit by lifted
-    // must also be hit by native.
-    if (std::strcmp(config, "sync") == 0) {
-        for (int w = 0; w < 4; ++w) {
-            if ((l[8 + w] > 0) != (n[8 + w] > 0)) {
-                diff = " counts lifted[" + counts_text(l) + "] native[" + counts_text(n) + "]";
-                return false;
-            }
-        }
-        return true;
-    }
-    // coh marks only CMD_BUF: every command-buffer write must trigger
-    // spu_coh_notify_write the exact same number of times.
-    if (n[12] != l[12]) {
-        diff = " counts lifted[" + counts_text(l) + "] native[" + counts_text(n) + "]";
-        return false;
-    }
-    return true;
-}
-
 int run_compare() {
     g_trace_enabled = true;
     g_internal_trace = false;
@@ -1474,7 +1604,7 @@ int run_one(const char* name) {
 
 int usage() {
     std::printf("usage: native_bind_auto_fixture compare|digest native|off|counters <mode> <calls>|shadow|"
-                "shadow_abort|switch <value>|time|one <case>|list\n");
+                "shadow_abort|switch <value>|time|one <case>|list|route_selftest\n");
     return 2;
 }
 
@@ -1528,6 +1658,7 @@ int main(int argc, char** argv) {
 #endif
     }
     if (mode == "shadow_abort") return run_guarded(run_shadow_abort);
+    if (mode == "route_selftest") return run_guarded(run_route_selftest);
     if (mode == "shadow_mismatch") {
 #if !MOTORSTORM_BIND_AUTO_HAS_LIFTED
         return run_guarded(run_shadow_mismatch);

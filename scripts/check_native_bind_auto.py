@@ -20,7 +20,10 @@ Parts:
    and ratio.
 No game runs.
 
-Run: python scripts/check_native_bind_auto.py [--lifted [tree/ppu]] [--time]
+Run: python scripts/check_native_bind_auto.py [--lifted [tree/ppu]] [--time] [--lifted-only]
+
+--lifted-only runs part 1 and part 3 without part 2. Use it for a fast local
+run of the lifted comparison. CI runs the complete check.
 """
 
 import argparse
@@ -378,6 +381,23 @@ TIME_RE = re.compile(
     r"^\[native-bind-auto\] time case=(\S+) calls=(\d+) lifted_us=([0-9.]+) native_us=([0-9.]+) ratio=([0-9.]+)$"
 )
 
+# Adapter mutants of the lifted differential compare. Each one changes the
+# route counters of the native run only, so only the route count comparison
+# of the lifted compare can reject it.
+LIFTED_COUNT_MUTANTS = {
+    "native reads the stage as 2 + 2 bytes, so no 4-byte read sync": [
+        ("    const uint32_t stage = a.r32(handle);                                   /* r11 [003:440320] */",
+         "    const uint32_t stage = ((uint32_t)a.r16(handle) << 16) | a.r16(handle + 2);   /* r11 [003:440320] */"),
+    ],
+    "native stores the constant index without the lean gate, so no coherence notice": [
+        ("        a.w32(cur + 4, (uint32_t)index);                                    /* [006:86521] */",
+         "        { const uint32_t be = ppu_vbswap32((uint32_t)index); memcpy(vm_base + (uint32_t)(cur + 4), &be, 4); }"),
+    ],
+}
+# The two route mutants also run in the ordinary (not lifted) builds: the
+# route counters are part of the digest.
+ADAPTER_MUTANTS.update(LIFTED_COUNT_MUTANTS)
+
 
 def parse_counters(stderr):
     rows = [tuple(map(int, m.groups())) for m in map(COUNTER_RE.match, stderr.splitlines()) if m]
@@ -419,6 +439,11 @@ def check_fast_modes(exe):
         return f"list unexpected count={len(names)}"
     if "fragment_count8_offset2" in names:
         return "OOB case fragment_count8_offset2 still present"
+
+    # route_selftest: the index names of the route counters
+    run = run_exe(exe, ["route_selftest"])
+    if run.returncode != 0 or " diffs=0" not in run.stdout:
+        return f"route_selftest rc={run.returncode} out={run.stdout!r}"
 
     # counters off
     run = run_exe(exe, ["counters", "off", "5"])
@@ -644,8 +669,13 @@ def main():
         help="ppu directory of a generated tree (auto-detected if omitted with --lifted)",
     )
     parser.add_argument("--time", action="store_true", help="also run the timing mode (implies --lifted)")
+    parser.add_argument(
+        "--lifted-only",
+        action="store_true",
+        help="with --lifted: skip part 2 (the not lifted fixture builds and the adapter mutants)",
+    )
     options = parser.parse_args()
-    if options.time and options.lifted is None:
+    if (options.time or options.lifted_only) and options.lifted is None:
         options.lifted = "AUTO"
 
     work = ROOT / "build/self-tests/native-bind-auto/check"
@@ -684,7 +714,7 @@ def main():
     hook = texts["hook"]
     include = [FIXTURES, VENDOR]
     ext = ".obj" if msvc else ".o"
-    for label, defines in BUILDS:
+    for label, defines in (() if options.lifted_only else BUILDS):
         directory = work / label
         directory.mkdir()
         exe = directory / ("fixture.exe" if msvc else "fixture")
@@ -712,7 +742,7 @@ def main():
             if not m_err and m_nat == base_nat and m_off == base_off:
                 survivors.append(name)
         assert not survivors, f"{label}: mutants survived: {survivors}"
-        print(f"PASS {label} modes=6 mutants={len(ADAPTER_MUTANTS)}", flush=True)
+        print(f"PASS {label} modes=7 mutants={len(ADAPTER_MUTANTS)}", flush=True)
 
     # Part 3 & 4: lifted differential compare, shadow and optional timing.
     if options.lifted is not None:
@@ -738,6 +768,24 @@ def main():
         assert run.returncode == 0, f"lifted compare failed (rc={run.returncode}):\n{run.stdout}\n{run.stderr}"
         assert "diffs=0" in run.stdout, f"lifted compare had diffs:\n{run.stdout}"
         print(f"PASS lifted {run.stdout.strip().splitlines()[-1]}")
+
+        # The route counters: each mutant keeps the memory equal and changes
+        # one route counter of the native run.
+        slice_obj = directory / ("lifted_slice" + ext)
+        fixture_obj = directory / ("native_bind_auto" + ext)
+        survivors = []
+        for name, replacements in LIFTED_COUNT_MUTANTS.items():
+            mutant = directory / "count_mutant.cpp"
+            mutant.write_text(changed(hook, replacements), encoding="utf-8", newline="\n")
+            m_obj = directory / ("count_mutant" + ext)
+            m_exe = directory / ("count_mutant.exe" if msvc else "count_mutant")
+            compile_obj(compiler, msvc, environment, m_obj, include, mutant, defs, warnings=False, opt="Od" if msvc else "O0")
+            link_exe(compiler, msvc, environment, m_exe, [m_obj, slice_obj, fixture_obj])
+            run = run_exe(m_exe, ["compare"])
+            if run.returncode == 0 or " counts " not in run.stdout:
+                survivors.append(name)
+        assert not survivors, f"lifted count mutants survived: {survivors}"
+        print(f"PASS lifted count mutants={len(LIFTED_COUNT_MUTANTS)}", flush=True)
 
         run = run_exe(exe, ["shadow"])
         assert run.returncode == 0, f"lifted shadow failed (rc={run.returncode}):\n{run.stdout}\n{run.stderr}"
