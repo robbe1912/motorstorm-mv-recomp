@@ -514,6 +514,7 @@ def gen_function(rng, idx):
     back_label = None
     if rng.random() < 0.3:
         back_label = 'loop_%d' % idx
+        lines.append('    int trip_%d = 0;' % idx)
         lines.append('    %s:' % back_label)
     for j in range(n_stmt):
         if open_block is not None and j >= open_block + rng.randint(1, 3):
@@ -614,7 +615,7 @@ def gen_function(rng, idx):
         label_slots.pop(0)
     if back_label:
         lines.append('    ctx->ctr = ctx->ctr - 1u;')
-        lines.append('    if (ctx->ctr != 0u) goto %s;' % back_label)
+        lines.append('    if (ctx->ctr != 0u && ++trip_%d < 64) goto %s;' % (idx, back_label))
     lines.append('    return;')
     return lines
 
@@ -659,8 +660,8 @@ def fuzz_program(seed, modules):
     text.append('int main() {\n')
     for idx in kept:
         text.append('    test_%d(1000 * %d + 3, %d);\n' % (idx, idx, INPUTS))
-    text.append('    std::printf("FUZZ_RESULT functions=%d inputs=%d bad=%%llu", %d, %d, (unsigned long long)bad[0]);\n'
-                % (len(kept), INPUTS, len(kept), INPUTS))
+    text.append('    std::printf("FUZZ_RESULT functions=%%d inputs=%%d bad=%%llu", %d, %d, (unsigned long long)bad[0]);\n'
+                % (len(kept), INPUTS))
     for slot, name in enumerate(names, 1):
         text.append('    std::printf(" %s=%%llu", (unsigned long long)bad[%d]);\n' % (name, slot))
     text.append('    std::printf("\\n");\n    return bad[0] != 0;\n}\n')
