@@ -392,6 +392,8 @@ jobs:
         run: python scripts/check_spu_interp_threads.py
       - name: SPU interpreter decode table and dispatch chain
         run: python scripts/check_spu_interp_dispatch.py
+      - name: SPU local-store accessor inlining and M42 cold commit
+        run: python scripts/check_spu_ls_inline.py
       - name: Scoped SPU SIMD float helpers
         run: python scripts/check_spu_simd_helpers.py
       - name: Explicit SPURS dispatch identity
@@ -839,6 +841,8 @@ jobs:
         run: python scripts/check_spu_interp_threads.py
       - name: SPU interpreter decode table and dispatch chain
         run: python scripts/check_spu_interp_dispatch.py
+      - name: SPU local-store accessor inlining and M42 cold commit
+        run: python scripts/check_spu_ls_inline.py
       - name: Scoped SPU SIMD float helpers
         run: python scripts/check_spu_simd_helpers.py
       - name: Explicit SPURS dispatch identity
