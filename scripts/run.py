@@ -88,6 +88,7 @@ def main():
     ap.add_argument('--native-depth',choices=('0','1'),default='0',help='Experimental native depth query; requires --depth-observer and a matching native-query build')
     ap.add_argument('--d3d12-debug',choices=('default','0','1'),default='default',help='Explicit API validation selection; default preserves build policy and assertions stay enabled')
     ap.add_argument('--vsync',choices=('0','1'),default='1',help='Host D3D12 Present sync: 1 waits for vertical blank (default); 0 disables vsync and enables tearing when supported')
+    ap.add_argument('--headless',action='store_true',help='Run D3D12 offscreen without a Win32 window or DXGI swap chain (RSX_HEADLESS=1)')
     ap.add_argument('--profile-textures',action='store_true',help='Existing aggregate DX12 texture phases and cache outcomes; adds timing overhead')
     ap.add_argument('--profile-job-waits',action='store_true',help='Record completed native marker waits with owner, caller, threshold and QPC timing; requires selected build support')
     ap.add_argument('--profile-ppu-waits',action='store_true',help='Record the wall time of guest waits ([PPU_WAIT_PROFILE] lines: cond, semaphore, mutex, event queue, event flag)')
@@ -155,6 +156,8 @@ def main():
     preset_given=resolve(args,preset_defaults)
     if args.profile_renderer_draws and not args.profile_renderer:
         ap.error('--profile-renderer-draws requires --profile-renderer')
+    if args.headless and args.window_state!='shown':
+        raise SystemExit('--headless cannot be combined with --window-state '+args.window_state)
     if args.target_profile!='none' and (args.target_cores<1 or args.target_memory_gib<=0 or args.target_cpu_scale<=0):
         ap.error('--target-profile needs --target-cores of at least 1 and a positive --target-memory-gib and --target-cpu-scale')
     if args.job_dump is not None:
@@ -422,6 +425,7 @@ def main():
     if args.drain_overlap != 'default':env['RSX_DRAIN_OVERLAP']=args.drain_overlap
     env.update(RSX_TEXTURE_RETENTION=args.texture_retention,RSX_TEXTURE_CACHE_MIB=str(args.texture_cache_mib),RSX_TEX_MIPS=args.texture_mips)
     env['RSX_VSYNC']=args.vsync
+    if args.headless:env['RSX_HEADLESS']='1'
     (out/'pad.txt').write_text('0\n')
     if args.capture_menu or args.menu_replay:
         (out/'rsx').mkdir()
@@ -436,17 +440,17 @@ def main():
         env['RSX_CAP_PAD_MASK']=hex(args.capture_on_pad)
     for switch in args.rsx_switch:
         key,sep,value=switch.partition('=')
-        if not sep or not key.startswith('RSX_') or len(key)<5 or not key.isupper() or not value or key in env:
+        if not sep or not key.startswith('RSX_') or len(key)<5 or not key.isupper() or not value or key in env or key=='RSX_HEADLESS':
             raise SystemExit('--rsx-switch takes RSX_<NAME>=<value> pairs with a key the launcher does not set: '+switch)
         env[key]=value
     if (hashlib.sha256(exe.read_bytes()).hexdigest()!=admitted['exe_sha256'] or
             hashlib.sha256(c['elf'].read_bytes()).hexdigest()!=elf_sha256):
         raise SystemExit('Executable or ELF changed after profile admission; no process launched')
     log=(out/'native.log').open('wb');err=(out/'native.err').open('wb')
-    # Request a GUI window while keeping the launcher console hidden.
+    # Request a GUI window while keeping the launcher console hidden (SW_HIDE in headless mode).
     startup=subprocess.STARTUPINFO()
     startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-    startup.wShowWindow=5  # SW_SHOW
+    startup.wShowWindow=0 if args.headless else 5  # SW_HIDE / SW_SHOW
     import target_profile
     p=subprocess.Popen([str(exe),str(c['elf'])],cwd=ROOT,env=env,stdout=log,stderr=err,creationflags=subprocess.CREATE_NO_WINDOW,startupinfo=startup)
     proc=psutil.Process(p.pid); start=time.monotonic(); reason='guard tooling failure'; terminated=False
@@ -512,9 +516,10 @@ def main():
     record['profile_textures']=args.profile_textures
     record['d3d12_debug']=args.d3d12_debug
     record['vsync']=args.vsync
+    record['headless']=args.headless
     record['native_compressor_block']=args.native_compressor_block
     record['replay_observe_seconds']=args.replay_observe_seconds
-    record['environment'].update({k:v for k,v in env.items() if k in ('FLIP_LAT','GCM_FLIP_PROMPT','GCM_FLIP_AT_TAKE','GCM_FLIP_LIMIT_FPS','PERF','D3D12_DBG','RSX_VSYNC','RSX_TEXTURE_RETENTION','RSX_TEXTURE_CACHE_MIB','RSX_TEX_MIPS','RSX_CPU_SURFACE_PROFILE','MS_DEPTH_OBSERVER') or k.startswith(('MS_NATIVE_','PS3RECOMP_VM_WRITE_WATCH','RSX_VC_'))})
+    record['environment'].update({k:v for k,v in env.items() if k in ('FLIP_LAT','GCM_FLIP_PROMPT','GCM_FLIP_AT_TAKE','GCM_FLIP_LIMIT_FPS','PERF','D3D12_DBG','RSX_VSYNC','RSX_HEADLESS','RSX_TEXTURE_RETENTION','RSX_TEXTURE_CACHE_MIB','RSX_TEX_MIPS','RSX_CPU_SURFACE_PROFILE','MS_DEPTH_OBSERVER') or k.startswith(('MS_NATIVE_','PS3RECOMP_VM_WRITE_WATCH','RSX_VC_'))})
     record['environment'].update({k:env[k] for k in ('SPU_TASK_LIFECYCLE_TRACE','SPU_TASK_LIFECYCLE_IMAGE','SPU_INPLACE_MERGE','SPU_INPLACE_MERGE_IMAGES','SPU_DMA_FAST') if k in env})
     (out/'launch.json').write_text(json.dumps(record,indent=2)); print('Owned native PID',p.pid,'output',out,flush=True)
     window_ready=False
@@ -540,7 +545,14 @@ def main():
                 if not job_capture_armed and elapsed >= 10:
                     reason = 'job capture did not arm within 10 seconds; inspect build and native.err'
                     break
-            if not window_ready:
+            if args.headless and not window_ready:
+                if job_capture_armed:
+                    window_ready=True
+                    print('Headless mode active; no game window created',flush=True)
+                    if args.menu_replay:
+                        replay_thread=threading.Thread(target=replay_worker,daemon=True)
+                        replay_thread.start()
+            elif not window_ready:
                 window=visible_native_window(p.pid)
                 if window and job_capture_armed:
                     window_ready=True

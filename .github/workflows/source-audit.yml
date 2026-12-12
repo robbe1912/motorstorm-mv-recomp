@@ -35,6 +35,7 @@ jobs:
           python scripts/check_native_mode_guard.py
           python scripts/check_launch_preset.py
           python scripts/check_window_state.py
+          python scripts/check_rsx_headless.py
           python scripts/check_menu_luminance_gate.py
           python scripts/check_menu_luminance_gate.py
       - name: Runtime execution profile admission (issue 149)
@@ -653,6 +654,8 @@ jobs:
           python scripts/check_rsx_snapshot_preflight.py
       - name: D3D12 snapshot producer and lifetime with WARP
         run: python scripts/check_rsx_snapshot_gpu.py --warp
+      - name: Headless D3D12 offscreen backend and launcher (WARP)
+        run: python scripts/check_rsx_headless.py --warp
       - uses: actions/upload-artifact@v4
         if: always()
         with:

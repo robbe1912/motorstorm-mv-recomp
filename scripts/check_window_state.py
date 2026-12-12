@@ -38,7 +38,10 @@ LAUNCHER_MUTANTS = [
     ('result-not-verified', "if window.get('minimized_after') is False:", 'if False:'),
     ('result-not-read', "window['minimized_after']=native_window_state(window['hwnd'])['minimized']",
      "window['minimized_after']=True"),
-    ('startup-command-not-shown', 'startup.wShowWindow=5', 'startup.wShowWindow=7'),
+    ('startup-command-not-shown', 'startup.wShowWindow=0 if args.headless else 5',
+     'startup.wShowWindow=0 if args.headless else 7'),
+    ('startup-command-headless-not-hidden', 'startup.wShowWindow=0 if args.headless else 5',
+     'startup.wShowWindow=5 if args.headless else 5'),
     ('ready-query-takes-a-flag', 'window=visible_native_window(p.pid)',
      'window=visible_native_window(p.pid,allow_minimized=True)'),
     ('default-not-shown', "default='shown',help='Window state of the run",
@@ -262,10 +265,15 @@ def launcher_states(source, window):
                 continue
             raise AssertionError('the option accepts %s' % value)
     for state in STATES:
-        # STARTUPINFO stays at SW_SHOW for each state: Windows does not apply it to the game window.
-        startup = runs(source, 'startup.wShowWindow', startup=types.SimpleNamespace())['startup']
+        # STARTUPINFO stays at SW_SHOW for each windowed state and SW_HIDE for --headless.
+        startup = runs(source, 'startup.wShowWindow', startup=types.SimpleNamespace(),
+                       args=types.SimpleNamespace(headless=False))['startup']
         assert startup.wShowWindow == 5, \
             'the launcher starts %s with the STARTUPINFO command %r' % (state, startup.wShowWindow)
+        headless_startup = runs(source, 'startup.wShowWindow', startup=types.SimpleNamespace(),
+                                args=types.SimpleNamespace(headless=True))['startup']
+        assert headless_startup.wShowWindow == 0, \
+            'the launcher starts headless with the STARTUPINFO command %r' % headless_startup.wShowWindow
         record = runs(source, "record['window_state']", record={},
                       args=types.SimpleNamespace(window_state=state))['record']
         assert record == {'window_state': state}, 'the launch record of %s is %r' % (state, record)
