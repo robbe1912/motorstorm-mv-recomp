@@ -1554,10 +1554,19 @@ puts the changed local store pages back first. The other reasons are changed
 code, a context policy, an interrupt state, a pending event, an interpreter
 span, a PM service, a local store probe, an owned stop list, and a resident
 overlay. Each refusal prints
-`[native-pvs] entry=04030 fallback=N bails=N reason=<reason> pc=<pc>` for the
+`[native-pvs] entry=<address> fallback=N reason=<reason> pc=<pc>` for the
 first 8 refusals and then each 4096th. The counters line is
-`[native-pvs] calls=N native=N compared=N fallbacks=N bails=N` at the first
-call and then each 4096 calls. Shadow runs the kernel and the lifted code on
+`[native-pvs] calls=N kernel=N returns=N stops=N stop_interrupt=N ...` at the
+first call and then each 4096 calls, in each mode. It counts the kernel runs,
+the returns from the job main and the stops of the kernel by stop reason.
+`stops == kernel` means that each kernel run stops at a lifted leaf and the
+lifted drain runs the rest of the job. Set `MS_NATIVE_PVS_STOP_LOG=1` to
+print the stop sites below each counters line:
+`[native-pvs] stop site=<address> reason=<name> events=<mask> count=N`, the
+largest count first. The names are `interrupt`, `defer`, `test`, `lifted`
+and `state`. The event mask holds the bits that were pending at the stop:
+`001` is the tag update event, `002` the signal notification and `400` the
+lost reservation. Shadow runs the kernel and the lifted code on
 two copies of the context. It keeps the result of the lifted copy. A
 difference or a kernel stop prints `NATIVE_PVS_SHADOW_MISMATCH` and stops the
 process. These lines do not establish frame-time acceptance.
