@@ -563,9 +563,9 @@ wrapper selects the 240 Hz grid (`MS_FIXED_STEP=240`), vehicle sub-step mode
 `MS_VEHICLE_SUBSTEPS` or `MS_VEHICLE_SUBSTEP_UNCAP` (including an explicit `0`
 on the launcher) keeps priority over the preset. Because mode `8` is part of
 the preset, T1 steps in `(14 ms, 28 ms)` run 8 sub-steps per half-step
-(`unit = half / 8`, `calculateForce` at `2 x FPS x 8` calls per second, 960 Hz
-at 60 FPS against 480 Hz on the console), which doubles vehicle physics work at
-60 FPS. The 240 Hz grid caps each frame at 12 steps (50.004 ms) and loses wall
+(`unit = half / 8`), which doubles the iteration count of the vehicle step at
+60 FPS. `Wheel::calculateForce` then runs 840 times per second at 60 FPS against
+420 on the console. The 240 Hz grid caps each frame at 12 steps (50.004 ms) and loses wall
 time under a sustained frame time above 50 ms. Another value stops the run with
 `MS_DYNAMIC_FPS must be 0 or 1`.
 

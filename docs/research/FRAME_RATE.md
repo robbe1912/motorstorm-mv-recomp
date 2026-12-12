@@ -93,10 +93,11 @@ Two opt-in levers combine the 240 Hz grid, mode 8 and the sub-step uncap:
   `MS_VEHICLE_SUBSTEPS` or `MS_VEHICLE_SUBSTEP_UNCAP` keeps priority over the
   preset.
   - Mode 8 stays active in the preset for T1 steps in `(14 ms, 28 ms)` (about
-    35 to 143 FPS): it sets `count = 8` and `unit = half / 8` (1.042 ms at
-    16.668 ms, not 2.083 ms). `calculateForce` runs at `2 x FPS x 8` calls per
-    second (960 Hz at 60 FPS against 480 Hz on the console). That doubles the
-    vehicle physics work at 60 FPS, as the mode-8 note above states.
+    35.7 to 71.4 FPS at time rate 1): it sets `count = 8` and `unit = half / 8`
+    (1.042 ms at 16.668 ms, not 2.083 ms). `Wheel::calculateForce` then runs at
+    `2 x FPS x 7` calls per second: 840 at 60 FPS against 420 on the console.
+    The iteration count of the vehicle step doubles at 60 FPS. No run measures
+    the cost. See the mode-8 note above.
   - The 240 Hz grid caps each frame at 12 steps (50.004 ms). Under a sustained
     frame time above 50 ms, the grid drops the excess time and loses wall time.
 - `MS_VEHICLE_SUBSTEP_UNCAP=1` (launcher `--vehicle-substep-uncap 1`, default
