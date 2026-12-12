@@ -283,6 +283,8 @@ struct Native {
     void vstore(const ppu_vr& s, uint64_t ea) const {
         memcpy(vm_base + (uint32_t)(ea & ~0xFULL), &s, 16);
     }
+    /* The output set of the lifted operation. Native mode keeps no set. */
+    void out(uint64_t, std::size_t) const {}
 };
 
 /* Memory policy of the shadow. A page is isolated only when the native run
@@ -320,12 +322,14 @@ bool plain_read32(uint32_t address, uint32_t& value) {
  * until the comparison ends. Each page keeps the first value of every byte
  * the run read (`first`) and the value of every byte the run wrote
  * (`value`). A byte of the read set that was not written keeps its first
- * value in `value` as well. */
+ * value in `value` as well.
+ *
+ * The output set is the set of bytes that the lifted operation owns. The
+ * adapter declares it at the sites of the lifted stores, in statements that
+ * are separate from the native stores. A missing native store stays in the
+ * output set. `first` holds the entry value of a declared byte. */
 struct Shadow : Native {
     static constexpr bool stops() { return true; }
-    /* True after a refused access. The caller must stop before it uses a
-     * refused value. */
-    bool refused() const { return aborted; }
     static constexpr uint32_t page_size = 0x1000;
     static constexpr std::size_t capacity = 64;
     struct Page {
@@ -334,6 +338,7 @@ struct Shadow : Native {
         uint8_t first[page_size];
         uint8_t read[page_size / 8];
         uint8_t written[page_size / 8];
+        uint8_t output[page_size / 8];
     };
     static Page* storage() {
         static thread_local Page pages[capacity];
@@ -349,6 +354,9 @@ struct Shadow : Native {
     uint32_t limit;
 
     Shadow() : pages(storage()), count(0), last(0), aborted(false), put(0), limit(0) {}
+    /* True after a refused access. The caller must stop before it uses a
+     * refused value. */
+    bool refused() const { return aborted; }
 
     /* Entry refusal and the command buffer window [003:440343, 006:86500, 86502]. */
     bool begin(uint64_t toc) {
@@ -390,9 +398,10 @@ struct Shadow : Native {
             page->number = ea >> 12;
             memset(page->read, 0, sizeof(page->read));
             memset(page->written, 0, sizeof(page->written));
-        }
-        return page;
-    }
+            memset(page->output, 0, sizeof(page->output));
+         }
+         return page;
+     }
     /* Guest pages hold big-endian bytes, matching vm_base and ppu_fastmem.h.
      * Scalars are in host byte order. */
     uint8_t r8(uint64_t a) {
@@ -439,17 +448,33 @@ struct Shadow : Native {
         const uint64_t address = ea & ~0xFULL;
         for (int i = 0; i < 16; ++i) w8(address + static_cast<unsigned>(i), in[i]);
     }
-    /* True when the native run wrote the byte. */
-    bool wrote(uint64_t address) const {
-        const Page* page = find((uint32_t)address >> 12);
-        if (!page) return false;
-        const uint32_t off = (uint32_t)address & (page_size - 1);
-        return (page->written[off >> 3] & (1u << (off & 7))) != 0;
+    /* Declares that the lifted operation owns `length` bytes from `address`.
+     * The guest memory is at the entry state, so the byte keeps its entry
+     * value. A refused page stops the run. */
+    void out(uint64_t address, std::size_t length) {
+        while (length) {
+            Page* page = touch(address, false);
+            if (!page) return;
+            const uint32_t off = (uint32_t)address & (page_size - 1);
+            const std::size_t room = page_size - off;
+            const std::size_t chunk = length < room ? length : room;
+            const uint32_t base = page->number << 12;
+            for (std::size_t i = 0; i < chunk; ++i) {
+                const uint32_t pos = off + (uint32_t)i;
+                const uint8_t bit = static_cast<uint8_t>(1u << (pos & 7));
+                if (!((page->read[pos >> 3] | page->output[pos >> 3]) & bit))
+                    page->first[pos] = vm_base[base + pos];
+                page->output[pos >> 3] |= bit;
+            }
+            address += chunk;
+            length -= chunk;
+        }
     }
     /* The first byte of the read set that no longer has its first-read value.
-     * `skip_written` leaves out the write set: the lifted body wrote it.
-     * False when the read set is stable. */
-    bool changed(bool skip_written, uint64_t& address, uint8_t& first, uint8_t& live) const {
+     * `after_lifted` leaves out the output set: the lifted body owns it.
+     * Selection never reads `written`, so a missing native store cannot hide
+     * as an unstable input. False when the read set is stable. */
+    bool changed(bool after_lifted, uint64_t& address, uint8_t& first, uint8_t& live) const {
         for (std::size_t i = 0; i < count; ++i) {
             const Page& page = pages[i];
             const uint32_t base = page.number << 12;
@@ -457,7 +482,7 @@ struct Shadow : Native {
                 if (!page.read[b]) continue;
                 for (uint32_t k = 0; k < 8; ++k) {
                     if (!(page.read[b] & (1u << k))) continue;
-                    if (skip_written && (page.written[b] & (1u << k))) continue;
+                    if (after_lifted && (page.output[b] & (1u << k))) continue;
                     const uint32_t off = 8 * b + k;
                     if (page.first[off] != vm_base[base + off]) {
                         address = base + off;
@@ -685,6 +710,7 @@ bool upload_vertex_constants(A& a, ppu_context* ctx, const Frame* parent, uint64
         }
         break;
     }
+    a.out(cmd + 8, 4);                                                      /* [006:86589, 86610] */
     uint64_t from = values;
     const uint32_t* hp = host_words;
     for (uint32_t n = full; n; --n) {                                       /* [006:86507, 86512, 86585] */
@@ -779,6 +805,7 @@ bool set_fragment_constants(A& a, ppu_context* ctx, const Frame* parent, uint64_
             if (ctx->gpr[3] != 0) return true;                              /* [006:68172-68173] */
             cur = a.r32(cmd + 8);                                           /* [006:68174] */
         }
+        a.out(cmd + 8, 4);                                                  /* [006:68037] */
         a.w32(cur + 0x08, magic);                                           /* [006:68023] */
         a.w32(cur + 0x00, 0x00086184u);                                     /* [006:68019-68025] */
         a.w32(cur + 0x10, ucode_offset);                                    /* [006:68027] */
@@ -808,6 +835,7 @@ bool set_fragment_constants(A& a, ppu_context* ctx, const Frame* parent, uint64_
                     if (ctx->gpr[3] != 0) return true;                      /* [006:68158-68159] */
                     cur = a.r32(cmd + 8);                                   /* [006:68160] */
                 }
+                a.out(cmd + 8, 4);                                          /* [006:68124] */
                 uint32_t w0, w1, w2, w3;
                 if (hp) {
                     w0 = hp[0]; w1 = hp[1]; w2 = hp[2]; w3 = hp[3];
@@ -883,6 +911,7 @@ bool set_parameter(A& a, ppu_context* ctx, const Frame* parent, uint64_t r1_entr
         /* Vertex program [003:440332-440355]. */
         const uint32_t shader = a.r32(self + 0x68);                         /* r31 [003:440335] */
         if (shader != 0) {
+            a.out(shader + 0x20, 4);                                        /* [003:440340, 440354] */
             const uint32_t uses = a.r32(shader + 0x20) + 1;                 /* [003:440338-440339] */
             a.w32(shader + 0x20, uses);                                     /* [003:440340] */
         }
@@ -908,6 +937,7 @@ bool set_parameter(A& a, ppu_context* ctx, const Frame* parent, uint64_t r1_entr
     } else {
         /* Fragment program [003:440386-440395]. */
         const uint32_t cmd = a.r32(toc + 0x6268);                           /* r3 [003:440387] */
+        a.out(self + 0xEC, 1);                                              /* [003:440392] */
         a.w8(self + 0xEC, 1);                                               /* [003:440392] */
         frame.has_toc_slot = true;
         if (!set_fragment_constants(a, ctx, &frame, r1, toc + unit6_toc, 0x007BAF1C, cmd, self + 0x6C,
@@ -1276,6 +1306,8 @@ bool bind_auto(A& a, ppu_context* ctx) {
                 reread = false;                                             /* [003:441654] */
                 break;
             case 0x007BC0D4:                                                /* kind 4 */
+                a.out(state + 0x1A, 1);                                     /* [003:441963] */
+                a.out(state + 0xF0, 0x40);                                  /* [003:441997] */
                 if (a.r8(state + 0x1A) != 0) {                              /* [003:441646-441648] */
                     const uint32_t camera = a.r32(state + 0x10);            /* [003:441940-441945] */
                     const uint64_t base = camera + 0x30u;
@@ -1297,6 +1329,8 @@ bool bind_auto(A& a, ppu_context* ctx) {
                 if (!set_matrix(a, ctx, &frame, r1, toc, 0x007BC17C, self, current, state + 0x1F0)) return false;
                 break;
             case 0x007BC184:                                                /* kind 5 */
+                a.out(state + 0x1C, 1);                                     /* [003:441723] */
+                a.out(state + 0x170, 0x40);                                 /* [003:441757] */
                 if (a.r8(state + 0x1C) != 0) {                              /* [003:441697-441699] */
                     const uint32_t camera = a.r32(state + 0x10);            /* [003:441700-441705] */
                     const uint64_t base = camera + 0x70u;
@@ -1307,6 +1341,8 @@ bool bind_auto(A& a, ppu_context* ctx) {
                 if (!set_matrix(a, ctx, &frame, r1, toc, 0x007BC0F4, self, current, state + 0x170)) return false;
                 break;
             case 0x007BC284:                                                /* kind 6 */
+                a.out(state + 0x1B, 1);                                     /* [003:441794] */
+                a.out(state + 0x130, 0x40);                                 /* [003:441821] */
                 if (a.r8(state + 0x1B) != 0) {                              /* [003:441762-441764] */
                     const uint64_t rows_b[4] = {state + 0x230, state + 0x240, state + 0x260, state + 0x250};
                     a.w8(state + 0x1B, 0);                                  /* [003:441794] */
@@ -1315,6 +1351,8 @@ bool bind_auto(A& a, ppu_context* ctx) {
                 if (!set_matrix(a, ctx, &frame, r1, toc, 0x007BC0F4, self, current, state + 0x130)) return false;
                 break;
             case 0x007BC380:                                                /* kind 7 */
+                a.out(state + 0x1D, 1);                                     /* [003:441858] */
+                a.out(state + 0x1B0, 0x40);                                 /* [003:441885] */
                 if (a.r8(state + 0x1D) != 0) {                              /* [003:441826-441828] */
                     const uint64_t rows_b[4] = {state + 0x270, state + 0x280, state + 0x2A0, state + 0x290};
                     a.w8(state + 0x1D, 0);                                  /* [003:441858] */
@@ -1474,52 +1512,25 @@ bool contract_equal(const ppu_context& native, const ppu_context& lifted, const 
     return true;
 }
 
-/* Output ranges. The lifted body can write them outside the write set of the
- * native run. A byte that the lifted body changes there and that the native
- * run did not write is a missing write. The bytes come from the memory
- * before the lifted body runs. A range with a page that the memory policy
- * refuses is not kept. */
-struct Ranges {
-    struct Range {
-        uint64_t address;
-        std::size_t length;
-    };
-    static constexpr std::size_t capacity = 0x21000;
-    Range items[4];
-    std::size_t count;
-    std::size_t used;
-    uint8_t* before;
-    Ranges() : items{}, count(0), used(0), before(storage()) {}
-    static uint8_t* storage() {
-        static thread_local uint8_t bytes[capacity];
-        return bytes;
-    }
-    void add(uint64_t address, std::size_t length) {
-        if (ppu_vm_size && address + length > ppu_vm_size)
-            length = ppu_vm_size > address ? (std::size_t)(ppu_vm_size - address) : 0;
-        if (!length || used + length > capacity) return;
-        for (uint64_t page = address & ~0xFFFull; page < address + length; page += 0x1000)
-            if (!plain_page((uint32_t)page)) return;
-        memcpy(before + used, vm_base + address, length);
-        items[count++] = Range{address, length};
-        used += length;
-    }
-};
-
 /* Shadow mode. The native run keeps its write set in page copies. Every byte
  * of the read set must keep its first-read value up to the lifted run and,
- * outside the write set, after the lifted run. A changed read set is an
- * unstable sample: it is not compared and not a mismatch. Otherwise the
- * write set, the output ranges, and the registers of the contract must be
- * equal. A run that stops before a lifted callee, an unknown jump target, a
- * page of the memory policy, or the end of the command buffer window is not
- * verified: nothing of the native run is kept. The lifted body runs once on
- * the entry state and the call counts as a fallback. */
+ * outside the output set, after the lifted run. A changed
+ * read set is an unstable sample: it is not compared and not a mismatch.
+ * Otherwise the registers of the contract must be equal, each native write
+ * must equal the lifted byte, and each byte of the output set that the
+ * lifted body changed must have a native write. The output set covers only
+ * the bytes that this operation owns. A write of another writer to another
+ * byte of the same object is not a mismatch. A run that stops before a
+ * lifted callee, an unknown jump target, a page of the memory policy, or the
+ * end of the command buffer window is not verified: nothing of the native
+ * run is kept. The lifted body runs once on the entry state and the call
+ * counts as a fallback. */
 void shadow_run(ppu_context* ctx) {
     State& s = state();
     Shadow shadow;
     const ppu_context entry = *ctx;
     if (!shadow.begin(entry.gpr[2]) || !bind_auto(shadow, ctx) || shadow.aborted) {
+    fallback:
         *ctx = entry;
         s.fallbacks.fetch_add(1, std::memory_order_relaxed);
         game_original_bind_auto(ctx);
@@ -1530,16 +1541,11 @@ void shadow_run(ppu_context* ctx) {
     uint8_t first = 0;
     uint8_t live = 0;
     const bool stable = !shadow.changed(false, address, first, live);
-    Ranges ranges;
-    if (stable) {
-        ranges.add(entry.gpr[3], 0x100);                                    /* the technique: this + 0xEC [003:440392] */
-        uint32_t state = 0;
-        if (plain_read32((uint32_t)entry.gpr[3] + 0x20, state) && state)
-            ranges.add(state, 0x400);                                       /* the flags and the matrices [003:441644-441646, 441758] */
-        if (shadow.limit > shadow.put)                                      /* the command buffer window [006:86500, 86502] */
-            ranges.add(shadow.put,
-                       (std::size_t)(shadow.limit - shadow.put < Shadow::window_max ? shadow.limit - shadow.put
-                                                                                   : Shadow::window_max));
+    if (stable && shadow.limit > shadow.put) {                              /* the command buffer window [006:86500, 86502] */
+        shadow.out(shadow.put,
+                   (std::size_t)(shadow.limit - shadow.put < Shadow::window_max ? shadow.limit - shadow.put
+                                                                               : Shadow::window_max));
+        if (shadow.aborted) goto fallback;
     }
     *ctx = entry;
     game_original_bind_auto(ctx);
@@ -1553,30 +1559,24 @@ void shadow_run(ppu_context* ctx) {
     const auto note = [&](std::uint64_t address, std::uint64_t mine, std::uint64_t lifted) {
         if (++bad <= 8) State::detail("byte", address, mine, lifted);
     };
-    /* The write set. */
+    /* The write set and the output set. A native write must equal the lifted
+     * byte. A byte of the output set without a native write is a missing
+     * write when the lifted body changed it. */
     for (std::size_t i = 0; i < shadow.count; ++i) {
         const Shadow::Page& page = shadow.pages[i];
         const uint32_t base = page.number << 12;
         for (uint32_t b = 0; b < Shadow::page_size / 8; ++b) {
-            if (!page.written[b]) continue;
+            if (!(page.written[b] | page.output[b])) continue;
             for (uint32_t k = 0; k < 8; ++k) {
-                if (!(page.written[b] & (1u << k))) continue;
+                const uint8_t bit = static_cast<uint8_t>(1u << k);
                 const uint32_t off = 8 * b + k;
-                if (vm_base[base + off] != page.value[off]) note(base + off, page.value[off], vm_base[base + off]);
+                if (page.written[b] & bit) {
+                    if (vm_base[base + off] != page.value[off]) note(base + off, page.value[off], vm_base[base + off]);
+                } else if (page.output[b] & bit && vm_base[base + off] != page.first[off]) {
+                    note(base + off, page.first[off], vm_base[base + off]);
+                }
             }
         }
-    }
-    /* The output ranges: a byte that the lifted body changed and the native
-     * run did not write. */
-    std::size_t offset = 0;
-    for (std::size_t i = 0; i < ranges.count; ++i) {
-        const Ranges::Range& range = ranges.items[i];
-        for (std::size_t k = 0; k < range.length; ++k) {
-            const uint8_t lifted = vm_base[range.address + k];
-            if (lifted == ranges.before[offset + k] || shadow.wrote(range.address + k)) continue;
-            note(range.address + k, ranges.before[offset + k], lifted);
-        }
-        offset += range.length;
     }
     const char* field = nullptr;
     if (!contract_equal(native_final, *ctx, field)) {

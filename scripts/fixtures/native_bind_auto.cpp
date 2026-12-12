@@ -677,6 +677,8 @@ enum ReferenceHook {
     H_MISSING,         // a byte of the command buffer window; the native run does not write it
     H_UNSTABLE_AFTER,  // a byte of the read set; the lifted body does not write it
     H_WRONG_BYTE,      // a byte of the write set of the native run
+    H_FOREIGN_STATE,   // a byte of state outside the owned output set
+    H_FOREIGN_TECH,    // a byte of technique outside the owned output set
 };
 /* N1: the end field of the list is at self + 0xB4. The technique moves to
  * TECH_BASE + 0xF4C, so that field lies on page 0x202, which is marked for
@@ -716,6 +718,12 @@ void reference_hook() {
         break;
     case H_WRONG_BYTE:
         wr8(g_mem, STACK_TOP + 0x10u, rd8(g_mem, STACK_TOP + 0x10u) ^ 0x5Au);
+        break;
+    case H_FOREIGN_STATE:
+        wr8(g_mem, STATE_BASE + 0x3F0u, rd8(g_mem, STATE_BASE + 0x3F0u) ^ 0xA5u);
+        break;
+    case H_FOREIGN_TECH:
+        wr8(g_mem, TECH_BASE + 0xF0u, rd8(g_mem, TECH_BASE + 0xF0u) ^ 0x5Au);
         break;
     default:
         break;
@@ -2106,6 +2114,60 @@ int run_native_refused() {
 #endif
 }
 
+/* Mode "shadow_foreign" (N2): a write of another writer to a byte of the
+ * state or technique object that this lifted operation does not own must not
+ * count as a mismatch. */
+int run_shadow_foreign() {
+    set_mode_env("shadow");
+    g_trace_enabled = false;
+    g_bind_auto_trace_on = false;
+    set_config("plain");
+    const struct Probe {
+        const char* name;
+        const char* case_name;
+        ReferenceHook hook;
+    } probes[] = {
+        {"foreign_state_empty", "empty", H_FOREIGN_STATE},
+        {"foreign_tech_empty", "empty", H_FOREIGN_TECH},
+#if MOTORSTORM_BIND_AUTO_HAS_LIFTED
+        {"foreign_state_kind11", "kind11", H_FOREIGN_STATE},
+        {"foreign_tech_kind11", "kind11", H_FOREIGN_TECH},
+#endif
+    };
+    int bad = 0;
+    for (const auto& probe : probes) {
+        const Case* pc = find_case(probe.case_name);
+        if (pc == nullptr) return 2;
+        g_reference_hook = probe.hook;
+        prepare(*pc, [](ppu_context& ctx) { native_bind_auto(&ctx); });
+        g_reference_hook = H_NONE;
+        if (g_original_calls != 1) {
+            ++bad;
+            std::printf("DIFF shadow_foreign probe=%s original_calls=%llu\n", probe.name,
+                        static_cast<unsigned long long>(g_original_calls));
+        }
+    }
+    std::printf("shadow_foreign probes=%zu diffs=%d\n", std::size(probes), bad);
+    return bad ? 1 : 0;
+}
+
+/* Mode "shadow_missing_rw" (N3): case kind4_lazy1 reads and clears
+ * STATE_BASE + 0x1A. A missing native clear must report a mismatch, not an
+ * unstable input. */
+int run_shadow_missing_rw() {
+    set_mode_env("shadow");
+    g_trace_enabled = false;
+    g_bind_auto_trace_on = false;
+    set_config("plain");
+    const Case* pc = find_case("kind4_lazy1");
+    if (pc == nullptr) return 2;
+    prepare(*pc, [](ppu_context& ctx) { native_bind_auto(&ctx); });
+    std::printf("shadow_missing_rw lifted_flag=%u original_calls=%llu\n",
+                static_cast<unsigned>(rd8(g_mem, STATE_BASE + 0x1Au)),
+                static_cast<unsigned long long>(g_original_calls));
+    return g_original_calls == 1 ? 0 : 1;
+}
+
 /* Mode "switch": the value of the environment variable at the first call. */
 int run_switch(const char* value) {
     if (std::strcmp(value, "unset") == 0)
@@ -2244,7 +2306,8 @@ int run_one(const char* name) {
 
 int usage() {
     std::printf("usage: native_bind_auto_fixture compare|digest native|off|counters <mode> <calls>|shadow|"
-                "shadow_abort|shadow_policy|shadow_edges|shadow_refused|native_refused|switch <value>|time|"
+                "shadow_abort|shadow_policy|shadow_edges|shadow_refused|native_refused|shadow_foreign|"
+                "shadow_missing_rw|switch <value>|time|"
                 "one <case>|list|route_selftest|reg_selftest\n");
     return 2;
 }
@@ -2301,6 +2364,8 @@ int main(int argc, char** argv) {
     if (mode == "shadow_abort") return run_guarded(run_shadow_abort);
     if (mode == "shadow_refused") return run_guarded(run_shadow_refused);
     if (mode == "native_refused") return run_guarded(run_native_refused);
+    if (mode == "shadow_foreign") return run_guarded(run_shadow_foreign);
+    if (mode == "shadow_missing_rw") return run_guarded(run_shadow_missing_rw);
     if (mode == "shadow_policy") return run_guarded(run_shadow_policy);
     if (mode == "shadow_edges") return run_guarded(run_shadow_edges);
     if (mode == "route_selftest") return run_guarded(run_route_selftest);

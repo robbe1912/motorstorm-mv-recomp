@@ -760,7 +760,9 @@ the executable SHA-256; otherwise the launcher stops without starting the game.
 
 The adapter writes `[native-bind-auto] mode=<mode>` on first use and
 `[native-bind-auto] completed=<n> compared=<c> mismatches=<e> fallbacks=<k>
-unstable=<u>` at call 1, each power of two, and exit. The contract and shadow
+unstable=<u>` at call 1, each power of two, and exit. `mismatches` counts
+bad output bytes of the lifted operation only. `fallbacks` also counts a
+shadow run that stops on a refused page. The contract and shadow
 comparison rules are in
 [Native BindAutoParams](NATIVE_GAME.md#native-bindautoparams).
 

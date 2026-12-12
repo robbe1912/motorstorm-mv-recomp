@@ -1082,16 +1082,25 @@ pages, hits a refused page, or writes past the command buffer window, nothing
 of that run is kept, the lifted body runs once on the entry state, and the call
 counts as a fallback.
 
-Each shadow page tracks per-byte `read` and `written` bitmaps and stores the
-first-read value of every read byte. Before `game_original_bind_auto` runs,
-the adapter checks that every read byte still equals its first-read value.
-After `game_original_bind_auto` runs, it checks that every read byte outside
-the native write set still equals its first-read value. If any read byte
-changed, the call counts as `unstable` (neither `compared` nor `mismatches`)
-and keeps the lifted state. Otherwise the adapter compares every written byte
-against live guest memory, checks plain output ranges (technique `0x100` bytes,
-state `0x400` bytes, and the command buffer window up to `0x10000` bytes) for
-lifted writes missing from the native write set, and checks `contract_equal`.
+Each shadow page tracks per-byte `read`, `written`, and `output` bitmaps and
+stores the entry value of every read byte and every output byte. The output
+set holds the bytes that the lifted operation owns: the lazy flags and the
+lazy products in the state object, the use count of the vertex shader, byte
+`+0xEC` of the technique, the put word of the command buffer, and the command
+buffer window up to `0x10000` bytes. The adapter declares each of them next to
+the lifted store site, before the branch on the native value. A missing native
+store stays in the output set. Before `game_original_bind_auto` runs, the
+adapter checks that every read byte still equals its entry value. After
+`game_original_bind_auto` runs, it checks that every read byte outside the
+output set still equals its entry value. The check does not read the native
+write set. If any read byte changed, the call counts as `unstable` (neither
+`compared` nor `mismatches`) and keeps the lifted state. Otherwise the adapter
+compares every written byte against live guest memory, reports each output
+byte that the lifted body changed and the native run did not write, and
+checks `contract_equal`. A write of another writer to a byte outside the
+output set is not a mismatch. A refused read of the shadow stops the walk at
+the list boundary: no refused value controls a loop. Native mode does not
+refuse pages.
 
 Build: `python scripts/project.py build --native-bind-auto` sets
 `PORT_NATIVE_BIND_AUTO=ON` only for the verified production ELF. The build adds
@@ -1118,8 +1127,8 @@ during iteration. With `--time`, it measures `lifted_us`, `native_us`, and
 Limits. The differential fixture checks final guest memory and call-out traces,
 not individual scalar store order. The reserve stub extends `limit` in place
 and does not relocate the command buffer pointer. The register allowlist relies
-on `func_007BD740` being the sole caller. Shadow output-range checks cover only
-plain pages inside the three captured ranges (`0x21000` byte buffer); lifted
-writes outside both the native write set and those ranges are not caught.
+on `func_007BD740` being the sole caller. Shadow output checks cover only the
+declared output set. The stack bytes of the lifted frames are not in the
+output set: a missing native store to the stack is not caught.
 
 Measured result: no frame time is measured on this commit alone.

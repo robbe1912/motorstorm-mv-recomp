@@ -7,8 +7,8 @@ Parts:
 2. Authored fixture builds in the default build (PPU_FM4=1) and the legacy
    build (PPU_FM4=0). Runs list, digest, counters, shadow_abort,
    shadow_mismatch, shadow_policy, shadow_edges, shadow_refused,
-   native_refused and switch, then runs adapter
-   mutants against the fixture. The native digests must equal the digests in
+   native_refused, shadow_foreign and switch, then runs adapter mutants
+   against the fixture. The native digests must equal the digests in
    scripts/fixtures/native_bind_auto_expected.json.
 3. Optional, with --lifted [tree/ppu]: verifies the entry and the eight
    companion body hashes of the tree, compiles the adapter with the real
@@ -16,7 +16,7 @@ Parts:
    from units 003 and 006 into a temporary translation unit and runs compare
    (0 diffs across every case and all five fastmem routes), shadow (0 diffs,
    0 mismatches), shadow_policy, shadow_edges, shadow_refused,
-   native_refused. Without a path, the tree is
+   native_refused, shadow_foreign and shadow_missing_rw. Without a path, the tree is
    the generated tree of config/local.json, then
    build/generated/ppu5-mainlift-20261204/ppu. Generated guest code is not in
    the repository, so CI runs without --lifted. CI proves the digests against
@@ -492,10 +492,20 @@ SHADOW_SET_MUTANTS = {
         ("                if (vm_base[base + off] != page.value[off]) note(base + off, page.value[off], vm_base[base + off]);",
          "                (void)off;"),
     ],
-    "shadow skips the output ranges": [
-        ("            if (lifted == ranges.before[offset + k] || shadow.wrote(range.address + k)) continue;\n"
-         "            note(range.address + k, ranges.before[offset + k], lifted);",
-         "            (void)lifted;"),
+    "shadow skips the output set": [
+        ("                } else if (page.output[b] & bit && vm_base[base + off] != page.first[off]) {",
+         "                } else if (false) {"),
+    ],
+    "shadow output set widens to the whole technique object": [
+        ("    if (stable && shadow.limit > shadow.put) {                              /* the command buffer window [006:86500, 86502] */",
+         "    if (stable) shadow.out(entry.gpr[3], 0x100);\n"
+         "    if (stable && shadow.limit > shadow.put) {                              /* the command buffer window [006:86500, 86502] */"),
+    ],
+    "shadow output set widens to the whole state object": [
+        ("    if (stable && shadow.limit > shadow.put) {                              /* the command buffer window [006:86500, 86502] */",
+         "    uint32_t st = 0;\n"
+         "    if (stable && plain_read32((uint32_t)entry.gpr[3] + 0x20, st) && st) shadow.out(st, 0x400);\n"
+         "    if (stable && shadow.limit > shadow.put) {                              /* the command buffer window [006:86500, 86502] */"),
     ],
 }
 
@@ -586,9 +596,71 @@ ADAPTER_MUTANTS.update(LIFTED_COUNT_MUTANTS)
 # shadow_edges of the lifted fixture reject each one.
 LIFTED_SHADOW_MUTANTS = {
     "shadow compares unwritten bytes of the write set": [
-        ("                if (!(page.written[b] & (1u << k))) continue;", ""),
+        ("                if (page.written[b] & bit) {", "                if (true) {"),
+    ],
+    "shadow drops a lazy flag from the output set": [
+        ("                a.out(state + 0x1A, 1);                                     /* [003:441963] */", ""),
+    ],
+    "shadow output set widens to the whole state object": [
+        ("    if (stable && shadow.limit > shadow.put) {                              /* the command buffer window [006:86500, 86502] */",
+         "    uint32_t st = 0;\n"
+         "    if (stable && plain_read32((uint32_t)entry.gpr[3] + 0x20, st) && st) shadow.out(st, 0x400);\n"
+         "    if (stable && shadow.limit > shadow.put) {                              /* the command buffer window [006:86500, 86502] */"),
+    ],
+    "shadow output set widens to the whole technique object": [
+        ("    if (stable && shadow.limit > shadow.put) {                              /* the command buffer window [006:86500, 86502] */",
+         "    if (stable) shadow.out(entry.gpr[3], 0x100);\n"
+         "    if (stable && shadow.limit > shadow.put) {                              /* the command buffer window [006:86500, 86502] */"),
     ],
 }
+
+# N3 defect: native omits the clear of a read-and-written lazy flag. Shadow
+# mode must report a mismatch (compared=1, mismatches=1, unstable=0), not hide
+# the defect as an unstable input.
+N3_MISSING_CLEAR = [
+    ("                    a.w8(state + 0x1A, 0);                                  /* [003:441963] */", ""),
+]
+N3_WRITTEN_STABILITY_MUTANT = [
+    ("                    if (after_lifted && (page.output[b] & (1u << k))) continue;",
+     "                    if (after_lifted && (page.written[b] & (1u << k))) continue;"),
+]
+
+
+def check_shadow_owned(exe, lifted, timeout=60):
+    """Modes shadow_foreign and shadow_missing_rw (N2, N3). The output set
+    holds only the bytes that the lifted operation owns. On the clean adapter
+    foreign writes cause 0 mismatches and shadow_missing_rw reports 0
+    mismatches and 0 unstable samples."""
+    run = run_exe(exe, ["shadow_foreign"], timeout)
+    probes = 4 if lifted else 2
+    if run.returncode != 0 or f"shadow_foreign probes={probes} diffs=0" not in run.stdout:
+        return f"shadow_foreign rc={run.returncode} out={run.stdout[-500:]}"
+    rows = parse_counters(run.stderr)
+    if not rows or rows[-1] != (probes, probes, 0, 0, 0):
+        return f"shadow_foreign stderr rows={rows}"
+    if not lifted:
+        return ""
+    run = run_exe(exe, ["shadow_missing_rw"], timeout)
+    if run.returncode != 0 or "shadow_missing_rw lifted_flag=0 original_calls=1" not in run.stdout:
+        return f"shadow_missing_rw rc={run.returncode} out={run.stdout[-500:]}"
+    rows = parse_counters(run.stderr)
+    if not rows or rows[-1] != (1, 1, 0, 0, 0):
+        return f"shadow_missing_rw stderr rows={rows}"
+    return ""
+
+
+def check_shadow_missing_clear(exe, timeout=60):
+    """Verify N3 on a build where native omits the clear of state + 0x1A:
+    shadow mode must count 1 mismatch and 0 unstable samples."""
+    run = run_exe(exe, ["shadow_missing_rw"], timeout)
+    if run.returncode != 0 or "shadow_missing_rw lifted_flag=0 original_calls=1" not in run.stdout:
+        return f"shadow_missing_rw defect rc={run.returncode} out={run.stdout[-500:]}"
+    rows = parse_counters(run.stderr)
+    if not rows or rows[-1] != (1, 1, 1, 0, 0):
+        return f"shadow_missing_rw defect rows={rows} err={run.stderr[-500:]}"
+    if "mismatch byte address=0x20201a" not in run.stderr.lower():
+        return f"shadow_missing_rw defect missing address detail: {run.stderr[-500:]}"
+    return ""
 
 
 def parse_counters(stderr):
@@ -800,6 +872,11 @@ def check_fast_modes(exe, fm4=True):
 
     # the refused list-end read
     err = check_refused_read(exe)
+    if err:
+        return err
+
+    # the output set of the shadow
+    err = check_shadow_owned(exe, lifted=False)
     if err:
         return err
 
@@ -1083,6 +1160,8 @@ def main():
             m_err = check_shadow_rules(m_exe, fm4, timeout=30)
             if not m_err:
                 m_err = check_refused_read(m_exe, timeout=10)
+            if not m_err:
+                m_err = check_shadow_owned(m_exe, lifted=False, timeout=30)
             m_nat = m_off = None
             if not m_err:
                 m_nat, m_off, m_err = check_non_lifted(m_exe, base_nat=base_nat, fm4=fm4)
@@ -1094,7 +1173,7 @@ def main():
                 # A changed digest must also fail the expected file.
                 survivors.append(f"{name} (the expected file accepted the changed digest)")
         assert not survivors, f"{label}: mutants survived: {survivors}"
-        print(f"PASS {label} modes=12 mutants={len(mutants)}", flush=True)
+        print(f"PASS {label} modes=13 mutants={len(mutants)}", flush=True)
 
     # Part 3 & 4: lifted differential compare, shadow and optional timing.
     if options.lifted is not None:
@@ -1162,6 +1241,22 @@ def main():
         err = check_refused_read(exe)
         assert not err, f"lifted refused read: {err}"
         print("PASS lifted shadow_refused native_refused", flush=True)
+        err = check_shadow_owned(exe, lifted=True)
+        assert not err, f"lifted shadow output set: {err}"
+        print("PASS lifted shadow_foreign shadow_missing_rw", flush=True)
+
+        # N3 check: omitting the native clear of state + 0x1A must produce
+        # mismatches=1, unstable=0; selecting stable inputs by native writes
+        # must fail that check.
+        n3_src = directory / "n3_missing_clear.cpp"
+        n3_src.write_text(changed(hook, N3_MISSING_CLEAR), encoding="utf-8", newline="\n")
+        n3_obj = directory / ("n3_missing_clear" + ext)
+        n3_exe = directory / ("n3_missing_clear.exe" if msvc else "n3_missing_clear")
+        compile_obj(compiler, msvc, environment, n3_obj, include, n3_src, defs, warnings=False, opt="Od" if msvc else "O0")
+        link_exe(compiler, msvc, environment, n3_exe, [n3_obj, slice_obj, fixture_obj])
+        err = check_shadow_missing_clear(n3_exe)
+        assert not err, f"lifted N3 missing clear: {err}"
+
         # Mutants that only the lifted body rejects.
         survivors = []
         for name, replacements in LIFTED_SHADOW_MUTANTS.items():
@@ -1171,9 +1266,18 @@ def main():
             m_exe = directory / ("shadow_mutant.exe" if msvc else "shadow_mutant")
             compile_obj(compiler, msvc, environment, m_obj, include, mutant, defs, warnings=False, opt="Od" if msvc else "O0")
             link_exe(compiler, msvc, environment, m_exe, [m_obj, slice_obj, fixture_obj])
-            if not check_shadow_rules(m_exe, fm4=True, lifted=True):
+            if not check_shadow_rules(m_exe, fm4=True, lifted=True) and not check_shadow_owned(m_exe, lifted=True):
                 survivors.append(name)
-        print(f"PASS lifted shadow mutants={len(LIFTED_SHADOW_MUTANTS)}", flush=True)
+        n3_mut = directory / "n3_written_mutant.cpp"
+        n3_mut.write_text(changed(hook, N3_WRITTEN_STABILITY_MUTANT + N3_MISSING_CLEAR), encoding="utf-8", newline="\n")
+        n3_mut_obj = directory / ("n3_written_mutant" + ext)
+        n3_mut_exe = directory / ("n3_written_mutant.exe" if msvc else "n3_written_mutant")
+        compile_obj(compiler, msvc, environment, n3_mut_obj, include, n3_mut, defs, warnings=False, opt="Od" if msvc else "O0")
+        link_exe(compiler, msvc, environment, n3_mut_exe, [n3_mut_obj, slice_obj, fixture_obj])
+        if not check_shadow_missing_clear(n3_mut_exe):
+            survivors.append("shadow selects stable inputs by the native write set")
+        assert not survivors, f"lifted shadow mutants survived: {survivors}"
+        print(f"PASS lifted shadow mutants={len(LIFTED_SHADOW_MUTANTS) + 1}", flush=True)
 
         # The expected digests come from this lifted run.
         if options.write_expected:
