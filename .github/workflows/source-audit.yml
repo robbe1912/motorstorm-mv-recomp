@@ -87,6 +87,8 @@ jobs:
         run: python scripts/check_spu_fingerprint_cache.py
       - name: Stage-probe hash skipping differential and byte accounting
         run: python scripts/check_spu_stage_probe.py --iterations 400 --mutants
+      - name: SPU host diet of the drain call and admission cache oracle
+        run: python scripts/check_spu_host_diet.py
       - name: Private MFC ownership and warm lookup cache
         run: python scripts/check_spu_mfc_registry.py
       - name: MFC register writes without engine lookup
@@ -625,6 +627,8 @@ jobs:
         run: python scripts/check_spu_native_policy_pass.py --mutants
       - name: Native SPURS policy kernel-home pass
         run: python scripts/check_spu_pm_home_pass.py --mutants
+      - name: SPU host diet of the drain call and admission cache oracle
+        run: python scripts/check_spu_host_diet.py
       - name: SPU interpreter pc histogram switch
         run: python scripts/check_spu_interp_pc_hist.py --mutants
       - name: Direct SPU kernels on the live context

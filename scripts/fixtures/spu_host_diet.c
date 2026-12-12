@@ -23,7 +23,9 @@
  *    the gate of the hop and one in the admission of the resolver;
  *  - named-admitted, named-refused: a hop that names a lifted function keeps the gate
  *    also when the gate has no effect: with the saved register file on the context and
- *    no kernel-home pass the hop goes to the resolver.
+ *    no kernel-home pass the hop goes to the resolver;
+ *  - depth-guard: the depth guard returns below the limit of the host depth, halts the
+ *    SPU at the limit, and halts again after its one-time report.
  * Each scenario prints one line `PASS <name>` or `FAIL <name> <detail>`. The exit code
  * is 1 when one scenario fails. */
 #include <intrin.h>
@@ -257,6 +259,29 @@ static void named_target(int refused, const char* name)
     end();
 }
 
+/* - - depth guard - - */
+
+/* The guard halts the SPU when the host depth is at the limit. Its report prints one
+ * time in the process and does not suppress a later halt. Below the limit it returns. */
+static void depth_guard(void)
+{
+    begin("depth-guard");
+    reset();
+    ctx->host_depth = 1;
+    spu_depth_guard(ctx);
+    CHECK(bench_halt_calls == 0);
+    ctx->host_depth = 100000u;
+    spu_depth_guard(ctx);
+    CHECK(bench_halt_calls == 1);
+    spu_depth_guard(ctx);
+    CHECK(bench_halt_calls == 2);   /* the one-time report does not suppress the halt */
+    ctx->host_depth = 1;
+    spu_depth_guard(ctx);
+    CHECK(bench_halt_calls == 2);
+    ctx->host_depth = 0;
+    end();
+}
+
 int main(void)
 {
     ctx = calloc(1, sizeof *ctx);
@@ -271,6 +296,7 @@ int main(void)
     resolver_effect(2, "resolver-unresolved");
     named_target(0, "named-admitted");
     named_target(1, "named-refused");
+    depth_guard();
     printf(failures ? "RESULT %d failed\n" : "RESULT all scenarios passed\n", failures);
     return failures != 0;
 }

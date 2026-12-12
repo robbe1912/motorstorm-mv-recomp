@@ -15,8 +15,8 @@
    call, and it reads it before the scan.
 3. Behavior of the drain call. scripts/fixtures/spu_host_diet.c runs the production
    spu_drain.c and spu_float_simd.c with lifted-style functions. Its scenarios hold the
-   rules of the lean drain call: the SIMD scope, the interrupt frame, and the gate of a
-   hop that names the resolver.
+   rules of the lean drain call: the SIMD scope, the interrupt frame, the gate of a
+   hop that names the resolver, and the depth guard with its outlined report.
 4. --mutants changes one text of the production sources or of the cache fixture for each
    rule. A mutant is rejected when the audit names it, or when the build succeeds and the
    oracle or one scenario then fails.
@@ -100,6 +100,12 @@ PRODUCTION_MUTANTS = {
                                       '    return (admission & (SPU_ADM_UNRESOLVED | SPU_ADM_PROBE)) != 0;\n'),
     'resolver-skip-named-hop': (DRAIN, 'if (owned && fn == spu_indirect_branch && !spu_owned_gate_effects(ctx)) {',
                                 'if (owned && !spu_owned_gate_effects(ctx)) {'),
+    # The outlined report path. A trip below the limit halts, a trip without the halt
+    # does not stop the SPU, and a guard without the trip never stops it.
+    'depth-trip-below-limit': (DRAIN, '    if (ctx->host_depth < spu_depth_limit()) return;\n', ''),
+    'depth-trip-without-halt': (DRAIN, '    { extern void spu_halt(spu_context*); spu_halt(ctx); }\n', ''),
+    'depth-limit-raised': (DRAIN, '    if (ctx->host_depth < spu_depth_limit()) return;\n',
+                           '    if (ctx->host_depth < spu_depth_limit() + 100000u) return;\n'),
 }
 
 
