@@ -555,6 +555,22 @@ the wrapper stores the forced multiplier, for example `substep_k=900` at 60
 FPS. The line ends with `substep_k=-` when the switch is off or the wrapper
 stores the constant of the ELF.
 
+`MS_DYNAMIC_FPS` is a preset for frame-rate independent vehicle sub-steps. The
+default is off (`0` or unset). With `MS_DYNAMIC_FPS=1` (launcher
+`--dynamic-fps 1`), the wrapper selects the 240 Hz grid (`MS_FIXED_STEP=240`),
+vehicle sub-step mode `8` (`MS_VEHICLE_SUBSTEPS=8`) and vehicle sub-step uncap
+(`MS_VEHICLE_SUBSTEP_UNCAP=1`). An explicit `MS_FIXED_STEP`,
+`MS_VEHICLE_SUBSTEPS` or `MS_VEHICLE_SUBSTEP_UNCAP` keeps priority over the
+preset. Another value stops the run with `MS_DYNAMIC_FPS must be 0 or 1`.
+
+`MS_VEHICLE_SUBSTEP_UNCAP` removes the 8-sub-step cap below 30 FPS. The default
+is off (`0` or unset, or `1` when `MS_DYNAMIC_FPS=1` and unset). With
+`MS_VEHICLE_SUBSTEP_UNCAP=1` (launcher `--vehicle-substep-uncap 1`), the
+wrapper stores `+inf` (`0x7F800000`) in GOT `0xE915B0` once on the first step
+of T1. Another value stops the run with
+`MS_VEHICLE_SUBSTEP_UNCAP must be 0 or 1`. `launch.json` records both switches
+in `environment`.
+
 `python scripts/check_frame_time.py` checks the step mode of T1, the countdown,
 the five words, the three 1/30 s words, the accelerator ramp, the UI step rule
 with forced frame times at both baselines, the base arm, the T1 log, the

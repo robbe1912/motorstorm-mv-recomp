@@ -37,8 +37,14 @@ ROOT = Path(__file__).resolve().parents[1]
 # words again from the sites.
 TICKER_WORDS = (0xE8A248, 0xE8D144, 0xE8D13C, 0xE88010, 0xE88348)
 TOC = 0xE8A6C0
-# The vehicle sub-step word of GOT, the lfs that reads it in
-# applyActionPreUpdate, and the 479.2f of the ELF.
+# The vehicle sub-step words of GOT, the lfs sites in applyActionPreUpdate,
+# and their ELF constants: cap (0.01669449f), capped unit (0.00208681f),
+# multiplier (479.2f).
+SUBSTEP_CAP_WORD = 0xE915B0
+SUBSTEP_CAP_SITE = 0x8A34E0
+SUBSTEP_CAP_BITS = 0x3C88C2E2
+SUBSTEP_UNIT_WORD = 0xE915B4
+SUBSTEP_UNIT_BITS = 0x3B08C2E2
 SUBSTEP_WORD = 0xE915B8
 SUBSTEP_SITE = 0x8A36A4
 SUBSTEP_BITS = 0x43EF999A
@@ -302,6 +308,30 @@ def check_sites(path):
     print(f"PASS: GOT 0x{SUBSTEP_WORD:06X} lies in SHF_WRITE, holds 0x{SUBSTEP_BITS:08X}, and its only reader "
           f"is the lfs at 0x{SUBSTEP_SITE:06X} of applyActionPreUpdate")
 
+    # 3c. The vehicle sub-step cap word GOT 0xE915B0 and unit word 0xE915B4:
+    # both lie in SHF_WRITE, hold 0x3C88C2E2 (0.01669449f) and 0x3B08C2E2
+    # (0.00208681f), and the only reader of 0xE915B0 with r2 as base register
+    # is the lfs at 0x8A34E0 of applyActionPreUpdate.
+    for word_addr, word_bits in ((SUBSTEP_CAP_WORD, SUBSTEP_CAP_BITS), (SUBSTEP_UNIT_WORD, SUBSTEP_UNIT_BITS)):
+        word_secs = [header for header in elf.headers
+                     if header[1] != 8 and header[3] <= word_addr
+                     and word_addr + 4 <= header[3] + header[5]]
+        assert len(word_secs) == 1 and word_secs[0][2] & 1, (
+            f"0x{word_addr:06X} lies in {len(word_secs)} sections, or outside SHF_WRITE")
+        assert elf.word(word_addr) == word_bits, (
+            f"0x{word_addr:06X} holds 0x{elf.word(word_addr):08X}, not 0x{word_bits:08X}")
+    cap_readers = readers_of(SUBSTEP_CAP_WORD)
+    assert cap_readers == [SUBSTEP_CAP_SITE], (
+        f"0x{SUBSTEP_CAP_WORD:06X}: the readers are {[f'0x{a:06X}' for a in cap_readers]}")
+    cap_insn = next(decode.disasm(elf.read(SUBSTEP_CAP_SITE, 4), SUBSTEP_CAP_SITE))
+    cap_disp = SUBSTEP_CAP_WORD - TOC
+    assert (cap_insn.mnemonic, cap_insn.op_str[-len(f"{cap_disp:#x}(r2)"):]) == (
+        "lfs", f"{cap_disp:#x}(r2)"), (
+        f"0x{SUBSTEP_CAP_SITE:06X} is {cap_insn.mnemonic} {cap_insn.op_str}")
+    print(f"PASS: GOT 0x{SUBSTEP_CAP_WORD:06X} (0x{SUBSTEP_CAP_BITS:08X}) and 0x{SUBSTEP_UNIT_WORD:06X} "
+          f"(0x{SUBSTEP_UNIT_BITS:08X}) lie in SHF_WRITE; only reader of 0x{SUBSTEP_CAP_WORD:06X} is "
+          f"lfs at 0x{SUBSTEP_CAP_SITE:06X} of applyActionPreUpdate")
+
     # 4. No patch table changes a site: each site stays on its lfs.
     site_addresses = {site[0] for site in SITES}
     tables = sorted((ROOT / "scripts/analysis/patches").glob("*.json"))
@@ -400,6 +430,8 @@ def main():
     on = dict(env, MS_FRAME_TIME="1")
     on.pop("MS_FIXED_STEP", None)
     on.pop("MS_VEHICLE_SUBSTEPS", None)
+    on.pop("MS_DYNAMIC_FPS", None)
+    on.pop("MS_VEHICLE_SUBSTEP_UNCAP", None)
     # The death cam switch and log of frame_time.cpp have their own check.
     for name in ("MS_DEATH_CAM_LOG", "MS_DEATH_CAM_SLOWMO"):
         on.pop(name, None)
@@ -435,6 +467,12 @@ def main():
                 ("substeps", dict(on, MS_VEHICLE_SUBSTEPS="8")),
                 ("substeps-off", on),
                 ("substeps-log", dict(on, MS_VEHICLE_SUBSTEPS="8", MS_FRAME_TIME_LOG="1")),
+                ("substep-uncap", dict(on, MS_VEHICLE_SUBSTEP_UNCAP="1")),
+                ("substep-uncap-off", on),
+                ("dynamic-fps", dict(on, MS_DYNAMIC_FPS="1", MS_FRAME_TIME_LOG="1")),
+                ("dynamic-fps-fixed-60", dict(on, MS_DYNAMIC_FPS="1", MS_FIXED_STEP="1")),
+                ("substeps-off", dict(on, MS_DYNAMIC_FPS="1", MS_VEHICLE_SUBSTEPS="0")),
+                ("substep-uncap-off", dict(on, MS_DYNAMIC_FPS="1", MS_VEHICLE_SUBSTEP_UNCAP="0")),
                 ("scale", on),
             ),
         ),
@@ -455,7 +493,7 @@ def main():
         failures, results = [], []
         for mode, environment in cases:
             arguments = [str(exe), mode]
-            if mode == "substeps-log" or mode.startswith("t1-") or mode.startswith("grid-"):
+            if mode in ("substeps-log", "dynamic-fps") or mode.startswith("t1-") or mode.startswith("grid-"):
                 # These modes hold the stderr of the native in a file.
                 arguments.append(str(out / f"{label}-{mode}.stderr"))
             if mode == "scale":
@@ -501,6 +539,8 @@ def main():
         ("MS_FRAME_TIME", "invalid", clock, "must be 0 or 1"),
         ("MS_FRAME_TIME_LOG", "invalid", fake, "must be 0 or 1"),
         ("MS_VEHICLE_SUBSTEPS", "7", fake, "must be 0 or 8"),
+        ("MS_DYNAMIC_FPS", "2", fake, "must be 0 or 1"),
+        ("MS_VEHICLE_SUBSTEP_UNCAP", "2", fake, "must be 0 or 1"),
     ):
         invalid = subprocess.run(
             arguments, env=dict(invalid_env, **{name: value}), capture_output=True
@@ -680,7 +720,9 @@ def main():
         ),
         "fixed-step-default-on": (
             "fake-clock",
-            '        if (!mode || !std::strcmp(mode, "0"))\n'
+            "        if (!mode)\n"
+            "            return dynamicFps() ? &kFixedGrids[1] : static_cast<const FixedGrid*>(nullptr);\n"
+            '        if (!std::strcmp(mode, "0"))\n'
             "            return static_cast<const FixedGrid*>(nullptr);",
             "        return &kFixedGrids[0];",
         ),
@@ -903,6 +945,53 @@ def main():
             "fake-clock",
             "constexpr std::uint32_t kSubstepMultiplierBits = 0x43EF999Au;",
             "constexpr std::uint32_t kSubstepMultiplierBits = 0x43EF999Bu;",
+        ),
+        "dynamic-fps-overwrites-fixed-step": (
+            "fake-clock",
+            "        const char* mode = std::getenv(\"MS_FIXED_STEP\");\n"
+            "        if (!mode)\n"
+            "            return dynamicFps() ? &kFixedGrids[1] : static_cast<const FixedGrid*>(nullptr);",
+            "        const char* mode = std::getenv(\"MS_FIXED_STEP\");\n"
+            "        if (dynamicFps())\n"
+            "            return &kFixedGrids[1];\n"
+            "        if (!mode)\n"
+            "            return static_cast<const FixedGrid*>(nullptr);",
+        ),
+        "dynamic-fps-forgets-substep-word": (
+            "fake-clock",
+            "        return mode ? std::strcmp(mode, \"0\") != 0 : dynamicFps();\n"
+            "    }();\n"
+            "    return value;\n"
+            "}\n\n"
+            "// MS_VEHICLE_SUBSTEP_UNCAP=1",
+            "        return mode && std::strcmp(mode, \"0\") != 0;\n"
+            "    }();\n"
+            "    return value;\n"
+            "}\n\n"
+            "// MS_VEHICLE_SUBSTEP_UNCAP=1",
+        ),
+        "dynamic-fps-forgets-cap-word": (
+            "fake-clock",
+            "        return mode ? std::strcmp(mode, \"0\") != 0 : dynamicFps();\n"
+            "    }();\n"
+            "    return value;\n"
+            "}\n\n"
+            "// GOT 0xE915B0.",
+            "        return mode && std::strcmp(mode, \"0\") != 0;\n"
+            "    }();\n"
+            "    return value;\n"
+            "}\n\n"
+            "// GOT 0xE915B0.",
+        ),
+        "substep-uncap-on-by-default": (
+            "fake-clock",
+            "    if (!substepCapWritten && vehicleSubstepUncap()) {",
+            "    if (!substepCapWritten && (vehicleSubstepUncap() || true)) {",
+        ),
+        "substep-uncap-writes-one-not-inf": (
+            "fake-clock",
+            "constexpr std::uint32_t kSubstepCapUncapBits = 0x7F800000u; // +inf",
+            "constexpr std::uint32_t kSubstepCapUncapBits = 0x3F800000u; // 1.0f",
         ),
     }
     rejected = []

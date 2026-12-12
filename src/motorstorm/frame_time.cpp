@@ -57,13 +57,29 @@ constexpr FixedGrid kFixedGrids[] = {
     {{"240", ""}, 4167, 12, false},
 };
 
+// MS_DYNAMIC_FPS=1 is a preset: grid 240, vehicle sub-steps 8 and vehicle
+// sub-step uncap 1. An explicit MS_FIXED_STEP, MS_VEHICLE_SUBSTEPS or
+// MS_VEHICLE_SUBSTEP_UNCAP keeps priority over the preset. Default 0 (off).
+bool dynamicFps() {
+    static const bool value = [] {
+        const char* mode = std::getenv("MS_DYNAMIC_FPS");
+        if (mode && std::strcmp(mode, "0") && std::strcmp(mode, "1"))
+            throw std::runtime_error("MS_DYNAMIC_FPS must be 0 or 1");
+        return mode && std::strcmp(mode, "0") != 0;
+    }();
+    return value;
+}
+
 // MS_FIXED_STEP=0 (default) uses the measured step of DT4/DT5/DT6. 1 and 60
 // select the grid of 60 Hz. 240 selects the grid of 240 Hz. Another value is
 // off, with one line in the log. Returns 0 when the fixed step is off.
+// When unset and MS_DYNAMIC_FPS=1, selects the 240 Hz grid.
 const FixedGrid* fixedGrid() {
     static const FixedGrid* value = [] {
         const char* mode = std::getenv("MS_FIXED_STEP");
-        if (!mode || !std::strcmp(mode, "0"))
+        if (!mode)
+            return dynamicFps() ? &kFixedGrids[1] : static_cast<const FixedGrid*>(nullptr);
+        if (!std::strcmp(mode, "0"))
             return static_cast<const FixedGrid*>(nullptr);
         for (const auto& grid : kFixedGrids)
             for (const auto name : grid.names)
@@ -79,15 +95,34 @@ const FixedGrid* fixedGrid() {
 
 // MS_VEHICLE_SUBSTEPS=8 sets the count of the vehicle sub-steps of each half
 // step to the count of the console. The default (unset or 0) writes no word.
+// When unset and MS_DYNAMIC_FPS=1, enables the mode.
 bool vehicleSubsteps() {
     static const bool value = [] {
         const char* mode = std::getenv("MS_VEHICLE_SUBSTEPS");
         if (mode && std::strcmp(mode, "0") && std::strcmp(mode, "8"))
             throw std::runtime_error("MS_VEHICLE_SUBSTEPS must be 0 or 8");
-        return mode && std::strcmp(mode, "0") != 0;
+        return mode ? std::strcmp(mode, "0") != 0 : dynamicFps();
     }();
     return value;
 }
+
+// MS_VEHICLE_SUBSTEP_UNCAP=1 stores +inf (0x7F800000) in GOT 0xE915B0 once,
+// so applyActionPreUpdate never takes the cap branch (count = 8) below
+// 30 FPS. Default 0 (off), or 1 when MS_DYNAMIC_FPS=1 and unset.
+bool vehicleSubstepUncap() {
+    static const bool value = [] {
+        const char* mode = std::getenv("MS_VEHICLE_SUBSTEP_UNCAP");
+        if (mode && std::strcmp(mode, "0") && std::strcmp(mode, "1"))
+            throw std::runtime_error("MS_VEHICLE_SUBSTEP_UNCAP must be 0 or 1");
+        return mode ? std::strcmp(mode, "0") != 0 : dynamicFps();
+    }();
+    return value;
+}
+
+// GOT 0xE915B0. applyActionPreUpdate reads the word with lfs at 0x8A34E0
+// (0x6EF0(r2)) and caps count at 8 when half > word (0.01669449f).
+constexpr std::uint32_t kSubstepCapWord = 0xE915B0u;
+constexpr std::uint32_t kSubstepCapUncapBits = 0x7F800000u; // +inf
 
 // GOT 0xE915B8. applyActionPreUpdate reads the word with lfs at 0x8A36A4 and
 // computes count = ceil(half x word), with half = the step of T1 x 0.5. No
@@ -96,6 +131,14 @@ constexpr std::uint32_t kSubstepMultiplierBits = 0x43EF999Au; // 479.2f, the con
 // The forced multiplier of the last writeFrameWords on this thread. 0: the
 // last write stored the constant of the ELF, or there was no write.
 thread_local std::uint32_t substepBits = 0;
+
+void writeSubstepCap() {
+    static thread_local bool substepCapWritten = false;
+    if (!substepCapWritten && vehicleSubstepUncap()) {
+        vm_write32(kSubstepCapWord, kSubstepCapUncapBits);
+        substepCapWritten = true;
+    }
+}
 
 // MS_FRAME_TIME_LOG=1 prints the rate of the main game timer T1 against the
 // wall clock once per second. An unset value or 0 prints nothing. The log
@@ -540,6 +583,7 @@ void motorstorm_frame_time(ppu_context* context) {
             logDeathCam();
         return;
     }
+    writeSubstepCap();
     // One step for each call of the frame function on this thread. The first call
     // of a thread has no earlier time, so it stores no ticker word. The host
     // clock is used because SetGamePause 0x38DD88 pauses the game timer T1: a

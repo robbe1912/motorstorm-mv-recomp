@@ -105,6 +105,8 @@ def main():
     ap.add_argument('--spurs-lanes',choices=('0','1','2','3','4','5','6'),default='0',help='Lane count for each SPURS instance that requests more than one lane, in place of the count of the game; 0 keeps the count of the game (default 0)')
     ap.add_argument('--vehicle-substeps',choices=('0','8'),default='0',help='8: MS_VEHICLE_SUBSTEPS=8 sets the count of the vehicle sub-steps to the count of the console at each step time from 14 to 28 ms; 0 keeps the count of the game (default 0)')
     ap.add_argument('--vehicle-batch',choices=('0','verify'),default='0',help='Vehicle batch shadow verification mode: 0 off (default), verify runs native vehicle kernel on host and compares 0x1E20-byte state after SPU wait; requires matching --native-vehicle-batch build')
+    ap.add_argument('--dynamic-fps',choices=('0','1'),default='0',help='1: MS_DYNAMIC_FPS=1 selects the 240 Hz grid, vehicle sub-steps 8 and vehicle sub-step uncap unless overridden; 0 keeps defaults (default 0)')
+    ap.add_argument('--vehicle-substep-uncap',choices=('0','1'),default='0',help='1: MS_VEHICLE_SUBSTEP_UNCAP=1 stores +inf in GOT 0xE915B0 so vehicle sub-steps are not capped at 8 below 30 FPS; 0 keeps the cap (default 0)')
     ap.add_argument('--rsx-switch',action='append',default=[],metavar='KEY=VALUE',help='Set one RSX_* switch of the runtime (repeatable); the launch record names each switch')
     ap.add_argument('--fastmem-spin-detector',choices=('0','1'),default='0',help='0: PPU_FM_SPINDET=0 turns the fast memory spin detector off (default); 1: the detector runs')
     ap.add_argument('--fastmem-gate',choices=('0','1'),default='1',help='1: the PPU fast memory paths run (default); 0: PPU_FM=0 sends each guest memory access of the lifted code through the out-of-line family')
@@ -403,6 +405,10 @@ def main():
     if args.vehicle_substeps!='0':env['MS_VEHICLE_SUBSTEPS']=args.vehicle_substeps
     env.pop('MS_VEHICLE_BATCH',None)
     if args.vehicle_batch!='0':env['MS_VEHICLE_BATCH']=args.vehicle_batch
+    env.pop('MS_DYNAMIC_FPS',None)
+    if args.dynamic_fps!='0':env['MS_DYNAMIC_FPS']=args.dynamic_fps
+    env.pop('MS_VEHICLE_SUBSTEP_UNCAP',None)
+    if args.vehicle_substep_uncap!='0':env['MS_VEHICLE_SUBSTEP_UNCAP']=args.vehicle_substep_uncap
     env.pop('PPU_WAIT_PROFILE',None)
     if args.profile_ppu_waits:env['PPU_WAIT_PROFILE']='1'
     env.pop('PPU_FM_SPINDET',None)
@@ -472,6 +478,8 @@ def main():
     if 'SPURS_LANES' in env:record['environment']['SPURS_LANES']=env['SPURS_LANES']
     if 'MS_VEHICLE_SUBSTEPS' in env:record['environment']['MS_VEHICLE_SUBSTEPS']=env['MS_VEHICLE_SUBSTEPS']
     if 'MS_VEHICLE_BATCH' in env:record['environment']['MS_VEHICLE_BATCH']=env['MS_VEHICLE_BATCH']
+    if 'MS_DYNAMIC_FPS' in env:record['environment']['MS_DYNAMIC_FPS']=env['MS_DYNAMIC_FPS']
+    if 'MS_VEHICLE_SUBSTEP_UNCAP' in env:record['environment']['MS_VEHICLE_SUBSTEP_UNCAP']=env['MS_VEHICLE_SUBSTEP_UNCAP']
     if 'PPU_WAIT_PROFILE' in env:record['environment']['PPU_WAIT_PROFILE']=env['PPU_WAIT_PROFILE']
     if 'PPU_WAIT_PROFILE_MIN_US' in env:record['environment']['PPU_WAIT_PROFILE_MIN_US']=env['PPU_WAIT_PROFILE_MIN_US']
     if 'PPU_FM_SPINDET' in env:record['environment']['PPU_FM_SPINDET']=env['PPU_FM_SPINDET']

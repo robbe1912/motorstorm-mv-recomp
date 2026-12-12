@@ -89,6 +89,8 @@ static const std::uint64_t frameWords[] = {0xE8A248, 0xE8D144, 0xE8D13C, 0xE8801
 // The three 1/30 s words of the ELF. The wrapper writes the time of T1 in
 // seconds. The third word is the accelerator ramp of ApplyInputs (0x651ABC).
 static const std::uint64_t secondWords[] = {0xE87558, 0xE8F2B8, 0xE8E314};
+static const std::uint64_t substepCapWord = 0xE915B0;
+static const std::uint32_t substepCapUncapBits = 0x7F800000u; // +inf
 
 // The eight words that the frame-time wrapper stores.
 static std::set<std::uint64_t> timeWords() {
@@ -1025,13 +1027,104 @@ static void checkSubstepsLog(const char *capture) {
           "sub-step log: the line holds - for the constant of the ELF");
 }
 
+// MS_VEHICLE_SUBSTEP_UNCAP=1 writes +inf (0x7F800000) to GOT 0xE915B0 once on
+// the first step of T1. When unset (or 0), the word is not written.
+static void checkSubstepUncap(bool on) {
+    resetFrame(16666);
+    store<4>(modeStepMode, 1);
+    stepMainTimer = true;
+    callApplication();
+    if (!on) {
+        check(!written.count(substepCapWord) && load<4>(substepCapWord) == 0,
+              "substep-uncap off: the wrapper does not write GOT 0xE915B0");
+        return;
+    }
+    check(written.count(substepCapWord) && load<4>(substepCapWord) == substepCapUncapBits,
+          "substep-uncap on: GOT 0xE915B0 is 0x7F800000 after the first step of T1");
+    // The write happens once; a second call does not write it again.
+    written.erase(substepCapWord);
+    fakeTime += std::chrono::microseconds(16667);
+    callApplication();
+    check(!written.count(substepCapWord),
+          "substep-uncap on: GOT 0xE915B0 is written once");
+}
+
+// MS_DYNAMIC_FPS=1 alone: grid 240 from [dt5] fields, sub-step mode on, cap
+// word written. Also checks the model of the guest code at 0x8A34BC for T1
+// steps from 4 ms to 60 ms.
+static void checkDynamicFps(const char *capture) {
+    resetFrame(16666);
+    store<4>(modeStepMode, 1);
+    stepMainTimer = true;
+    if (!std::freopen(capture, "w", stderr))
+        std::exit(3);
+    callApplication();
+    check(written.count(substepCapWord) && load<4>(substepCapWord) == substepCapUncapBits,
+          "dynamic-fps: GOT 0xE915B0 is 0x7F800000");
+    // 48 frames of 20,835 us = 1,000,080 us, each 5 steps of 4,167 us = 20,835 us.
+    for (unsigned n = 0; n < 48; ++n) {
+        fakeTime += std::chrono::microseconds(20835);
+        callApplication();
+        std::fflush(stderr);
+    }
+    check(written.count(substepWord) && load<4>(substepWord) != substepConstant,
+          "dynamic-fps: GOT 0xE915B8 holds the forced multiplier");
+    const std::string text = captureText(capture);
+    check(text.find("steps=241 dropped_us=0 pace_us=0 substep_k=720") != std::string::npos,
+          "dynamic-fps: [dt5] line shows 240 Hz grid and forced substep_k=720");
+
+    // Model of the guest code at 0x8A34BC (VehicleAction::applyActionPreUpdate):
+    // half = T1_step * 0.5f. If half > cap: count = 8, unit = half / 8.
+    // Else: count = ceil(half * k), unit = half / count.
+    // With MS_DYNAMIC_FPS=1 (grid 240 + uncap, or measured + uncap), check
+    // each T1 step from 4 ms to 60 ms; for 8.3 ms to 50 ms on the 240 Hz grid
+    // (quantized to multiples of 4.167 ms) with uncap, unit is in [2.00 ms, 2.09 ms].
+    const float elfCap = 0.01669449f;
+    const float infCap = bitsFloat(substepCapUncapBits);
+    const float elfK = 479.200012f;
+    const double stepsMs[] = {4.0, 8.334, 12.501, 16.668, 20.835, 25.002,
+                              29.169, 33.336, 37.503, 41.670, 45.837, 50.004, 60.0};
+    for (const double ms : stepsMs) {
+        const float t1 = static_cast<float>(ms * 1e-3);
+        const float half = 0.5f * t1;
+        // Base (no uncap, elfK)
+        const int baseCount = (half > elfCap) ? 8 : static_cast<int>(std::ceil(half * elfK));
+        const double baseUnitMs = (half / static_cast<float>(baseCount)) * 1000.0;
+        // Uncap only (infCap, elfK)
+        const int uncapCount = (half > infCap) ? 8 : static_cast<int>(std::ceil(half * elfK));
+        const double uncapUnitMs = (half / static_cast<float>(uncapCount)) * 1000.0;
+        if (ms >= 8.3 && ms <= 50.1) {
+            check(uncapUnitMs >= 2.00 && uncapUnitMs <= 2.09,
+                  "model 0x8A34BC: preset unit is in [2.00 ms, 2.09 ms] for 8.3..50 ms");
+        }
+        if (ms > 34.0) {
+            check(baseUnitMs > 2.09 && uncapCount > 8,
+                  "model 0x8A34BC: below 30 FPS base unit grows while uncap raises count");
+        }
+    }
+}
+
+// MS_FIXED_STEP=1 with MS_DYNAMIC_FPS=1: the 60 Hz grid wins.
+static void checkDynamicFpsFixed60() {
+    resetFrame(16666);
+    store<4>(modeStepMode, 1);
+    stepMainTimer = true;
+    callApplication();
+    fakeTime += std::chrono::microseconds(16667);
+    callApplication();
+    check(load<8>(mainTimerStep) == 16667,
+          "dynamic-fps + MS_FIXED_STEP=1: 60 Hz grid wins (16667 us step)");
+}
+
 static int runFixture(int argc, char **argv) {
     const bool scale = !std::strcmp(argv[1], "scale");
     const bool t1 = !std::strcmp(argv[1], "t1-log") || !std::strcmp(argv[1], "t1-log-original") ||
                     !std::strcmp(argv[1], "t1-no-log") || !std::strcmp(argv[1], "t1-pace-log");
     const bool grid = !std::strcmp(argv[1], "grid-60") || !std::strcmp(argv[1], "grid-240") ||
                       !std::strcmp(argv[1], "grid-240-log") || !std::strcmp(argv[1], "grid-invalid");
-    check(argc == (t1 || grid || !std::strcmp(argv[1], "substeps-log") ? 3 : scale ? 10 : 2),
+    const bool needCapture = t1 || grid || !std::strcmp(argv[1], "substeps-log") ||
+                             !std::strcmp(argv[1], "dynamic-fps");
+    check(argc == (needCapture ? 3 : scale ? 10 : 2),
           "fixture arguments");
     if (!std::strcmp(argv[1], "countdown"))
         checkCountdown();
@@ -1071,6 +1164,14 @@ static int runFixture(int argc, char **argv) {
         checkSubsteps(false);
     else if (!std::strcmp(argv[1], "substeps-log"))
         checkSubstepsLog(argv[2]);
+    else if (!std::strcmp(argv[1], "substep-uncap"))
+        checkSubstepUncap(true);
+    else if (!std::strcmp(argv[1], "substep-uncap-off"))
+        checkSubstepUncap(false);
+    else if (!std::strcmp(argv[1], "dynamic-fps"))
+        checkDynamicFps(argv[2]);
+    else if (!std::strcmp(argv[1], "dynamic-fps-fixed-60"))
+        checkDynamicFpsFixed60();
     else
         check(false, "fixture mode");
     std::puts("PASS native frame time");
