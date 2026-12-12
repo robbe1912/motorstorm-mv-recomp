@@ -555,16 +555,98 @@ the wrapper stores the forced multiplier, for example `substep_k=900` at 60
 FPS. The line ends with `substep_k=-` when the switch is off or the wrapper
 stores the constant of the ELF.
 
+`MS_DYNAMIC_FPS` is a preset for dynamic-FPS vehicle sub-steps. The default is
+off (`0` or unset). With `MS_DYNAMIC_FPS=1` (launcher `--dynamic-fps 1`), the
+wrapper selects the 240 Hz grid (`MS_FIXED_STEP=240`), vehicle sub-step mode
+`8` (`MS_VEHICLE_SUBSTEPS=8`) and vehicle sub-step uncap
+(`MS_VEHICLE_SUBSTEP_UNCAP=1`). An explicit `MS_FIXED_STEP`,
+`MS_VEHICLE_SUBSTEPS` or `MS_VEHICLE_SUBSTEP_UNCAP` (including an explicit `0`
+on the launcher) keeps priority over the preset. Because mode `8` is part of
+the preset, T1 steps in `(14 ms, 28 ms)` run 8 sub-steps per half-step
+(`unit = half / 8`), which doubles the iteration count of the vehicle step at
+60 FPS. `Wheel::calculateForce` then runs 840 times per second at 60 FPS against
+420 on the console. The 240 Hz grid caps each frame at 12 steps (50.004 ms) and loses wall
+time under a sustained frame time above 50 ms. Another value stops the run with
+`MS_DYNAMIC_FPS must be 0 or 1`.
+
+`MS_VEHICLE_SUBSTEP_UNCAP` removes the 8-sub-step cap below 30 FPS. The default
+is off (`0` or unset, or `1` when `MS_DYNAMIC_FPS=1` and unset). With
+`MS_VEHICLE_SUBSTEP_UNCAP=1` (launcher `--vehicle-substep-uncap 1`), the
+wrapper stores `+inf` (`0x7F800000`) in GOT `0xE915B0` once on the first step
+of T1. The Havok clamp (`0.050847456 s`, bits `0x3D50456C`) stays unchanged and
+bounds the count at 13. Another value stops the run with
+`MS_VEHICLE_SUBSTEP_UNCAP must be 0 or 1`. `launch.json` records each exported
+switch in `environment`. No game run and no handling check validates either
+lever yet.
+
 `python scripts/check_frame_time.py` checks the step mode of T1, the countdown,
 the five words, the three 1/30 s words, the accelerator ramp, the UI step rule
 with forced frame times at both baselines, the base arm, the T1 log, the
 fixed step with its frame pacing and the vehicle sub-step word with its log
 line. Mutants of each rule must fail. The command
 with `--elf <debug ELF>` also decodes the twelve sites of the 1/30 s and 1/60 s
-constants and proves that each of the eight words has its sites as the only
-instructions that reach it with the TOC as base register, and it proves that
-GOT `0xE915B8` lies in a section with `SHF_WRITE` and that the `lfs` at
-`0x8A36A4` is its only reader.
+constants and runs a bounded TOC-relative reader scan for the eight words, GOT
+`0xE915B8`, and GOT `0xE915B0`. The scan checks direct D/DS accesses through
+`r2`, rejects unmodeled `r2` reads and writes (allowing only verified `._start`
+`e_entry` descriptor initialization with no direct branch or fallthrough into it,
+verified linker TOC-switch stubs `std r2, 0x28(r1); addis; addi; b dst` outside
+all function spans and `.opd` entries whose only entries are caller-TOC-matched
+`bl` calls followed by `ld r2, 0x28(r1)` with no fallthrough except verified
+noreturn C++ unwind epilogues, ELFv1 ABI `ld r2, 0x28(r1)` restores that follow
+`bctrl`, a verified stub `bl`, or a `.sceStub.text` `bl` with no direct branch
+into the restore and no non-`r2` store to `[r1+0x28, r1+0x30)` in the function,
+the three save-slot rules of a per-function dataflow (each restore loads the
+TOC of the function entry: a `std r2, 0x28(r1)` of that TOC dominates the
+restore on every path and `r1` did not change since; each D/DS/`stmw` or X-form
+store through `r1` that can overlap `[r1+0x28, r1+0x30)` lies in a frame of the
+function where `r1` stays strictly below its entry value so the store ends at
+or below `entry+0x28`, except in the glues of the verified stubs and in
+`.sceStub.text`; each `bl` to a TOC-switch glue runs with `r1 <= entry-8`),
+ELFv1 indirect-call
+`lwz r2, 4(rX)` descriptor loads that reach `bctrl; ld r2, 0x28(r1)` (or
+`bctr` in `.sceStub.text`) without a branch or `r2` use in between, and `ld r2`
+in `.longjmp`/`._Unwind_*`), rejects falling instructions at the end of a
+`SHF_EXECINSTR` section, conflicting `.opd` descriptors, `.opd` entries inside
+`.sceStub.text`, unsized `.opd` entries whose TOC disagrees with or falls
+outside their owner region (while seeding valid unsized `.opd` entries into the
+save-slot dataflows), direct `r2` accesses or roots past the owner function
+extent, cross-TOC direct branches, and cross-TOC function fallthroughs outside
+verified stubs (the word before a function of the other TOC decides, in the
+sized span of the previous function or in the gap after it), and rejects paired
+or reserved forms and update forms on `r2`.
+For every function that creates a
+non-`r2` TOC-relative root (`addi`, `addic`, `addic.`, `addis`, `mr`, or `mr.`),
+it runs a forward CFG dataflow pass across the whole function with no distance
+window, propagating arithmetic and update-form base updates and killing a
+register only on an unconditional GPR overwrite whose inputs hold no kept
+address. The gate fails for any target word (including `0xE915B8` and
+`0xE915B0`) if the pass reports an unfollowed use, an implicit string store
+(`stswi`/`stswx`) or `sc` escape, a store/call (including `r1`/`r13`)/return/
+tail-branch/`bctr`/fallthrough escape, an unmodeled `r2` write, value-set
+overflow, or budget exhaustion. It also verifies `SHF_WRITE` on `0xE915B8`,
+`0xE915B0`, and `0xE915B4`, and verifies that no function symbol and no direct
+branch enters the non-`SHF_EXECINSTR` sections inside executable `PT_LOAD`
+segments. Stated limits (not an unconditional sole-reader proof): pointers
+loaded from memory or built from absolute constants, indirect calls or branches
+into non-`SHF_EXECINSTR` sections or across unmodeled TOC values, C++ exception
+unwinder edges (`.gcc_except_table` landing pads and noreturn unwind calls
+`._Unwind_Resume`, `.__cxa_rethrow`, `.__cxa_call_unexpected`), runtime code
+patching, and opcode-4 vector instructions.
+Three limits belong to the save-slot rules. First, the dataflow does not
+resolve the targets of an indirect branch (`bctr`, `bclr`): for the restore
+rule and constant-index pass, a landing at an instruction that a direct path
+reaches is not modeled; for the store and call rules, each instruction behind
+the frame push takes the state of each indirect branch. Second, stores through
+`r1` outside `[r1+0x28, r1+0x30)` (including dynamic-index X-form stores in
+framed functions without `ld r2, 0x28(r1)`) are not bounded against the caller
+frame above. Third, a dynamic stack allocation with a 64-bit size keeps the
+unknown offset of `r1`: `stdux rS, r1, rX` with the size from a function
+argument or from the result of a call, then `mr r1, rX` from the saved frame
+pointer. This holds for 24 stores and calls in 6 functions:
+`EvoLabelTag::DrawText`, `SendDListRequest_`, `UpdateDList_`,
+`sendException`, `sendResult`, and `FlushField_`. `DYNAMIC_STACK_LIMIT` of the
+script lists the sites. The command fails when the sites of the ELF and the
+table differ. The command prints the count with `LIMIT:`.
 
 The death cam sets the time rate of TimeMode A to 0.2 for its slow motion
 (`GagActionDeathCam::Update`, store 0x19A75C). The destructor of the action sets

@@ -173,6 +173,8 @@ HEADER = ("#pragma once\n#include <cstdint>\n"
 FIXTURE = r'''#include "ppu_recomp.h"
 #include <chrono>
 #include <cstdint>
+#include <cstring>
+
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
@@ -191,8 +193,9 @@ std::uint32_t action[16];
 int calls[6];
 // Reads through vm_read32.
 int reads;
-// The count that the stand-in of applyActionPreUpdate writes.
+// The count and unit that the stand-in of applyActionPreUpdate writes.
 std::uint32_t pending;
+std::uint32_t pendingUnit;
 // The clock of the fixture: 400 ms for each call.
 std::chrono::steady_clock::duration fixtureClock{};
 
@@ -227,6 +230,8 @@ void game_original_havok_update(ppu_context*) {
         context.gpr[3] = reinterpret_cast<std::uint64_t>(action);
         context.fpr[1] = current->dt[index];
         pending = static_cast<std::uint32_t>(current->count[index]);
+        const float unit = static_cast<float>(current->dt[index] / static_cast<double>(current->count[index]));
+        std::memcpy(&pendingUnit, &unit, sizeof(pendingUnit));
         motorstorm_observe_action_pre_update(&context);
     }
     for (int index = 0; index != current->velocities; index += 1) {
@@ -246,6 +251,7 @@ void game_original_havok_system_update(ppu_context*) { calls[1] += 1; }
 void game_original_action_pre_update(ppu_context* context) {
     calls[2] += 1;
     action[3] = pending;
+    action[4] = pendingUnit;
     context->gpr[3] = 0;
     context->fpr[1] = 0.0;
 }
@@ -255,12 +261,16 @@ void game_original_apply_bike_action(ppu_context*) { calls[5] += 1; }
 
 std::uint32_t vm_read32(std::uint64_t address) {
     const std::uint64_t base = reinterpret_cast<std::uint64_t>(action);
-    if (address != base + 0x0C) {
-        std::fprintf(stderr, "FIXTURE bad read %llx\n", static_cast<unsigned long long>(address));
-        std::abort();
+    if (address == base + 0x0C) {
+        reads += 1;
+        return action[3];
     }
-    reads += 1;
-    return action[3];
+    if (address == base + 0x10) {
+        reads += 1;
+        return action[4];
+    }
+    std::fprintf(stderr, "FIXTURE bad read %llx\n", static_cast<unsigned long long>(address));
+    std::abort();
 }
 
 std::chrono::steady_clock::time_point motorstorm_vehicle_step_fixture_now() {
@@ -284,18 +294,18 @@ int main() {
     return 0;
 }
 '''
-# Calls of update, step, pre, velocity, car and bike; reads of the count word.
+# Calls of update, step, pre, velocity, car and bike; reads of count and unit words.
 CALLED = "calls=7/18/14/14/6/7 reads=0\n"
-OBSERVED = "calls=7/18/14/14/6/7 reads=14\n"
+OBSERVED = "calls=7/18/14/14/6/7 reads=28\n"
 # First line: frames 1 to 4 (A, B, C, D). Frame 1 starts the clock and its
 # counts stay in the line.
 LINE = ("[vstep] wall_us=1200000 frames=3 skip=1 substeps=1/1/0/1/0/0/0/1 pre=6 fixed=3 "
-        "n=0/0/0/0/1/2/0/3 vel=6 chassis=5 car=2 bike=3 chassis_max_frame=3 "
-        "pre_dt_ms=12.555/16.700\n")
+        "n=0/0/0/0/1/2/0/0/0/2/0/0/1/0 vel=6 chassis=5 car=2 bike=3 chassis_max_frame=3 "
+        "pre_dt_ms=12.555/16.700 unit_ms=1.759/2.032\n")
 # Frames 5..7: A, A and B. The counters of the first line are reset.
 NEXT = ("[vstep] wall_us=1200000 frames=3 skip=0 substeps=0/2/0/1/0/0/0/0 pre=8 fixed=4 "
-        "n=0/0/0/0/2/2/0/4 vel=8 chassis=8 car=4 bike=4 chassis_max_frame=3 "
-        "pre_dt_ms=12.520/16.700\n")
+        "n=0/0/0/0/2/2/0/0/0/4/0/0/0/0 vel=8 chassis=8 car=4 bike=4 chassis_max_frame=3 "
+        "pre_dt_ms=12.520/16.700 unit_ms=1.863/2.032\n")
 REJECTED = f"message={MESSAGE}\n"
 CASES = {
     # name: (MS_VEHICLE_STEP_LOG or None, stdout, stderr)
@@ -321,10 +331,10 @@ HOOK_MUTANTS = {
     "step without a step counted as frame": [("if (frame.substeps == 0)", "if (frame.chassis == 0)")],
     "largest chassis count dropped": [("counts.chassis_max = frame.chassis;", "counts.chassis_max = 1;")],
     "fixed limit moved": [("constexpr float fixed_limit = 0.01669449f;", "constexpr float fixed_limit = 0.0f;")],
-    "another word read": [("vm_read32(action + count_offset)", "vm_read32(action + count_offset + 4)")],
+    "another word read": [("vm_read32(action + count_offset)", "vm_read32(action + count_offset + 8)")],
     "action register read after the call": [("const std::uint64_t action = context->gpr[3];",
                                              "const std::uint64_t action = context->gpr[3] * 0;")],
-    "last bucket closed": [(": buckets - 1]", ": 0]")],
+    "last bucket closed": [(": size - 1]", ": 0]")],
     "mean over another count": [("counts.dt_sum / static_cast<double>(counts.pre)", "counts.dt_sum / 4.0")],
     "update observed when off": [(OFF_UPDATE, "")],
     "count read when off": [(OFF_PRE, "")],
