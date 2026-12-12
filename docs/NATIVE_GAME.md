@@ -1038,8 +1038,10 @@ default). Any other value throws `MS_NATIVE_BIND_AUTO must be off, native or
 shadow`. In `shadow` mode, the native implementation writes into a
 thread-local copy of up to 64 guest pages and compares guest memory and
 registers against `game_original_bind_auto`. When a call reaches a side-effect
-lifted callee or exceeds the page limit, shadow aborts before the call and
-re-runs in native mode. The adapter writes `[native-bind-auto] mode=<mode>` on
+lifted callee or exceeds the page limit, the native run stops before the call.
+Nothing of that run is kept. The lifted body then runs once on the entry
+state, and the call counts as a fallback. The adapter writes
+`[native-bind-auto] mode=<mode>` on
 first use and `[native-bind-auto] completed=<n> compared=<c> mismatches=<e>
 fallbacks=<k>` at call 1, each power of two, and exit.
 

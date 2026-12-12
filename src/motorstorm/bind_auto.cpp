@@ -1202,17 +1202,18 @@ struct Ranges {
 
 /* Shadow mode. The native run writes page copies. The lifted body then runs
  * on the original state. Each copied page, each range and the registers of the
- * contract must be equal. A run that reaches a lifted callee, an unknown jump
- * target or a page outside the copies runs again in the native mode and gets
- * no comparison. */
+ * contract must be equal. A run that stops before a lifted callee, an unknown
+ * jump target or the end of a page is not verified: nothing of the native run
+ * is kept. The lifted body runs once on the entry state and the call counts
+ * as a fallback. */
 void shadow_run(ppu_context* ctx) {
     State& s = state();
     Shadow shadow;
     const ppu_context entry = *ctx;
     if (!bind_auto(shadow, ctx) || shadow.aborted) {
         *ctx = entry;
-        Native native;
-        bind_auto(native, ctx);
+        s.fallbacks.fetch_add(1, std::memory_order_relaxed);
+        game_original_bind_auto(ctx);
         return;
     }
     const ppu_context native_final = *ctx;

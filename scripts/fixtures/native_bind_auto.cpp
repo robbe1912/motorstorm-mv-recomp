@@ -1421,8 +1421,11 @@ int run_shadow() {
 #endif
 
 /* Mode "shadow_abort": cases that reach a lifted callee or an unknown jump
- * target. The shadow run stops before the call and runs again in native mode
- * without invoking game_original_bind_auto. */
+ * target. The shadow run stops before the call. Nothing of the native run is
+ * verified, so the adapter must run game_original_bind_auto once on the
+ * entry state and count a fallback. With the lifted tree the result must
+ * equal the lifted run. Without it the stub changes nothing, so the image
+ * must stay as it was. */
 int run_shadow_abort() {
     set_mode_env("shadow");
     g_trace_enabled = false;
@@ -1438,12 +1441,24 @@ int run_shadow_abort() {
             return 2;
         }
         ppu_context reference{};
-        prepare(*it, [&](ppu_context& ctx) { native_native_bind(&ctx); reference = ctx; });
+#if MOTORSTORM_BIND_AUTO_HAS_LIFTED
+        prepare(*it, [&](ppu_context& ctx) { game_original_native_bind(&ctx); reference = ctx; });
+#else
+        prepare(*it, [&](ppu_context& ctx) { reference = ctx; });
+#endif
         std::memcpy(g_lifted_mem, g_mem, MEM_SIZE);
-        prepare(*it, [](ppu_context& ctx) { native_bind_auto(&ctx); });
-        if (g_original_calls != 0 || std::memcmp(g_lifted_mem, g_mem, MEM_SIZE) != 0) {
+        ppu_context actual{};
+        prepare(*it, [&](ppu_context& ctx) { native_bind_auto(&ctx); actual = ctx; });
+        std::string diff;
+        if (std::memcmp(g_lifted_mem, g_mem, MEM_SIZE) != 0) diff = "memory";
+#if MOTORSTORM_BIND_AUTO_HAS_LIFTED
+        else if (!compare_regs(reference, actual, diff)) {
+        }
+#endif
+        if (g_original_calls != 1) diff += " original_calls";
+        if (!diff.empty()) {
             ++bad;
-            std::printf("DIFF shadow_abort case=%s original_calls=%llu\n", name,
+            std::printf("DIFF shadow_abort case=%s%s original_calls=%llu\n", name, diff.c_str(),
                         static_cast<unsigned long long>(g_original_calls));
         }
     }

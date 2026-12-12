@@ -368,6 +368,17 @@ ADAPTER_MUTANTS = {
         ("        a.w32(cur + 0x00, 0x00086184u);                                     /* [006:68019-68025] */",
          "        a.w32(cur + 0x00, 0x00086180u);"),
     ],
+    "shadow abort runs the native body again": [
+        ("        *ctx = entry;\n        s.fallbacks.fetch_add(1, std::memory_order_relaxed);\n"
+         "        game_original_bind_auto(ctx);",
+         "        *ctx = entry;\n        s.fallbacks.fetch_add(1, std::memory_order_relaxed);\n"
+         "        Native again;\n        bind_auto(again, ctx);"),
+    ],
+    "shadow abort does not count a fallback": [
+        ("        *ctx = entry;\n        s.fallbacks.fetch_add(1, std::memory_order_relaxed);\n"
+         "        game_original_bind_auto(ctx);",
+         "        *ctx = entry;\n        game_original_bind_auto(ctx);"),
+    ],
     "vertex constant chunk opcode mutated": [
         ("        a.w32(cur, 0x00840000u | 0x1EFCu);                                  /* [006:86515, 86518, 86520] */",
          "        a.w32(cur, 0x00840000u | 0x1EF8u);"),
@@ -470,7 +481,8 @@ def check_fast_modes(exe):
     if run.returncode != 0 or "shadow_abort cases=5 diffs=0" not in run.stdout:
         return f"shadow_abort rc={run.returncode} out={run.stdout!r}"
     rows = parse_counters(run.stderr)
-    if not rows or rows[-1] != (5, 0, 0, 0):
+    # The five calls fall back to game_original_bind_auto: fallbacks = 5.
+    if not rows or rows[-1] != (5, 0, 0, 5):
         return f"shadow_abort stderr rows={rows}"
 
     # shadow_mismatch
