@@ -22,18 +22,20 @@
  *    return address in LR, then the drain of the trampoline. The stubs keep
  *    r2 in the guest stack. The native entry keeps it in a host variable.
  *    InvalidatePostTransformCache (0xC8D710) is inline code of the lifted
- *    function: the native entry writes its command and calls the lifted
- *    function for its reserve path.
+ *    function: each command writes payload, advances the command pointer, then
+ *    writes its opcode, and delegates its reserve path to func_00C8D710.
  *  - After each lifted call the entry reads the guest pointers again, as the
- *    lifted function does.
+ *    lifted function does. The epilogue sets r0 and lr to the caller LR, as
+ *    the lifted epilogue does.
  *
  * MS_NATIVE_BIND_VARYING selects the mode. Without a value, or with 0, the
  * lifted function runs. With 1 the native entry runs. With shadow the lifted
- * function runs, then the native entry runs on the same input, and the two
- * results are compared. The result of the lifted function is the result of
- * the call. A call with a reserve path has no comparison: the native entry
- * stops before the first command that does not fit, so a handler of the guest
- * runs one time only.
+ * function runs once on live guest memory, then the native candidate runs on
+ * isolated host storage with thread-private stack scratch and zero writes to
+ * live shared memory. Calls with diagnostic routes, overlapping or aliased
+ * shadow regions, unsafe stack scratch, buffers above the cap, or changed
+ * reserve metadata count as fallbacks and keep the lifted result without
+ * replaying live memory.
  */
 #ifdef MOTORSTORM_BIND_VARYING_FIXTURE
 #include "native_bind_varying_api.h"
@@ -61,6 +63,8 @@ constexpr std::uint32_t shadow_cap = 64u * 1024u;   // bytes of the command buff
 constexpr std::uint32_t record_bytes = 0x20;        // the two stream records, with the copy targets
 constexpr std::uint32_t record_offset = 0x2A4;      // first stream record above render + 0x10
 constexpr std::uint32_t invalid_opcode = 0x00041714u;  // InvalidatePostTransformCache command
+constexpr std::uint32_t shadow_stack_reserve = 0x120u;  // thread stack bytes below r1 for shadow callee scratch
+constexpr std::uint32_t shadow_stack_above = 0x18u;     // caller linkage save area above r1
 
 enum class Mode { off, native, shadow };
 const char* const mode_text[] = {"0", "1", "shadow"};
@@ -105,27 +109,126 @@ struct State {
 };
 State& state() { static State value; return value; }
 
-/* The body. Every guest memory access runs through ppu_fm_read8, ppu_fm_read32
- * and ppu_fm_write32 (the lean gate of ppu_fastmem.h). `compare` is on in the
- * shadow mode: the body stops before the first command that does not fit, so a
- * reserve handler of the guest runs one time only. `stopped` tells that the
- * body stopped. */
-struct Body {
-    ppu_context* ctx;
-    std::uint64_t toc;
-    bool compare = false;
-    bool stopped = false;
+unsigned char page_kind(std::uint32_t page) {
+#if PPU_FM4
+    return ppu_fm_page(page);
+#else
+    return ppu_fm_kind[page];
+#endif
+}
 
-    /* srawi. of the lifted function: the count of elements and XER[CA]. */
-    std::uint32_t elements(std::int32_t bytes) {
-        const std::uint32_t carry = (bytes < 0 && (static_cast<std::uint32_t>(bytes) & 3u)) ? 1u : 0u;
-        ctx->xer = (ctx->xer & ~(1u << 29)) | (carry << 29);
-        return static_cast<std::uint32_t>(static_cast<std::int64_t>(bytes >> 2) * 0xAAAAAAAB);
+struct Range {
+    std::uint32_t base;
+    std::uint32_t bytes;
+};
+
+bool valid_range(Range range) {
+    return range.bytes != 0
+        && static_cast<std::uint64_t>(range.base) + range.bytes <= 0x100000000ull;
+}
+
+bool overlaps(Range a, Range b) {
+    const std::uint64_t a_end = static_cast<std::uint64_t>(a.base) + a.bytes;
+    const std::uint64_t b_end = static_cast<std::uint64_t>(b.base) + b.bytes;
+    return a.base < b_end && b.base < a_end;
+}
+
+bool range_has_alias(Range range) {
+#if PPU_FM4
+    const std::uint32_t first = range.base >> PPU_FM_PAGE_SHIFT;
+    const std::uint32_t last = (range.base + range.bytes - 1u) >> PPU_FM_PAGE_SHIFT;
+    for (std::uint32_t page = first; page <= last; ++page) {
+        const unsigned char kind = page_kind(page);
+        if (kind & PPU_FM_K_ALIAS) return true;
+        /* A MIXED or transitioning page in the LV1 dual-mapping window
+         * [0x45000000, 0x50000000) carries READ/WRITE route bits without
+         * PPU_FM_K_ALIAS. Reject it as a possible alias. */
+        const std::uint32_t page_ea = page << PPU_FM_PAGE_SHIFT;
+        if (page_ea >= 0x45000000u && page_ea < 0x50000000u
+            && (kind & (PPU_FM_K_READ | PPU_FM_K_WRITE)))
+            return true;
     }
+    return false;
+#else
+    /* Before PPU_FM4, ppu_fm_kind does not define PPU_FM_K_ALIAS. Reject any
+     * shadow range touching the LV1 dual-mapping window [0x45000000, 0x50000000). */
+    return range.base < 0x50000000u
+        && static_cast<std::uint64_t>(range.base) + range.bytes > 0x45000000ull;
+#endif
+}
 
-    /* The guest call path of an import stub: adds import_toc_delta to r2,
-     * sets LR, drains g_trampoline_fn, and restores r2. */
-    void call_stub(std::uint64_t back, void (*target)(ppu_context*)) {
+/* True when a private stack scratch range holds temporary callee command bytes
+ * with zero out-of-line routes, coherency notifications, or bounds checks. */
+bool plain_private_range(Range range) {
+    if (!valid_range(range)) return false;
+    if (range.base < 0x10000u) return false;
+    const std::uint64_t end = static_cast<std::uint64_t>(range.base) + range.bytes;
+    if (end > 0xE0000000ull) return false;
+    if (ppu_vm_size && end > ppu_vm_size) return false;
+    const std::uint32_t first = range.base >> PPU_FM_PAGE_SHIFT;
+    const std::uint32_t last = (range.base + range.bytes - 1u) >> PPU_FM_PAGE_SHIFT;
+    for (std::uint32_t page = first; page <= last; ++page)
+        if (page_kind(page) != 0) return false;
+    if (g_spu_coh_armed) {
+        const std::uint32_t first_line = range.base >> PPU_FM_COH_LINE_SHIFT;
+        const std::uint32_t last_line = (range.base + range.bytes - 1u) >> PPU_FM_COH_LINE_SHIFT;
+        for (std::uint32_t line = first_line; line <= last_line; ++line)
+            if (spu_coh_bitmap_test(line << PPU_FM_COH_LINE_SHIFT)) return false;
+    }
+    return true;
+}
+
+/* The shadow mode keeps private thread-local snapshots of one call: pre-call
+ * bytes, lifted post-call bytes, and isolated candidate bytes. */
+struct Buffer {
+    std::unique_ptr<std::uint8_t[]> before{new std::uint8_t[shadow_cap]};
+    std::unique_ptr<std::uint8_t[]> after{new std::uint8_t[shadow_cap]};
+    std::unique_ptr<std::uint8_t[]> candidate{new std::uint8_t[shadow_cap]};
+    std::uint32_t context = 0;
+    std::uint32_t pointer = 0;
+    std::uint32_t limit = 0;
+    std::uint32_t bytes = 0;
+    std::uint32_t lifted_pointer = 0;
+    std::uint32_t cursor = 0;
+};
+struct Shadow {
+    Buffer main, last;
+    std::uint8_t records_before[record_bytes]{};
+    std::uint8_t records_after[record_bytes]{};
+    std::uint8_t records_candidate[record_bytes]{};
+};
+Shadow& shadow() {
+    thread_local Shadow value;
+    return value;
+}
+
+/* Guest bytes to a host buffer. The buffer keeps big-endian guest order. */
+void copy_in(std::uint32_t ea, std::uint32_t bytes, std::uint8_t* out) {
+    std::uint32_t done = 0;
+    for (; done + 4u <= bytes; done += 4u) {
+        const std::uint32_t word = ppu_fm_read32(ea + done);
+        out[done] = static_cast<std::uint8_t>(word >> 24);
+        out[done + 1] = static_cast<std::uint8_t>(word >> 16);
+        out[done + 2] = static_cast<std::uint8_t>(word >> 8);
+        out[done + 3] = static_cast<std::uint8_t>(word);
+    }
+    for (; done < bytes; ++done) out[done] = ppu_fm_read8(ea + done);
+}
+
+/* Live guest memory backend for mode 1. Every access goes through the lean
+ * gate of ppu_fastmem.h with zero shadow overhead. */
+struct LiveMemory {
+    static constexpr bool isolated = false;
+
+    std::uint8_t read8(std::uint64_t ea) const { return ppu_fm_read8(ea); }
+    std::uint32_t read32(std::uint64_t ea) const { return ppu_fm_read32(ea); }
+    void write32(std::uint64_t ea, std::uint32_t value) const { ppu_fm_write32(ea, value); }
+
+    /* Call a lifted command emitter through its import stub guest path. */
+    void call_emitter(ppu_context* ctx, std::uint64_t toc, std::uint32_t commands,
+                      std::uint32_t /*command_count*/, std::uint64_t back,
+                      void (*target)(ppu_context*), bool& /*stopped*/) const {
+        ctx->gpr[3] = commands;
         ctx->gpr[2] = toc + import_toc_delta;
         ctx->lr = back;
         target(ctx);
@@ -136,31 +239,201 @@ struct Body {
         }
         ctx->gpr[2] = toc;
     }
+};
 
-    /* True when `count` commands of 8 bytes fit in the command buffer from the
-     * write pointer. The sum has no wrap. */
-    bool fits(std::uint32_t commands, std::uint32_t count) {
-        const std::uint64_t pointer = ppu_fm_read32(commands + 8);
-        return pointer + 8ull * count <= ppu_fm_read32(commands + 4);
+/* Isolated shadow backend. Writes stay in host candidate buffers and in the
+ * calling thread's validated plain stack scratch; live shared memory is never
+ * modified or rolled back. */
+struct ShadowMemory {
+    static constexpr bool isolated = true;
+
+    Shadow* saved;
+    bool separate_last;
+    std::uint32_t records_ea;
+    std::uint32_t scratch_ctx;
+    std::uint32_t scratch_buf;
+    std::uint32_t call_sp;
+    std::uint64_t entry_sp;
+    mutable bool stopped_flag = false;
+
+    Buffer* buffer_for_context(std::uint32_t commands) const {
+        if (commands == saved->main.context) return &saved->main;
+        if (separate_last && commands == saved->last.context) return &saved->last;
+        return nullptr;
     }
 
-    /* InvalidatePostTransformCache (0xC8D710), one command. When the command
-     * does not fit, the lifted function runs its own reserve path. */
-    void invalidate_one(std::uint32_t commands, std::uint64_t back) {
-        const std::uint32_t pointer = ppu_fm_read32(commands + 8);
-        const std::uint32_t next = pointer + 8u;
-        if (next > ppu_fm_read32(commands + 4)) {
-            if (compare) {
-                stopped = true;
-                return;
+    static std::uint32_t load_be32(const std::uint8_t* p) {
+        return static_cast<std::uint32_t>(p[0]) << 24 | static_cast<std::uint32_t>(p[1]) << 16
+            | static_cast<std::uint32_t>(p[2]) << 8 | static_cast<std::uint32_t>(p[3]);
+    }
+
+    static void store_be32(std::uint8_t* p, std::uint32_t value) {
+        p[0] = static_cast<std::uint8_t>(value >> 24);
+        p[1] = static_cast<std::uint8_t>(value >> 16);
+        p[2] = static_cast<std::uint8_t>(value >> 8);
+        p[3] = static_cast<std::uint8_t>(value);
+    }
+
+    bool read_private_byte(std::uint32_t ea, std::uint8_t& out) const {
+        if (ea >= records_ea && ea - records_ea < record_bytes) {
+            out = saved->records_candidate[ea - records_ea];
+            return true;
+        }
+        const auto from_buffer = [&](const Buffer& buf) {
+            if (ea >= buf.pointer && ea - buf.pointer < buf.bytes) {
+                out = buf.candidate[ea - buf.pointer];
+                return true;
             }
-            ctx->gpr[3] = commands;
-            call_stub(back, func_00C8D710);
+            if (ea >= buf.context + 4u && ea - (buf.context + 4u) < 4u) {
+                const std::uint32_t shift = (3u - (ea - (buf.context + 4u))) * 8u;
+                out = static_cast<std::uint8_t>(buf.limit >> shift);
+                return true;
+            }
+            if (ea >= buf.context + 8u && ea - (buf.context + 8u) < 4u) {
+                const std::uint32_t shift = (3u - (ea - (buf.context + 8u))) * 8u;
+                out = static_cast<std::uint8_t>(buf.cursor >> shift);
+                return true;
+            }
+            return false;
+        };
+        return from_buffer(saved->main) || (separate_last && from_buffer(saved->last));
+    }
+
+    std::uint8_t read8(std::uint64_t a) const {
+        std::uint8_t value = 0;
+        if (read_private_byte(static_cast<std::uint32_t>(a), value)) return value;
+        return ppu_fm_read8(a);
+    }
+
+    std::uint32_t read32(std::uint64_t a) const {
+        const std::uint32_t ea = static_cast<std::uint32_t>(a);
+        if (ea >= records_ea && ea - records_ea + 4u <= record_bytes)
+            return load_be32(saved->records_candidate + (ea - records_ea));
+        if (ea == saved->main.context + 8u) return saved->main.cursor;
+        if (ea == saved->main.context + 4u) return saved->main.limit;
+        if (separate_last) {
+            if (ea == saved->last.context + 8u) return saved->last.cursor;
+            if (ea == saved->last.context + 4u) return saved->last.limit;
+        }
+        if (ea >= saved->main.pointer && ea - saved->main.pointer + 4u <= saved->main.bytes)
+            return load_be32(saved->main.candidate.get() + (ea - saved->main.pointer));
+        if (separate_last && ea >= saved->last.pointer && ea - saved->last.pointer + 4u <= saved->last.bytes)
+            return load_be32(saved->last.candidate.get() + (ea - saved->last.pointer));
+        std::uint8_t bytes[4]{};
+        bool hit = false;
+        for (std::uint32_t i = 0; i != 4u; ++i)
+            if (read_private_byte(ea + i, bytes[i])) hit = true;
+        if (hit) {
+            for (std::uint32_t i = 0; i != 4u; ++i)
+                if (!read_private_byte(ea + i, bytes[i])) bytes[i] = ppu_fm_read8(a + i);
+            return load_be32(bytes);
+        }
+        return ppu_fm_read32(a);
+    }
+
+    void write32(std::uint64_t a, std::uint32_t value) const {
+        const std::uint32_t ea = static_cast<std::uint32_t>(a);
+        if (ea >= records_ea && ea - records_ea + 4u <= record_bytes) {
+            store_be32(saved->records_candidate + (ea - records_ea), value);
             return;
         }
-        ppu_fm_write32(pointer + 4u, 0);
-        ppu_fm_write32(commands + 8u, next);
-        ppu_fm_write32(pointer, invalid_opcode);
+        if (ea == saved->main.context + 8u) { saved->main.cursor = value; return; }
+        if (separate_last && ea == saved->last.context + 8u) { saved->last.cursor = value; return; }
+        if (ea >= saved->main.pointer && ea - saved->main.pointer + 4u <= saved->main.bytes) {
+            store_be32(saved->main.candidate.get() + (ea - saved->main.pointer), value);
+            return;
+        }
+        if (separate_last && ea >= saved->last.pointer && ea - saved->last.pointer + 4u <= saved->last.bytes) {
+            store_be32(saved->last.candidate.get() + (ea - saved->last.pointer), value);
+            return;
+        }
+        stopped_flag = true;
+    }
+
+    /* Emit commands through the lifted callee into the thread-private stack
+     * scratch context, then copy the emitted bytes into the host candidate
+     * buffer. Live command contexts and buffers are never written. */
+    void call_emitter(ppu_context* ctx, std::uint64_t toc, std::uint32_t commands,
+                      std::uint32_t command_count, std::uint64_t back,
+                      void (*target)(ppu_context*), bool& stopped) const {
+        Buffer* buf = buffer_for_context(commands);
+        const std::uint32_t bytes = 8u * command_count;
+        if (!buf || static_cast<std::uint64_t>(buf->cursor) + bytes > buf->limit) {
+            stopped = true;
+            return;
+        }
+        /* Match the exact-fit vs strict-room CR0 result of the live buffer. */
+        const bool exact_fit = static_cast<std::uint64_t>(buf->cursor) + bytes == buf->limit;
+        const std::uint32_t scratch_limit = scratch_buf + (exact_fit ? bytes : bytes + 8u);
+        ppu_fm_write32(scratch_ctx + 4u, scratch_limit);
+        ppu_fm_write32(scratch_ctx + 8u, scratch_buf);
+        ctx->gpr[1] = call_sp;
+        ctx->gpr[3] = scratch_ctx;
+        ctx->gpr[2] = toc + import_toc_delta;
+        ctx->lr = back;
+        target(ctx);
+        while (g_trampoline_fn) {
+            void (*next)(void*) = g_trampoline_fn;
+            g_trampoline_fn = nullptr;
+            next(ctx);
+        }
+        ctx->gpr[2] = toc;
+        ctx->gpr[1] += (entry_sp - call_sp);
+        const std::uint32_t written = ppu_fm_read32(scratch_ctx + 8u) - scratch_buf;
+        if (written != bytes) {
+            stopped = true;
+            return;
+        }
+        const std::uint32_t offset = buf->cursor - buf->pointer;
+        for (std::uint32_t i = 0; i != bytes; i += 4u)
+            store_be32(buf->candidate.get() + offset + i, ppu_fm_read32(scratch_buf + i));
+        buf->cursor += bytes;
+    }
+};
+
+/* Native epilogue. The lifted epilogue (func_007B9A08, ppu_recomp.cpp_003.cpp:
+ * 438946-438949) loads the caller LR into r0 and then writes r0 into lr. */
+void finish_native(ppu_context* ctx, std::uint64_t lr) {
+    ctx->gpr[0] = lr;
+    ctx->lr = lr;
+}
+
+/* The body. In mode 1 (`LiveMemory`), every guest memory access runs through
+ * ppu_fm_read8, ppu_fm_read32, and ppu_fm_write32. In shadow mode
+ * (`ShadowMemory`), writes stay in private host storage and stack scratch, and
+ * the body stops before the first command that does not fit. */
+template <typename Memory>
+struct Body {
+    ppu_context* ctx;
+    std::uint64_t toc;
+    Memory mem;
+    bool stopped = false;
+
+    /* srawi. of the lifted function: the count of elements and XER[CA]. */
+    std::uint32_t elements(std::int32_t bytes) {
+        const std::uint32_t carry = (bytes < 0 && (static_cast<std::uint32_t>(bytes) & 3u)) ? 1u : 0u;
+        ctx->xer = (ctx->xer & ~(1u << 29)) | (carry << 29);
+        return static_cast<std::uint32_t>(static_cast<std::int64_t>(bytes >> 2) * 0xAAAAAAAB);
+    }
+
+    /* InvalidatePostTransformCache (0xC8D710), one command. Preserves the
+     * exact lifted store sequence: payload at pointer + 4, pointer advance at
+     * commands + 8, then opcode at pointer. */
+    void invalidate_one(std::uint32_t commands, std::uint64_t back) {
+        const std::uint32_t pointer = mem.read32(commands + 8u);
+        const std::uint32_t limit = mem.read32(commands + 4u);
+        const std::uint32_t next = pointer + 8u;
+        if (static_cast<std::uint64_t>(pointer) + 8u > limit) {
+            if constexpr (Memory::isolated) {
+                stopped = true;
+            } else {
+                mem.call_emitter(ctx, toc, commands, 1u, back, func_00C8D710, stopped);
+            }
+            return;
+        }
+        mem.write32(pointer + 4u, 0);
+        mem.write32(commands + 8u, next);
+        mem.write32(pointer, invalid_opcode);
     }
 
     /* StreamFormat::SetVertexAttribute (0x7B788C). Returns the frequency flag
@@ -171,55 +444,36 @@ struct Body {
          * usage index + 0x20. */
         const std::int32_t offset = static_cast<std::int32_t>((usage << 3) + usage_index + 0x20u);
         const std::uint64_t field_at = static_cast<std::uint64_t>(static_cast<std::int64_t>(state) + offset);
-        const std::uint32_t field = ppu_fm_read8(field_at);
+        const std::uint32_t field = mem.read8(field_at);
         if (field == 0xFF) {
             called = false;
             return 0;
         }
-        const std::uint32_t base = ppu_fm_read32(state + 0x70);
-        const std::uint32_t records = ppu_fm_read32(state + 0x80);
-        const std::uint32_t stride = ppu_fm_read32(state + 0x78);
-        const std::uint32_t commands = ppu_fm_read32(toc + 0x6228);
+        const std::uint32_t base = mem.read32(state + 0x70);
+        const std::uint32_t records = mem.read32(state + 0x80);
+        const std::uint32_t stride = mem.read32(state + 0x78);
+        const std::uint32_t commands = mem.read32(toc + 0x6228);
         const std::uint32_t at = base + stream * 8u + 0x2B4u;
         const std::uint32_t record = records + field * 24u;
-        const std::uint32_t argument8 = ppu_fm_read32(record + 0x10);
-        const std::uint32_t buffer = ppu_fm_read32(at);
-        const std::uint32_t offset_data = ppu_fm_read32(at + 4) * stride;
-        const std::uint32_t data = buffer + (ppu_fm_read32(buffer + 0x4C) << 2) + 0x58u;
-        if (compare && !fits(commands, 2)) {
-            stopped = true;
-            called = false;
-            return 0;
-        }
+        const std::uint32_t argument8 = mem.read32(record + 0x10);
+        const std::uint32_t buffer = mem.read32(at);
+        const std::uint32_t offset_data = mem.read32(at + 4) * stride;
+        const std::uint32_t data = buffer + (mem.read32(buffer + 0x4C) << 2) + 0x58u;
         called = true;
         /* The arguments of the lifted call: command context, slot, data, field,
          * data offset, argument 8. */
-        ctx->gpr[3] = commands;
         ctx->gpr[4] = slot;
         ctx->gpr[5] = data;
         ctx->gpr[6] = field;
         ctx->gpr[7] = offset_data;
         ctx->gpr[8] = argument8;
-        call_stub(0x007B7930, func_00C7DFE0);
-        /* Fast path for the three consecutive InvalidatePostTransformCache
-         * commands when all three fit without wrapping. */
-        const std::uint32_t pointer = ppu_fm_read32(commands + 8);
-        const std::uint32_t limit = ppu_fm_read32(commands + 4);
-        if (static_cast<std::uint64_t>(pointer) + 24u <= limit) {
-            ppu_fm_write32(pointer + 4u, 0);
-            ppu_fm_write32(pointer + 0u, invalid_opcode);
-            ppu_fm_write32(pointer + 12u, 0);
-            ppu_fm_write32(pointer + 8u, invalid_opcode);
-            ppu_fm_write32(pointer + 20u, 0);
-            ppu_fm_write32(pointer + 16u, invalid_opcode);
-            ppu_fm_write32(commands + 8u, pointer + 24u);
-        } else {
-            for (const std::uint64_t back : {0x007B793Cu, 0x007B7948u, 0x007B7954u}) {
-                invalidate_one(commands, back);
-                if (stopped) return 0;
-            }
+        mem.call_emitter(ctx, toc, commands, 2u, 0x007B7930, func_00C7DFE0, stopped);
+        if (stopped) return 0;
+        for (const std::uint64_t back : {0x007B793Cu, 0x007B7948u, 0x007B7954u}) {
+            invalidate_one(commands, back);
+            if (stopped) return 0;
         }
-        const std::uint32_t flag = ppu_fm_read32(record + 0xC);
+        const std::uint32_t flag = mem.read32(record + 0xC);
         ctx->gpr[3] = flag;
         return flag;
     }
@@ -229,213 +483,259 @@ struct Body {
     void run() {
         const std::uint32_t self = static_cast<std::uint32_t>(ctx->gpr[3]);
         const std::uint32_t varying = self + 0xDCu;
-        const std::uint32_t render = ppu_fm_read32(ctx->gpr[3] + 0x20) + 0x10u;
+        const std::uint32_t render = mem.read32(ctx->gpr[3] + 0x20) + 0x10u;
         std::uint32_t mask = 0;
         for (std::uint32_t stream = 0; stream != 2; ++stream) {
             const std::uint32_t record = render + stream * 8u + record_offset;
-            const std::uint32_t object = ppu_fm_read32(record);
+            const std::uint32_t object = mem.read32(record);
             if (object) {
-                std::uint32_t begin = ppu_fm_read32(varying + 4);
-                const std::uint32_t state = ppu_fm_read32(object + 0x54);
+                std::uint32_t begin = mem.read32(varying + 4);
+                const std::uint32_t state = mem.read32(object + 0x54);
                 if (begin) {
-                    const std::int32_t bytes = static_cast<std::int32_t>(ppu_fm_read32(varying + 8) - begin);
+                    const std::int32_t bytes = static_cast<std::int32_t>(mem.read32(varying + 8) - begin);
                     const std::uint32_t count = elements(bytes);
                     for (std::uint32_t element = 0; element != count; ++element) {
                         const std::uint32_t entry = begin + element * 12u;
-                        const std::uint32_t descriptor = ppu_fm_read32(entry + 8);
-                        const std::uint32_t slot = ppu_fm_read32(entry + 4);
-                        const std::uint32_t usage_index = ppu_fm_read32(descriptor + 0x3C);
-                        const std::uint32_t usage = ppu_fm_read32(descriptor + 0x38);
+                        const std::uint32_t descriptor = mem.read32(entry + 8);
+                        const std::uint32_t slot = mem.read32(entry + 4);
+                        const std::uint32_t usage_index = mem.read32(descriptor + 0x3C);
+                        const std::uint32_t usage = mem.read32(descriptor + 0x38);
                         bool called = false;
                         const std::uint32_t flag = attribute(state, stream, slot, usage, usage_index, called);
                         if (stopped) return;
                         if (called) {
                             /* The lifted call can change the binding vector:
                              * re-read begin and the slot word after the call. */
-                            begin = ppu_fm_read32(varying + 4);
-                            const std::uint32_t bits = ppu_fm_read32(begin + element * 12u + 4);
+                            begin = mem.read32(varying + 4);
+                            const std::uint32_t bits = mem.read32(begin + element * 12u + 4);
                             mask |= (bits & 0x20u) ? 0u : (flag << (bits & 0x1Fu));
                         }
                     }
                 }
             }
-            const std::uint32_t word4 = ppu_fm_read32(record + 4);
-            const std::uint32_t word0 = ppu_fm_read32(record);
-            ppu_fm_write32(record + 0x14, word4);
-            ppu_fm_write32(record + 0x10, word0);
+            const std::uint32_t word4 = mem.read32(record + 4);
+            const std::uint32_t word0 = mem.read32(record);
+            mem.write32(record + 0x14, word4);
+            mem.write32(record + 0x10, word0);
         }
-        const std::uint32_t commands = ppu_fm_read32(toc + 0x6268);
-        if (compare && !fits(commands, 1)) {
-            stopped = true;
-            return;
-        }
+        const std::uint32_t commands = mem.read32(toc + 0x6268);
         ctx->gpr[4] = mask;
-        ctx->gpr[3] = commands;
-        call_stub(0x007B9AF0, func_00C8CA20);
+        mem.call_emitter(ctx, toc, commands, 1u, 0x007B9AF0, func_00C8CA20, stopped);
     }
 };
 
-/* The shadow mode keeps the bytes of one call in the memory of the thread:
- * the command buffer from its write pointer to its limit, the bytes of the
- * stream records and the last command. */
-struct Buffer {
-    std::unique_ptr<std::uint8_t[]> before{new std::uint8_t[shadow_cap]};
-    std::unique_ptr<std::uint8_t[]> after{new std::uint8_t[shadow_cap]};
-    std::uint32_t context = 0, pointer = 0, bytes = 0, count = 0;
-};
-struct Shadow {
-    Buffer main, last;
-    std::uint8_t records_before[record_bytes], records_after[record_bytes];
-};
-Shadow& shadow() {
-    thread_local Shadow value;
-    return value;
-}
-
-/* Guest bytes to a host buffer and back. The buffer keeps the byte order of
- * the guest. */
-void copy_in(std::uint32_t ea, std::uint32_t bytes, std::uint8_t* out) {
-    std::uint32_t done = 0;
-    for (; done + 4 <= bytes; done += 4) {
-        const std::uint32_t word = ppu_fm_read32(ea + done);
-        out[done] = static_cast<std::uint8_t>(word >> 24);
-        out[done + 1] = static_cast<std::uint8_t>(word >> 16);
-        out[done + 2] = static_cast<std::uint8_t>(word >> 8);
-        out[done + 3] = static_cast<std::uint8_t>(word);
-    }
-    for (; done < bytes; ++done) out[done] = ppu_fm_read8(ea + done);
-}
-
-void copy_out(std::uint32_t ea, std::uint32_t bytes, const std::uint8_t* in) {
-    std::uint32_t done = 0;
-    for (; done + 4 <= bytes; done += 4)
-        ppu_fm_write32(ea + done, static_cast<std::uint32_t>(in[done]) << 24 | static_cast<std::uint32_t>(in[done + 1]) << 16
-            | static_cast<std::uint32_t>(in[done + 2]) << 8 | static_cast<std::uint32_t>(in[done + 3]));
-    for (; done < bytes; ++done) ppu_fm_write8(ea + done, in[done]);
-}
-
-bool same_bytes(std::uint32_t ea, std::uint32_t bytes, const std::uint8_t* expected) {
-    std::uint32_t done = 0;
-    for (; done + 4 <= bytes; done += 4) {
-        const std::uint32_t word = static_cast<std::uint32_t>(expected[done]) << 24
-            | static_cast<std::uint32_t>(expected[done + 1]) << 16
-            | static_cast<std::uint32_t>(expected[done + 2]) << 8 | static_cast<std::uint32_t>(expected[done + 3]);
-        if (ppu_fm_read32(ea + done) != word) return false;
-    }
-    for (; done < bytes; ++done)
-        if (ppu_fm_read8(ea + done) != expected[done]) return false;
-    return true;
-}
-
-/* The registers of the entry contract: r1, r2, r13 to r31, lr, xer, and the
- * eight fields of CR. */
+/* Observable-state contract of Technique::BindVaryingParams (func_007B9A08).
+ *  - r0: compared. The lifted epilogue (ppu_recomp.cpp_003.cpp:438946-438949)
+ *    loads the caller LR into r0 before restoring lr; finish_native sets r0
+ *    and lr to the same caller LR.
+ *  - r1, r2, r13 to r31: compared (stack pointer, TOC, non-volatile GPRs).
+ *  - r3 to r12: not compared. BindVaryingParams returns void, and the PS3
+ *    PPC64 ABI defines r3 to r12 as volatile scratch registers. The lifted
+ *    binary has two direct call sites, both in func_007BD740
+ *    (evo::renderer::Technique::Start, ppu_recomp.cpp_003.cpp):
+ *      * loc_007BDAFC (line 443507) jumps to loc_007BD7C8 (line 443287), which
+ *        overwrites r3 (line 443288) and CR0 (line 443289), then overwrites
+ *        r9, r11, r0, ctr, and lr (lines 443291-443297) or jumps to
+ *        loc_007BD7F4 (line 443299) and overwrites r0, r9, r3 to r5, r10, and
+ *        r11 without reading prior r3 to r12.
+ *      * loc_007BDB04 (line 443511) jumps to loc_007BD9C0 (line 443423), which
+ *        overwrites r0 (line 443424), CR0 (line 443425), r9, and r3 (lines
+ *        443429, 443432) or jumps to loc_007BDA0C (line 443443) and overwrites
+ *        r4, r3, r0, and r9 without reading prior r3 to r12.
+ *    In isolated shadow mode, func_00C8CA20 also runs against the private
+ *    stack scratch context, so r3, r9, r11, and r12 hold scratch addresses.
+ *  - lr: compared directly without masking; finish_native restores entry LR.
+ *  - ctr: compared (no-reserve execution never modifies CTR).
+ *  - xer: compared (XER[CA] records the element-count shift; other bits stay).
+ *  - cr: compared (CR0 matches the final command compare; CR1 to CR7 stay).
+ *  - fpr[0..31], vr[0..31], fpscr, vscr: compared bit-for-bit via memcmp for
+ *    FPRs and VRs so NaN payloads and signed zeros match.
+ *  - cia, thread_id, reserve_addr, reserve_value, reserve_valid: compared
+ *    (untouched on the no-reserve path). */
 bool same_contract(const ppu_context& left, const ppu_context& right) {
-    if (left.gpr[1] != right.gpr[1] || left.gpr[2] != right.gpr[2]
-        || left.lr != right.lr || left.xer != right.xer || left.cr != right.cr) return false;
+    if (left.gpr[0] != right.gpr[0] || left.gpr[1] != right.gpr[1] || left.gpr[2] != right.gpr[2]
+        || left.lr != right.lr || left.ctr != right.ctr || left.xer != right.xer || left.cr != right.cr
+        || left.fpscr != right.fpscr || left.vscr != right.vscr
+        || left.cia != right.cia || left.thread_id != right.thread_id
+        || left.reserve_addr != right.reserve_addr || left.reserve_value != right.reserve_value
+        || left.reserve_valid != right.reserve_valid)
+        return false;
     for (std::uint32_t r = 13; r != 32; ++r)
         if (left.gpr[r] != right.gpr[r]) return false;
+    if (std::memcmp(left.fpr, right.fpr, sizeof left.fpr) != 0) return false;
+    if (std::memcmp(left.vr, right.vr, sizeof left.vr) != 0) return false;
     return true;
 }
 
 struct Outcome { bool fallback, mismatch; };
 
-/* The proof on game data. The lifted function runs first. The native entry
- * then runs on the same input, and the results are compared. The lifted result
- * is restored: it is the result of the call. A call with a reserve path is not
- * compared: the body of the native entry stops before the first command that
- * does not fit, so the handler of the guest runs one time only. */
-/* Read the context word, the write pointer and the bytes from the pointer to
- * the limit of the command buffer. The comparison keeps these bytes. A buffer
- * with a wrap, or one above the cap, has no comparison: the result is false. */
-bool keep_buffer(Buffer& buffer, std::uint32_t word) {
+/* Read the pre-call context word, write pointer, and limit. Reject wraps,
+ * empty suffixes, and buffers above shadow_cap. */
+bool keep_buffer_meta(Buffer& buffer, std::uint32_t word) {
     buffer.context = ppu_fm_read32(word);
-    buffer.pointer = ppu_fm_read32(buffer.context + 8);
-    const std::uint32_t limit = ppu_fm_read32(buffer.context + 4);
-    buffer.bytes = buffer.pointer <= limit && limit - buffer.pointer <= shadow_cap ? limit - buffer.pointer : 0;
-    if (buffer.bytes == 0) return false;
-    copy_in(buffer.pointer, buffer.bytes, buffer.before.get());
+    if (buffer.context > 0xFFFFFFF4u) return false;
+    buffer.pointer = ppu_fm_read32(buffer.context + 8u);
+    buffer.limit = ppu_fm_read32(buffer.context + 4u);
+    buffer.bytes = buffer.pointer <= buffer.limit && buffer.limit - buffer.pointer <= shadow_cap
+        ? buffer.limit - buffer.pointer
+        : 0u;
+    return buffer.bytes != 0;
+}
+
+/* Verify that a reserve handler did not replace the buffer limit or move the
+ * write pointer outside the pre-call suffix. */
+bool buffer_metadata_unchanged(Buffer& buffer) {
+    const std::uint32_t limit = ppu_fm_read32(buffer.context + 4u);
+    const std::uint32_t pointer = ppu_fm_read32(buffer.context + 8u);
+    if (limit != buffer.limit) return false;
+    if (pointer < buffer.pointer || pointer > buffer.limit) return false;
+    if (((pointer - buffer.pointer) & 7u) != 0u) return false;
+    buffer.lifted_pointer = pointer;
     return true;
 }
 
-/* The result of the lifted call: the bytes and the write pointer. */
 void copy_after(Buffer& buffer) {
     copy_in(buffer.pointer, buffer.bytes, buffer.after.get());
-    buffer.count = ppu_fm_read32(buffer.context + 8);
 }
 
-void restore(const Buffer& buffer) {
-    ppu_fm_write32(buffer.context + 8, buffer.pointer);
-}
-
-bool same_buffer(const Buffer& buffer) {
-    return ppu_fm_read32(buffer.context + 8) == buffer.count
-        && same_bytes(buffer.pointer, buffer.bytes, buffer.after.get());
-}
-
+/* Shadow proof. The lifted function runs once on live guest memory and its
+ * result is never rolled back or rewritten. If pre-call regions are disjoint,
+ * unaliased, within shadow_cap, and the thread stack scratch is plain, and if
+ * post-call metadata shows no reserve replacement, the native candidate runs
+ * against isolated host storage and compares with the lifted result. */
 Outcome run_shadow(ppu_context* ctx) {
+    if (ppu_fm_slow || ppu_fm_spin_det) {
+        game_original_bind_varying(ctx);
+        return {true, false};
+    }
     const ppu_context entry = *ctx;
     const std::uint64_t toc = entry.gpr[2];
-    /* The comparison keeps the bytes of a command buffer from its write
-     * pointer to its limit. A buffer with a wrap, or one above the cap, ends
-     * the comparison. The last command has its own context when the word at
-     * TOC + 0x6268 is not the word at TOC + 0x6228. Without this range the
-     * native body writes the last command a second time into that context. */
-    const std::uint32_t render = ppu_fm_read32(static_cast<std::uint32_t>(entry.gpr[3]) + 0x20) + 0x10u;
+    const std::uint32_t self = static_cast<std::uint32_t>(entry.gpr[3]);
+    const std::uint32_t varying = self + 0xDCu;
+    const std::uint32_t render = ppu_fm_read32(self + 0x20u) + 0x10u;
+    const std::uint32_t main_ctx_ea = static_cast<std::uint32_t>(toc + 0x6228u);
+    const std::uint32_t last_ctx_ea = static_cast<std::uint32_t>(toc + 0x6268u);
+    const std::uint32_t varying_begin = ppu_fm_read32(varying + 4u);
+    const std::uint32_t varying_end = ppu_fm_read32(varying + 8u);
     Shadow& saved = shadow();
-    /* A buffer with a wrap, or one above the cap, makes a fallback: the
-     * lifted function runs and nothing is compared. */
-    const bool keep_main = keep_buffer(saved.main, toc + 0x6228);
-    const bool separate_last = keep_main && saved.main.context != ppu_fm_read32(toc + 0x6268);
-    const bool last = separate_last && keep_buffer(saved.last, toc + 0x6268);
-    const bool keep = keep_main && (!separate_last || last);
-    if (keep) copy_in(render + record_offset, record_bytes, saved.records_before);
+
+    bool keep = render <= 0xFFFFFFFFu - record_offset - record_bytes
+        && keep_buffer_meta(saved.main, main_ctx_ea);
+    const std::uint32_t last_context_val = ppu_fm_read32(last_ctx_ea);
+    const bool separate_last = keep && saved.main.context != last_context_val;
+    if (separate_last) keep = keep_buffer_meta(saved.last, last_ctx_ea);
+
+    std::uint32_t scratch_ctx = 0;
+    std::uint32_t scratch_buf = 0;
+    std::uint32_t call_sp = 0;
+    Range stack_range{0, 0};
+    if (keep) {
+        if (entry.gpr[1] < shadow_stack_reserve || entry.gpr[1] > 0x100000000ull - shadow_stack_above) {
+            keep = false;
+        } else {
+            const std::uint32_t sp = static_cast<std::uint32_t>(entry.gpr[1]);
+            const std::uint32_t scratch_base = (sp - 0x40u) & ~0xFu;
+            scratch_ctx = scratch_base;
+            scratch_buf = scratch_base + 0x10u;
+            call_sp = scratch_base - 0x20u;
+            const std::uint32_t stack_lo = call_sp - 0xB0u;
+            stack_range = Range{stack_lo, sp + shadow_stack_above - stack_lo};
+            keep = plain_private_range(stack_range)
+                && !overlaps(stack_range, Range{self, 0x100u})
+                && !overlaps(stack_range, Range{main_ctx_ea, 4u})
+                && !overlaps(stack_range, Range{last_ctx_ea, 4u});
+        }
+    }
+
+    const Range records_range{render + record_offset, record_bytes};
+    if (keep) {
+        Range regions[6] = {
+            records_range,
+            Range{saved.main.context + 4u, 8u},
+            Range{saved.main.pointer, saved.main.bytes},
+            stack_range,
+            Range{0, 0},
+            Range{0, 0},
+        };
+        std::size_t region_count = 4;
+        if (separate_last) {
+            regions[region_count++] = Range{saved.last.context + 4u, 8u};
+            regions[region_count++] = Range{saved.last.pointer, saved.last.bytes};
+        }
+        for (std::size_t i = 0; keep && i != region_count; ++i) {
+            if (!valid_range(regions[i]) || range_has_alias(regions[i])) keep = false;
+            for (std::size_t j = i + 1; keep && j != region_count; ++j)
+                if (overlaps(regions[i], regions[j])) keep = false;
+        }
+    }
+
+    if (keep) {
+        copy_in(records_range.base, record_bytes, saved.records_before);
+        copy_in(saved.main.pointer, saved.main.bytes, saved.main.before.get());
+        if (separate_last) copy_in(saved.last.pointer, saved.last.bytes, saved.last.before.get());
+    }
+
     game_original_bind_varying(ctx);
     if (!keep) return {true, false};
     const ppu_context lifted = *ctx;
-    copy_in(render + record_offset, record_bytes, saved.records_after);
-    copy_after(saved.main);
-    copy_out(saved.main.pointer, saved.main.bytes, saved.main.before.get());
-    if (last) {
-        copy_after(saved.last);
-        copy_out(saved.last.pointer, saved.last.bytes, saved.last.before.get());
+
+    const std::uint32_t post_render = ppu_fm_read32(self + 0x20u) + 0x10u;
+    const std::uint32_t post_main_ctx = ppu_fm_read32(main_ctx_ea);
+    const std::uint32_t post_last_ctx = ppu_fm_read32(last_ctx_ea);
+    const std::uint32_t expected_last_ctx = separate_last ? saved.last.context : saved.main.context;
+    const std::uint32_t post_varying_begin = ppu_fm_read32(varying + 4u);
+    const std::uint32_t post_varying_end = ppu_fm_read32(varying + 8u);
+    if (post_render != render || post_main_ctx != saved.main.context || post_last_ctx != expected_last_ctx
+        || post_varying_begin != varying_begin || post_varying_end != varying_end
+        || !buffer_metadata_unchanged(saved.main)
+        || (separate_last && !buffer_metadata_unchanged(saved.last))) {
+        return {true, false};
     }
-    copy_out(render + record_offset, record_bytes, saved.records_before);
-    restore(saved.main);
-    if (last) restore(saved.last);
+
+    /* Capture every lifted-output snapshot together before candidate replay. */
+    copy_in(records_range.base, record_bytes, saved.records_after);
+    copy_after(saved.main);
+    if (separate_last) copy_after(saved.last);
+
+    std::memcpy(saved.records_candidate, saved.records_before, record_bytes);
+    std::memcpy(saved.main.candidate.get(), saved.main.before.get(), saved.main.bytes);
+    saved.main.cursor = saved.main.pointer;
+    if (separate_last) {
+        std::memcpy(saved.last.candidate.get(), saved.last.before.get(), saved.last.bytes);
+        saved.last.cursor = saved.last.pointer;
+    }
+
+    ShadowMemory shadow_mem{
+        &saved, separate_last, records_range.base, scratch_ctx, scratch_buf, call_sp, entry.gpr[1], false};
     *ctx = entry;
-    Body body{ctx, toc, true};
+    Body<ShadowMemory> body{ctx, toc, shadow_mem};
     body.run();
-    /* The entry of the mode 1 puts LR back after the body. */
-    ctx->lr = lifted.lr;
+    const bool stopped = body.stopped || body.mem.stopped_flag;
+    finish_native(ctx, entry.lr);
+
     bool differs = false;
-    if (!body.stopped) {
-        differs = !same_contract(*ctx, lifted)
-            || !same_buffer(saved.main) || (last && !same_buffer(saved.last))
-            || !same_bytes(render + record_offset, record_bytes, saved.records_after);
+    if (!stopped) {
+        const bool reg_ok = same_contract(*ctx, lifted);
+        const bool ptr_ok = saved.main.cursor == saved.main.lifted_pointer
+            && (!separate_last || saved.last.cursor == saved.last.lifted_pointer);
+        const bool buf_ok = std::memcmp(saved.main.candidate.get(), saved.main.after.get(), saved.main.bytes) == 0
+            && (!separate_last
+                || std::memcmp(saved.last.candidate.get(), saved.last.after.get(), saved.last.bytes) == 0);
+        const bool rec_ok = std::memcmp(saved.records_candidate, saved.records_after, record_bytes) == 0;
+        differs = !reg_ok || !ptr_ok || !buf_ok || !rec_ok;
         if (differs) {
             static std::atomic<std::uint32_t> printed{0};
             if (printed.fetch_add(1, std::memory_order_relaxed) < 16) {
-                const bool ptr_ok = ppu_fm_read32(saved.main.context + 8) == saved.main.count
-                    && (!last || ppu_fm_read32(saved.last.context + 8) == saved.last.count);
-                const bool buf_ok = same_bytes(saved.main.pointer, saved.main.bytes, saved.main.after.get())
-                    && (!last || same_bytes(saved.last.pointer, saved.last.bytes, saved.last.after.get()));
-                std::fprintf(stderr, "[native-bind-varying] mismatch at call=%llu registers=%d pointer=%d buffer=%d records=%d\n",
-                    static_cast<unsigned long long>(state().completed.load() + 1), same_contract(*ctx, lifted) ? 0 : 1,
-                    ptr_ok ? 0 : 1, buf_ok ? 0 : 1,
-                    same_bytes(render + record_offset, record_bytes, saved.records_after) ? 0 : 1);
+                std::fprintf(stderr,
+                    "[native-bind-varying] mismatch at call=%llu registers=%d pointer=%d buffer=%d records=%d\n",
+                    static_cast<unsigned long long>(state().completed.load() + 1),
+                    reg_ok ? 0 : 1, ptr_ok ? 0 : 1, buf_ok ? 0 : 1, rec_ok ? 0 : 1);
             }
         }
     }
     /* The lifted result is the result of the call. */
     *ctx = lifted;
-    copy_out(saved.main.pointer, saved.main.bytes, saved.main.after.get());
-    ppu_fm_write32(saved.main.context + 8, saved.main.count);
-    if (last) {
-        copy_out(saved.last.pointer, saved.last.bytes, saved.last.after.get());
-        ppu_fm_write32(saved.last.context + 8, saved.last.count);
-    }
-    copy_out(render + record_offset, record_bytes, saved.records_after);
-    return {body.stopped, differs};
+    return {stopped, differs};
 }
 }
 
@@ -457,8 +757,8 @@ void native_bind_varying(ppu_context* ctx) {
         return;
     }
     const std::uint64_t lr = ctx->lr;
-    Body body{ctx, ctx->gpr[2]};
+    Body<LiveMemory> body{ctx, ctx->gpr[2], LiveMemory{}};
     body.run();
-    ctx->lr = lr;
+    finish_native(ctx, lr);
     current.account(false, false, false);
 }

@@ -30,13 +30,15 @@
 /* The page bytes and the kinds of ppu_fastmem.h. */
 #define PPU_FM_PAGES (1u << (32 - PPU_FM_PAGE_SHIFT))
 #define PPU_FM_COH_BITMAP_BYTES (1u << ((32 - PPU_FM_COH_LINE_SHIFT) - 3))
-#define PPU_FM_K_SLOW_R 0x01u
-#define PPU_FM_K_SLOW_W 0x02u
 #define PPU_FM_K_READ 0x08u
 #define PPU_FM_K_WRITE 0x10u
+#if PPU_FM4 || defined(MOTORSTORM_BIND_VARYING_HARNESS_DEFS)
+#define PPU_FM_K_SLOW_R 0x01u
+#define PPU_FM_K_SLOW_W 0x02u
 #define PPU_FM_K_SYNC 0x20u
 #define PPU_FM_K_ALIAS 0x40u
 #define PPU_FM_K_COH 0x80u
+#endif
 #define PPU_FM_ALIAS_DELTA 0x05000000u
 
 typedef union {

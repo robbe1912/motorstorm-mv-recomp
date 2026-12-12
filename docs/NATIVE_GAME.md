@@ -1021,70 +1021,70 @@ parameters of each stream of a technique. The opt-in binding
 `src/motorstorm/bind_varying.cpp` replaces the function body. The entry
 `native_bind_varying` reads the binding vector of each stream and writes the
 graphics commands for each element. It calls the lifted `func_00C7DFE0` for
-the format command of each attribute through the guest call path with the same
-arguments. After each call it reads each guest pointer again. The lifted
-`func_00C8C980` and `func_00C8C890` are not re-implemented: they run inside
-the lifted `func_00C7DFE0`. Each other call goes to the renamed lifted
-function `game_original_bind_varying`.
+the format and pointer commands of each attribute through the guest call path
+with the same arguments. After each call, it reads each guest pointer again.
+The lifted `func_00C8C980` and `func_00C8C890` run inside `func_00C7DFE0`.
+The native epilogue sets `r0` and `lr` to the caller `LR`, matching the lifted
+epilogue. Fallback calls run the renamed lifted function
+`game_original_bind_varying`.
 
-Admission rule. The native entry makes no test of a range before its body.
-Each access goes through `ppu_fm_read8`, `ppu_fm_read32` or `ppu_fm_write32`.
-The lean gate of `ppu_fastmem.h` selects the path of each access: inline for a
-plain page, alias correction for a page of the alias window, and the
-out-of-line route for a page with a route bit. A call goes to the lifted
-function when the mode is `0` or when a diagnostic route is on
-(`ppu_fm_slow` or `ppu_fm_spin_det`). This follows the rule of the lifted
-code: the range `[0x45000000, 0x50000000)` is not refused.
+Admission rule. In mode `1`, the native entry makes no range test before its
+body. Each access goes through `ppu_fm_read8`, `ppu_fm_read32`, or
+`ppu_fm_write32`. The lean gate of `ppu_fastmem.h` selects the path of each
+access: inline for a plain page, alias correction for an alias page, and the
+out-of-line route for a routed or coherent page. A call falls back to the
+lifted function when the mode is `0` or when `ppu_fm_slow` or
+`ppu_fm_spin_det` is set.
 
-Command buffer. Each command needs room. The fast path holds when
-`pointer + 8 <= limit` in 64-bit arithmetic without wrap. Then the adapter
-writes the payload at `pointer + 4` before the command word at `pointer`, or
-the pointer word at `ctx + 8`. This is the order of the lifted code. The three
-`InvalidatePostTransformCache` commands have one fast path for 24 bytes. When
-the room is not sufficient, the adapter runs the lifted reserve path through
-the guest call path.
+Command buffer. Each inline `InvalidatePostTransformCache` command checks
+`pointer + 8 <= limit` in 64-bit arithmetic without wrap. When the command
+fits, the adapter executes the exact lifted store sequence for each command:
+payload `0` at `pointer + 4`, pointer advance at `commands + 8`, then opcode
+`0x00041714` at `pointer`. When the command does not fit, the adapter calls
+the lifted `func_00C8D710` through the guest call path.
 
-Switches. The runtime mode is `MS_NATIVE_BIND_VARYING`: unset or `0` keeps the
-lifted function, `1` uses the native entry, `shadow` runs the lifted function
-and then the native entry on the same input. Each other value throws
+Shadow mode. `MS_NATIVE_BIND_VARYING=shadow` runs the lifted function once on
+live guest memory and keeps its result without rollback or live replay. Before
+the lifted call, the adapter checks that diagnostic routes are off, both
+command buffers stay within the 64 KB cap, the thread stack scratch is plain,
+and the shadow regions do not overlap or use alias pages. After the lifted
+call, it verifies that the context pointers, buffer limits, buffer pointer
+bounds, and binding vector metadata did not change, then captures all
+lifted-output snapshots before candidate execution. The native candidate runs
+into private host buffers and validated thread-private stack scratch, causing
+zero writes and zero coherent notifications on live shared memory. It compares
+`r0`, `r1`, `r2`, `r13` to `r31`, `lr`, `ctr`, `xer`, `cr`, `fpr[0..31]`,
+`vr[0..31]`, `fpscr`, `vscr`, `cia`, `thread_id`, and reservation state, plus
+the command buffers, write pointers, and stream records. Calls that fail
+pre-call admission, trigger reserve metadata replacement, or run out of room
+count as fallbacks and return the lifted result without comparison.
+
+Switches. `MS_NATIVE_BIND_VARYING` selects the mode: unset or `0` keeps the
+lifted function, `1` uses the native entry, and `shadow` runs the isolated
+comparison. Any other value throws
 `MS_NATIVE_BIND_VARYING must be 0, 1 or shadow`. The adapter reads the mode at
-its first call. In the `shadow` mode the lifted result is the result of the
-call. The adapter compares the registers, the command buffer, the stream
-records and the attribute records of each call below a cap of 64 KB for the
-command buffer and without a reserve path. The adapter writes
-`[native-bind-varying] enabled=<mode>` to `native.err` at its first call. It
-writes `[native-bind-varying] completed=<n> fallbacks=<n> shadow=<n>
-mismatch=<n>` at the first call, at 2, 4, 8, ... calls and at exit. A
-difference in the `shadow` mode adds the line
-`[native-bind-varying] mismatch at call=<n> ...`.
+its first call and writes `[native-bind-varying] enabled=<mode>` to
+`native.err`. It writes `[native-bind-varying] completed=<n> fallbacks=<n>
+shadow=<n> mismatch=<n>` at call 1, at powers of two, and at exit. A
+difference in `shadow` mode logs `[native-bind-varying] mismatch at call=<n> ...`.
 
-Build: `python scripts/project.py build --native-bind-varying` sets
+Build. `python scripts/project.py build --native-bind-varying` sets
 `PORT_NATIVE_BIND_VARYING=ON` only for the verified production ELF. The build
 adds `src/motorstorm/bind_varying.cpp` to the target. The binding script
-renames `func_007B9A08` to `game_original_bind_varying` and binds the entry
-`native_bind_varying`. The contract pins the lifted body of the production
-tree. Build identity records the flag `bind_varying`. The launcher option is
-`--native-bind-varying {0,1,shadow}`; see
+renames `func_007B9A08` to `game_original_bind_varying` and binds
+`native_bind_varying`. Build identity records `bind_varying`. The launcher
+option is `--native-bind-varying {0,1,shadow}`; see
 [Native bind varying](OPERATIONS.md#native-bind-varying).
 
-Proof: the fixture of the check compiles the adapter with an authored model
-of the 7 lifted functions of the call closure. The model is not the lifted
-code. The 33 cases cover the streams, the elements, the field byte `0xFF`, the
-slot bits, the records of the two streams, the guest reserve handlers, a
-binding vector that the handler moves, the page kinds of the gate, the alias
-window and the spin detector. With `--lifted <tree>/ppu`, the check compiles
-the adapter with the real lifted functions of a local generated tree. The
-generated code is private and is not in the repository, so the workflows do
-not run this part. The real lifted run on 2026-12-11 found one error of the
-adapter and of the model: the field byte is at `state + usage * 8 + index +
-0x20`. Measured result: the time mode of the fixture with the real lifted
-code gives a ratio of about 1.9 for the largest case (96 elements). This is a
-microbenchmark of one call. No run of the game measures the frame time yet.
-
-Check: `python scripts/check_native_bind_varying.py`. It audits each launcher
-line and each registration line of the binding and rejects a mutant of each
-line. It compiles the adapter with the model, in the default build and in the
-build with `PPU_FM4=0`, and runs the modes `reference`, `native`, `shadow`,
-`cap`, `switch` and `report`. It rejects each mutant of a rule of the adapter.
-`--time` adds the time mode. `--lifted <tree>/ppu` adds the build with the
-real lifted functions of a local generated tree.
+Check. `python scripts/check_native_bind_varying.py` tests launcher admission
+by running `scripts/run.py` with a mocked process boundary, verifies
+`native_game_binding.py` contract selection and transform behavior, audits
+CMake, build wrapper, and workflow wiring, and compiles the adapter with
+warnings as errors against an authored model fixture under both default and
+`PPU_FM4=0` builds. It runs modes `reference`, `native`, `shadow`, `cap`,
+`mismatch`, `switch`, and `report`, verifies zero live writes and zero
+coherent notifications during shadow replay, verifies per-command invalidate
+store order, and rejects adapter mutants. Optional `--lifted <tree>/ppu`
+compiles the real lifted closure from a local generated tree; CI omits
+`--lifted` because generated guest code is private. Optional `--time` runs the
+microbenchmark mode. No game ride has measured frame time yet.

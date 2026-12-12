@@ -16,9 +16,10 @@
 //                      same input. The lifted result is the result of the case.
 //   cap        shadow  One call with a command buffer above the cap of the
 //                      shadow mode.
-//   mismatch   shadow  One call where the lifted route perturbs XER[CA] so the
-//                      shadow mode must report and count one mismatch and keep
-//                      the lifted result.
+//   mismatch   shadow  Nine calls where the lifted route perturbs one
+//                      observable register or reservation field each so shadow
+//                      mode reports and counts every mismatch and keeps the
+//                      lifted result.
 //   switch     2       One call inside a try block. The program prints the
 //                      message of the exception.
 //   report     1       Five calls. The counter line comes at 1, 2 and 4 calls
@@ -40,6 +41,7 @@
 #ifdef MOTORSTORM_BIND_VARYING_REAL_LIFTED
 #include "ppu_recomp.h"
 #else
+#define MOTORSTORM_BIND_VARYING_HARNESS_DEFS 1
 #include "native_bind_varying_api.h"
 #endif
 
@@ -98,6 +100,7 @@ constexpr std::uint32_t
     buffer_at = 0xC000,        // the command buffer
     buffer_bytes = 0x2000,
     alternate_buffer_at = 0xE000,
+    replacement_buffer_at = 0xE800,  // replacement command buffer for reserve-replace handler
     toc_at = 0x10000,          // +0x6228 the command context, +0x6268 the context of the last command
     stack_at = 0x16F00;        // r1 at the entry
 
@@ -185,15 +188,24 @@ int native_writes;      // gate accesses of the adapter: writes
 int native_routed;      // gate accesses of the adapter that go out of line
 std::uint32_t stack_low;  // the lowest address of the stack that the lifted route wrote
 int handler_calls;
-std::uint32_t last_zero_write;
+int shadow_live_writes;   // writes to live shared memory outside thread stack during shadow replay
+int shadow_coh_notifies;  // coherent write notifies during shadow replay
+bool in_shadow_replay;    // true after game_original_bind_varying returns in shadow mode
+int inv_stage;            // 0 idle, 1 zero payload written, 2 command pointer advanced
+std::uint32_t inv_slot;   // base address of in-flight invalidate command
 bool bad_write_order;
 const char* stub_error;
 bool inject_mismatch;
+int mismatch_kind;        // 0 none, 1 XER[CA], 2 r0, 3 CTR, 4 FPR, 5 VR, 6 FPSCR, 7 VSCR, 8 reservation, 9 LR
+bool active_replace_in_lifted;
 
 void reset_counters() {
     model_calls = native_reads = native_writes = native_routed = handler_calls = 0;
+    shadow_live_writes = shadow_coh_notifies = 0;
+    in_shadow_replay = false;
     stack_low = ~0u;
-    last_zero_write = 0;
+    inv_stage = 0;
+    inv_slot = 0;
     bad_write_order = false;
     stub_error = nullptr;
 }
@@ -217,16 +229,18 @@ std::uint32_t descriptor_of(int element) { return static_cast<std::uint32_t>((el
 }
 
 namespace {
-enum class Handler { none, flush, drop, rebind };
+enum class Handler { none, flush, drop, rebind, replace };
 constexpr std::uint32_t flush_address = 0x00C90000;    // the buffer starts again, then the command repeats
 constexpr std::uint32_t drop_address = 0x00C90010;     // the command ends without a write
 constexpr std::uint32_t rebind_address = 0x00C90020;   // the flush, and the binding vector moves
+constexpr std::uint32_t replace_address = 0x00C90030;  // the handler replaces buffer pointer and limit
 
 std::uint32_t handler_address(Handler handler) {
     switch (handler) {
     case Handler::flush: return flush_address;
     case Handler::drop: return drop_address;
     case Handler::rebind: return rebind_address;
+    case Handler::replace: return replace_address;
     default: return 0;
     }
 }
@@ -240,6 +254,8 @@ struct Case {
     bool half_missing = false;    // every second descriptor answers 0xFF in both streams
     bool null_vector = false;     // the pointer of the binding vector is 0
     bool heap = false;            // the world lies in the alias window
+    bool overlap_buffers = false; // main and alternate command buffers overlap
+    bool replace_in_lifted = false; // simulate reserve replacement of buffer pointer and limit during lifted call
     int room = static_cast<int>(buffer_bytes);  // bytes of the command buffer above the write pointer
     int last_room = 0x800;                      // bytes of the alternate buffer above its write pointer
     Handler handler = Handler::none;
@@ -357,12 +373,6 @@ void build(const Case& item) {
         const std::uint32_t at = base + descriptors_at + static_cast<std::uint32_t>(d) * 0x40u;
         h_write32(at + 0x38, static_cast<std::uint32_t>(d >> 3));
         h_write32(at + 0x3C, static_cast<std::uint32_t>(d & 7));
-        if (item.heap && (item.mark & PPU_FM_K_ALIAS)) {
-            const std::uint32_t mirror = mirror_arena + descriptors_at + static_cast<std::uint32_t>(d) * 0x40u;
-            const int alt = (d + 1) & 63;
-            h_write32(mirror + 0x38, static_cast<std::uint32_t>(alt >> 3));
-            h_write32(mirror + 0x3C, static_cast<std::uint32_t>(alt & 7));
-        }
     }
     h_write32(base + varying_at + 4, item.null_vector ? 0u : base + vector_at);
     h_write32(base + varying_at + 8, item.null_vector ? 0u : base + vector_at + vector_bytes(item));
@@ -387,19 +397,37 @@ void build(const Case& item) {
     h_write32(command + 0x1C, base + varying_at + 4);
     h_write32(command + 0x20, base + second_at);
     h_write32(command + 0x24, base + second_at + static_cast<std::uint32_t>(vector_bytes(item)));
+    h_write32(command + 0x28, base + replacement_buffer_at);
+    h_write32(command + 0x2C, base + replacement_buffer_at + 0x1000u);
     h_write32(base + opd_at + 0, handler_address(item.handler));
     h_write32(base + opd_at + 4, base + toc_at);
     const std::uint32_t alternate = base + alternate_at;
-    h_write32(alternate + 0x4, base + alternate_buffer_at + 0x800u);
-    h_write32(alternate + 0x8, base + alternate_buffer_at + 0x800u - static_cast<std::uint32_t>(item.last_room));
+    if (item.overlap_buffers) {
+        h_write32(alternate + 0x4, base + buffer_at + 0x180u);
+        h_write32(alternate + 0x8, base + buffer_at + 0x40u);
+        h_write32(alternate + 0x10, base + buffer_at + 0x40u);
+    } else {
+        h_write32(alternate + 0x4, base + alternate_buffer_at + 0x800u);
+        h_write32(alternate + 0x8, base + alternate_buffer_at + 0x800u - static_cast<std::uint32_t>(item.last_room));
+        h_write32(alternate + 0x10, base + alternate_buffer_at);
+    }
     h_write32(alternate + 0xC, item.handler == Handler::none ? 0u : base + opd_at);
-    h_write32(alternate + 0x10, base + alternate_buffer_at);
     h_write32(alternate + 0x14, 0);
     h_write32(alternate + 0x18, alternate);
+    h_write32(alternate + 0x28, base + replacement_buffer_at);
+    h_write32(alternate + 0x2C, base + replacement_buffer_at + 0x1000u);
     h_write32(base + toc_at + 0x6228, command);
     h_write32(base + toc_at + 0x6268, base + alternate_at);
     h_write32(base + stack_at, base + stack_at);  // the back chain of the caller
     if (item.heap) std::memcpy(vm_base + mirror_arena, vm_base + heap_arena, arena_size);
+    if (item.heap && (item.mark & PPU_FM_K_ALIAS)) {
+        for (int d = 0; d != 64; ++d) {
+            const std::uint32_t mirror = mirror_arena + descriptors_at + static_cast<std::uint32_t>(d) * 0x40u;
+            const int alt = (d + 1) & 63;
+            h_write32(mirror + 0x38, static_cast<std::uint32_t>(alt >> 3));
+            h_write32(mirror + 0x3C, static_cast<std::uint32_t>(alt & 7));
+        }
+    }
 }
 
 void entry_registers(ppu_context& ctx, const Case& item) {
@@ -417,6 +445,16 @@ void entry_registers(ppu_context& ctx, const Case& item) {
     ctx.vscr = 0x9ABCDEF0;
     ctx.cia = 0x007BDAFC;
     ctx.thread_id = 7;
+    for (int r = 0; r != 32; ++r) {
+        ctx.fpr[r] = 1.5 + static_cast<double>(r) * 0.25;
+        ctx.vr[r].w[0] = 0x10000000u + static_cast<std::uint32_t>(r);
+        ctx.vr[r].w[1] = 0x20000000u + static_cast<std::uint32_t>(r);
+        ctx.vr[r].w[2] = 0x30000000u + static_cast<std::uint32_t>(r);
+        ctx.vr[r].w[3] = 0x40000000u + static_cast<std::uint32_t>(r);
+    }
+    ctx.reserve_addr = base + 0x400u;
+    ctx.reserve_value = 0x1122334455667788ull;
+    ctx.reserve_valid = 1;
 }
 }
 
@@ -453,6 +491,53 @@ void m_write64(std::uint64_t a, std::uint64_t v) {
 /* The lean gate of ppu_fastmem.h on the world. The page byte selects the
  * inline path, the primary address of an alias page, or the route of the
  * fixture. A routed access reads the same bytes and counts. */
+bool in_thread_stack(std::uint32_t ea, std::uint32_t bytes) {
+    const std::uint32_t stack = case_base + stack_at;
+    return ea >= stack - scratch_below && static_cast<std::uint64_t>(ea) + bytes <= stack + scratch_above;
+}
+
+void observe_shadow_write(std::uint32_t ea, std::uint32_t bytes) {
+    if (!in_shadow_replay) return;
+    if (!in_thread_stack(ea, bytes)) ++shadow_live_writes;
+    const unsigned char byte = page_byte(ea);
+    const bool coh_page = (byte & PPU_FM_K_COH) != 0
+        || ((byte & PPU_FM_K_ALIAS) && (page_byte(ea - PPU_FM_ALIAS_DELTA) & PPU_FM_K_COH));
+    const bool coh_line = g_spu_coh_armed != 0 && spu_coh_bitmap_test(ea) != 0;
+    if (coh_page || coh_line) ++shadow_coh_notifies;
+}
+
+void observe_invalidate_write(std::uint32_t ea, std::uint32_t v) {
+    const std::uint32_t cmd_ptr_ea = case_base + command_at + 8u;
+    if (inv_stage == 1) {
+        if (ea == cmd_ptr_ea && v == inv_slot + 8u) {
+            inv_stage = 2;
+            return;
+        }
+        if (v == 0x00041714u) bad_write_order = true;
+        inv_stage = 0;
+    } else if (inv_stage == 2) {
+        if (ea == inv_slot && v == 0x00041714u) {
+            inv_stage = 0;
+            return;
+        }
+        bad_write_order = true;
+        inv_stage = 0;
+    }
+    if (v == 0x00041714u) {
+        bad_write_order = true;
+        return;
+    }
+    const bool in_main = ea >= case_base + buffer_at + 4u && ea < case_base + buffer_at + buffer_bytes
+        && ((ea - (case_base + buffer_at)) & 7u) == 4u;
+    const bool in_replacement = ea >= case_base + replacement_buffer_at + 4u
+        && ea < case_base + replacement_buffer_at + 0x1000u
+        && ((ea - (case_base + replacement_buffer_at)) & 7u) == 4u;
+    if (v == 0u && (in_main || in_replacement)) {
+        inv_slot = ea - 4u;
+        inv_stage = 1;
+    }
+}
+
 std::uint32_t route(std::uint32_t ea, std::uint32_t bytes, std::uint32_t kind) {
     check(ea, bytes);
     if (ppu_vm_size && static_cast<std::uint64_t>(ea) + bytes > ppu_vm_size) {
@@ -484,14 +569,16 @@ std::uint32_t ppu_fm_read32(std::uint64_t a) {
 
 void ppu_fm_write8(std::uint64_t a, std::uint8_t v) {
     ++native_writes;
-    h_write8(route(static_cast<std::uint32_t>(a), 1, PPU_FM_K_WRITE | PPU_FM_K_SLOW_W), v);
+    const std::uint32_t ea = static_cast<std::uint32_t>(a);
+    observe_shadow_write(ea, 1u);
+    h_write8(route(ea, 1, PPU_FM_K_WRITE | PPU_FM_K_SLOW_W), v);
 }
 
 void ppu_fm_write32(std::uint64_t a, std::uint32_t v) {
     ++native_writes;
     const std::uint32_t ea = static_cast<std::uint32_t>(a);
-    if (v == 0u) last_zero_write = ea;
-    else if (v == 0x00041714u && last_zero_write != ea + 4u) bad_write_order = true;
+    observe_shadow_write(ea, 4u);
+    observe_invalidate_write(ea, v);
     h_write32(route(ea, 4, PPU_FM_K_WRITE | PPU_FM_K_SLOW_W), v);
 }
 }
@@ -626,7 +713,7 @@ void func_00C8C980(ppu_context* ctx) {
 /* CommandContext::SetVertexAttribPointer. r4 is the slot, r5 the data, r6 the flag. */
 void func_00C8C890(ppu_context* ctx) {
     const std::uint32_t pointer = m_read32(ctx->gpr[3] + 8);
-    const std::uint32_t command = rlwinm(static_cast<std::uint32_t>(ctx->gpr[4]), 2, 0, 29) + 0x1680u | 0x00040000u;
+    const std::uint32_t command = (rlwinm(static_cast<std::uint32_t>(ctx->gpr[4]), 2, 0, 29) + 0x1680u) | 0x00040000u;
     const std::uint32_t payload = static_cast<std::uint32_t>(ctx->gpr[5]) | static_cast<std::uint32_t>(ctx->gpr[6]);
     const std::uint32_t limit = m_read32(ctx->gpr[3] + 4);
     const std::uint32_t next = pointer + 8u;
@@ -834,7 +921,8 @@ void func_007B9A08(ppu_context* ctx) {
     ctx->gpr[3] = m_read32(ctx->gpr[2] + 0x6268);
     call(ctx, 0x007B9AF0, func_007B858C);
     ctx->gpr[2] = m_read64(ctx->gpr[1] + 0x28);
-    ctx->lr = m_read64(ctx->gpr[1] + 0xF0);
+    ctx->gpr[0] = m_read64(ctx->gpr[1] + 0xF0);
+    ctx->lr = ctx->gpr[0];
     for (int r = 19; r != 32; ++r) ctx->gpr[r] = kept[r - 19];
     ctx->gpr[1] += 0xE0;
 }
@@ -844,7 +932,25 @@ void func_007B9A08(ppu_context* ctx) {
 void game_original_bind_varying(ppu_context* ctx) {
     ++model_calls;
     func_007B9A08(ctx);
-    if (inject_mismatch) ctx->xer ^= 1u << 29;
+    if (active_replace_in_lifted) {
+        const std::uint32_t cmd = case_base + command_at;
+        h_write32(cmd + 4u, case_base + replacement_buffer_at + 0x1000u);
+    }
+    if (inject_mismatch) {
+        switch (mismatch_kind) {
+        case 1: ctx->xer ^= 1u << 29; break;
+        case 2: ctx->gpr[0] ^= 4u; break;
+        case 3: ctx->ctr ^= 4u; break;
+        case 4: ctx->fpr[3] = -ctx->fpr[3]; break;
+        case 5: ctx->vr[5].w[2] ^= 1u; break;
+        case 6: ctx->fpscr ^= 1u; break;
+        case 7: ctx->vscr ^= 1u; break;
+        case 8: ctx->reserve_valid ^= 1; break;
+        case 9: ctx->lr ^= 4u; break;
+        default: ctx->xer ^= 1u << 29; break;
+        }
+    }
+    in_shadow_replay = true;
 }
 
 namespace {
@@ -883,6 +989,20 @@ void handler_rebind(ppu_context* ctx) {
     ctx->lr = h_read64(ctx->gpr[1] + 0x30);
     ctx->gpr[1] += 0x20;
 }
+
+/* Replaces both the command buffer write pointer and its limit with a larger
+ * replacement buffer at replacement_buffer_at. */
+void handler_replace(ppu_context* ctx) {
+    h_write64(ctx->gpr[1] - 0x20, ctx->gpr[1]);
+    ctx->gpr[1] -= 0x20;
+    h_write64(ctx->gpr[1] + 0x30, ctx->lr);
+    h_write32(ctx->gpr[3] + 8, h_read32(ctx->gpr[3] + 0x28));
+    h_write32(ctx->gpr[3] + 4, h_read32(ctx->gpr[3] + 0x2C));
+    h_write32(ctx->gpr[3] + 0x14, h_read32(ctx->gpr[3] + 0x14) + 1u);
+    ctx->gpr[3] = 0;
+    ctx->lr = h_read64(ctx->gpr[1] + 0x30);
+    ctx->gpr[1] += 0x20;
+}
 }
 
 /* The indirect call of the guest: ctr selects the handler. */
@@ -891,6 +1011,7 @@ extern "C" void ps3_indirect_call(ppu_context* ctx) {
     if (ctx->ctr == flush_address) { handler_flush(ctx); return; }
     if (ctx->ctr == drop_address) { handler_drop(ctx); return; }
     if (ctx->ctr == rebind_address) { handler_rebind(ctx); return; }
+    if (ctx->ctr == replace_address) { handler_replace(ctx); return; }
     fail("an indirect call to an address without a handler");
 }
 
@@ -911,10 +1032,28 @@ std::uint8_t vm_read8(std::uint64_t a) { ++native_reads; ++native_routed; return
 std::uint16_t vm_read16(std::uint64_t a) { ++native_reads; ++native_routed; return static_cast<std::uint16_t>(h_read32(a) >> 16); }
 std::uint32_t vm_read32(std::uint64_t a) { ++native_reads; ++native_routed; return h_read32(a); }
 std::uint64_t vm_read64(std::uint64_t a) { ++native_reads; ++native_routed; return h_read64(a); }
-void vm_write8(std::uint64_t a, std::uint8_t v) { ++native_writes; ++native_routed; h_write8(a, v); }
-void vm_write16(std::uint64_t a, std::uint16_t v) { ++native_writes; ++native_routed; h_write32(a, static_cast<std::uint32_t>(v) << 16); }
-void vm_write32(std::uint64_t a, std::uint32_t v) { ++native_writes; ++native_routed; h_write32(a, v); }
-void vm_write64(std::uint64_t a, std::uint64_t v) { ++native_writes; ++native_routed; h_write64(a, v); }
+void observe_real_write(std::uint64_t a, std::uint32_t bytes) {
+    if (!in_shadow_replay) return;
+    const std::uint32_t ea = static_cast<std::uint32_t>(a);
+    const std::uint32_t stack = case_base + stack_at;
+    if (!(ea >= stack - scratch_below && static_cast<std::uint64_t>(ea) + bytes <= stack + scratch_above))
+        ++shadow_live_writes;
+    if ((ppu_fm_kind[ea >> PPU_FM_PAGE_SHIFT] & PPU_FM_K_COH)
+        || (g_spu_coh_armed != 0 && spu_coh_bitmap_test(ea) != 0))
+        ++shadow_coh_notifies;
+}
+void vm_write8(std::uint64_t a, std::uint8_t v) {
+    ++native_writes; ++native_routed; observe_real_write(a, 1u); h_write8(a, v);
+}
+void vm_write16(std::uint64_t a, std::uint16_t v) {
+    ++native_writes; ++native_routed; observe_real_write(a, 2u); h_write32(a, static_cast<std::uint32_t>(v) << 16);
+}
+void vm_write32(std::uint64_t a, std::uint32_t v) {
+    ++native_writes; ++native_routed; observe_real_write(a, 4u); h_write32(a, v);
+}
+void vm_write64(std::uint64_t a, std::uint64_t v) {
+    ++native_writes; ++native_routed; observe_real_write(a, 8u); h_write64(a, v);
+}
 void ppu_fm_refpoll(void) { fail("the page of the reference poll is not in the fixture"); }
 void ppu_fm_hotread8(std::uint32_t, void*) {}
 void ppu_fm_hotread16(std::uint32_t, void*) {}
@@ -967,7 +1106,25 @@ std::vector<Case> cases() {
     add("command buffer full in an inline command", [](Case& c) { c.room = 144; c.handler = Handler::flush; });
     add("command buffer full without a handler", [](Case& c) { c.room = 144; });
     add("command dropped by the handler", [](Case& c) { c.room = 144; c.handler = Handler::drop; });
+    add("command dropped at the final command", [](Case& c) {
+        c.elements = 1;
+        c.room = 328;
+        c.last_room = 4;
+        c.handler = Handler::drop;
+    });
     add("binding vector moved by the handler", [](Case& c) { c.room = 128; c.handler = Handler::rebind; });
+    add("command buffer and limit replaced by the handler", [](Case& c) { c.room = 128; c.handler = Handler::replace; });
+    add("command buffer and limit replaced on last command", [](Case& c) {
+        c.room = 328;
+        c.last_room = 4;
+        c.handler = Handler::replace;
+    });
+    add("reserve metadata replaced during lifted call", [](Case& c) {
+        c.elements = 1;
+        c.room = 328;
+        c.replace_in_lifted = true;
+    });
+    add("overlapping command buffers", [](Case& c) { c.overlap_buffers = true; });
     add("world in the alias window", [](Case& c) { c.heap = true; });
     add("route bit on another page", [](Case& c) {
         c.mark = static_cast<unsigned char>(PPU_FM_K_READ | PPU_FM_K_SYNC);
@@ -998,6 +1155,15 @@ std::vector<Case> cases() {
         c.mark = static_cast<unsigned char>(PPU_FM_K_ALIAS);
         c.marked = descriptors_at;
     });
+    add("alias page of the command buffer", [](Case& c) {
+        c.heap = true;
+        c.mark = static_cast<unsigned char>(PPU_FM_K_ALIAS);
+        c.marked = buffer_at;
+    });
+    add("coherent page on the guest stack", [](Case& c) {
+        c.mark = static_cast<unsigned char>(PPU_FM_K_WRITE | PPU_FM_K_COH);
+        c.marked = stack_at;
+    });
     add("spin detector on", [](Case& c) { c.spin = 1; c.fallback = true; });
     add("diagnostic route on", [](Case& c) { c.slow = 1; c.fallback = true; });
     add("bound below the world", [](Case& c) { c.bound = low_arena + 0x1000; c.expect_routed = true; });
@@ -1005,10 +1171,18 @@ std::vector<Case> cases() {
     return items;
 }
 
-/* The room for the attributes and for the final command: the call has no
- * reserve path. The shadow mode compares these calls only, and only when the
- * command buffer is below the cap of the shadow mode. */
+/* The shadow mode compares only when diagnostics are off, buffers do not
+ * overlap, the stack scratch is plain, no reserve path runs, and both buffers
+ * stay below the cap of the shadow mode. */
 bool compared_expected(const Case& item) {
+    if (item.slow || item.spin || item.overlap_buffers || item.replace_in_lifted) return false;
+#if PPU_FM4
+    if ((item.mark & PPU_FM_K_ALIAS) && item.marked == buffer_at) return false;
+#else
+    if (item.heap) return false;
+#endif
+    if (item.mark != 0 && item.marked == stack_at) return false;
+    if (item.bound && static_cast<std::uint64_t>(base_of(item) + stack_at + scratch_above) > item.bound) return false;
     return static_cast<std::uint32_t>(item.room) <= shadow_cap
         && static_cast<std::uint32_t>(item.last_room) <= shadow_cap
         && static_cast<std::uint32_t>(item.room) >= 8u * 5u * bound_attributes
@@ -1034,18 +1208,19 @@ struct Snapshot {
     }
 };
 
-/* The registers that a called function must keep: r1, r2, r13 to r31, lr, xer
- * and the registers that no function of the model reads. CR0 is the compare of
- * the last command in the two routes. */
+/* Observable contract registers: r0 (caller LR in lifted epilogue), r1, r2,
+ * r13 to r31, cr, lr, xer, fpr[0..31], vr[0..31], fpscr, vscr, ctr, cia,
+ * thread_id, and the reservation state. */
 const char* kept_difference(const ppu_context& a, const ppu_context& b) {
+    if (a.gpr[0] != b.gpr[0]) return "r0";
     if (a.gpr[1] != b.gpr[1]) return "r1";
     if (a.gpr[2] != b.gpr[2]) return "r2";
     for (int r = 13; r != 32; ++r) if (a.gpr[r] != b.gpr[r]) return "a non-volatile register";
     if (a.cr != b.cr) return "cr";
     if (a.lr != b.lr) return "lr";
     if (a.xer != b.xer) return "xer";
-    for (int r = 0; r != 32; ++r) if (a.fpr[r] != b.fpr[r]) return "an fpr";
-    for (int r = 0; r != 32; ++r) if (std::memcmp(&a.vr[r], &b.vr[r], sizeof a.vr[r]) != 0) return "a vr";
+    if (std::memcmp(a.fpr, b.fpr, sizeof a.fpr) != 0) return "an fpr";
+    if (std::memcmp(a.vr, b.vr, sizeof a.vr) != 0) return "a vr";
     if (a.fpscr != b.fpscr) return "fpscr";
     if (a.vscr != b.vscr) return "vscr";
     if (a.ctr != b.ctr) return "ctr";
@@ -1068,26 +1243,31 @@ struct Result {
  * the adapter, and the adapter leaves no other byte. */
 Result run_case(const Case& item, const char* mode) {
     Result result{};
-    result.compared = compared_expected(item);
     case_base = base_of(item);
     reset_world(item);
     ppu_context expected;
     entry_registers(expected, item);
     build(item);
+    result.compared = compared_expected(item);
+    const bool reference = std::strcmp(mode, "reference") == 0;
+    const bool cap = std::strcmp(mode, "cap") == 0;
+    const bool shadow = cap || std::strcmp(mode, "shadow") == 0;
     reset_counters();
-    func_007B9A08(&expected);
+    active_replace_in_lifted = shadow && item.replace_in_lifted;
+    if (active_replace_in_lifted) game_original_bind_varying(&expected);
+    else func_007B9A08(&expected);
     if (stack_low < case_base + stack_at - scratch_below) fail("the lifted route wrote below its scratch zone");
     const Snapshot lifted(expected);
+    const int lifted_handlers = handler_calls;
 
     reset_world(item);
     ppu_context actual;
     entry_registers(actual, item);
     build(item);
     reset_counters();
+    active_replace_in_lifted = shadow && item.replace_in_lifted;
     native_bind_varying(&actual);
-    const bool reference = std::strcmp(mode, "reference") == 0;
-    const bool cap = std::strcmp(mode, "cap") == 0;
-    const bool shadow = cap || std::strcmp(mode, "shadow") == 0;
+    active_replace_in_lifted = false;
     const bool native = native_expected(item);
     result.native = model_calls == 0;
     result.ok = true;
@@ -1098,6 +1278,21 @@ Result run_case(const Case& item, const char* mode) {
     if (model_calls != calls) {
         std::snprintf(result.text, sizeof result.text, "the adapter made %d calls of the lifted route, expected %d",
                       model_calls, calls);
+        result.ok = false;
+    }
+    if (result.ok && shadow && shadow_live_writes != 0) {
+        std::snprintf(result.text, sizeof result.text,
+                      "shadow replay wrote %d words to live shared memory", shadow_live_writes);
+        result.ok = false;
+    }
+    if (result.ok && shadow && shadow_coh_notifies != 0) {
+        std::snprintf(result.text, sizeof result.text,
+                      "shadow replay triggered %d coherent write notifies", shadow_coh_notifies);
+        result.ok = false;
+    }
+    if (result.ok && shadow && handler_calls != lifted_handlers) {
+        std::snprintf(result.text, sizeof result.text,
+                      "shadow replay called reserve handlers %d times, expected %d", handler_calls, lifted_handlers);
         result.ok = false;
     }
 #ifndef MOTORSTORM_BIND_VARYING_REAL_LIFTED
@@ -1115,8 +1310,9 @@ Result run_case(const Case& item, const char* mode) {
         std::snprintf(result.text, sizeof result.text, "a routed page did not go through the gate slow path");
         result.ok = false;
     }
-    if (result.ok && !reference && !shadow && native && bad_write_order) {
-        std::snprintf(result.text, sizeof result.text, "invalidate opcode written before its zero payload");
+    if (result.ok && !reference && !shadow && native && (bad_write_order || inv_stage != 0)) {
+        std::snprintf(result.text, sizeof result.text,
+                      "invalidate command broke payload, pointer-advance, opcode write order");
         result.ok = false;
     }
     if (result.ok && stub_error) {
@@ -1188,43 +1384,57 @@ int run_cap() {
     return 0;
 }
 
-/* One call in the shadow mode where the lifted route perturbs XER[CA]. The
- * shadow mode must detect and count the mismatch and keep the lifted result. */
+/* Nine shadow calls where the lifted route perturbs each observable register
+ * class: XER[CA], r0, CTR, FPR, VR, FPSCR, VSCR, reservation state, and LR.
+ * Shadow mode must detect every mismatch and keep the lifted result. */
 int run_mismatch() {
-    Case item{"injected shadow mismatch"};
-    item.elements = 1;
-    case_base = base_of(item);
-    reset_world(item);
-    ppu_context expected;
-    entry_registers(expected, item);
-    build(item);
-    reset_counters();
-    inject_mismatch = true;
-    game_original_bind_varying(&expected);
-    const Snapshot lifted(expected);
+    const char* const labels[9] = {
+        "xer", "r0", "ctr", "fpr", "vr", "fpscr", "vscr", "reservation", "lr"
+    };
+    int failures = 0;
+    for (int kind = 1; kind <= 9; ++kind) {
+        Case item{"injected shadow mismatch"};
+        item.elements = 1;
+        case_base = base_of(item);
+        reset_world(item);
+        ppu_context expected;
+        entry_registers(expected, item);
+        build(item);
+        reset_counters();
+        inject_mismatch = true;
+        mismatch_kind = kind;
+        game_original_bind_varying(&expected);
+        const Snapshot lifted(expected);
 
-    reset_world(item);
-    ppu_context actual;
-    entry_registers(actual, item);
-    build(item);
-    reset_counters();
-    native_bind_varying(&actual);
-    inject_mismatch = false;
-    const Snapshot after(actual);
-    if (model_calls != 1) {
-        std::printf("FAIL %s: expected 1 lifted call, got %d\n", item.name, model_calls);
-        return 1;
+        reset_world(item);
+        ppu_context actual;
+        entry_registers(actual, item);
+        build(item);
+        reset_counters();
+        native_bind_varying(&actual);
+        inject_mismatch = false;
+        mismatch_kind = 0;
+        const Snapshot after(actual);
+        if (model_calls != 1 || shadow_live_writes != 0 || shadow_coh_notifies != 0) {
+            std::printf("FAIL %s (%s): calls=%d live_writes=%d coh=%d\n",
+                        item.name, labels[kind - 1], model_calls, shadow_live_writes, shadow_coh_notifies);
+            ++failures;
+            continue;
+        }
+        if (const char* field = kept_difference(lifted.context, after.context)) {
+            std::printf("FAIL %s (%s): %s differs from lifted result\n", item.name, labels[kind - 1], field);
+            ++failures;
+            continue;
+        }
+        if (lifted.memory != after.memory) {
+            std::printf("FAIL %s (%s): memory differs from lifted result\n", item.name, labels[kind - 1]);
+            ++failures;
+            continue;
+        }
+        std::printf("ok %s %s route=lifted compared=1\n", item.name, labels[kind - 1]);
     }
-    if (const char* field = kept_difference(lifted.context, after.context)) {
-        std::printf("FAIL %s: %s differs from lifted result\n", item.name, field);
-        return 1;
-    }
-    if (lifted.memory != after.memory) {
-        std::printf("FAIL %s: memory differs from lifted result\n", item.name);
-        return 1;
-    }
-    std::printf("ok %s route=lifted compared=1\nPASS mismatch cases=1 compared=1 failed=0\n", item.name);
-    return 0;
+    std::printf("%s mismatch cases=9 compared=9 failed=%d\n", failures ? "FAIL" : "PASS", failures);
+    return failures ? 1 : 0;
 }
 
 /* A value of the switch that the adapter refuses. */
