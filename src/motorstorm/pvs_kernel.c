@@ -3,6 +3,7 @@
 
    Entries (one per binding in scripts/native_game_binding.py):
    0. 0x04030  (motorstorm_pvs_entry_00004030)
+   1. 0x043C0  (motorstorm_pvs_entry_000043C0)
 
    The kernel works on the context of the lifted code: the registers are ctx->gpr and the local
    store is ctx->ls. One C function per lifted function that the kernel holds (vu_b_XXXXXX).
@@ -1170,9 +1171,15 @@ static vu_status vu_follow(spu_context* ctx, MotorstormPvsState* s);
    spu_indirect_branch. The lifted drain loop dispatches that trampoline. The kernel dispatches
    it in the same way (without the loop). The lifted function comes back when its exit statement
    is complete: ctx->pc and g_spu_trampoline_fn hold the state of that statement. vu_follow goes
-   on from there. */
+   on from there. When the target is the return address of the drain and the trampoline is
+   spu_indirect_branch (or the policy is owned), that drain has returned: the kernel exits DONE
+   and does not call the trampoline. */
 static vu_status vu_leaf_run(spu_context* ctx, MotorstormPvsState* s) {
     const uint32_t a = ctx->pc & 0x3ffffu;
+    if ((g_spu_trampoline_fn == spu_indirect_branch || s->owned) && a == (s->ret & 0x3ffffu)) {
+        g_spu_trampoline_fn = 0;    /* the lifted drain returns to its caller */
+        return vu_left(s, MOTORSTORM_PVS_EXIT_DONE);
+    }
     VU_PURE(a);
     const vu_fn fn = g_spu_trampoline_fn;
     g_spu_trampoline_fn = 0;
@@ -1184,7 +1191,7 @@ static vu_status vu_leaf_run(spu_context* ctx, MotorstormPvsState* s) {
 /* The entries of the kernel. The lifted drain dispatches the binding wrapper of an entry, and
    the wrapper starts a kernel run. */
 static inline int vu_is_entry(uint32_t a) {
-    return (a == 0x04030u);
+    return (a == 0x04030u) || (a == 0x043C0u);
 }
 
 /* Depth 0 after lifted code ran (vu_leaf_run). The lifted drain loop goes on with the exit state
@@ -1237,9 +1244,13 @@ static vu_status vu_follow(spu_context* ctx, MotorstormPvsState* s) {
 
 /* A jump to lifted code that has more than one exit. Depth 0: the kernel runs the lifted
    function (vu_leaf_run) and goes on at its exit (vu_follow). Depth > 0: the lifted drain of the
-   frame runs from the target to the return address of the frame. */
+   frame runs from the target to the return address of the frame. A jump to the return address of
+   the drain is exit DONE when the policy is owned or when the lookup has no function at the
+   target: the kernel does not call spu_indirect_branch with a return address. */
 #define VU_OUT(target, ret) \
-    if (s->owned && (target) == (ret)) { ctx->pc = (target); return vu_left(s, MOTORSTORM_PVS_EXIT_DONE); } \
+    if ((target) == (ret) && (s->owned || !spu_lifted_lookup(ctx, (target) & 0x3ffffu))) { \
+        ctx->pc = (target); return vu_left(s, MOTORSTORM_PVS_EXIT_DONE); \
+    } \
     if (vu_stop_at(ctx, s, (target))) return vu_give_at(ctx, s, (target), 0u); \
     ctx->pc = (target); \
     if (s->depth == 0) { vu_aim(ctx, (target) & 0x3ffffu, 0u); VU_TAIL return vu_leaf_run(ctx, s); } \
@@ -1550,7 +1561,7 @@ static vu_status vu_b_0043B0(spu_context* ctx, MotorstormPvsState* s) {
     { VU_JUMP(0x04288, vu_b_004288(ctx, s)); }
 }
 
-/* LS 0x043C0, lifted function */
+/* LS 0x043C0, lifted function, entry of the kernel */
 static vu_status vu_b_0043C0(spu_context* ctx, MotorstormPvsState* s) {
     const uint32_t _ret = s->ret;
     /* nop */;
@@ -23264,14 +23275,15 @@ static vu_status vu_b_016394(spu_context* ctx, MotorstormPvsState* s) {
 static vu_status vu_start(spu_context* ctx, MotorstormPvsState* s, uint32_t entry) {
     switch (entry) {
     case 0x04030u: return vu_b_004030(ctx, s);
+    case 0x043C0u: return vu_b_0043C0(ctx, s);
     default:
         s->bail_pc = entry & 0x3ffffu;   /* not an entry of the kernel: no exit state */
         return VU_NONE;
     }
 }
 
-const MotorstormPvsExtent motorstorm_pvs_extents[1] = {{0x04030u}};
-const uint32_t motorstorm_pvs_extent_count = 1;
+const MotorstormPvsExtent motorstorm_pvs_extents[2] = {{0x04030u}, {0x043C0u}};
+const uint32_t motorstorm_pvs_extent_count = 2;
 
 /* Returns 1: the code left the kernel at depth 0. exit_kind tells how. RETURN, JUMP, INDIRECT and
    DONE: ctx->pc and g_spu_trampoline_fn hold the state of the lifted path at that point. STOP:
@@ -23293,3 +23305,4 @@ int motorstorm_pvs_run(spu_context* ctx, MotorstormPvsState* s, uint32_t index) 
 }
 
 void motorstorm_pvs_entry_00004030(spu_context* ctx) { motorstorm_pvs_enter(ctx, 0u); }
+void motorstorm_pvs_entry_000043C0(spu_context* ctx) { motorstorm_pvs_enter(ctx, 1u); }

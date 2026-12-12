@@ -1573,24 +1573,26 @@ These lines do not establish frame-time acceptance.
 Build with `--native-pvs` and select `--native-pvs 0|shadow|1` during runs.
 The default `0` overrides inherited `MS_NATIVE_PVS`; shadow and native
 require the matching capability and executable hash in the adjacent build
-identity. The build binds the lifted function `0x4030` of SPU image 210
-(`spupvs`) and adds the native kernel `pvs_kernel.c`. The kernel is the
-native form of the job main. It starts at `0x4030` and ends at its return.
-Each refusal runs the lifted function from its start. A kernel that stops at
-a lifted function that it does not hold is also a refusal. The adapter then
-puts the changed local store pages back first. The other reasons are changed
-code, a context policy, an interrupt state, a pending event, an interpreter
-span, a PM service, a local store probe, an owned stop list, and a resident
-overlay. Each refusal prints
+identity. The build binds two lifted functions of SPU image 210 (`spupvs`):
+`0x04030` (`PVS_JOB`, job main) and `0x043C0` (`PVS_REENTRY`, called by
+lifted `0x04238` after a stop at `0x04118` or `0x04238`). It adds the native
+kernel `pvs_kernel.c` and the adapter `pvs_kernel_adapter.cpp`. Both entries
+use the same local-store identity windows. Each refusal runs the lifted
+function from its start. Refusal reasons are changed code, a context policy,
+an interrupt state, a pending event, an interpreter span, a PM service, a
+local store probe, an owned stop list, a resident overlay, and in shadow mode
+a zero drain return address. Each refusal prints
 `[native-pvs] entry=<address> fallback=N reason=<reason> pc=<pc>` for the
-first 8 refusals and then each 4096th. The counters line is
-`[native-pvs] calls=N kernel=N returns=N stops=N stop_interrupt=N ...` at the
-first call and then each 4096 calls of the native mode and of the shadow mode.
-It counts the kernel runs, the returns from the job main and the stops of the
-kernel by stop reason. The reference mode prints no counters line.
+first 8 refusals of that entry and then each 4096th. The total counters line
+is `[native-pvs] calls=N kernel=N returns=N stops=N stop_interrupt=N ...` on
+the first call overall, on the first call of each entry, and then every 4096
+calls of the native mode and of the shadow mode. One per-entry counters line
+for each entry (`04030` and `043C0`) follows the total line:
+`[native-pvs] entry=<address> calls=N kernel=N fallbacks=N returns=N jumps=N indirects=N done=N stops=N lifted=N stop_interrupt=N stop_defer=N stop_test=N stop_lifted=N stop_state=N stop_leaf=N`.
+The reference mode prints no counters line.
 `stops == kernel` means that each kernel run hands the code to the lifted
-drain before the job main returns. Set `MS_NATIVE_PVS_STOP_LOG=1` to
-print the stop sites below each counters line:
+drain before it returns. Set `MS_NATIVE_PVS_STOP_LOG=1` to
+print the stop sites below the per-entry counters lines:
 `[native-pvs] stop site=<address> reason=<name> events=<mask> count=N`, the
 largest count first. The table holds the first 64 distinct rows. The names
 are `interrupt`, `defer`, `test`, `lifted`, `state`, `leaf` and `other`.
@@ -1598,10 +1600,14 @@ are `interrupt`, `defer`, `test`, `lifted`, `state`, `leaf` and `other`.
 `[native-pvs] stop sites=N other=M` follows the table. The event mask is a
 sample after the kernel run. `001` is the tag update event, `002` the DMA list
 stall notification and `400` the lost reservation. Shadow runs the kernel and
-the lifted code on
-two copies of the context. It keeps the result of the lifted copy. A
-difference prints `NATIVE_PVS_SHADOW_MISMATCH`. The run goes on. These lines do
-not establish frame-time acceptance.
+the lifted code on two copies of the context. It keeps the result of the
+lifted copy. A difference prints `NATIVE_PVS_SHADOW_MISMATCH`. The run goes
+on. Check the source pins and identity windows with
+`python -B scripts/check_pvs_kernel_binding.py --self-test`. Limit: the full
+kernel replay check (`python scripts/check_pvs_kernel_binding.py` without
+`--self-test`) requires local inputs (`temp/pvskernel`, `temp/jobdump/pvs-race`,
+and `temp/pvs/p2_build`) that are not on this host. These lines do not
+establish frame-time acceptance.
 
 Build with `--native-visibility-batch` and run with
 `--native-visibility-batch 1` to try the debug-US batch classifier.

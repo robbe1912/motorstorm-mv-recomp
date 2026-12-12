@@ -75,6 +75,7 @@ int motorstorm_pvs_image_is_plain(const spu_context* ctx);
 /* The entries of the binding. pvs_kernel_adapter.cpp holds motorstorm_pvs_enter. */
 void motorstorm_pvs_enter(spu_context* ctx, uint32_t index);
 void motorstorm_pvs_entry_00004030(spu_context* ctx);
+void motorstorm_pvs_entry_000043C0(spu_context* ctx);
 
 /* Test interface of the adapter. */
 void motorstorm_pvs_set_mode(uint32_t mode);      /* MOTORSTORM_PVS_*; the default comes from MS_NATIVE_PVS */

@@ -1,7 +1,8 @@
-/* Entry of the native kernel of the PVS job (SPU image 210, spupvs). PvsKernel-5.
+/* Entries of the native kernel of the PVS job (SPU image 210, spupvs). PvsKernel-5.
 
    scripts/native_game_binding.py binds each entry to one lifted function head of the generated
-   unit jobmod_056ac0eea1a6_e12270. The binding gives the lifted function the name
+   unit jobmod_056ac0eea1a6_e12270. Entry 0x4030 is the job main. Entry 0x43C0 is a function that
+   lifted code calls through its call bracket. The binding gives the lifted function the name
    game_original_pvs_XXXX. A wrapper with the lifted name calls motorstorm_pvs_entry_XXXX
    (pvs_kernel.c). game_pvs_XXXX_code_matches compares the code in the local store with the bytes
    of the original ELF.
@@ -11,8 +12,8 @@
    with a channel, a DMA command, a stop or a halt stay lifted. A call of such a function runs in
    the lifted call bracket (vu_lcall, vu_icall_lifted of pvs_kernel.c). A jump to such a function at
    kernel depth 0 runs the lifted function (vu_leaf_run). The kernel goes on natively when that
-   function ends in a jump to a held function (vu_follow). One kernel run covers the job main from
-   its entry to its return.
+   function ends in a jump to a held function (vu_follow). One kernel run covers one entry from
+   its start to its exit.
 
    The kernel ends in one of these ways. ctx then holds the state of the lifted path at that point:
      RETURN    a return at kernel depth 0. pc is the return address. The trampoline is
@@ -20,7 +21,9 @@
      JUMP      a jump to lifted code at depth 0. The lifted function of the target is the trampoline.
      INDIRECT  a jump through a register with a change of the interrupt state. spu_indirect_branch is
                the trampoline.
-     DONE      the code reached the return address of the drain. That drain returns.
+     DONE      the code reached the return address of the drain. That drain returns. A jump to that
+               address with no lifted function there is also DONE when the policy is not owned: the
+               kernel does not call spu_indirect_branch with a return address.
      STOP      the kernel stopped and gave the code to the lifted drain: an interrupt is pending at
                the target of a jump, lifted code left the state of an interrupt, the test hook fired,
                or lifted code at depth 0 did not end in a jump to a held function. pc is that point
@@ -32,6 +35,14 @@
    takes a pending interrupt before it dispatches pc. The lifted path never runs the entry a second
    time: lifted code can have sent a DMA command inside the kernel run. The adapter puts nothing
    back and restarts nothing.
+
+   The lifted caller of entry 0x43C0 runs inside its call bracket: host_depth is 1 or more, and
+   drain_ret_pc is 0x4268. RETURN of that entry sets pc to 0x4268 and changes nothing else: the
+   trampoline stays as it is. The spu_drain_call(ctx, 0x4268) of the lifted caller returns at once.
+
+   The line [native-pvs] holds the sums over the entries. One line per entry follows it
+   (entry=%05X): the calls, the kernel runs, the fallbacks, the exits by kind and the stop reasons
+   of that entry. A fallback line names its entry too.
 
    The lifted code runs from its first statement when the mode is off or when the admission refuses
    the context.
@@ -64,6 +75,8 @@
 extern "C" {
 void game_original_pvs_4030(spu_context* ctx);
 int game_pvs_4030_code_matches(const spu_context* ctx);
+void game_original_pvs_43c0(spu_context* ctx);
+int game_pvs_43c0_code_matches(const spu_context* ctx);
 extern int g_spu_pm_svc_on; /* the PM service switch of the SPU runtime (spu_native_owned.h) */
 }
 
@@ -83,6 +96,16 @@ struct Entry {
 
 const Entry kEntries[] = {
     {0x4030u, game_original_pvs_4030, game_pvs_4030_code_matches},
+    {0x43C0u, game_original_pvs_43c0, game_pvs_43c0_code_matches},
+};
+constexpr uint32_t kEntryCount = sizeof(kEntries) / sizeof(kEntries[0]);
+
+struct EntryCounters {
+    std::atomic<uint64_t> calls{0};
+    std::atomic<uint64_t> kernel{0};
+    std::atomic<uint64_t> fallbacks{0};
+    std::atomic<uint64_t> exits[7]{};
+    std::atomic<uint64_t> stop_reasons[MOTORSTORM_PVS_STOP_COUNT]{};
 };
 
 uint32_t env_mode() {
@@ -92,10 +115,9 @@ uint32_t env_mode() {
 }
 
 std::atomic<uint32_t> g_mode{env_mode()};
-std::atomic<uint64_t> g_calls{0}, g_kernel{0}, g_compared{0}, g_fallbacks{0}, g_stops{0}, g_mismatches{0}, g_pure{0};
-std::atomic<uint64_t> g_exits[7] = {0, 0, 0, 0, 0, 0, 0};   /* kernel runs by exit kind */
+std::atomic<uint64_t> g_calls{0}, g_compared{0}, g_mismatches{0}, g_pure{0};
 std::atomic<uint64_t> g_leaf[2] = {0, 0};                   /* sum of leaves and of follows */
-std::atomic<uint64_t> g_stop_reasons[MOTORSTORM_PVS_STOP_COUNT] = {0, 0, 0, 0, 0, 0};
+EntryCounters g_entry[kEntryCount];
 
 /* The stop sites of the kernel, a diagnostic table for MS_NATIVE_PVS_STOP_LOG=1: the stop address,
    the stop reason and the event bits that were pending at the stop. 64 sites; a site beyond them
@@ -186,17 +208,17 @@ const char* admission(spu_context* ctx, uint32_t index, uint32_t mode) {
 /* The lifted function of the entry runs from its first statement. `reason`: why the kernel did not
    run. */
 void lifted(spu_context* ctx, uint32_t index, const char* reason) {
-    const uint64_t n = ++g_fallbacks;
+    const uint64_t n = g_entry[index].fallbacks.fetch_add(1, std::memory_order_relaxed) + 1;
     if (n <= 8 || n % 4096 == 0)
         fprintf(stderr, "[native-pvs] entry=%05X fallback=%llu reason=%s pc=%05X\n", kEntries[index].address,
                 static_cast<unsigned long long>(n), reason, ctx->pc & kLsMask);
     kEntries[index].original(ctx);
 }
 
-void report() {
-    const uint64_t calls = g_calls.load(std::memory_order_relaxed);
-    if (calls == 1 || calls % 4096 == 0) {
-        uint64_t exits[7], leaf[2 + MOTORSTORM_PVS_STOP_COUNT];
+void report(uint64_t calls, uint64_t entry_calls) {
+    if (calls == 1 || entry_calls == 1 || calls % 4096 == 0) {
+        uint64_t counters[7], exits[7], leaf[2 + MOTORSTORM_PVS_STOP_COUNT];
+        motorstorm_pvs_counters(counters);
         motorstorm_pvs_exit_counters(exits);
         motorstorm_pvs_leaf_counters(leaf);
         fprintf(stderr,
@@ -204,20 +226,43 @@ void report() {
                 "stop_test=%llu stop_lifted=%llu stop_state=%llu stop_leaf=%llu compared=%llu fallbacks=%llu "
                 "mismatches=%llu "
                 "shadow_lifted=%llu leaves=%llu follows=%llu\n",
-                static_cast<unsigned long long>(calls), static_cast<unsigned long long>(g_kernel.load(std::memory_order_relaxed)),
+                static_cast<unsigned long long>(counters[0]), static_cast<unsigned long long>(counters[1]),
                 static_cast<unsigned long long>(exits[MOTORSTORM_PVS_EXIT_RETURN]),
-                static_cast<unsigned long long>(g_stops.load(std::memory_order_relaxed)),
+                static_cast<unsigned long long>(counters[4]),
                 static_cast<unsigned long long>(leaf[2 + MOTORSTORM_PVS_STOP_INTERRUPT]),
                 static_cast<unsigned long long>(leaf[2 + MOTORSTORM_PVS_STOP_DEFER]),
                 static_cast<unsigned long long>(leaf[2 + MOTORSTORM_PVS_STOP_TEST]),
                 static_cast<unsigned long long>(leaf[2 + MOTORSTORM_PVS_STOP_LIFTED]),
                 static_cast<unsigned long long>(leaf[2 + MOTORSTORM_PVS_STOP_STATE]),
                 static_cast<unsigned long long>(leaf[2 + MOTORSTORM_PVS_STOP_LEAF]),
-                static_cast<unsigned long long>(g_compared.load(std::memory_order_relaxed)),
-                static_cast<unsigned long long>(g_fallbacks.load(std::memory_order_relaxed)),
-                static_cast<unsigned long long>(g_mismatches.load(std::memory_order_relaxed)),
-                static_cast<unsigned long long>(g_pure.load(std::memory_order_relaxed)),
+                static_cast<unsigned long long>(counters[2]),
+                static_cast<unsigned long long>(counters[3]),
+                static_cast<unsigned long long>(counters[5]),
+                static_cast<unsigned long long>(counters[6]),
                 static_cast<unsigned long long>(leaf[0]), static_cast<unsigned long long>(leaf[1]));
+        for (uint32_t i = 0; i < kEntryCount; ++i) {
+            const EntryCounters& entry = g_entry[i];
+            fprintf(stderr,
+                    "[native-pvs] entry=%05X calls=%llu kernel=%llu fallbacks=%llu returns=%llu jumps=%llu "
+                    "indirects=%llu done=%llu stops=%llu lifted=%llu stop_interrupt=%llu stop_defer=%llu "
+                    "stop_test=%llu stop_lifted=%llu stop_state=%llu stop_leaf=%llu\n",
+                    kEntries[i].address,
+                    static_cast<unsigned long long>(entry.calls.load(std::memory_order_relaxed)),
+                    static_cast<unsigned long long>(entry.kernel.load(std::memory_order_relaxed)),
+                    static_cast<unsigned long long>(entry.fallbacks.load(std::memory_order_relaxed)),
+                    static_cast<unsigned long long>(entry.exits[MOTORSTORM_PVS_EXIT_RETURN].load(std::memory_order_relaxed)),
+                    static_cast<unsigned long long>(entry.exits[MOTORSTORM_PVS_EXIT_JUMP].load(std::memory_order_relaxed)),
+                    static_cast<unsigned long long>(entry.exits[MOTORSTORM_PVS_EXIT_INDIRECT].load(std::memory_order_relaxed)),
+                    static_cast<unsigned long long>(entry.exits[MOTORSTORM_PVS_EXIT_DONE].load(std::memory_order_relaxed)),
+                    static_cast<unsigned long long>(entry.exits[MOTORSTORM_PVS_EXIT_STOP].load(std::memory_order_relaxed)),
+                    static_cast<unsigned long long>(entry.exits[MOTORSTORM_PVS_EXIT_LIFTED].load(std::memory_order_relaxed)),
+                    static_cast<unsigned long long>(entry.stop_reasons[MOTORSTORM_PVS_STOP_INTERRUPT].load(std::memory_order_relaxed)),
+                    static_cast<unsigned long long>(entry.stop_reasons[MOTORSTORM_PVS_STOP_DEFER].load(std::memory_order_relaxed)),
+                    static_cast<unsigned long long>(entry.stop_reasons[MOTORSTORM_PVS_STOP_TEST].load(std::memory_order_relaxed)),
+                    static_cast<unsigned long long>(entry.stop_reasons[MOTORSTORM_PVS_STOP_LIFTED].load(std::memory_order_relaxed)),
+                    static_cast<unsigned long long>(entry.stop_reasons[MOTORSTORM_PVS_STOP_STATE].load(std::memory_order_relaxed)),
+                    static_cast<unsigned long long>(entry.stop_reasons[MOTORSTORM_PVS_STOP_LEAF].load(std::memory_order_relaxed)));
+        }
         if (stop_log()) print_stop_sites();
     }
 }
@@ -288,16 +333,16 @@ void print_stop_sites() {
 }
 
 /* Counters and the exit of the thread after a kernel run. The test hook fires one time. */
-void ran(const spu_context* ctx, const MotorstormPvsState& state) {
-    ++g_kernel;
+void ran(const spu_context* ctx, uint32_t index, const MotorstormPvsState& state) {
+    EntryCounters& entry = g_entry[index];
+    ++entry.kernel;
     t_exit_kind = state.exit_kind;
     t_stop_pc = state.bail_pc;
-    if (state.exit_kind && state.exit_kind < 7) ++g_exits[state.exit_kind];
+    if (state.exit_kind && state.exit_kind < 7) ++entry.exits[state.exit_kind];
     g_leaf[0] += state.leaves;
     g_leaf[1] += state.follows;
     if (state.exit_kind == MOTORSTORM_PVS_EXIT_STOP) {
-        ++g_stops;
-        if (state.stop_reason < MOTORSTORM_PVS_STOP_COUNT) ++g_stop_reasons[state.stop_reason];
+        if (state.stop_reason < MOTORSTORM_PVS_STOP_COUNT) ++entry.stop_reasons[state.stop_reason];
         if (t_test_stop && t_test_stop == state.bail_pc) t_test_stop = 0;
         if (stop_log()) note_stop(*ctx, state);
     }
@@ -353,7 +398,7 @@ bool shadow(spu_context* ctx, uint32_t index, const MotorstormPvsState& base) {
     MotorstormPvsState state = base;
     state.pure = 1u;
     if (!motorstorm_pvs_run(candidate, &state, index)) no_exit_state();
-    ran(candidate, state);
+    ran(candidate, index, state);
     if (state.exit_kind == MOTORSTORM_PVS_EXIT_LIFTED) {
         ++g_pure;
         return false;
@@ -404,18 +449,19 @@ bool shadow(spu_context* ctx, uint32_t index, const MotorstormPvsState& base) {
     const std::string file = count <= kMaxSaved ? save_mismatch(entry, ctx, candidate, count) : "";
     const bool in_store = first >= kLsStore && first < kLsStore + SPU_LS_SIZE;
     if (count <= 8 || count % 4096 == 0)
-        fprintf(stderr, "NATIVE_PVS_SHADOW_MISMATCH count=%llu differences=%zu first_context_byte=%zu first_ls=0x%05zX "
-                        "reference=%02x native=%02x file=%s\n",
-                static_cast<unsigned long long>(count), differences, first, in_store ? first - kLsStore : 0,
-                reference_byte(first), b[first], file.empty() ? "-" : file.c_str());
+        fprintf(stderr, "NATIVE_PVS_SHADOW_MISMATCH entry=%05X count=%llu differences=%zu first_context_byte=%zu "
+                        "first_ls=0x%05zX reference=%02x native=%02x file=%s\n",
+                kEntries[index].address, static_cast<unsigned long long>(count), differences, first,
+                in_store ? first - kLsStore : 0, reference_byte(first), b[first], file.empty() ? "-" : file.c_str());
     return true;
 }
 
 void enter(spu_context* ctx, uint32_t index) {
-    ++g_calls;
+    const uint64_t calls = g_calls.fetch_add(1, std::memory_order_relaxed) + 1;
+    const uint64_t entry_calls = g_entry[index].calls.fetch_add(1, std::memory_order_relaxed) + 1;
     const uint32_t mode = g_mode.load(std::memory_order_relaxed);
-    if (index >= motorstorm_pvs_extent_count || mode == MOTORSTORM_PVS_REFERENCE) {
-        kEntries[index < motorstorm_pvs_extent_count ? index : 0].original(ctx);
+    if (mode == MOTORSTORM_PVS_REFERENCE) {
+        kEntries[index].original(ctx);
         return;
     }
     const char* reason = admission(ctx, index, mode);
@@ -427,12 +473,12 @@ void enter(spu_context* ctx, uint32_t index) {
     if (mode == MOTORSTORM_PVS_NATIVE) {
         const int exit = motorstorm_pvs_run(ctx, &state, index);
         if (!exit) no_exit_state();
-        ran(ctx, state);
-        report(); /* also at a hand-off: the lifted drain goes on at ctx->pc */
+        ran(ctx, index, state);
+        report(calls, entry_calls); /* also at a hand-off: the lifted drain goes on at ctx->pc */
         return;
     }
     const bool compared = shadow(ctx, index, state);
-    report();
+    report(calls, entry_calls);
     /* The kernel copy stopped before the entry was complete. The lifted entry runs on the live
        context from its first statement. */
     if (!compared) kEntries[index].original(ctx);
@@ -443,14 +489,14 @@ void enter(spu_context* ctx, uint32_t index) {
 extern "C" {
 
 void motorstorm_pvs_enter(spu_context* ctx, uint32_t index) {
+    const uint32_t address = kEntries[index < kEntryCount ? index : 0u].address;
     try {
         enter(ctx, index);
     } catch (const std::exception& error) {
-        fprintf(stderr, "NATIVE_PVS_ERROR entry=%05X what=%s\n", kEntries[index < motorstorm_pvs_extent_count ? index : 0].address,
-                error.what());
+        fprintf(stderr, "NATIVE_PVS_ERROR entry=%05X what=%s\n", address, error.what());
         std::abort();
     } catch (...) {
-        fprintf(stderr, "NATIVE_PVS_ERROR entry=%05X\n", kEntries[index < motorstorm_pvs_extent_count ? index : 0].address);
+        fprintf(stderr, "NATIVE_PVS_ERROR entry=%05X\n", address);
         std::abort();
     }
 }
@@ -462,11 +508,17 @@ uint32_t motorstorm_pvs_mode(void) { return g_mode.load(std::memory_order_relaxe
 void motorstorm_pvs_test_stop(uint32_t address) { t_test_stop = address; }
 
 void motorstorm_pvs_counters(uint64_t out[7]) {
+    uint64_t kernel = 0, fallbacks = 0, stops = 0;
+    for (uint32_t i = 0; i < kEntryCount; ++i) {
+        kernel += g_entry[i].kernel.load(std::memory_order_relaxed);
+        fallbacks += g_entry[i].fallbacks.load(std::memory_order_relaxed);
+        stops += g_entry[i].exits[MOTORSTORM_PVS_EXIT_STOP].load(std::memory_order_relaxed);
+    }
     out[0] = g_calls.load(std::memory_order_relaxed);
-    out[1] = g_kernel.load(std::memory_order_relaxed);
+    out[1] = kernel;
     out[2] = g_compared.load(std::memory_order_relaxed);
-    out[3] = g_fallbacks.load(std::memory_order_relaxed);
-    out[4] = g_stops.load(std::memory_order_relaxed);
+    out[3] = fallbacks;
+    out[4] = stops;
     out[5] = g_mismatches.load(std::memory_order_relaxed);
     out[6] = g_pure.load(std::memory_order_relaxed);
 }
@@ -477,14 +529,23 @@ uint32_t motorstorm_pvs_last_exit(uint32_t* bail_pc) {
 }
 
 void motorstorm_pvs_exit_counters(uint64_t out[7]) {
-    for (unsigned i = 0; i < 7; ++i) out[i] = g_exits[i].load(std::memory_order_relaxed);
+    for (unsigned k = 0; k < 7; ++k) {
+        uint64_t total = 0;
+        for (uint32_t i = 0; i < kEntryCount; ++i)
+            total += g_entry[i].exits[k].load(std::memory_order_relaxed);
+        out[k] = total;
+    }
 }
 
 void motorstorm_pvs_leaf_counters(uint64_t out[2 + MOTORSTORM_PVS_STOP_COUNT]) {
     out[0] = g_leaf[0].load(std::memory_order_relaxed);
     out[1] = g_leaf[1].load(std::memory_order_relaxed);
-    for (unsigned i = 0; i < MOTORSTORM_PVS_STOP_COUNT; ++i)
-        out[2 + i] = g_stop_reasons[i].load(std::memory_order_relaxed);
+    for (unsigned r = 0; r < MOTORSTORM_PVS_STOP_COUNT; ++r) {
+        uint64_t total = 0;
+        for (uint32_t i = 0; i < kEntryCount; ++i)
+            total += g_entry[i].stop_reasons[r].load(std::memory_order_relaxed);
+        out[2 + r] = total;
+    }
 }
 
 /* The job image in the local store is the plain image. The lifted resolver gives the first

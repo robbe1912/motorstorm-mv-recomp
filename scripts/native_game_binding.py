@@ -169,6 +169,16 @@ PVS_JOB = Contract(PRODUCTION.elf_sha256,
     context='spu_context', directory='spu/jobmod_056ac0eea1a6_e12270',
     matcher='game_pvs_4030_code_matches',
     windows=((0xf76f80, 0x4000, 0x12580), (0xf89510, 0x16590, 0xb0)))
+# Second native PVS kernel entry of SPU image 210: fourth contract of the same unit.
+# Lifted 0x04238 calls 0x043C0 after the job main stops at 0x04118 or 0x04238.
+# The identity windows match PVS_JOB.
+PVS_REENTRY = Contract(PRODUCTION.elf_sha256,
+    '3f6e05be35bababe3d62f73c32ffc369c752c5442157a2d916daaf8f7fdb4630',
+    'jobmod_056ac0eea1a6_e12270_spu_func_000043C0',
+    'game_original_pvs_43c0', 'motorstorm_pvs_entry_000043C0',
+    context='spu_context', directory='spu/jobmod_056ac0eea1a6_e12270',
+    matcher='game_pvs_43c0_code_matches',
+    windows=((0xf76f80, 0x4000, 0x12580), (0xf89510, 0x16590, 0xb0)))
 
 # PPU vehicle batch submit (ProcessAllVehiclesSPU) and wait (WaitForCompletionSPU).
 VEHICLE_BATCH_PROCESS = Contract(PRODUCTION.elf_sha256,
@@ -306,7 +316,7 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
         raise ValueError('Unsupported original ELF identity for native game binding')
     known = tuple(known_contracts) if known_contracts is not None else (
         (*VEHICLE_STEP_OBSERVERS, PRODUCTION, JOB_WAIT, VISIBILITY, VISIBILITY_BATCH, PCM_CUBIC, PARTICLE_RANDOM, PARTICLE_RANDOM_INIT, PARTICLE_COLLISION, VEHICLE_UPDATE,
-         PARTICLE_KERNEL, PVS_JOB, DEPTH_OBSERVER, QUEUE_RESET, QUEUE_RESET_MULTI, QUEUE_INIT, QUEUE_ADD_JOB, FRAME_COUNTDOWN, FRAME_TIME, MENU_VIDEO, MEMCPY, FW_MEMCPY, MENU_LANGUAGE, HAVOK_THREADS)
+         PARTICLE_KERNEL, PVS_JOB, PVS_REENTRY, DEPTH_OBSERVER, QUEUE_RESET, QUEUE_RESET_MULTI, QUEUE_INIT, QUEUE_ADD_JOB, FRAME_COUNTDOWN, FRAME_TIME, MENU_VIDEO, MEMCPY, FW_MEMCPY, MENU_LANGUAGE, HAVOK_THREADS)
         + (VEHICLE_BATCH_PROCESS, VEHICLE_BATCH_WAIT) if elf_sha == PRODUCTION.elf_sha256 else selected)
     # Older observer copies used the same verified body without byte tracing.
     # Admit only that exact legacy recipe when enabling/disabling this feature.
@@ -450,7 +460,7 @@ def main():
     parser.add_argument('--native-particle-kernel', action='store_true',
                         help='Bind the verified native particle command kernel of SPU image 213')
     parser.add_argument('--native-pvs', action='store_true',
-                        help='Bind the native kernel of the PVS job main of SPU image 210')
+                        help='Bind the native kernel entries of the PVS job of SPU image 210')
     parser.add_argument('--vehicle-step-log', action='store_true',
                         help='Bind the vehicle step rate observers of the [vstep] log')
     parser.add_argument('--spu-generated', type=Path,
@@ -484,7 +494,7 @@ def main():
     if args.native_particle_kernel:
         selected.append(PARTICLE_KERNEL)
     if args.native_pvs:
-        selected.append(PVS_JOB)
+        selected.extend((PVS_JOB, PVS_REENTRY))
     result = prepare(args.generated, args.output, args.elf, args.manifest, contracts=selected,
                      spu_generated=args.spu_generated)
     print('Verified native game bindings:', ', '.join(b['symbol'] for b in result['bindings']))

@@ -1013,3 +1013,45 @@ guest RAM.
 Build and check. Build with `python scripts/project.py build --native-vehicle-batch`
 and run with `python scripts/run.py --vehicle-batch verify`. Check with
 `python scripts/check_native_vehicle_batch.py`.
+
+## Native PVS kernel (SPU image 210)
+
+`src/motorstorm/pvs_kernel.c` and `src/motorstorm/pvs_kernel_adapter.cpp` hold
+the native kernel of SPU image 210 (`spupvs`, lifted unit
+`jobmod_056ac0eea1a6_e12270`). `scripts/native_game_binding.py` binds two
+entries when `--native-pvs` is set:
+
+- Index 0 (`PVS_JOB`): LS `0x04030`, job main (`motorstorm_pvs_entry_00004030`,
+  original `game_original_pvs_4030`, matcher `game_pvs_4030_code_matches`).
+- Index 1 (`PVS_REENTRY`): LS `0x043C0`, called by lifted `0x04238` after a
+  stop at `0x04118` or `0x04238` (`motorstorm_pvs_entry_000043C0`, original
+  `game_original_pvs_43c0`, matcher `game_pvs_43c0_code_matches`).
+
+Both contracts use the same identity windows `((0xf76f80, 0x4000, 0x12580),
+(0xf89510, 0x16590, 0xb0))`. The windows cover code and constant data only and
+exclude the mutable slot `[0x16580, 0x16590)` and the runtime words `0x16640`
+and `0x16650`.
+
+Return and exit rules. Lifted `0x04238` sets `ctx->drain_ret_pc = 0x4268`,
+increments `ctx->host_depth`, calls `0x043C0`, and then calls
+`spu_drain_call(ctx, 0x4268)`. The normal exit of entry `0x043C0` is `vu_ret`
+at kernel depth 0: exit `MOTORSTORM_PVS_EXIT_RETURN`, `ctx->pc = 0x4268`, and
+`g_spu_trampoline_fn` unchanged when `ctx->host_depth != 0`. `spu_drain_call`
+returns at once when `ctx->pc` matches `return_pc` and `g_spu_trampoline_fn` is
+null. Both `VU_OUT` and `vu_leaf_run` exit `MOTORSTORM_PVS_EXIT_DONE` for owned
+and non-owned policies when the target equals the return address and lookup
+resolves to `spu_indirect_branch`, so the kernel never calls
+`spu_indirect_branch` with a return address.
+
+Counters. In native and shadow modes, the adapter prints the total `[native-pvs]`
+counters line followed by one per-entry line for `04030` and `043C0`:
+`[native-pvs] entry=<address> calls=N kernel=N fallbacks=N returns=N jumps=N indirects=N done=N stops=N lifted=N stop_interrupt=N stop_defer=N stop_test=N stop_lifted=N stop_state=N stop_leaf=N`.
+The lines print on the first call overall, on the first call of each entry, and
+then every 4096 calls.
+
+Check and limit. `python -B scripts/check_pvs_kernel_binding.py --self-test`
+audits the identity windows, the two-entry source pins, and the return-address
+guards with mutants. The full kernel replay check
+(`python scripts/check_pvs_kernel_binding.py` without `--self-test`) requires
+local inputs (`temp/pvskernel`, `temp/jobdump/pvs-race`, and `temp/pvs/p2_build`)
+that are not on this host.
