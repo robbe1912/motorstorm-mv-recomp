@@ -169,6 +169,8 @@ jobs:
         run: python scripts/check_native_visibility_binding.py
       - name: Verified native game binding and input isolation
         run: python scripts/check_native_game_binding.py
+      - name: Native PVS identity windows and stop-site log switch
+        run: python scripts/check_pvs_kernel_binding.py --self-test
       - name: Queue-call observation and concurrent identity controls
         run: python scripts/check_job_queue_lifecycle.py --mutants
       - name: Native scene transaction and original fallback
