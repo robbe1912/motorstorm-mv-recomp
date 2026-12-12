@@ -1582,13 +1582,26 @@ puts the changed local store pages back first. The other reasons are changed
 code, a context policy, an interrupt state, a pending event, an interpreter
 span, a PM service, a local store probe, an owned stop list, and a resident
 overlay. Each refusal prints
-`[native-pvs] entry=04030 fallback=N bails=N reason=<reason> pc=<pc>` for the
+`[native-pvs] entry=<address> fallback=N reason=<reason> pc=<pc>` for the
 first 8 refusals and then each 4096th. The counters line is
-`[native-pvs] calls=N native=N compared=N fallbacks=N bails=N` at the first
-call and then each 4096 calls. Shadow runs the kernel and the lifted code on
+`[native-pvs] calls=N kernel=N returns=N stops=N stop_interrupt=N ...` at the
+first call and then each 4096 calls of the native mode and of the shadow mode.
+It counts the kernel runs, the returns from the job main and the stops of the
+kernel by stop reason. The reference mode prints no counters line.
+`stops == kernel` means that each kernel run hands the code to the lifted
+drain before the job main returns. Set `MS_NATIVE_PVS_STOP_LOG=1` to
+print the stop sites below each counters line:
+`[native-pvs] stop site=<address> reason=<name> events=<mask> count=N`, the
+largest count first. The table holds the first 64 distinct rows. The names
+are `interrupt`, `defer`, `test`, `lifted`, `state`, `leaf` and `other`.
+`other` is a stop without a reason. The summary line
+`[native-pvs] stop sites=N other=M` follows the table. The event mask is a
+sample after the kernel run. `001` is the tag update event, `002` the DMA list
+stall notification and `400` the lost reservation. Shadow runs the kernel and
+the lifted code on
 two copies of the context. It keeps the result of the lifted copy. A
-difference or a kernel stop prints `NATIVE_PVS_SHADOW_MISMATCH` and stops the
-process. These lines do not establish frame-time acceptance.
+difference prints `NATIVE_PVS_SHADOW_MISMATCH`. The run goes on. These lines do
+not establish frame-time acceptance.
 
 Build with `--native-visibility-batch` and run with
 `--native-visibility-batch 1` to try the debug-US batch classifier.

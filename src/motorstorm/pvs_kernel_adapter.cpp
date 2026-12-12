@@ -26,6 +26,8 @@
                or lifted code at depth 0 did not end in a jump to a held function. pc is that point
                and the trampoline is the state of the lifted path. stop_reason tells why. Each lifted
                statement before that point is complete, and no statement after it.
+   With MS_NATIVE_PVS_STOP_LOG=1 each counter line is followed by the stop sites of the kernel:
+   the stop address, the stop reason, the event bits pending at the stop and the count.
    The drain that called the entry (spu_drain_call) goes on from that state on its normal path. It
    takes a pending interrupt before it dispatches pc. The lifted path never runs the entry a second
    time: lifted code can have sent a DMA command inside the kernel run. The adapter puts nothing
@@ -93,7 +95,44 @@ std::atomic<uint32_t> g_mode{env_mode()};
 std::atomic<uint64_t> g_calls{0}, g_kernel{0}, g_compared{0}, g_fallbacks{0}, g_stops{0}, g_mismatches{0}, g_pure{0};
 std::atomic<uint64_t> g_exits[7] = {0, 0, 0, 0, 0, 0, 0};   /* kernel runs by exit kind */
 std::atomic<uint64_t> g_leaf[2] = {0, 0};                   /* sum of leaves and of follows */
-std::atomic<uint64_t> g_stop_reasons[MOTORSTORM_PVS_STOP_COUNT] = {0, 0, 0, 0, 0};
+std::atomic<uint64_t> g_stop_reasons[MOTORSTORM_PVS_STOP_COUNT] = {0, 0, 0, 0, 0, 0};
+
+/* The stop sites of the kernel, a diagnostic table for MS_NATIVE_PVS_STOP_LOG=1: the stop address,
+   the stop reason and the event bits that were pending at the stop. 64 sites; a site beyond them
+   counts as other. */
+struct StopSite {
+    uint32_t address;
+    uint32_t reason;
+    uint32_t events;
+    uint64_t count;
+};
+StopSite g_stop_sites[64] = {};
+uint64_t g_stop_other = 0;
+std::atomic<uint32_t> g_stop_lock{0};
+
+/* 1 when MS_NATIVE_PVS_STOP_LOG is "1". The stop site table is written and printed then only. */
+uint32_t stop_log() {
+    static const uint32_t on = [] {
+        const char* text = std::getenv("MS_NATIVE_PVS_STOP_LOG");
+        return text && !std::strcmp(text, "1") ? 1u : 0u;
+    }();
+    return on;
+}
+
+void print_stop_sites();
+
+/* The name of a stop reason of the kernel. */
+const char* stop_name(uint32_t reason) {
+    switch (reason) {
+        case MOTORSTORM_PVS_STOP_INTERRUPT: return "interrupt";
+        case MOTORSTORM_PVS_STOP_DEFER: return "defer";
+        case MOTORSTORM_PVS_STOP_TEST: return "test";
+        case MOTORSTORM_PVS_STOP_LIFTED: return "lifted";
+        case MOTORSTORM_PVS_STOP_STATE: return "state";
+        case MOTORSTORM_PVS_STOP_LEAF: return "leaf";
+        default: return "other";
+    }
+}
 
 /* The exit of the last kernel run of the thread, and the address of its stop. */
 thread_local uint32_t t_exit_kind = 0, t_stop_pc = 0;
@@ -162,7 +201,8 @@ void report() {
         motorstorm_pvs_leaf_counters(leaf);
         fprintf(stderr,
                 "[native-pvs] calls=%llu kernel=%llu returns=%llu stops=%llu stop_interrupt=%llu stop_defer=%llu "
-                "stop_test=%llu stop_lifted=%llu stop_state=%llu compared=%llu fallbacks=%llu mismatches=%llu "
+                "stop_test=%llu stop_lifted=%llu stop_state=%llu stop_leaf=%llu compared=%llu fallbacks=%llu "
+                "mismatches=%llu "
                 "shadow_lifted=%llu leaves=%llu follows=%llu\n",
                 static_cast<unsigned long long>(calls), static_cast<unsigned long long>(g_kernel.load(std::memory_order_relaxed)),
                 static_cast<unsigned long long>(exits[MOTORSTORM_PVS_EXIT_RETURN]),
@@ -172,11 +212,13 @@ void report() {
                 static_cast<unsigned long long>(leaf[2 + MOTORSTORM_PVS_STOP_TEST]),
                 static_cast<unsigned long long>(leaf[2 + MOTORSTORM_PVS_STOP_LIFTED]),
                 static_cast<unsigned long long>(leaf[2 + MOTORSTORM_PVS_STOP_STATE]),
+                static_cast<unsigned long long>(leaf[2 + MOTORSTORM_PVS_STOP_LEAF]),
                 static_cast<unsigned long long>(g_compared.load(std::memory_order_relaxed)),
                 static_cast<unsigned long long>(g_fallbacks.load(std::memory_order_relaxed)),
                 static_cast<unsigned long long>(g_mismatches.load(std::memory_order_relaxed)),
                 static_cast<unsigned long long>(g_pure.load(std::memory_order_relaxed)),
                 static_cast<unsigned long long>(leaf[0]), static_cast<unsigned long long>(leaf[1]));
+        if (stop_log()) print_stop_sites();
     }
 }
 
@@ -197,8 +239,56 @@ MotorstormPvsState start(spu_context* ctx) {
     return state;
 }
 
+/* One stop of the kernel in the stop site table. The context holds the state of the stop: the
+   event bits are those that the lifted drain sees first. */
+void note_stop(const spu_context& ctx, const MotorstormPvsState& state) {
+    const uint32_t events = ctx.event_status & ctx.event_mask;
+    while (g_stop_lock.exchange(1, std::memory_order_acquire)) {}
+    unsigned free = 64;
+    for (unsigned i = 0; i < 64; ++i) {
+        const StopSite& site = g_stop_sites[i];
+        if (site.count == 0) {
+            if (i < free) free = i;
+        } else if (site.address == state.bail_pc && site.reason == state.stop_reason && site.events == events) {
+            ++g_stop_sites[i].count;
+            g_stop_lock.store(0, std::memory_order_release);
+            return;
+        }
+    }
+    if (free < 64) g_stop_sites[free] = StopSite{state.bail_pc, state.stop_reason, events, 1};
+    else ++g_stop_other;
+    g_stop_lock.store(0, std::memory_order_release);
+}
+
+/* The stop sites of the kernel, the largest count first. */
+void print_stop_sites() {
+    StopSite copy[64];
+    while (g_stop_lock.exchange(1, std::memory_order_acquire)) {}
+    for (unsigned i = 0; i < 64; ++i) copy[i] = g_stop_sites[i];
+    const uint64_t other = g_stop_other;
+    g_stop_lock.store(0, std::memory_order_release);
+    unsigned order[64], n = 0;
+    for (unsigned i = 0; i < 64; ++i)
+        if (copy[i].count) order[n++] = i;
+    for (unsigned a = 1; a < n; ++a) { /* insertion sort by the count, largest first */
+        const unsigned key = order[a];
+        unsigned b = a;
+        while (b > 0 && copy[order[b - 1]].count < copy[key].count) {
+            order[b] = order[b - 1];
+            --b;
+        }
+        order[b] = key;
+    }
+    for (unsigned i = 0; i < n; ++i) {
+        const StopSite& site = copy[order[i]];
+        fprintf(stderr, "[native-pvs] stop site=%05X reason=%s events=%03X count=%llu\n", site.address,
+                stop_name(site.reason), site.events, static_cast<unsigned long long>(site.count));
+    }
+    fprintf(stderr, "[native-pvs] stop sites=%u other=%llu\n", n, static_cast<unsigned long long>(other));
+}
+
 /* Counters and the exit of the thread after a kernel run. The test hook fires one time. */
-void ran(const MotorstormPvsState& state) {
+void ran(const spu_context* ctx, const MotorstormPvsState& state) {
     ++g_kernel;
     t_exit_kind = state.exit_kind;
     t_stop_pc = state.bail_pc;
@@ -209,6 +299,7 @@ void ran(const MotorstormPvsState& state) {
         ++g_stops;
         if (state.stop_reason < MOTORSTORM_PVS_STOP_COUNT) ++g_stop_reasons[state.stop_reason];
         if (t_test_stop && t_test_stop == state.bail_pc) t_test_stop = 0;
+        if (stop_log()) note_stop(*ctx, state);
     }
 }
 
@@ -262,7 +353,7 @@ bool shadow(spu_context* ctx, uint32_t index, const MotorstormPvsState& base) {
     MotorstormPvsState state = base;
     state.pure = 1u;
     if (!motorstorm_pvs_run(candidate, &state, index)) no_exit_state();
-    ran(state);
+    ran(candidate, state);
     if (state.exit_kind == MOTORSTORM_PVS_EXIT_LIFTED) {
         ++g_pure;
         return false;
@@ -336,9 +427,8 @@ void enter(spu_context* ctx, uint32_t index) {
     if (mode == MOTORSTORM_PVS_NATIVE) {
         const int exit = motorstorm_pvs_run(ctx, &state, index);
         if (!exit) no_exit_state();
-        ran(state);
-        if (state.exit_kind == MOTORSTORM_PVS_EXIT_STOP) return; /* hand-off: the lifted drain goes on at ctx->pc */
-        report();
+        ran(ctx, state);
+        report(); /* also at a hand-off: the lifted drain goes on at ctx->pc */
         return;
     }
     const bool compared = shadow(ctx, index, state);
