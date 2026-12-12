@@ -42,6 +42,13 @@ multiple of 4.167 ms, so the game gets the console unit at each frame rate
 above 30 FPS. A frame of the current build in a ride (p10 17.42 ms, p50
 20.08 ms, p90 28.81 ms) has 4 to 7 steps there.
 
+The step of T1 on a grid holds the time rate of TimeMode A. The wrapper
+writes `float(rate) x float(n x step)`, truncated to microseconds, to
+`TimeMode + 0x00`: the form of `TimeMode::updateValues` (`0x672CC8`). Before
+2026-12-11 a grid wrote the step without the rate, so the death cam (time
+rate 0.2) ran at full speed on a grid. Now the death cam is in slow motion on
+a grid, and `MS_DEATH_CAM_SLOWMO=0` turns the slow motion off there.
+
 Measured unit of the current build (measured step, run
 `20261210T125135.301447Z`): mean 1.9014 ms, minimum 1.6710 ms, maximum
 2.0868 ms. 5.9 % of the frames are within 1 % of the console unit.
@@ -49,8 +56,35 @@ Measured unit of the current build (measured step, run
 Open point: the visual check of the 240 Hz grid at 45 to 50 FPS. The grid
 becomes a default only after the visual check of the owner.
 
+### Vehicle sub-step count at high frame rates (2026-12-10)
+
+`applyActionPreUpdate` (0x8A34BC) reads 479.2f from GOT `0xE915B8` (`lfs` at
+0x8A36A4) and computes `count = ceil(half x 479.2)`, with `half` = the step
+of T1 / 2 in float32. A shorter step gives a lower count. `unit` = `half / count`.
+`Wheel::calculateForce` runs `count - 1` times in each half step.
+
+| Step time | FPS | `count` | `unit` (ms) | `calculateForce` calls per second | Gain `2 - 1/count` |
+|---|---|---|---|---|---|
+| 33.333 ms | 30 | 8 | 2.0833 | 420 | 1.875 |
+| 25.000 ms | 40 | 6 | 2.0833 | 400 | 1.833 |
+| 22.222 ms | 45 | 6 | 1.8519 | 450 | 1.833 |
+| 20.000 ms | 50 | 5 | 2.0000 | 400 | 1.800 |
+| 16.667 ms | 60 | 4 | 2.0833 | 360 | 1.750 |
+
+The host switch `MS_VEHICLE_SUBSTEPS=8` stores `7.5 / (0.5 x T1 step)` in the
+word at each step of T1 from 14 ms to 28 ms, so the count is 8 at each of
+these step times. At a time rate below 1.0 the step of T1 is shorter than the
+frame of the host. The switch is off by default. Two limits:
+
+- The per-call accumulators `upTorque` and `d` of `calculateForce` run at
+  `2 x FPS` at each step time. At a 16.667 ms step they run at twice the
+  console rate.
+- The physics work of that step doubles: 8 sub-steps in place of 4.
+
+
 ## Change set
 
 | Change | Option | Default | Files |
 |---|---|---|---|
 | Fixed simulation step with accumulator (pause reset, frame pacing at the end of a frame with one step) for main timer T1 (`GlobalVars + 0x50`) and the five per-frame ticker words; two grids: 1/60 s (cap 4 steps) and 1/240 s (cap 12 steps, no pacing) | `MS_FIXED_STEP` (`0`, `1`, `60` or `240`) | `0` (off; measured step default) | `src/motorstorm/frame_time.cpp`, `scripts/fixtures/frame_time_fixture.cpp`, `scripts/check_frame_time.py` |
+| Vehicle sub-step count of the console at each step of T1 from 14 ms to 28 ms: the wrapper stores the multiplier in GOT `0xE915B8` | `MS_VEHICLE_SUBSTEPS` (`0` or `8`), launcher `--vehicle-substeps 8` | `0` (off) | `src/motorstorm/frame_time.cpp`, `scripts/fixtures/frame_time_fixture.cpp`, `scripts/check_frame_time.py`, `scripts/run.py` |

@@ -462,7 +462,9 @@ executable then holds both arms of an A/B test.
   the UI step and without the baseline. `rate` is the time rate of T1
   (`TimeMode + 0x14`, float; 1.0 is the default). The product is truncated to
   microseconds, as `Timer::Step` does (0x6737FC, `fctidz` at 0x673800).
-  `MS_FIXED_STEP=1` writes `n x 16,667 us`: the fixed step has no rate.
+  A fixed grid (`MS_FIXED_STEP` = `1`, `60` or `240`) writes
+  `min(rate x n x step, 0.05084746)`: the time of T1 holds the rate on a
+  grid too.
   - At 30 FPS the word is the guest constant `0x3D088889` up to a difference
     of 1e-5.
   - At another frame time each site gets the time of its frame. The angle and
@@ -502,12 +504,13 @@ oscillation (16.7 ms alternating with 33.3 ms per frame) that caused vertical
 vehicle and camera jitter under the accumulator mode.
 `MS_FIXED_STEP=1` opts in to the fixed 1/60 s microsecond accumulator on the
 host clock: it advances the main timer T1 and the eight time words by `n` fixed
-steps of 16,667 us (`n = round(acc / 16667)`, clamped to 1..4). A stall above 4
-steps drops the rest. A pause (`SetGamePause` 0x38DD88, `Timer + 0x1C`) resets
-the accumulator. Frame pacing: a frame with one step waits at its end until the
-frame has lasted one step of wall time. A frame with two or more steps keeps a
-rest of less than half a step for the next frame and does not wait. The
-`[dt5] t1` log line appends `steps=<K> dropped_us=<D> pace_us=<P>`.
+steps of 16,667 us (`n = round(acc / 16667)`, clamped to 1..4) with the time
+rate of T1. A stall above 4 steps drops the rest. A pause (`SetGamePause`
+0x38DD88, `Timer + 0x1C`) resets the accumulator. Frame pacing: a frame with
+one step waits at its end until the frame has lasted one step of wall time. A
+frame with two or more steps keeps a rest of less than half a step for the
+next frame and does not wait. The `[dt5] t1` log line appends
+`steps=<K> dropped_us=<D> pace_us=<P>`.
 
 `MS_FIXED_STEP` has these values:
 
@@ -526,13 +529,42 @@ resets the accumulator. A switch becomes a default only after the visual check
 of the owner. `docs/research/FRAME_RATE.md` states the reason for the 240 Hz
 grid.
 
+`MS_VEHICLE_SUBSTEPS` sets the count of the vehicle sub-steps of the game to
+the count of the console. The default is off.
+
+| Value | Result |
+|---|---|
+| `0` or unset | Off. The wrapper does not write the word. |
+| `8` | On. At each frame the wrapper stores one word at guest address `0xE915B8`. |
+
+Another value stops the run with `MS_VEHICLE_SUBSTEPS must be 0 or 8`. The
+launcher flag is `--vehicle-substeps 8`. `launch.json` records the value in
+`environment`.
+
+`applyActionPreUpdate` reads the word and computes
+`count = ceil(half x 479.2)`, with `half` = the step of T1 / 2. The count is 8
+at the console step of 33.333 ms and 4 at a step of 16.667 ms. With the switch
+on and a step of T1 from 14 ms to 28 ms, the wrapper stores
+`7.5 / (0.5 x T1 step)`. The game then computes the count 8. Outside that
+window the wrapper stores the constant of the ELF (479.2). At a time rate
+below 1.0 (the death cam slow motion) the step of T1 is shorter than the
+frame time of the host.
+
+With `MS_FRAME_TIME_LOG=1` the `[dt5] t1` line ends with `substep_k=<n>` when
+the wrapper stores the forced multiplier, for example `substep_k=900` at 60
+FPS. The line ends with `substep_k=-` when the switch is off or the wrapper
+stores the constant of the ELF.
+
 `python scripts/check_frame_time.py` checks the step mode of T1, the countdown,
 the five words, the three 1/30 s words, the accelerator ramp, the UI step rule
-with forced frame times at both baselines, the base arm, the T1 log and the
-fixed step with its frame pacing. Mutants of each rule must fail. The command
+with forced frame times at both baselines, the base arm, the T1 log, the
+fixed step with its frame pacing and the vehicle sub-step word with its log
+line. Mutants of each rule must fail. The command
 with `--elf <debug ELF>` also decodes the twelve sites of the 1/30 s and 1/60 s
 constants and proves that each of the eight words has its sites as the only
-instructions that reach it with the TOC as base register.
+instructions that reach it with the TOC as base register, and it proves that
+GOT `0xE915B8` lies in a section with `SHF_WRITE` and that the `lfs` at
+`0x8A36A4` is its only reader.
 
 The death cam sets the time rate of TimeMode A to 0.2 for its slow motion
 (`GagActionDeathCam::Update`, store 0x19A75C). The destructor of the action sets
@@ -541,16 +573,21 @@ T1 by that rate (0x6737FC). One death cam holds the rate for about 16 s of wall
 time: 0.5 s of ramp, 15 s of hold and 1 s of fade.
 
 `MS_DEATH_CAM_SLOWMO=0` keeps TimeMode A at the time rate 1.0. Before the
-original of each frame with the measured step, the wrapper stores 1.0 to the
-rate (`TimeMode + 0x14`) when the rate is below 1.0. It stores no other field.
-The game sets the rate inside the frame. Thus the ramp and the first frame of
-each hold keep their slow rate. The default (unset or `1`) changes nothing.
+original of each frame, the wrapper stores 1.0 to the rate (`TimeMode + 0x14`)
+when the rate is below 1.0. It stores no other field. The game sets the rate
+inside the frame. Thus the ramp and the first frame of each hold keep their
+slow rate. The default (unset or `1`) changes nothing.
 On a fixed grid (`MS_FIXED_STEP` = `1`, `60` or `240`) the wrapper sets the
-step mode of T1 to the fixed step for the frame. `Timer::Step` then copies the
-fixed step without the time rate. Thus `MS_DEATH_CAM_SLOWMO=0` changes nothing
-on a fixed grid: the wrapper stores the full rate only on the measured step.
-The death cam slow motion does not slow T1 and the eight time words on a fixed
-grid. `MS_DEATH_CAM_LOG=1` prints its line on each path; on a fixed grid its
+step mode of T1 to the fixed step for the frame and writes the time of the
+frame to `TimeMode + 0x00`. `Timer::Step` then copies that step (`0x673778`).
+The time of the frame holds the time rate: `float(rate) x float(n x step)`,
+truncated to microseconds. This is the form of `TimeMode::updateValues`
+(`0x672CC8`) for the fixed step of the mode. `SetTimeRate` (`0x672E68`) calls
+that update. Thus the death cam slow motion acts on a fixed grid: the step of
+T1 and the three 1/30 s words hold `rate x n x step`. `MS_DEATH_CAM_SLOWMO=0`
+acts there in the same way as on the measured step: the wrapper stores the
+full rate before the original, and the step of T1 uses that rate.
+`MS_DEATH_CAM_LOG=1` prints its line on each path; on a fixed grid its
 `stepmode` is `0`.
 
 `MS_DEATH_CAM_LOG=1` prints one line for each second on the thread of

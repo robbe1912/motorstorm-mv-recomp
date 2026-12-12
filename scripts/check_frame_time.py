@@ -7,8 +7,13 @@ between two calls, stopped at the clamp of HavokUpdate. baseline is the fixed
 step of the TimeMode. The wrapper also stores three 1/30 s words with the time
 of T1 in the frame: frame x the time rate of TimeMode + 0x14, truncated to
 microseconds and stopped at the clamp after the rate. One of them is the
-accelerator ramp of GameVehicleSystem::ApplyInputs (0x651ABC). Each mutant of
-the script must fail one case.
+accelerator ramp of GameVehicleSystem::ApplyInputs (0x651ABC).
+On a fixed grid (MS_FIXED_STEP) the wrapper writes the time of the frame to
+TimeMode + 0x00, and Timer::Step copies it. The time holds the time rate of
+the mode, in the form of TimeMode::updateValues 0x672CC8: float32 rate x
+float32 step, truncated to microseconds. The 1/30 s words hold the same time.
+MS_DEATH_CAM_SLOWMO=0 sets the rate to 1.0 on a grid as on the measured step.
+Each mutant of the script must fail one case.
 With --elf ELF, the script also reads the game ELF. It decodes the twelve
 instructions that load a 1/30 s or a 1/60 s constant, and it proves that only
 the sites of a word reach that word through the TOC register.
@@ -32,6 +37,11 @@ ROOT = Path(__file__).resolve().parents[1]
 # words again from the sites.
 TICKER_WORDS = (0xE8A248, 0xE8D144, 0xE8D13C, 0xE88010, 0xE88348)
 TOC = 0xE8A6C0
+# The vehicle sub-step word of GOT, the lfs that reads it in
+# applyActionPreUpdate, and the 479.2f of the ELF.
+SUBSTEP_WORD = 0xE915B8
+SUBSTEP_SITE = 0x8A36A4
+SUBSTEP_BITS = 0x43EF999A
 OTHER_TOC = 0xE9A128
 # Instruction address, part of the symbol name, word of the TOC, guest constant.
 # The last five sites read 1/60 s. The first seven read 1/30 s.
@@ -269,6 +279,29 @@ def check_sites(path):
     print(f"PASS: each of the eight words has its sites as the only readers; {len(hits)} r2 instructions, "
           f"{len(tocs)} functions with a TOC")
 
+    # 3b. The vehicle sub-step word GOT 0xE915B8: it lies in a section with
+    # SHF_WRITE, it holds 479.2f, and its only reader with the TOC as base
+    # register is the lfs at 0x8A36A4 of applyActionPreUpdate. So no other
+    # instruction of the ELF writes the word.
+    sections = [header for header in elf.headers
+                if header[1] != 8 and header[3] <= SUBSTEP_WORD
+                and SUBSTEP_WORD + 4 <= header[3] + header[5]]
+    assert len(sections) == 1 and sections[0][2] & 1, (
+        f"0x{SUBSTEP_WORD:06X} lies in {len(sections)} sections, or outside SHF_WRITE")
+    assert elf.word(SUBSTEP_WORD) == SUBSTEP_BITS, (
+        f"the word holds 0x{elf.word(SUBSTEP_WORD):08X}, not 0x{SUBSTEP_BITS:08X}")
+    readers = readers_of(SUBSTEP_WORD)
+    assert readers == [SUBSTEP_SITE], (
+        f"0x{SUBSTEP_WORD:06X}: the readers are {[f'0x{a:06X}' for a in readers]}")
+    instruction = next(decode.disasm(elf.read(SUBSTEP_SITE, 4), SUBSTEP_SITE))
+    displacement = SUBSTEP_WORD - TOC
+    assert (instruction.mnemonic, instruction.op_str[-len(f"{displacement:#x}(r2)"):]) == (
+        "lfs", f"{displacement:#x}(r2)"), (
+        f"0x{SUBSTEP_SITE:06X} is {instruction.mnemonic} {instruction.op_str}")
+    assert readers_of(SUBSTEP_WORD + 4) != [SUBSTEP_SITE], "a wrong word passed"
+    print(f"PASS: GOT 0x{SUBSTEP_WORD:06X} lies in SHF_WRITE, holds 0x{SUBSTEP_BITS:08X}, and its only reader "
+          f"is the lfs at 0x{SUBSTEP_SITE:06X} of applyActionPreUpdate")
+
     # 4. No patch table changes a site: each site stays on its lfs.
     site_addresses = {site[0] for site in SITES}
     tables = sorted((ROOT / "scripts/analysis/patches").glob("*.json"))
@@ -317,6 +350,11 @@ def main():
         "void vm_write64(std::uint64_t address, std::uint64_t value);\n"
         "",
     )
+    text = (ROOT / "src/motorstorm/frame_time.cpp").read_text(encoding="utf-8")
+    assert "substep_k=" in text, "the log names the sub-step word"
+    assert all(f"0x{value:X}u" in text for value in (SUBSTEP_WORD, SUBSTEP_BITS)), (
+        "the native names the sub-step word and the constant of the ELF")
+    assert re.search(r"if \(vehicleSubsteps\(\)\) \{", text), "the write of the word follows the switch"
     env = os.environ.copy()
     if os.name == "nt":
         from project import build_environment
@@ -361,6 +399,7 @@ def main():
 
     on = dict(env, MS_FRAME_TIME="1")
     on.pop("MS_FIXED_STEP", None)
+    on.pop("MS_VEHICLE_SUBSTEPS", None)
     # The death cam switch and log of frame_time.cpp have their own check.
     for name in ("MS_DEATH_CAM_LOG", "MS_DEATH_CAM_SLOWMO"):
         on.pop(name, None)
@@ -384,6 +423,7 @@ def main():
             ["MOTORSTORM_FRAME_TIME_FIXTURE"],
             (
                 ("fixed-step", fixed_on),
+                ("fixed-step-slowmo", dict(fixed_on, MS_DEATH_CAM_SLOWMO="0")),
                 ("grid-60", dict(on, MS_FIXED_STEP="60")),
                 ("grid-240", dict(on, MS_FIXED_STEP="240")),
                 ("grid-240-log", dict(on, MS_FIXED_STEP="240", MS_FRAME_TIME_LOG="1")),
@@ -392,6 +432,9 @@ def main():
                 ("t1-log-original", dict(base, MS_FRAME_TIME_LOG="1")),
                 ("t1-no-log", measured),
                 ("t1-pace-log", dict(fixed_on, MS_FRAME_TIME_LOG="1")),
+                ("substeps", dict(on, MS_VEHICLE_SUBSTEPS="8")),
+                ("substeps-off", on),
+                ("substeps-log", dict(on, MS_VEHICLE_SUBSTEPS="8", MS_FRAME_TIME_LOG="1")),
                 ("scale", on),
             ),
         ),
@@ -412,8 +455,8 @@ def main():
         failures, results = [], []
         for mode, environment in cases:
             arguments = [str(exe), mode]
-            if mode.startswith("t1-") or mode.startswith("grid-"):
-                # The T1 and grid modes hold the stderr of the native in a file.
+            if mode == "substeps-log" or mode.startswith("t1-") or mode.startswith("grid-"):
+                # These modes hold the stderr of the native in a file.
                 arguments.append(str(out / f"{label}-{mode}.stderr"))
             if mode == "scale":
                 arguments += [f"{word:X}" for word in words + list(SECOND_WORDS)]
@@ -452,11 +495,17 @@ def main():
     clock = [str(executable("native", "clock")), "countdown"]
     invalid_env = dict(env, MS_FRAME_TIME="1")
     fake = [str(executable("native", "fake-clock")), "t1-no-log", str(out / "invalid.stderr")]
-    for name, arguments in (("MS_FRAME_TIME", clock), ("MS_FRAME_TIME_LOG", fake)):
+    # MS_VEHICLE_SUBSTEPS throws on a value that is not 0 or 8: the run stops
+    # with the name of the switch.
+    for name, value, arguments, message in (
+        ("MS_FRAME_TIME", "invalid", clock, "must be 0 or 1"),
+        ("MS_FRAME_TIME_LOG", "invalid", fake, "must be 0 or 1"),
+        ("MS_VEHICLE_SUBSTEPS", "7", fake, "must be 0 or 8"),
+    ):
         invalid = subprocess.run(
-            arguments, env=dict(invalid_env, **{name: "invalid"}), capture_output=True
+            arguments, env=dict(invalid_env, **{name: value}), capture_output=True
         )
-        assert invalid.returncode != 0 and f"{name} must be 0 or 1".encode() in invalid.stdout
+        assert invalid.returncode != 0 and f"{name} {message}".encode() in invalid.stdout
     original = native.read_text(encoding="utf-8")
     # Each mutant must fail one case of its build.
     mutations = {
@@ -747,17 +796,46 @@ def main():
         ),
         "fixed-step-words-one-step": (
             "fake-clock",
-            "writeFrameWords(steps * grid->stepUs, mode, 1.0f);",
-            "writeFrameWords(grid->stepUs, mode, 1.0f);",
-        ),
-        "fixed-step-words-with-rate": (
-            "fake-clock",
-            "writeFrameWords(steps * grid->stepUs, mode, 1.0f);",
             "writeFrameWords(steps * grid->stepUs, mode, rate);",
+            "writeFrameWords(grid->stepUs, mode, rate);",
+        ),
+        # The time of the frame on a grid holds the time rate, as the fixed
+        # step of TimeMode::updateValues 0x672CC8 does. The rows at the rates
+        # 0.2 and 0.7 tell the mutants apart: 0.7 x 16667 = 11666.9 gives
+        # 11666.
+        "fixed-step-words-without-rate": (
+            "fake-clock",
+            "writeFrameWords(steps * grid->stepUs, mode, rate);",
+            "writeFrameWords(steps * grid->stepUs, mode, 1.0f);",
+        ),
+        # The zero factor keeps stepRate in use: the build stops on an unused
+        # variable.
+        "fixed-step-mode-without-rate": (
+            "fake-clock",
+            "fixedStepUs(steps * grid->stepUs, stepRate)",
+            "fixedStepUs(steps * grid->stepUs, 1.0f + 0.0f * stepRate)",
+        ),
+        "fixed-step-mode-rounded": (
+            "fake-clock",
+            "    return static_cast<std::int64_t>(rate * static_cast<float>(frameUs));",
+            "    return static_cast<std::int64_t>(rate * static_cast<float>(frameUs) + 0.5f);",
+        ),
+        # MS_DEATH_CAM_SLOWMO=0 on a grid: the wrapper stores the full rate,
+        # and the step of T1 uses that rate.
+        "fixed-step-slowmo-off": (
+            "fake-clock",
+            "    if (deathCamSlowMotionOff()) {\n        forceFullRate();\n"
+            "        stepRate = rateOf(mode);\n    }\n",
+            "    if (deathCamSlowMotionOff()) {\n        stepRate = rate;\n    }\n",
+        ),
+        "fixed-step-slowmo-entry-rate": (
+            "fake-clock",
+            "        stepRate = rateOf(mode);",
+            "        stepRate = rate;",
         ),
         # The accelerator ramp word on its own: the fixture reads it with the
-        # other 1/30 s words, counts the frames of the ramp, and holds the
-        # fixed step at the time rate 0.2.
+        # other 1/30 s words and counts the frames of the ramp on the fixed
+        # step at the time rate 0.2.
         "ramp-word-not-in-table": (
             "fake-clock",
             "0xE87558u, 0xE8F2B8u, 0xE8E314u};",
@@ -770,10 +848,12 @@ def main():
             "    { std::uint32_t hostBits = 0; std::memcpy(&hostBits, &frame, sizeof(hostBits));\n"
             "      vm_write32(0xE8E314u, hostBits); }",
         ),
-        "ramp-word-fixed-step-with-rate": (
+        # The time of the fixed step already holds the rate. A second product
+        # for the ramp word alone gives three different words.
+        "ramp-word-fixed-step-rate-twice": (
             "fake-clock",
-            "writeFrameWords(steps * grid->stepUs, mode, 1.0f);",
-            "writeFrameWords(steps * grid->stepUs, mode, 1.0f);\n"
+            "writeFrameWords(steps * grid->stepUs, mode, rate);",
+            "writeFrameWords(steps * grid->stepUs, mode, rate);\n"
             "        if (rate != 1.0f) {\n"
             "            const float scaled = std::min(\n"
             "                static_cast<float>(static_cast<double>(rate) *\n"
@@ -783,6 +863,46 @@ def main():
             "            std::memcpy(&scaledBits, &scaled, sizeof(scaledBits));\n"
             "            vm_write32(0xE8E314u, scaledBits);\n"
             "        }",
+        ),
+        # The vehicle sub-step word: GOT 0xE915B8.
+        "substep-no-write": (
+            "fake-clock",
+            "        vm_write32(kSubstepWord, substep ? substep : kSubstepMultiplierBits);\n",
+            "        (void)kSubstepWord;\n        (void)kSubstepMultiplierBits;\n        (void)substep;\n",
+        ),
+        "substep-write-when-off": (
+            "fake-clock",
+            "    if (vehicleSubsteps()) {\n        std::uint32_t substep = 0;",
+            "    if (true) {\n        std::uint32_t substep = 0;",
+        ),
+        "substep-low-bound": (
+            "fake-clock",
+            "        if (0.014f < t1 && t1 < 0.028f) {",
+            "        if (0.0167f < t1 && t1 < 0.028f) {",
+        ),
+        "substep-high-bound": (
+            "fake-clock",
+            "        if (0.014f < t1 && t1 < 0.028f) {",
+            "        if (0.014f < t1 && t1 < 0.0208f) {",
+        ),
+        "substep-numerator-seven": (
+            "fake-clock",
+            "            const float forced = 7.5f / (0.5f * t1);",
+            "            const float forced = 7.0f / (0.5f * t1);",
+        ),
+        # The window and the multiplier use the step of T1, not the frame of
+        # the host. The two rows with the time rate 0.5 tell the two apart.
+        "substep-host-frame": (
+            "fake-clock",
+            "        if (0.014f < t1 && t1 < 0.028f) {\n"
+            "            const float forced = 7.5f / (0.5f * t1);",
+            "        if (0.014f < frame && frame < 0.028f) {\n"
+            "            const float forced = 7.5f / (0.5f * frame);",
+        ),
+        "substep-other-elf-constant": (
+            "fake-clock",
+            "constexpr std::uint32_t kSubstepMultiplierBits = 0x43EF999Au;",
+            "constexpr std::uint32_t kSubstepMultiplierBits = 0x43EF999Bu;",
         ),
     }
     rejected = []
@@ -814,7 +934,7 @@ def main():
     print(
         "PASS native frame time: step mode of T1, countdown, ticker words by the mode "
         f"step, three 1/30 s words with the time of T1 in seconds, base arm, T1 rate log, "
-        f"the grids of 60 Hz and 240 Hz and {len(rejected)} mutants"
+        f"the grids of 60 Hz and 240 Hz with the time rate and {len(rejected)} mutants"
     )
 
 
