@@ -1013,3 +1013,52 @@ guest RAM.
 Build and check. Build with `python scripts/project.py build --native-vehicle-batch`
 and run with `python scripts/run.py --vehicle-batch verify`. Check with
 `python scripts/check_native_vehicle_batch.py`.
+
+## Native BindAutoParams
+
+The lifted `renderer::Technique::BindAutoParams` (`func_007BC040`) and its
+eight in-slice callees in units 003 and 006 have an upper bound of 0.478 ms
+per frame on the main thread. The opt-in binding `src/motorstorm/bind_auto.cpp`
+replaces `func_007BC040` with `native_bind_auto` and renames the lifted entry
+to `game_original_bind_auto`.
+
+In-slice callees ported to C++: `func_007BBB24` (`SetMatrix`), `func_007BB774`
+(`SetVector`), `func_007BADD4` (`SetParameter`), `func_00C8DE50`
+(`SetVertexProgramConstants`), `func_00C8E008` (reserve retry), `func_00C7E1FC`
+(`SetFragmentProgramConstants`), and the two import veneers `func_007B86AC` and
+`func_007B869C`. Guest memory scalars go through the `ppu_fastmem.h` lean
+accessors, and 16-byte vectors use the big-endian VMX helpers matching unit
+003. Side-effect callees outside the slice (`func_00C87D3C`, `func_007B868C`,
+`func_007B85FC`, `func_00010E94`, and `ps3_indirect_call` for unknown jump
+targets) remain lifted calls.
+
+Switches. `MS_NATIVE_BIND_AUTO` selects `off`, `native`, or `shadow` (unset or
+empty defaults to `native` when built in; the launcher passes `off` by
+default). Any other value throws `MS_NATIVE_BIND_AUTO must be off, native or
+shadow`. In `shadow` mode, the native implementation writes into a
+thread-local copy of up to 64 guest pages and compares guest memory and
+registers against `game_original_bind_auto`. When a call reaches a side-effect
+lifted callee or exceeds the page limit, shadow aborts before the call and
+re-runs in native mode. The adapter writes `[native-bind-auto] mode=<mode>` on
+first use and `[native-bind-auto] completed=<n> compared=<c> mismatches=<e>
+fallbacks=<k>` at call 1, each power of two, and exit.
+
+Build: `python scripts/project.py build --native-bind-auto` sets
+`PORT_NATIVE_BIND_AUTO=ON` only for the verified production ELF. The build adds
+`src/motorstorm/bind_auto.cpp` and pins the body hashes of `func_007BC040` and
+all eight companion functions in `scripts/native_game_binding.py`. Build
+identity records `native_bind_auto`. The launcher option is
+`--native-bind-auto {off,native,shadow}`; see
+[Native BindAutoParams](OPERATIONS.md#native-bindautoparams).
+
+Check: `python scripts/check_native_bind_auto.py`. It audits the launcher,
+CMake, build script, contract companion pinning, adapter, and workflow with
+mutants, then compiles and runs `scripts/fixtures/native_bind_auto.cpp` in
+both `PPU_FM4=1` and `PPU_FM4=0` builds with adapter mutants. With
+`--lifted <tree>/ppu`, it compiles the adapter with the real generated header
+of that tree, then extracts the nine lifted functions from units 003 and 006
+and runs differential `compare` and `shadow` across all five fastmem routes.
+With `--time`, it measures `lifted_us`, `native_us`, and `ratio` on the `big`
+case.
+
+Measured result: no frame time is measured on this commit alone.
