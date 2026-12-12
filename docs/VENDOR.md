@@ -6402,9 +6402,9 @@ Measured result: none. No game frame time is measured yet.
 
 ## Headless D3D12 offscreen mode (RSX_HEADLESS=1)
 
-Fork branch `feat/rsx-d3d12-headless` (fork commit [`7a4f299d`](https://github.com/robbe1912/ps3recomp/commit/7a4f299ddfc147d5601ea2dc3196dec63ec648b4), based on `combined`).
+Fork branch `feat/rsx-d3d12-headless` (fork commits [`7a4f299d`](https://github.com/robbe1912/ps3recomp/commit/7a4f299ddfc147d5601ea2dc3196dec63ec648b4), [`54e80546`](https://github.com/robbe1912/ps3recomp/commit/54e805465bbe99d3392cd30c34bf296eaed9b25a), based on `combined`).
 
-1. Fork `7a4f299d`: add opt-in `RSX_HEADLESS=1` (default off) to
+1. Fork `7a4f299d`, `54e80546`: add opt-in `RSX_HEADLESS=1` (default off) to
    `libs/video/rsx_d3d12_backend.c`. Strict parser `rsx_headless_parse` and
    read-once helper `rsx_headless_read_once` accept unset, empty, or `"0"` as
    windowed default and `"1"` as headless offscreen; any other non-empty value
@@ -6436,7 +6436,7 @@ Fork branch `feat/rsx-d3d12-headless` (fork commit [`7a4f299d`](https://github.c
    `capture-observer` with `--warp`).
 
 Checks:
-- Fork `tools/test_rsx_headless.py --warp`, `tools/test_cpu_surface_prompt.py`,
+- Fork `tools/test_rsx_texture_budget.py`, `tools/test_rsx_headless.py --warp`, `tools/test_cpu_surface_prompt.py`,
   `tools/test_rsx_snapshot_preflight.py`, `tools/test_rsx_texture_retention.py`,
   and `tools/test_rsx_cpu_surface_snapshot.py`.
 - Game `scripts/check_rsx_headless.py --warp`, `scripts/check_rsx_vsync.py`,

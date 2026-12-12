@@ -11573,7 +11573,7 @@ void rsx_d3d12_backend_shutdown(void)
     if (!s_d3d.initialized) return;
     cellGcm_set_drain_boundary(NULL,NULL);
     cpu_surface_shutdown();
-    if (s_d3d.cmd_queue && s_d3d.fence && s_d3d.fence_event) (void)wait_for_gpu();
+    if (s_d3d.cmd_queue && s_d3d.fence && s_d3d.fence_event) wait_for_gpu_required();
 
     gpu_working_sets_release();
     guest_sampler_shutdown();

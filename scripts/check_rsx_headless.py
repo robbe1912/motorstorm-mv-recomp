@@ -281,7 +281,7 @@ class LauncherHeadlessTests(unittest.TestCase):
     def test_headless_with_menu_replay_starts_replay_without_window(self):
         ref_path = self.root / "temp/target_ref.bmp"
         self._write_test_bmp(ref_path)
-        elf_sha = hashlib.sha256((self.root / "game/EBOOT.BIN").read_bytes()).hexdigest()
+        elf_sha = hashlib.sha256(self.cfg["elf"].read_bytes()).hexdigest()
         profile_path = self.root / "temp/profile.json"
         profile_path.write_text(
             json.dumps(
