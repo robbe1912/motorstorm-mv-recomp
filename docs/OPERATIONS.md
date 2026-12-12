@@ -747,6 +747,31 @@ write `mismatch_<count>.bin` under `temp/vehicle-batch-shadow/`. See
 `python scripts/check_native_vehicle_batch.py` checks the launcher lines,
 registration, adapter fixture, and mutants.
 
+### Native BindAutoParams
+
+`renderer::Technique::BindAutoParams` (`func_007BC040`) and its eight in-slice
+callees can run through `src/motorstorm/bind_auto.cpp`. Build with
+`python scripts/project.py build --native-bind-auto`. Then start with
+`--native-bind-auto native` or `--native-bind-auto shadow`. The default is
+`--native-bind-auto off`, which keeps the lifted function. The launcher sets
+`MS_NATIVE_BIND_AUTO` and records it in `launch.json`. Passing `native` or
+`shadow` requires a build whose identity records `native_bind_auto` and matches
+the executable SHA-256; otherwise the launcher stops without starting the game.
+
+The adapter writes `[native-bind-auto] mode=<mode>` on first use and
+`[native-bind-auto] completed=<n> compared=<c> mismatches=<e> fallbacks=<k>
+unstable=<u>` at call 1, each power of two, and exit. `mismatches` counts
+bad output bytes of the lifted operation only. `fallbacks` also counts a
+shadow run that stops on a refused page. The contract and shadow
+comparison rules are in
+[Native BindAutoParams](NATIVE_GAME.md#native-bindautoparams).
+
+`python scripts/check_native_bind_auto.py` checks the launcher lines, the
+registration, companion body pinning, the adapter fixture, the expected native
+digests in `scripts/fixtures/native_bind_auto_expected.json`, and mutants. Add
+`--lifted <tree>/ppu` and `--time` locally when the generated PPU tree is
+present. The lifted part also compiles the adapter with the real header.
+
 ### Present limit (issue 481)
 
 The game takes the frame delta of the vehicle physics from real time (issue

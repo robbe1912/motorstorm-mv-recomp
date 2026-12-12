@@ -1013,3 +1013,122 @@ guest RAM.
 Build and check. Build with `python scripts/project.py build --native-vehicle-batch`
 and run with `python scripts/run.py --vehicle-batch verify`. Check with
 `python scripts/check_native_vehicle_batch.py`.
+
+## Native BindAutoParams
+
+The lifted `renderer::Technique::BindAutoParams` (`func_007BC040`) and its
+eight in-slice callees in units 003 and 006 have an upper bound of 0.478 ms
+per frame on the main thread. The opt-in binding `src/motorstorm/bind_auto.cpp`
+replaces `func_007BC040` with `native_bind_auto` and renames the lifted entry
+to `game_original_bind_auto`.
+
+In-slice callees ported to C++: `func_007BBB24` (`SetMatrix`), `func_007BB774`
+(`SetVector`), `func_007BADD4` (`SetParameter`), `func_00C8DE50`
+(`SetVertexProgramConstants`), `func_00C8E008` (reserve retry), `func_00C7E1FC`
+(`SetFragmentProgramConstants`), and the two import veneers `func_007B86AC` and
+`func_007B869C`. Guest memory scalars go through the `ppu_fastmem.h` lean
+accessors, and 16-byte vectors use the big-endian VMX helpers matching unit
+003. Side-effect callees outside the slice (`func_00C87D3C`, `func_007B868C`,
+`func_007B85FC`, `func_00010E94`, and `ps3_indirect_call` for unknown jump
+targets) remain lifted calls.
+
+Switches. `MS_NATIVE_BIND_AUTO` selects `off`, `native`, or `shadow` (unset or
+empty defaults to `native` when built in; the launcher passes `off` by
+default). Any other value throws `MS_NATIVE_BIND_AUTO must be off, native or
+shadow`. The adapter writes `[native-bind-auto] mode=<mode>` on first use and
+`[native-bind-auto] completed=<n> compared=<c> mismatches=<e> fallbacks=<k>
+unstable=<u>` at call 1, each power of two, and exit.
+
+Active frames at call-outs. Fast paths write no dead guest frames below the
+caller stack pointer. Before any lifted call-out (`func_00C87D3C`,
+`func_007B868C`, `func_007B85FC`, `func_00010E94`, or `ps3_indirect_call`),
+`materialize_frames` spills every active frame's back chain, saved registers,
+saved `CR` (`SetParameterValuefc`), saved `LR`, veneer TOC slot (`+0x28`),
+and live stack payloads (`kind 11` time slots and transformed vector or matrix
+rows). At `func_007B868C`, the adapter passes the `r4` value left by
+`SetVertexProgramConstants` (`index + 8 * (count >> 3)`, or `index` on reserve
+failure). The differential fixture excludes only dead stack bytes in
+`[STACK_TOP - 0x340, STACK_TOP)` and hashes the active frame slots at call-out
+events 6..10.
+
+Register contract. Both the shadow comparator (`contract_equal`) and the
+differential fixture compare `r1`, `r2`, `r13`..`r31`, `LR`, `XER`,
+`CR1`..`CR7` (bits 4..31), `f14`..`f31`, `vr20`..`vr31`, `FPSCR`, `VSCR`,
+`CIA`, `thread_id`, `reserve_addr`, `reserve_value`, and `reserve_valid`. The
+native code maintains `CR1` in `set_vector`, `CR7` in `set_vertex_constants`,
+and `CR0` before each `set_parameter` entry so the saved `CR` word matches the
+lifted code. The allowlist omits only volatile registers `r0`, `r3`..`r12`,
+`CTR`, `CR0` (bits 0..3), `f0`..`f13`, and `vr0`..`vr19`. Caller evidence
+comes from the sole production caller `func_007BD740` (unit 003, after the
+call at line 443330 through function end at line 443515): it overwrites `r0`,
+`CR0`, `r9`, `r10`, `r5`, `r4`, `r3`, `r8`, `r11`, and `CTR` before any read,
+and never reads `r6`, `r7`, `r12`, `fpr`, `vr`, `FPSCR`, `VSCR`, `XER`, or
+reservation state.
+
+Shadow memory policy and comparison. In `shadow` mode, the native run stores
+its writes in thread-local copies of up to 64 guest pages (4 KiB each) and
+keeps guest memory at the entry state until the lifted body runs. The shadow
+refuses entry up front when `ppu_fm_slow != 0` (it does not refuse
+`ppu_fm_spin_det` or slow route bits `PPU_FM_K_SLOW_R` and `PPU_FM_K_SLOW_W`).
+Per page, `plain_page` refuses addresses `< 0x10000`, addresses `>= 0xE0000000`,
+pages past `ppu_vm_size`, the LV1 alias window `[0x45000000, 0x50000000)`, the
+GCM ref-poll page `((ppu_hle_inject_base + 0x2008) & ~0xFFF)`, `PPU_FM4` kind
+bits `PPU_FM_K_SYNC | PPU_FM_K_ALIAS`, read-sync pages
+(`vm_read_sync_any && vm_read_sync_page(page)`), and pages with an armed SPU
+coherence line (`spu_coh_bitmap_test`) when `g_spu_coh_armed` is set. A write
+past the command buffer window `[put, min(limit, put + 0x10000))` also stops
+the shadow run. When a shadow run stops before a lifted callee, exceeds 64
+pages, hits a refused page, or writes past the command buffer window, nothing
+of that run is kept, the lifted body runs once on the entry state, and the call
+counts as a fallback.
+
+Each shadow page tracks per-byte `read`, `written`, and `output` bitmaps and
+stores the entry value of every read byte and every output byte. The output
+set holds the bytes that the lifted operation owns: the lazy flags and the
+lazy products in the state object, the use count of the vertex shader, byte
+`+0xEC` of the technique, the put word of the command buffer, and the command
+buffer window up to `0x10000` bytes. The adapter declares each of them next to
+the lifted store site, before the branch on the native value. A missing native
+store stays in the output set. Before `game_original_bind_auto` runs, the
+adapter checks that every read byte still equals its entry value. After
+`game_original_bind_auto` runs, it checks that every read byte outside the
+output set still equals its entry value. The check does not read the native
+write set. If any read byte changed, the call counts as `unstable` (neither
+`compared` nor `mismatches`) and keeps the lifted state. Otherwise the adapter
+compares every written byte against live guest memory, reports each output
+byte that the lifted body changed and the native run did not write, and
+checks `contract_equal`. A write of another writer to a byte outside the
+output set is not a mismatch. A refused read of the shadow stops the walk at
+the list boundary: no refused value controls a loop. Native mode does not
+refuse pages.
+
+Build: `python scripts/project.py build --native-bind-auto` sets
+`PORT_NATIVE_BIND_AUTO=ON` only for the verified production ELF. The build adds
+`src/motorstorm/bind_auto.cpp` and pins the body hashes of `func_007BC040` and
+all eight companion functions in `scripts/native_game_binding.py`. Build
+identity records `native_bind_auto`. The launcher option is
+`--native-bind-auto {off,native,shadow}`; see
+[Native BindAutoParams](OPERATIONS.md#native-bindautoparams).
+
+Check: `python scripts/check_native_bind_auto.py`. It audits the launcher,
+CMake, build script, contract companion pinning, adapter, and workflow with
+mutants, then compiles and runs `scripts/fixtures/native_bind_auto.cpp` in
+both `PPU_FM4=1` and `PPU_FM4=0` builds with adapter mutants. Ordinary CI
+verifies the non-lifted native digests against
+`scripts/fixtures/native_bind_auto_expected.json` (generated from the verified
+lifted run with `--lifted <tree>/ppu --write-expected`) and checks that a
+changed or missing digest fails. With `--lifted <tree>/ppu`, it compiles the
+adapter with the real generated header of that tree, extracts the nine lifted
+functions from units 003 and 006, and runs differential `compare` and `shadow`
+across all five fastmem routes. Pass `--lifted-only` locally to skip Part 2
+during iteration. With `--time`, it measures `lifted_us`, `native_us`, and
+`ratio` on the `big` case.
+
+Limits. The differential fixture checks final guest memory and call-out traces,
+not individual scalar store order. The reserve stub extends `limit` in place
+and does not relocate the command buffer pointer. The register allowlist relies
+on `func_007BD740` being the sole caller. Shadow output checks cover only the
+declared output set. The stack bytes of the lifted frames are not in the
+output set: a missing native store to the stack is not caught.
+
+Measured result: no frame time is measured on this commit alone.
