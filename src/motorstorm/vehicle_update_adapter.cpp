@@ -35,6 +35,7 @@
 #include "spu_context.h"
 #include "spu_coherency.h"
 #include "spu_interp.h"
+#include "vehicle_batch.h"
 #include "vehicle_update.h"
 
 #include <atomic>
@@ -63,6 +64,23 @@ namespace {
 constexpr uint32_t kImage = 0x4000; /* image 219 fills 0x4000..0x21400 of the local store */
 constexpr uint32_t kImageEnd = 0x21400;
 constexpr int kImageId = 219; /* id of the image registry of the runtime */
+static_assert(MOTORSTORM_VEHICLE_IMAGE_BASE == kImage && MOTORSTORM_VEHICLE_IMAGE_END == kImageEnd,
+              "vehicle batch template range must match image 219");
+
+bool batch_verify_enabled() noexcept {
+    static const bool value = [] {
+        const char* text = std::getenv("MS_VEHICLE_BATCH");
+        return text && !std::strcmp(text, "verify");
+    }();
+    return value;
+}
+
+struct TemplateSlot {
+    std::atomic<uint8_t> state{0}; /* 0 = empty, 1 = capturing, 2 = ready */
+    alignas(16) MotorstormVehicleTemplate data{};
+};
+
+TemplateSlot g_batch_template{};
 
 enum class Mode { reference, shadow, native };
 
@@ -157,6 +175,29 @@ bool image_is_plain(const spu_context* ctx) {
         if (inside && (span.image_id != kImageId || span.lsa != kImage || span.rel != 0)) return false;
     }
     return true;
+}
+
+/* Zero cost when MS_VEHICLE_BATCH is off: returns on the cached boolean. In verify
+   mode, snapshots image 219 and initial SPU ABI registers once on the first verified
+   entry and publishes them with release semantics. */
+void capture_batch_template(const spu_context* ctx) noexcept {
+    if (!batch_verify_enabled()) return;
+    if (g_batch_template.state.load(std::memory_order_acquire) == 2u) return;
+    if (!ctx || !ctx->ls) return;
+    if (!game_vehicle_update_code_matches(ctx) || !image_is_plain(ctx)) return;
+    uint8_t expected = 0u;
+    if (!g_batch_template.state.compare_exchange_strong(expected, 1u, std::memory_order_acq_rel))
+        return;
+    g_batch_template.data.r1 = ctx->gpr[1]._u32[0] & 0x3ffffu;
+    g_batch_template.data.vehicle_ls = ctx->gpr[3]._u32[0] & 0x3ffffu;
+    g_batch_template.data.xform_ls = ctx->gpr[7]._u32[0] & 0x3ffffu;
+    g_batch_template.data.r5 = ctx->gpr[5]._u32[0];
+    std::memcpy(g_batch_template.data.image, ctx->ls + kImage, kImageEnd - kImage);
+    g_batch_template.state.store(2u, std::memory_order_release);
+    std::fprintf(stderr,
+                 "[vehicle-batch] template captured r1=0x%05X vehicle_ls=0x%05X xform_ls=0x%05X r5=0x%X\n",
+                 (unsigned)g_batch_template.data.r1, (unsigned)g_batch_template.data.vehicle_ls,
+                 (unsigned)g_batch_template.data.xform_ls, (unsigned)g_batch_template.data.r5);
 }
 
 /* The kernel runs only in the state of the kernel pairs: the call bracket of the job, image 219
@@ -345,6 +386,7 @@ bool shadow(spu_context* ctx) {
 
 extern "C" void motorstorm_vehicle_update_entry(spu_context* ctx) noexcept {
     try {
+        capture_batch_template(ctx);
         const Mode now = mode();
         if (now == Mode::reference) {
             game_original_vehicle_update(ctx);
@@ -392,4 +434,9 @@ extern "C" void motorstorm_vehicle_update_counters(uint64_t* out) noexcept {
     out[3] = g_compared.load(std::memory_order_relaxed);
     out[4] = g_fallbacks.load(std::memory_order_relaxed);
     out[5] = g_mismatches.load(std::memory_order_relaxed);
+}
+
+extern "C" const MotorstormVehicleTemplate* motorstorm_vehicle_update_template(void) {
+    return g_batch_template.state.load(std::memory_order_acquire) == 2u ? &g_batch_template.data
+                                                                        : nullptr;
 }

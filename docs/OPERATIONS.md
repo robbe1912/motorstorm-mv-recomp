@@ -719,6 +719,34 @@ rule is in [Native memory copy](NATIVE_GAME.md#native-memory-copy).
 `python scripts/check_native_memory_copy.py` checks the launcher lines, the
 registration, the adapter and the two lifted bodies.
 
+### Native vehicle batch verify
+
+`--vehicle-batch {0,verify}` enables shadow verification of standalone host
+vehicle physics execution against the live SPU path. The default is `0` (off).
+
+Build with `python scripts/project.py build --native-vehicle-batch`. This binds
+`func_008A5F38` (`ProcessAllVehiclesSPU`) and `func_008A5F78`
+(`WaitForCompletionSPU`) to `src/motorstorm/vehicle_batch_adapter.cpp` and
+compiles `vehicle_update.c` and `vehicle_update_adapter.cpp` for image-219 LS
+template capture. Build identity records the flag `vehicle_batch`.
+
+Start verification with `--vehicle-batch verify`. The launcher clears any
+inherited `MS_VEHICLE_BATCH`, checks that the selected executable matches its
+admitted build identity with `vehicle_batch=true`, sets
+`MS_VEHICLE_BATCH=verify`, and records it in `launch.json`. Without a matching
+`--native-vehicle-batch` build, the launcher exits before process creation.
+
+In `verify` mode, the game still submits and waits on real SPU jobs. After
+`WaitForCompletionSPU` finishes, the adapter compares all `0x1E20` bytes of
+each vehicle against the host prediction and writes `[vehicle-batch]` summary
+lines (`batches`, `jobs`, `mask1`, `mask7`, `other`, `ok`, `mismatch`, `bails`,
+`fallbacks`, `mask1_us`, `mask7_us`) to `native.err`. The first four mismatches
+write `mismatch_<count>.bin` under `temp/vehicle-batch-shadow/`. See
+[Native vehicle batch shadow verification](NATIVE_GAME.md#native-vehicle-batch-shadow-verification).
+
+`python scripts/check_native_vehicle_batch.py` checks the launcher lines,
+registration, adapter fixture, and mutants.
+
 ### Present limit (issue 481)
 
 The game takes the frame delta of the vehicle physics from real time (issue
