@@ -1,10 +1,19 @@
-"""Generate the launcher switch reference page from the source scan.
+"""Generate the launcher switch inventory page from the source scan.
 
-Flags: every long option of add_argument under scripts/. Environment switches:
-every getenv("NAME") under src/ and vendor/ps3recomp/. One row per name, with
-the first read site, the help text of the flag, and the first page under docs/
-that names the switch. The scan reads source text only; it never opens a
-private input and never prints a key.
+Flags: the long options of the argparse add_argument calls under scripts/, read
+from the ast call nodes, plus the negative option of BooleanOptionalAction, the
+options that a loop over a literal name list builds, and the automatic --help.
+Environment switches: the literal environment names read in the C/C++ source of
+src/ and vendor/ps3recomp/, including the local wrapper functions and macros that
+hand their name parameter to getenv, plus the literal os.environ reads of the
+vendor Python tools and of the host build scripts. The page lists what the scan
+finds; it is a source inventory, not a proven complete reference.
+
+The scan reads tracked source text only. It takes the file list from
+`git ls-files`, selects the file type before it reads, skips a path that the
+working tree holds as a link, and stops on a read failure of a selected file.
+It never opens an ignored or untracked file, never imports a scanned file, and
+never prints a key.
 
 Default mode writes docs/reference/SWITCHES.md. --check compares the page with
 the scan, prints the first 20 different lines, and exits 1 on any difference.
@@ -13,35 +22,94 @@ Source-audit CI runs --check, so a changed switch requires a regenerated page.
 Run: python scripts/list_switches.py [--check]
 """
 import argparse
-from pathlib import Path
+import ast
+import os
 import re
+import stat
+import subprocess
+from pathlib import Path
+from typing import NoReturn
 
 ROOT = Path(__file__).resolve().parents[1]
 PAGE = ROOT / 'docs' / 'reference' / 'SWITCHES.md'
-FLAG_ROOTS = ('scripts',)
+PAGE_REL = PAGE.relative_to(ROOT).as_posix()
+FLAG_ROOT = 'scripts'
 ENV_ROOTS = ('src', 'vendor/ps3recomp')
-DOC_ROOTS = ('docs',)
-
-FLAG_RE = re.compile(r"""add_argument\(\s*['"](--[a-z0-9-]+)""")
-ENV_RE = re.compile(r'getenv\(\s*"([A-Z][A-Z0-9_]+)"')
-HELP_RE = re.compile(r'(?:^|[\s,(])help\s*=\s*')
-QUOTES = ('"""', "'''", '"', "'")
-PREFIXES = 'rRbBuUfF'
+TOOL_ROOT = 'vendor/ps3recomp/tools'
+DOC_ROOT = 'docs'
+FLAG_SUFFIXES = ('.py',)
+CF_SUFFIXES = ('.c', '.h', '.cpp', '.hpp', '.inl', '.inc')
+DOC_SUFFIXES = ('.md',)
 MAX_HELP = 240
 
+# Token characters for the documentation lookup. '.' and '-' count as token
+# characters, so a name inside a file name or inside a longer name is no match.
+TOKEN_CHARS = set('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-.')
+ENV_NAME = re.compile(r'[A-Z][A-Z0-9_]{1,62}')
+WINDOWS_NAME = re.compile(r'[A-Z][A-Za-z0-9_()]{1,62}')
+CF_INCLUDE = re.compile(r'^[ \t]*#[ \t]*include[ \t]+"([^"]+)"', re.M)
+HEADER_SUFFIXES = ('.h', '.hpp', '.inl', '.inc')
+CF_DIRECT_ENV = re.compile(r'\b(?:getenv|std::getenv)\s*\(\s*"([A-Z][A-Z0-9_]{1,62})"')
+CF_WINDOWS_ENV = re.compile(r'\bGetEnvironmentVariable[ABW]\s*\(\s*L?"([A-Z][A-Za-z0-9_()]{1,62})"')
+CF_BODY_ENV = re.compile(r'\b(?:getenv|std::getenv|GetEnvironmentVariable[ABW])\s*\(')
+CF_FUNCTION_DEF = re.compile(r'(?m)^[A-Za-z_][A-Za-z0-9_ \*]*?\b([A-Za-z_][A-Za-z0-9_]*)\s*\('
+                             r'([^;{]*\bconst\s+char\s*\*\s*\w+[^;{]*)\)\s*\{')
+CF_MACRO_DEF = re.compile(r'(?m)^[ \t]*#[ \t]*define[ \t]+([A-Za-z_][A-Za-z0-9_]*)'
+                         r'[ \t]*(?:\([^()]*\))?[ \t]*')
+CF_CONST_OPTION = re.compile(r'(?m)^[ \t]*(?:constexpr|static)[ \t]+const[ \t]+char[ \t]*\*[ \t]*'
+                             r'\w+[ \t]*=[ \t]*"([A-Z][A-Z0-9_]{1,62})"[ \t]*;')
+CF_ARRAY_BODY = re.compile(r'(?ms)\bconst[ \t]+char[ \t]*\*[ \t]*(?:const[ \t]*)?\w+[ \t]*'
+                           r'\[[ \t]*\][ \t]*=[ \t]*\{(.*?)\}')
+CF_KEYWORDS = frozenset(('if', 'while', 'for', 'switch', 'return', 'defined', 'sizeof', 'case', 'do', 'else'))
+GIT = ['git', '-c', 'core.quotePath=false', '-C', str(ROOT)]
 
-def text_files(roots):
-    """Every readable text file below the scan roots, in repository path order."""
-    for root in roots:
-        base = ROOT / root
-        for path in sorted(base.rglob('*'), key=lambda p: p.relative_to(ROOT).as_posix()):
-            if not path.is_file():
-                continue
-            try:
-                data = path.read_text(encoding='utf-8')
-            except (UnicodeDecodeError, OSError):
-                continue
-            yield path.relative_to(ROOT).as_posix(), data
+
+def fail(message) -> NoReturn:
+    raise SystemExit('scripts/list_switches.py: ' + message)
+
+
+def is_link(path):
+    """True for a symlink or a Windows junction. `os.stat` follows both on Windows.
+
+    `os.lstat` keeps the reparse-point attribute of the link itself, so a
+    junction reads as a link and never as the directory it points at.
+    """
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return False
+    if stat.S_ISLNK(info.st_mode):
+        return True
+    return os.name == 'nt' and bool(getattr(info, 'st_file_attributes', 0) & 0x400)
+
+
+def tracked_files(root):
+    """Every file that Git tracks below a root, in repository path order."""
+    if not (ROOT / root).is_dir():
+        fail(f'required scan root is missing: {root}')
+    out = subprocess.run(GIT + ['ls-files', '--', root], capture_output=True)
+    if out.returncode != 0:
+        fail('git ls-files failed for {}: {}'.format(root, out.stderr.decode(errors='replace')))
+    return sorted(line for line in out.stdout.decode('utf-8').splitlines() if line)
+
+
+def read_tracked(rel, why):
+    """Read one selected file as text, or None when it is a link.
+
+    Git can list a path that the working tree holds as a symlink or a junction.
+    The scan skips such a path: it never reads through a link. A path that is
+    gone or undecodable is an error, because the scan would otherwise drop rows
+    in silence.
+    """
+    path = ROOT / rel
+    if is_link(path):
+        return None
+    if not path.is_file():
+        fail(f'{rel}: selected as {why} but it is not a regular file')
+    try:
+        return path.read_text(encoding='utf-8')
+    except (OSError, UnicodeDecodeError) as exc:
+        fail(f'{rel}: cannot read as {why}: {exc}')
 
 
 def line_of(text, start):
@@ -49,116 +117,392 @@ def line_of(text, start):
     return text.count('\n', 0, start) + 1
 
 
-def string_end(text, i):
-    """The offset just past the string literal at i, or -1 when none starts there."""
-    j = i
-    while j < len(text) and text[j] in PREFIXES:
-        j += 1
-    for quote in QUOTES:
-        if text.startswith(quote, j):
-            k = j + len(quote)
-            while k < len(text):
-                if text[k] == '\\':
-                    k += 2
+def clip(text):
+    text = ' '.join(text.split())
+    return text if len(text) <= MAX_HELP else text[:MAX_HELP - 3] + '...'
+
+
+# ---------------------------------------------------------------- flags (ast)
+
+
+def loop_names(tree):
+    """Loop variables whose iterable is a literal list or tuple of strings."""
+    values = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.For) and isinstance(node.target, ast.Name) \
+                and isinstance(node.iter, (ast.Tuple, ast.List)):
+            items = [e.value for e in node.iter.elts
+                     if isinstance(e, ast.Constant) and isinstance(e.value, str)]
+            if items:
+                values[node.target.id] = items
+    return values
+
+
+def help_cell(node):
+    """The help column text for the `help=` value of one call.
+
+    A plain literal string prints as help. A formatted or computed value prints as its
+    source expression with a marker, so a reader cannot mistake the text for the real
+    `--help` output of the script. The scan never executes the scanned file, so it
+    cannot know the value of an expression.
+    """
+    if node is None:
+        return ''
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return clip(node.value)
+    return clip(ast.unparse(node)) + ' (source expression)'
+
+
+def callee_name(node):
+    """The short name of the function or method that a call node calls."""
+    if isinstance(node.func, ast.Attribute):
+        return node.func.attr
+    if isinstance(node.func, ast.Name):
+        return node.func.id
+    return ''
+
+
+def option_strings(node, loops):
+    """The literal option strings of an add_argument call, and a dynamic flag."""
+    names = []
+    dynamic = False
+    for arg in node.args:
+        if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+            names.append(arg.value)
+            continue
+        if isinstance(arg, ast.BinOp) and isinstance(arg.op, ast.Add) \
+                and isinstance(arg.left, ast.Constant) and isinstance(arg.left.value, str) \
+                and isinstance(arg.right, ast.Name) and arg.right.id in loops:
+            names += [arg.left.value + item for item in loops[arg.right.id]]
+            continue
+        dynamic = True
+    return names, dynamic
+
+
+def scan_flags():
+    """One row per long option, at its first definition in repository path order."""
+    rows = {}
+    dynamic_calls = 0
+    automatic_help = False
+    for rel in tracked_files(FLAG_ROOT):
+        if not rel.endswith(FLAG_SUFFIXES):
+            continue
+        text = read_tracked(rel, 'a flag source')
+        if text is None:
+            continue
+        try:
+            tree = ast.parse(text)
+        except SyntaxError as exc:
+            fail(f'{rel}: ast.parse failed: {exc}')
+        loops = loop_names(tree)
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            name = callee_name(node)
+            if name == 'ArgumentParser':
+                automatic_help = automatic_help or not any(
+                    keyword.arg == 'add_help' and isinstance(keyword.value, ast.Constant)
+                    and keyword.value.value is False for keyword in node.keywords)
+                continue
+            if name != 'add_argument':
+                continue
+            options, dynamic = option_strings(node, loops)
+            dynamic_calls += dynamic
+            help_value = help_cell(next((keyword.value for keyword in node.keywords
+                                         if keyword.arg == 'help'), None))
+            where = f'{rel}:{node.lineno}'
+            negative = any('BooleanOptionalAction' in ast.unparse(keyword.value)
+                           for keyword in node.keywords)
+            for option in options:
+                if not option.startswith('--'):
                     continue
-                if text.startswith(quote, k):
-                    return k + len(quote)
-                k += 1
-            return len(text)
-    return -1
+                rows.setdefault(option, [option, 'flag', where, help_value, ''])
+                if negative:
+                    alias = '--no-' + option[2:]
+                    rows.setdefault(alias, [alias, 'flag', where, help_value, ''])
+    if automatic_help:
+        rows.setdefault('--help', ['--help', 'flag', 'argparse (automatic option)',
+                                   'show this help message and exit', ''])
+    return rows, dynamic_calls
 
 
-def call_text(text, start):
-    """The source text of the add_argument call that opens at an offset."""
+# ------------------------------------------------- environment: C/C++ runtime
+
+
+def macro_body(text, start):
+    """The text of a macro definition, with backslash continuations joined."""
+    lines = []
+    for line in text[start:].splitlines()[1:]:
+        lines.append(line)
+        if not line.rstrip().endswith('\\'):
+            break
+    return '\n'.join(lines)
+
+
+def split_arguments(text):
+    """The text of a call's arguments, split at top-level commas."""
+    return [text[start:stop] for start, stop in argument_spans(text, 0, len(text))]
+
+
+def argument_spans(text, open_paren, stop):
+    """The absolute (start, stop) span of each argument of one call."""
+    spans = []
+    depth = 0
+    start = open_paren
+    i = open_paren
+    while i < stop:
+        char = text[i]
+        if char == '"':
+            i += 1
+            while i < stop and text[i] != '"':
+                i += 2 if text[i] == '\\' else 1
+        elif char in '([{':
+            depth += 1
+        elif char in ')]}':
+            depth -= 1
+        elif char == ',' and depth == 0:
+            spans.append((start, i))
+            start = i + 1
+        i += 1
+    spans.append((start, stop))
+    return spans
+
+
+def forwarded_parameter(parameters, body):
+    """The index of the `const char*` parameter that the body gives to getenv.
+
+    Only such a function is an environment switch reader: a helper that calls
+    getenv with its own literal is no wrapper, and a literal in one of its other
+    arguments is a label, not a switch name.
+    """
+    names = [part.strip().split()[-1].lstrip('*') if part.strip() else ''
+             for part in split_arguments(parameters)]
+    for match in re.finditer(r'\b(?:getenv|std::getenv)\s*\(\s*([A-Za-z_]\w*)\s*\)', body):
+        if match.group(1) in names:
+            return names.index(match.group(1))
+    return None
+
+
+def env_helpers(text):
+    """The functions and macros of this file that read the name they are given."""
+    helpers = {}
+    for match in CF_MACRO_DEF.finditer(text):
+        end = text.find('\n', match.start())
+        head = text[match.start():end if end > 0 else len(text)]
+        body = head + macro_body(text, match.start())
+        params = re.match(r'#[ \t]*define[ \t]+\w+[ \t]*\(([^)]*)\)', head)
+        if params is None or not CF_BODY_ENV.search(body):
+            continue
+        index = forwarded_parameter(params.group(1), body)
+        if index is not None:
+            helpers[match.group(1)] = index
+    for match in CF_FUNCTION_DEF.finditer(text):
+        depth = 0
+        for index, char in enumerate(text[match.end():]):
+            if char == '{':
+                depth += 1
+            elif char == '}':
+                depth -= 1
+                if depth == 0:
+                    body = text[match.end():match.end() + index]
+                    if CF_BODY_ENV.search(body):
+                        position = forwarded_parameter(match.group(2), body)
+                        if position is not None:
+                            helpers[match.group(1)] = position
+                    break
+    return helpers
+
+
+def header_helpers(text, helpers_by_header):
+    """The helpers of this file plus the helpers of each header it includes."""
+    helpers = env_helpers(text)
+    for path in CF_INCLUDE.findall(text):
+        for name, index in helpers_by_header.get(path.split('/')[-1], {}).items():
+            helpers.setdefault(name, index)
+    return helpers
+
+
+def matching_paren(text, start):
+    """The offset of the ')' that closes the '(' at start, or the file end."""
     depth = 0
     i = start
     while i < len(text):
-        ch = text[i]
-        if ch == '#':
-            end = text.find('\n', i)
-            return text[start:(len(text) if end < 0 else end)]
-        end = string_end(text, i)
-        if end > 0:
-            i = end
-            continue
-        if ch == '(':
+        char = text[i]
+        if char == '"':
+            i += 1
+            while i < len(text) and text[i] != '"':
+                i += 2 if text[i] == '\\' else 1
+        elif char == '(':
             depth += 1
-        elif ch == ')':
+        elif char == ')':
             depth -= 1
             if depth == 0:
-                return text[start:i + 1]
+                return i
         i += 1
-    return text[start:]
+    return len(text)
 
 
-def help_text(segment):
-    """The help= text of an add_argument call, or an empty string."""
-    match = HELP_RE.search(segment)
-    if not match:
-        return ''
-    i = match.end()
-    parts = []
-    while i < len(segment):
-        if segment[i] in ' \t\r\n(':
-            i += 1
+def helper_name_reads(text, helpers):
+    """Every literal name given to one of these helpers, with its offset.
+
+    Only the argument that the helper forwards to getenv counts. A literal in
+    another argument is a label, as in `spu_lockguard_check(ctx, ea, ls, 64,
+    "PUTLLC")`, which reads `SPU_LOCKGUARD` from its own literal instead.
+    """
+    found = []
+    for helper, index in helpers.items():
+        if helper in CF_KEYWORDS:
             continue
-        end = string_end(segment, i)
-        if end < 0:
-            break
-        parts.append(literal_body(segment[i:end]))
-        i = end
-    joined = ' '.join(' '.join(part.split()) for part in parts)
-    if len(joined) > MAX_HELP:
-        joined = joined[:MAX_HELP - 3] + '...'
-    return joined
-
-
-def literal_body(literal):
-    """The text inside one string literal, with escape sequences unwrapped."""
-    body = literal.lstrip(PREFIXES)
-    prefixes = literal[:len(literal) - len(body)].lower()
-    for quote in QUOTES:
-        if body.startswith(quote) and body.endswith(quote) and len(body) >= 2 * len(quote):
-            body = body[len(quote):-len(quote)]
-            break
-    else:
-        return body
-    if 'b' in prefixes or 'r' in prefixes:
-        return body
-    out = []
-    i = 0
-    while i < len(body):
-        if body[i] == '\\' and i + 1 < len(body):
-            nxt = body[i + 1]
-            out.append({'n': ' ', 't': ' ', 'r': '', '"': '"', "'": "'", '\\': '\\'}.get(nxt, nxt))
-            i += 2
-            continue
-        out.append(body[i])
-        i += 1
-    return ''.join(out)
-
-
-def scan_names(roots, pattern, kind, with_help):
-    """One row per name at its first read site: name, kind, path:line, help, page."""
-    rows = {}
-    for rel, text in text_files(roots):
-        for match in pattern.finditer(text):
-            name = match.group(1)
-            if name in rows:
+        for match in re.finditer(r'\b' + re.escape(helper) + r'[ \t]*\(', text):
+            if text[match.end():match.end() + 1] == ';':      # a declaration, not a call
                 continue
-            rows[name] = [name, kind, f'{rel}:{line_of(text, match.start())}',
-                          help_text(call_text(text, match.start())) if with_help else '', '']
+            closing = matching_paren(text, match.end() - 1)
+            spans = argument_spans(text, match.end(), closing)
+            if index >= len(spans):
+                continue
+            start, stop = spans[index]
+            literal = re.fullmatch(r'[ \t]*"([A-Z][A-Z0-9_]{1,62})"[ \t]*', text[start:stop])
+            if literal:
+                found.append((literal.group(1), start + literal.start(1)))
+    return found
+
+
+def scan_runtime_env():
+    """Environment names read in the C/C++ source of src/ and vendor/ps3recomp/."""
+    rows = {}
+
+    def add(rel, text, offset, name):
+        if ENV_NAME.fullmatch(name):
+            rows.setdefault(name, [name, 'env', f'{rel}:{line_of(text, offset)}', '', ''])
+
+    sources = {}
+    for root in ENV_ROOTS:
+        for rel in tracked_files(root):
+            if not rel.endswith(CF_SUFFIXES) or rel.startswith(TOOL_ROOT):
+                continue
+            text = read_tracked(rel, 'a runtime environment reader')
+            if text is not None:
+                sources[rel] = text
+    helpers_by_header = {}
+    for rel, text in sources.items():
+        if rel.endswith(HEADER_SUFFIXES):
+            name = rel.split('/')[-1]
+            merged = dict(helpers_by_header.get(name, {}))
+            merged.update(env_helpers(text))
+            helpers_by_header[name] = merged
+    for rel, text in sources.items():
+        for match in CF_DIRECT_ENV.finditer(text):
+            add(rel, text, match.start(1), match.group(1))
+        for match in CF_WINDOWS_ENV.finditer(text):
+            add(rel, text, match.start(1), match.group(1))
+        helpers = header_helpers(text, helpers_by_header)
+        if not helpers:
+            continue
+        # A file that reads the environment through a helper can also carry a
+        # name in a constant or in an array of names. Both reach getenv.
+        for match in CF_CONST_OPTION.finditer(text):
+            add(rel, text, match.start(1), match.group(1))
+        for match in CF_ARRAY_BODY.finditer(text):
+            for literal in re.finditer(r'"([A-Z][A-Z0-9_]{1,62})"', match.group(1)):
+                add(rel, text, match.start(1) + literal.start(1), literal.group(1))
+        for name, offset in helper_name_reads(text, helpers):
+            add(rel, text, offset, name)
     return rows
 
 
+def os_aliases(tree):
+    """The names that hold the os module and the names that hold os.environ.
+
+    `import os`, `import os as _os`, `from os import environ` and
+    `from os import environ as env` all give a name that reads the process
+    environment. An alias that the file never imports is no environment read.
+    """
+    modules, mappings, getters = set(), set(), set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == 'os':
+                    modules.add(alias.asname or 'os')
+        elif isinstance(node, ast.ImportFrom) and node.module == 'os':
+            for alias in node.names:
+                target = alias.asname or alias.name
+                if alias.name == 'environ':
+                    mappings.add(target)
+                elif alias.name == 'getenv':
+                    getters.add(target)
+    return modules, mappings, getters
+
+
+def env_read(node, modules, mappings, getters):
+    """(lookup kind, key node) for one literal environment read, else None."""
+    if isinstance(node, ast.Subscript):
+        base = node.value
+        if isinstance(base, ast.Name) and base.id in mappings:
+            return 'index', node.slice
+        if isinstance(base, ast.Attribute) and base.attr == 'environ' \
+                and isinstance(base.value, ast.Name) and base.value.id in modules:
+            return 'index', node.slice
+        return None
+    if not isinstance(node, ast.Call) or not node.args:
+        return None
+    func = node.func
+    if isinstance(func, ast.Name) and func.id in getters:
+        return 'call', node.args[0]
+    if not isinstance(func, ast.Attribute):
+        return None
+    base = func.value
+    if isinstance(base, ast.Attribute) and base.attr == 'environ' and func.attr == 'get' \
+            and isinstance(base.value, ast.Name) and base.value.id in modules:
+        return 'call', node.args[0]
+    if isinstance(base, ast.Name) and base.id in modules and func.attr == 'getenv':
+        return 'call', node.args[0]
+    return None
+
+
+def scan_python_env(root, kind):
+    """Environment names read by a literal os.environ or os.getenv in Python files.
+
+    The scan uses ast, so a C fixture string that embeds getenv inside a Python
+    file adds no name: only a real lookup call counts.
+    """
+    rows = {}
+    for rel in tracked_files(root):
+        if not rel.endswith(FLAG_SUFFIXES):
+            continue
+        text = read_tracked(rel, f'a {kind} environment reader')
+        if text is None:
+            continue
+        try:
+            tree = ast.parse(text)
+        except SyntaxError as exc:
+            fail(f'{rel}: ast.parse failed: {exc}')
+        modules, mappings, getters = os_aliases(tree)
+        for node in ast.walk(tree):
+            found = env_read(node, modules, mappings, getters)
+            if found is None:
+                continue
+            key = found[1]
+            if not (isinstance(key, ast.Constant) and isinstance(key.value, str)):
+                continue
+            name = key.value
+            if WINDOWS_NAME.fullmatch(name):
+                rows.setdefault(name, [name, kind, f'{rel}:{key.lineno}', '', ''])
+    return rows
+
+
+# --------------------------------------------------------- documentation scan
+
+
 def doc_blob():
-    """Every documentation page except this generated one, and where each page starts."""
+    """Every tracked documentation page except this one, and where each page starts."""
     pages = []
     offsets = []
     position = 0
-    skip = PAGE.relative_to(ROOT).as_posix()
-    for rel, text in text_files(DOC_ROOTS):
-        if rel == skip or not rel.endswith('.md'):
+    for rel in tracked_files(DOC_ROOT):
+        if rel == PAGE_REL or not rel.endswith(DOC_SUFFIXES):
+            continue
+        text = read_tracked(rel, 'a documentation page')
+        if text is None:
             continue
         offsets.append((position, rel))
         pages.append(text + '\0')
@@ -166,16 +510,31 @@ def doc_blob():
     return ''.join(pages), offsets
 
 
-def attach_docs(rows, blob, offsets):
-    """Record the first page that names each switch; a NUL separator blocks cross-page hits."""
-    for name, row in rows.items():
-        index = blob.find(name)
+def first_page(blob, offsets, name):
+    """The first page that holds the name as one complete token."""
+    start = 0
+    while True:
+        index = blob.find(name, start)
         if index < 0:
-            continue
-        for start, rel in offsets:
-            if start > index:
-                break
-            row[4] = rel
+            return ''
+        before = blob[index - 1] if index else ''
+        after = blob[index + len(name)] if index + len(name) < len(blob) else ''
+        if before not in TOKEN_CHARS and after not in TOKEN_CHARS:
+            page = ''
+            for offset, rel in offsets:
+                if offset > index:
+                    break
+                page = rel
+            return page
+        start = index + 1
+
+
+def attach_docs(rows, blob, offsets):
+    for row in rows.values():
+        row[4] = first_page(blob, offsets, row[0])
+
+
+# ----------------------------------------------------------------- page build
 
 
 def cell(text):
@@ -184,7 +543,7 @@ def cell(text):
 
 
 def code_span(text):
-    """Markdown code span; double delimiters keep a help text that has a backtick."""
+    """Markdown code span; doubled delimiters keep a text that has a backtick."""
     text = cell(text)
     pad = ' ' if '`' in text else ''
     fence = '``' if '`' in text else '`'
@@ -192,61 +551,108 @@ def code_span(text):
 
 
 def row_line(row):
-    """One table row. Help text goes in a code span so a source `<` or `*` stays text."""
+    """One table row. Help text goes in a code span, so a source `<` or `*` stays text."""
     cells = [code_span(row[0]), row[1], cell(row[2]),
              code_span(row[3]) if row[3] else '',
              code_span(row[4]) if row[4] else '']
     return '| ' + ' | '.join(cells) + ' |'
 
 
-def render(flag_rows, env_rows):
-    flags = sorted(flag_rows.values())
-    env = sorted(env_rows.values())
-    documented = sum(1 for row in flags + env if row[4])
-    header = ['| Name | Kind | First read | Help | Documented in |',
-              '|---|---|---|---|---|']
+HEADER = ['| Name | Kind | First read | Help | First mention |', '|---|---|---|---|---|']
+
+
+def table(title, intro, rows):
+    return ['', '## ' + title, ''] + intro + [''] + HEADER + [row_line(row) for row in rows]
+
+
+def render(tables, dynamic_calls):
+    all_rows = [row for rows in tables.values() for row in rows.values()]
+    documented = sum(1 for row in all_rows if row[4])
     lines = [
         '# Launcher flags and environment switches',
         '',
         'Generated page. Do not edit it by hand.',
         'Regenerate the page from the repository root: `python scripts/list_switches.py`.',
-        'The scan reads source text under `scripts/`, `src/` and `vendor/ps3recomp/` only.',
-        'Each row names one switch, the first source line that reads it, and the first',
-        ' page under `docs/` that names it. An empty cell means: no help text, or no page.',
-        'Source-audit CI runs `python scripts/list_switches.py --check`.',
-        'A switch change fails that check until this page is regenerated.',
+        'This page is a source inventory. It lists the switch names that the scan finds in the',
+        'tracked source text. It is not a manual and it is not proven to be complete.',
+        'The scan reads tracked regular files only: it takes the file list from `git ls-files`,',
+        'selects the file type before it reads, skips a path that the working tree holds as a',
+        'link, and stops when a selected file cannot be read. It never opens an ignored or',
+        'untracked file, never imports a scanned file, and never reads an environment value of',
+        'this process. An empty cell means: no help text, or no mention.',
         '',
-        'Scan result: {} launcher flags and {} environment switches.'.format(len(flags), len(env)),
-        '{} rows name a documentation page. {} rows name none.'.format(
-            documented, len(flags) + len(env) - documented),
+        'The `First mention` column gives the first page under `docs/` that holds the switch',
+        'name as one complete token, in repository path order. A mention only helps you',
+        'navigate. It can belong to another command that uses the same flag name, and it does',
+        'not establish that the page documents the switch, its default, or its effect.',
         '',
-        '## Launcher flags',
+        'Scan result: {} switch names in {} tables.'.format(len(all_rows), len(tables)),
+        '{} rows have a complete mention. {} rows have none.'.format(documented, len(all_rows) - documented),
         '',
-        'Long `argparse` options under `scripts/`. Several scripts can define one name.',
-        'A row shows the first definition in repository path order and its `help=` text.',
+        'Exclusions of the scan:',
         '',
-        *header,
+        '- A flag whose option string is a variable or a computed expression is missed, except',
+        '  a loop over a literal list of names. {} scanned `add_argument` call has such an'.format(dynamic_calls),
+        '  option string.',
+        '- Short options such as `-f` are not listed. The scan lists long options, the negative',
+        '  form of `argparse.BooleanOptionalAction`, and the automatic `--help` of `argparse`.',
+        '- `--help` is one row for every parser, not one row per script.',
+        '- A flag of a vendor tool under `vendor/ps3recomp/tools/` is not listed.',
+        '- An environment name built at runtime, or read through a variable or an array that the',
+        '  scan cannot follow to a literal, is not listed. A C/C++ wrapper counts when the same',
+        '  file or an included header defines it and its body hands its own `const char*`',
+        '  parameter to `getenv`. Only the argument in that parameter position counts: a literal',
+        '  in another argument is a label, not a switch name. The scan also reads a name held by',
+        '  a `const char*` constant or by an array of names in such a file.',
+        '- A Python environment read of a vendor tool is its own table. A Python environment',
+        '  read under `scripts/` selects a host build tool or a local path, not a game switch.',
+        '- `SDL_getenv` does not occur in this repository.',
+        '- A help text longer than {} characters is cut with `...`.'.format(MAX_HELP),
+        '- Only a plain literal `help=` value prints as plain help text. A formatted or',
+        '  computed value prints as its source expression with the marker',
+        '  `(source expression)`. The scan never runs a scanned script, so it cannot know the',
+        '  value of an expression. That marker is not part of real `--help` output.',
+        '',
     ]
-    lines += [row_line(row) for row in flags]
-    lines += ['', '## Environment switches', '',
-              'Names read with `getenv` in `src/` and `vendor/ps3recomp/`.',
-              'A row shows the first read in repository path order. The Help column stays',
-              'empty: a switch read with `getenv` has no help text in the source.',
-              '`docs/OPERATIONS.md` explains the effect of each documented name.',
-              '',
-              *header]
-    lines += [row_line(row) for row in env]
+    lines += table(
+        'Launcher flags',
+        ['Long options of `argparse`, read from the `add_argument` call nodes under `scripts/`',
+         'with `ast`. Several scripts can define one name. A row shows the first definition in',
+         'repository path order and the `help=` text of that call.'],
+        sorted(tables['flag'].values()))
+    lines += table(
+        'Runtime environment switches',
+        ['Environment names read in the C/C++ source of `src/` and `vendor/ps3recomp/`:',
+         '`getenv`, `GetEnvironmentVariable`, the wrapper functions and macros that hand their',
+         'own name parameter to `getenv`, such as `rsx_env_once`, `startup_option`, `option` and',
+         '`flag`, and the names held by a `const char*` constant or a name array in a file that',
+         'reads the environment through such a wrapper.'],
+        sorted(tables['env'].values()))
+    lines += table(
+        'Vendor tool environment switches',
+        ['Literal `os.environ` and `os.getenv` reads in the Python tools under',
+         '`vendor/ps3recomp/tools/`.'],
+        sorted(tables['env tool'].values()))
+    lines += table(
+        'Host build variables of the scripts',
+        ['Literal `os.environ` and `os.getenv` reads in the Python files under `scripts/`.',
+         'These select a host build tool or a local path of a check. They are not launcher',
+         'switches of the game.'],
+        sorted(tables['env host'].values()))
     lines.append('')
-    return '\n'.join(lines), len(flags), len(env), documented
+    return '\n'.join(lines), len(all_rows), documented
 
 
 def scan():
-    flags = scan_names(FLAG_ROOTS, FLAG_RE, 'flag', True)
-    env = scan_names(ENV_ROOTS, ENV_RE, 'env', False)
+    flags, dynamic_calls = scan_flags()
+    tables = {'flag': flags,
+              'env': scan_runtime_env(),
+              'env tool': scan_python_env(TOOL_ROOT, 'env tool'),
+              'env host': scan_python_env(FLAG_ROOT, 'env host')}
     blob, offsets = doc_blob()
-    attach_docs(flags, blob, offsets)
-    attach_docs(env, blob, offsets)
-    return render(flags, env)
+    for rows in tables.values():
+        attach_docs(rows, blob, offsets)
+    return render(tables, dynamic_calls)
 
 
 def main():
@@ -254,15 +660,16 @@ def main():
     parser.add_argument('--check', action='store_true',
                         help='compare docs/reference/SWITCHES.md with the scan and exit 1 on a difference')
     args = parser.parse_args()
-    text, flags, env, documented = scan()
-    print(f'{flags} flags; {env} environment switches; {documented} rows with a documentation page')
+    text, total, documented = scan()
+    print(f'{total} switch names; {documented} rows have a complete documentation mention')
+    hint = 'run: python scripts/list_switches.py'
     if not args.check:
         PAGE.parent.mkdir(parents=True, exist_ok=True)
         PAGE.write_bytes(text.encode('utf-8'))
-        print(f'wrote {PAGE.relative_to(ROOT).as_posix()}')
+        print(f'wrote {PAGE_REL}')
         return
     if not PAGE.is_file():
-        print(f'missing page: {PAGE.relative_to(ROOT).as_posix()}')
+        print(f'missing page: {PAGE_REL}; {hint}')
         raise SystemExit(1)
     page = PAGE.read_bytes().decode('utf-8').replace('\r\n', '\n').splitlines()
     wanted = text.splitlines()
@@ -276,7 +683,7 @@ def main():
                 break
     if diffs:
         print('\n'.join(diffs))
-        print('the page differs from the scan; run: python scripts/list_switches.py')
+        print(f'the page differs from the scan; {hint}')
         raise SystemExit(1)
     print('PASS: docs/reference/SWITCHES.md matches the scan')
 
