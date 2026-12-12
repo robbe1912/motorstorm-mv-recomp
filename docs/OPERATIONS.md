@@ -592,12 +592,19 @@ constants and runs a bounded TOC-relative reader scan for the eight words, GOT
 verified linker TOC-switch stubs `std r2, 0x28(r1); addis; addi; b dst` outside
 all function spans and `.opd` entries whose only entries are caller-TOC-matched
 `bl` calls followed by `ld r2, 0x28(r1)` with no fallthrough except verified
-noreturn C++ unwind epilogues, ELFv1 ABI `ld r2, 0x28(r1)` restores, ELFv1
-indirect-call `lwz r2, 4(rX)` descriptor loads, and `ld r2` in
-`.longjmp`/`._Unwind_*`), rejects cross-TOC direct branches and cross-TOC
-function fallthroughs outside verified stubs (the word before a function of the
-other TOC decides, in the sized span of the previous function or in the gap
-after it), and rejects paired or reserved forms and update forms on `r2`.
+noreturn C++ unwind epilogues, ELFv1 ABI `ld r2, 0x28(r1)` restores that follow
+`bctrl` (with `std r2, 0x28(r1)` in the function), a verified stub `bl`, or a
+`.sceStub.text` `bl` with no direct branch into the restore and no non-`r2`
+store to `[r1+0x28, r1+0x30)` in the function, ELFv1 indirect-call
+`lwz r2, 4(rX)` descriptor loads that reach `bctrl; ld r2, 0x28(r1)` (or
+`bctr` in `.sceStub.text`) without a branch or `r2` use in between, and `ld r2`
+in `.longjmp`/`._Unwind_*`), rejects conflicting `.opd` descriptors, unsized
+`.opd` entries whose TOC disagrees with or falls outside their owner region,
+direct `r2` accesses or roots past the owner function extent, cross-TOC direct
+branches, and cross-TOC function fallthroughs outside verified stubs (the word
+before a function of the other TOC decides, in the sized span of the previous
+function or in the gap after it), and rejects paired or reserved forms and
+update forms on `r2`.
 For every function that creates a
 non-`r2` TOC-relative root (`addi`, `addic`, `addic.`, `addis`, `mr`, or `mr.`),
 it runs a forward CFG dataflow pass across the whole function with no distance

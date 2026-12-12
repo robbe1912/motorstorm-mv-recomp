@@ -173,7 +173,14 @@ class Elf:
     def descriptors(self):
         """entry address -> TOC, from the descriptors of .opd: two words, entry and TOC."""
         section = self.section(".opd")
-        return dict(struct.iter_unpack(">II", self.read(section[3], section[5] & ~7)))
+        assert section[5] % 8 == 0, f".opd size 0x{section[5]:X} is not a multiple of 8"
+        tocs = {}
+        for entry, toc in struct.iter_unpack(">II", self.read(section[3], section[5])):
+            assert entry not in tocs or tocs[entry] == toc, (
+                f".opd entry 0x{entry:06X} has conflicting TOCs "
+                f"0x{tocs[entry]:06X} and 0x{toc:06X}")
+            tocs[entry] = toc
+        return tocs
 
 
 def sign16(value):
@@ -262,6 +269,9 @@ LI_R2_0 = 0x38400000  # li r2, 0 (initial TOC setup in _start)
 STD_R2_SAVE = 0xF8410028  # std r2, 0x28(r1) (ELFv1 ABI TOC save in linker cross-TOC stub)
 LD_R2_SAVE = 0xE8410028  # ld r2, 0x28(r1) (ELFv1 ABI TOC restore after call)
 LWZ_R2_4_R2 = 0x80420004  # lwz r2, 4(r2) (_start descriptor TOC load)
+BCTR = 0x4E800420  # bctr (indirect tail branch in .sceStub.text)
+BCTRL = 0x4E800421  # bctrl (ELFv1 indirect call through function descriptor)
+R1_STORE_WIDTH = {36: 4, 37: 4, 38: 1, 39: 1, 44: 2, 45: 2, 52: 4, 53: 4, 54: 8, 55: 8}
 NORETURN_UNWIND = frozenset({"._Unwind_Resume", ".__cxa_rethrow", ".__cxa_call_unexpected"})
 OPERANDS = {}
 STATS = {"visits": 0}
@@ -615,11 +625,75 @@ def track(decoder, function, words, displacement):
     return sorted(hits), sorted(unresolved)
 
 
+def is_non_r2_slot_store(word):
+    """True when `word` is a D/DS/stmw store through r1 overlapping [r1+0x28, r1+0x30) other
+    than `std r2, 0x28(r1)`."""
+    if word == STD_R2_SAVE:
+        return False
+    op, rt, ra, _ = fields(word)
+    if ra != 1:
+        return False
+    if op in R1_STORE_WIDTH:
+        lo = sign16(word & 0xFFFF)
+        hi = lo + R1_STORE_WIDTH[op]
+    elif op == 47:  # stmw
+        lo = sign16(word & 0xFFFF)
+        hi = lo + 4 * (32 - rt)
+    elif op == 62 and (word & 3) < 2:  # std / stdu
+        lo = sign16(word & 0xFFFC)
+        hi = lo + 8
+    else:
+        return False
+    return lo < 0x30 and hi > 0x28
+
+
+def touches_r2(word):
+    """Conservative check: True if `word` may read or write r2, execute a trap/syscall/op-19
+    control transfer, or use an unmodeled string or paired-single instruction."""
+    if word == NOP_WORD:
+        return False
+    if root_offset(word) is not None:
+        return True
+    op, rt, ra, rb = fields(word)
+    if op in (17, 19):
+        return True
+    if op in (2, 3) and ra == 2:
+        return True
+    if op in D_FORM:
+        if ra == 2:
+            return True
+        if op in (12, 13, 14, 15) and rt == 2:
+            return True
+        if op in D_GPR_LOADS and (rt == 2 or (op == 46 and rt <= 2)):
+            return True
+        if op in (36, 37, 38, 39, 44, 45, 47) and (rt == 2 or (op == 47 and rt <= 2)):
+            return True
+    elif op in DS_FORM:
+        if ra == 2 or rt == 2:
+            return True
+    elif op in PSQ and ra == 2:
+        return True
+    elif op in OTHER_ARITHMETIC:
+        srcs, _ = other_arith_io(word)
+        if 2 in srcs or other_arith_write(word) == 2:
+            return True
+    elif op == 31:
+        xo = (word >> 1) & 0x3FF
+        if xo in (597, 725):
+            if ra == 2 or 2 in string_regs(rt, rb):
+                return True
+        elif xo in (533, 661) or 2 in (rt, ra, rb):
+            return True
+    return False
+
+
 def verify_toc_flow(start_entry, start_init_verified, verified_stubs, direct_edges, in_edges,
                     starts, names, spans, tocs, exec_starts, sce_range,
-                    word_at, in_non_exec, owner):
+                    word_at, in_non_exec, owner,
+                    fn_end=None, ld_r2_sites=(), opd_toc_loads=(), slot_stores=(), std_r2_fns=()):
     """Verify complete direct-branch and fallthrough entry flow for _start TOC initialization,
-    every accepted linker TOC-switch stub, and all direct branches across executable sections.
+    every accepted linker TOC-switch stub, unsized .opd entries, ABI TOC restores, descriptor
+    TOC loads, and all direct branches across executable sections.
     Returns a list of (address, reason) violations."""
     issues = []
     if start_init_verified:
@@ -688,6 +762,88 @@ def verify_toc_flow(start_entry, start_init_verified, verified_stubs, direct_edg
         last_word = word_at(nxt - 4)
         if last_word is not None and falls_through(last_word):
             issues.append((nxt - 4, "cross-TOC function fallthrough"))
+
+    # G2: every .opd entry outside the sized function symbols must lie inside an executable
+    # function region whose owner holds the same TOC.
+    start_set = set(starts)
+    for entry, toc in sorted(tocs.items()):
+        if entry in start_set:
+            continue
+        own = owner(entry)
+        if (entry & 3) or in_non_exec(entry) or word_at(entry) is None or own is None:
+            issues.append((entry, "unsized .opd entry outside executable function region"))
+        elif fn_end is not None and entry >= fn_end(own):
+            issues.append((entry, "unsized .opd entry past owner function extent"))
+        elif tocs.get(own) != toc:
+            issues.append((entry, "unsized .opd entry TOC disagrees with owner region"))
+
+    # Every `ld r2, 0x28(r1)` must follow `bctrl`, `bl <verified stub>`, or `bl <.sceStub.text>`
+    # with no direct branch landing on it, and its function must not clobber [r1+0x28, r1+0x30).
+    ld_owners = set()
+    std_r2_set = set(std_r2_fns)
+    for addr in ld_r2_sites:
+        own = owner(addr)
+        if own is not None:
+            ld_owners.add(own)
+        if in_edges.get(addr):
+            issues.append((addr, "direct branch into ld r2, 0x28(r1)"))
+        if addr in exec_starts or in_non_exec(addr - 4):
+            issues.append((addr, "ld r2, 0x28(r1) not after TOC call or bctrl"))
+            continue
+        prev = word_at(addr - 4)
+        if prev == BCTRL:
+            if own not in std_r2_set:
+                issues.append((addr, "bctrl ld r2, 0x28(r1) without std r2, 0x28(r1)"))
+            continue
+        ok_bl = False
+        if prev is not None and (prev >> 26) == 18 and (prev & 1):
+            tgt = branch_target(prev, addr - 4)
+            if (tgt + 4) in verified_stubs or sce_start <= tgt < sce_end:
+                ok_bl = True
+        if not ok_bl:
+            issues.append((addr, "ld r2, 0x28(r1) not after TOC call or bctrl"))
+    for addr in slot_stores:
+        if owner(addr) in ld_owners:
+            issues.append((addr, "non-r2 store to TOC save slot in function with ld r2, 0x28(r1)"))
+
+    # Every `lwz r2, 4(rX)` descriptor TOC load must reach `bctrl; ld r2, 0x28(r1)` (directly or
+    # via one unconditional `b` in the same function), or `bctr` inside `.sceStub.text`, with no
+    # branch or `r2` use in between.
+    for addr in opd_toc_loads:
+        own = owner(addr)
+        if own is None or (fn_end is not None and addr >= fn_end(own)):
+            issues.append((addr, "lwz r2, 4(rX) outside function extent"))
+            continue
+        limit = fn_end(own) if fn_end is not None else None
+        ok_load = False
+        for step in range(1, 33):
+            cur = addr + 4 * step
+            if in_non_exec(cur) or owner(cur) != own or (limit is not None and cur >= limit):
+                break
+            w = word_at(cur)
+            if w is None:
+                break
+            if w == BCTRL:
+                nxt = cur + 4
+                if (not in_non_exec(nxt) and owner(nxt) == own
+                        and (limit is None or nxt < limit) and word_at(nxt) == LD_R2_SAVE):
+                    ok_load = True
+                break
+            if w == BCTR and sce_start <= addr < sce_end:
+                ok_load = True
+                break
+            if (w >> 26) == 18 and not (w & 1):
+                tgt = branch_target(w, cur)
+                if (tgt is not None and owner(tgt) == own and owner(tgt + 4) == own
+                        and (limit is None or tgt + 4 < limit)
+                        and not in_non_exec(tgt) and not in_non_exec(tgt + 4)
+                        and word_at(tgt) == BCTRL and word_at(tgt + 4) == LD_R2_SAVE):
+                    ok_load = True
+                break
+            if branch_target(w, cur) is not None or not falls_through(w) or touches_r2(w):
+                break
+        if not ok_load:
+            issues.append((addr, "lwz r2, 4(rX) does not reach bctrl; ld r2, 0x28(r1)"))
     return issues
 
 
@@ -774,9 +930,20 @@ def check_sites(path):
     stub_hi_neg = (15 << 26) | (2 << 21) | (2 << 16) | hi_neg  # addis r2, r2, -1
     stub_lo_neg = (14 << 26) | (2 << 21) | (2 << 16) | lo_neg  # addi  r2, r2, +0x598
 
+    exec_ends = [header[3] + header[5] for header in elf.headers if header[2] & 0x4 and header[3]]
+    exec_ends += [segment[3] + segment[5] for segment in elf.loads if segment[1] & 1]
+
+    def function_end(function):
+        """The start of the next function symbol, or the end of the executable section or the
+        segment of the function: the last function does not run into the data that follows."""
+        following = bisect.bisect_right(starts, function)
+        end = min(end for end in exec_ends if function < end)
+        return min(starts[following], end) if following < len(starts) else end
+
     hits, unknown, targets, roots = [], [], set(), defaultdict(set)
     direct_edges, in_edges = [], defaultdict(list)
     verified_stubs, start_init_verified = {}, False
+    ld_r2_sites, opd_toc_loads, slot_stores, std_r2_sites = [], [], [], []
     for segment in elf.loads:
         if not segment[1] & 1:  # PF_X
             continue
@@ -798,6 +965,10 @@ def check_sites(path):
                 edge = (address, target, opcode, word & 1, next_word)
                 direct_edges.append(edge)
                 in_edges[target].append(edge)
+            if word == STD_R2_SAVE:
+                std_r2_sites.append(address)
+            elif is_non_r2_slot_store(word):
+                slot_stores.append(address)
             if index in verified_start_init:
                 continue
             # Verify _start's 4-instruction initial descriptor TOC load strictly at e_entry's
@@ -823,11 +994,11 @@ def check_sites(path):
                        if index + 2 < seg_n and (seg_words[index + 2] >> 26) == 18
                        and not (seg_words[index + 2] & 1) else None)
                 stub_slots = (address - 4, address, address + 4, address + 8)
-                if (index > 0 and not in_non_exec_section(address - 4)
-                        and seg_words[index - 1] == STD_R2_SAVE
+                if (index > 0 and seg_words[index - 1] == STD_R2_SAVE
                         and index + 2 < seg_n and seg_words[index + 1] == expected_lo
                         and dst is not None and tocs.get(dst) == expected_dst
-                        and not any(slot in tocs or slot in start_set or in_function_span(slot)
+                        and not any(in_non_exec_section(slot) or slot in tocs
+                                    or slot in start_set or in_function_span(slot)
                                     for slot in stub_slots)):
                     verified_stubs[address] = (expected_src, expected_dst, dst)
                     continue
@@ -846,8 +1017,8 @@ def check_sites(path):
                     unknown.append((address, "unrecognized r2 arithmetic"))
                 else:
                     fn = owner(address)
-                    if fn is None:
-                        unknown.append((address, "root outside any function"))
+                    if fn is None or address >= function_end(fn):
+                        unknown.append((address, "root outside function extent"))
                     else:
                         roots[fn].add(root)
                 continue
@@ -864,11 +1035,17 @@ def check_sites(path):
                     elif opcode in D_GPR_LOADS and (rt == 2 or (opcode == 46 and rt <= 2)):
                         unknown.append((address, f"{D_FORM[opcode]} into r2"))
                     else:
-                        displacement = sign16(field)
-                        width = d_width(opcode, rt)
-                        hits.append((address, D_FORM[opcode], displacement, width))
+                        fn = owner(address)
+                        if fn is None or address >= function_end(fn):
+                            unknown.append((address, "direct r2 access outside function extent"))
+                        else:
+                            displacement = sign16(field)
+                            width = d_width(opcode, rt)
+                            hits.append((address, D_FORM[opcode], displacement, width))
                 elif opcode in D_GPR_LOADS and (rt == 2 or (opcode == 46 and rt <= 2)):
-                    if not is_abi_opd_toc_load(word):
+                    if is_abi_opd_toc_load(word):
+                        opd_toc_loads.append(address)
+                    else:
                         unknown.append((address, f"{D_FORM[opcode]} into r2"))
             elif opcode in DS_FORM:
                 mnemonic, displacement, width = decode_ds(word)
@@ -880,14 +1057,20 @@ def check_sites(path):
                     elif opcode == 58 and rt == 2:
                         unknown.append((address, f"{mnemonic} into r2"))
                     else:
-                        hits.append((address, mnemonic, displacement, width))
+                        fn = owner(address)
+                        if fn is None or address >= function_end(fn):
+                            unknown.append((address, "direct r2 access outside function extent"))
+                        else:
+                            hits.append((address, mnemonic, displacement, width))
                 elif opcode == 58 and rt == 2:
                     fn_name = names.get(owner(address), "")
                     is_unwind_or_longjmp = (word & 3 == 0 and (
                         fn_name == ".longjmp" or fn_name.startswith("._Unwind_")))
                     if not width:
                         unknown.append((address, "reserved DS form"))
-                    elif word != LD_R2_SAVE and not is_unwind_or_longjmp:
+                    elif word == LD_R2_SAVE:
+                        ld_r2_sites.append(address)
+                    elif not is_unwind_or_longjmp:
                         unknown.append((address, f"{mnemonic} into r2"))
             elif opcode in PSQ and ra == 2:
                 unknown.append((address, "paired single"))
@@ -924,10 +1107,17 @@ def check_sites(path):
         except AssertionError:
             return None
 
+    std_r2_fns = {
+        owner(addr) for addr in std_r2_sites
+        if (addr + 4) not in verified_stubs
+        and owner(addr) is not None and addr < function_end(owner(addr))
+    }
     flow_issues = verify_toc_flow(
         start_entry, start_init_verified, verified_stubs, direct_edges, in_edges,
         starts, names, spans, tocs, exec_starts, sce_range,
-        safe_word, in_non_exec_section, owner)
+        safe_word, in_non_exec_section, owner,
+        fn_end=function_end, ld_r2_sites=ld_r2_sites,
+        opd_toc_loads=opd_toc_loads, slot_stores=slot_stores, std_r2_fns=std_r2_fns)
     unknown.extend(flow_issues)
     assert not unknown, ("unresolved direct r2 use or TOC switch: "
                          f"{[f'0x{a:06X} {m}' for a, m in unknown[:24]]}")
@@ -946,16 +1136,6 @@ def check_sites(path):
 
     # 2b. Track every function that creates a non-r2 TOC-relative address across its full
     # intra-procedural CFG with no distance window.
-    exec_ends = [header[3] + header[5] for header in elf.headers if header[2] & 0x4 and header[3]]
-    exec_ends += [segment[3] + segment[5] for segment in elf.loads if segment[1] & 1]
-
-    def function_end(function):
-        """The start of the next function symbol, or the end of the executable section or the
-        segment of the function: the last function does not run into the data that follows."""
-        following = bisect.bisect_right(starts, function)
-        end = min(end for end in exec_ends if function < end)
-        return min(starts[following], end) if following < len(starts) else end
-
     def function_words(function):
         return elf.words_range(function, function_end(function) - function)
 
@@ -1243,13 +1423,19 @@ def track_self_test():
         idx = bisect.bisect_right(tf_starts, addr) - 1
         return tf_starts[idx] if idx >= 0 else None
 
-    def tf_check(edges, words_map=tf_words, start_ok=True, tocs=tf_tocs, non_exec=lambda _: False):
+    tf_ends = {0x10240: 0x20000, 0x20000: 0x30000, 0x30000: 0x30100}
+
+    def tf_check(edges, words_map=tf_words, start_ok=True, tocs=tf_tocs, non_exec=lambda _: False,
+                 fn_end=None, ld_r2_sites=(), opd_toc_loads=(), slot_stores=(), std_r2_fns=()):
         iedges = defaultdict(list)
         for edge in edges:
             iedges[edge[1]].append(edge)
         return verify_toc_flow(
             0x10240, start_ok, tf_stubs, edges, iedges, tf_starts, tf_names, tf_spans, tocs,
-            {0x10240}, (0x40000, 0x40100), lambda a: words_map.get(a), non_exec, tf_owner)
+            {0x10240}, (0x40000, 0x40100), lambda a: words_map.get(a), non_exec, tf_owner,
+            fn_end=fn_end or (lambda fn: tf_ends.get(fn, 0x50000)),
+            ld_r2_sites=ld_r2_sites, opd_toc_loads=opd_toc_loads,
+            slot_stores=slot_stores, std_r2_fns=std_r2_fns)
 
     good_bl = (0x20008, 0x20020, 18, 1, LD_R2_SAVE)
     good_tail = (0x2002C, 0x30000, 18, 0, None)
@@ -1285,6 +1471,78 @@ def track_self_test():
                     non_exec=lambda a: a == 0x2FFFC) == []
     assert tf_check([good_bl, good_tail], words_map=tf_gap,
                     tocs={0x10240: TOC, 0x20000: TOC, 0x30000: TOC}) == []
+    # G2: unsized .opd entries must lie inside an executable owner region with the same TOC.
+    assert tf_check([good_bl, good_tail],
+                    words_map={**tf_words, 0x20040: NOP_WORD},
+                    tocs={**tf_tocs, 0x20040: OTHER_TOC}) == [
+        (0x20040, "unsized .opd entry TOC disagrees with owner region")]
+    assert tf_check([good_bl, good_tail],
+                    words_map={**tf_words, 0x20040: NOP_WORD},
+                    tocs={**tf_tocs, 0x20040: TOC}) == []
+    assert tf_check([good_bl, good_tail],
+                    words_map={**tf_words, 0x30100: NOP_WORD},
+                    tocs={**tf_tocs, 0x30100: OTHER_TOC}) == [
+        (0x30100, "unsized .opd entry past owner function extent")]
+    assert tf_check([good_bl, good_tail],
+                    words_map={**tf_words, 0x20040: NOP_WORD},
+                    tocs={**tf_tocs, 0x20040: TOC},
+                    non_exec=lambda a: a == 0x20040) == [
+        (0x20040, "unsized .opd entry outside executable function region")]
+    # ABI TOC restore (ld r2, 0x28(r1)) and save-slot store checks.
+    bl_to_stub = (18 << 26) | ((0x20020 - 0x20008) & 0x3FFFFFC) | 1
+    assert tf_check([good_bl, good_tail],
+                    words_map={**tf_words, 0x20008: bl_to_stub, 0x2000C: LD_R2_SAVE},
+                    ld_r2_sites=[0x2000C]) == []
+    assert tf_check([good_bl, good_tail, (0x20004, 0x2000C, 18, 0, None)],
+                    words_map={**tf_words, 0x20008: bl_to_stub, 0x2000C: LD_R2_SAVE},
+                    ld_r2_sites=[0x2000C]) == [
+        (0x2000C, "direct branch into ld r2, 0x28(r1)")]
+    assert tf_check([good_bl, good_tail],
+                    words_map={**tf_words, 0x20008: NOP_WORD, 0x2000C: LD_R2_SAVE},
+                    ld_r2_sites=[0x2000C]) == [
+        (0x2000C, "ld r2, 0x28(r1) not after TOC call or bctrl")]
+    assert tf_check([good_bl, good_tail],
+                    words_map={**tf_words, 0x20008: BCTRL, 0x2000C: LD_R2_SAVE},
+                    ld_r2_sites=[0x2000C]) == [
+        (0x2000C, "bctrl ld r2, 0x28(r1) without std r2, 0x28(r1)")]
+    assert tf_check([good_bl, good_tail],
+                    words_map={**tf_words, 0x20008: BCTRL, 0x2000C: LD_R2_SAVE},
+                    ld_r2_sites=[0x2000C], std_r2_fns={0x20000}) == []
+    assert tf_check([good_bl, good_tail],
+                    words_map={**tf_words, 0x20008: BCTRL, 0x2000C: LD_R2_SAVE},
+                    ld_r2_sites=[0x2000C], std_r2_fns={0x20000}, slot_stores=[0x20004]) == [
+        (0x20004, "non-r2 store to TOC save slot in function with ld r2, 0x28(r1)")]
+    assert not is_non_r2_slot_store(STD_R2_SAVE)
+    assert is_non_r2_slot_store((62 << 26) | (6 << 21) | (1 << 16) | 0x28)  # std r6, 0x28(r1)
+    assert is_non_r2_slot_store((36 << 26) | (3 << 21) | (1 << 16) | 0x2C)  # stw r3, 0x2C(r1)
+    assert is_non_r2_slot_store((62 << 26) | (2 << 21) | (1 << 16) | 0x29)  # stdu r2, 0x28(r1)
+    assert is_non_r2_slot_store((47 << 26) | (28 << 21) | (1 << 16) | 0x20)  # stmw r28, 0x20(r1)
+    assert not is_non_r2_slot_store((62 << 26) | (0 << 21) | (1 << 16) | 0x20)  # std r0, 0x20(r1)
+    # Descriptor TOC load (lwz r2, 4(rX)) straight-line window checks.
+    lwz_r2 = (32 << 26) | (2 << 21) | (10 << 16) | 4
+    b_to_14 = (18 << 26) | 8  # from 0x2000C -> 0x20014
+    lwz_from_r2 = (32 << 26) | (3 << 21) | (2 << 16) | 0x10
+    assert tf_check([good_bl, good_tail],
+                    words_map={**tf_words, 0x20004: lwz_r2, 0x20008: NOP_WORD,
+                               0x2000C: BCTRL, 0x20010: LD_R2_SAVE},
+                    opd_toc_loads=[0x20004]) == []
+    assert tf_check([good_bl, good_tail],
+                    words_map={**tf_words, 0x20004: lwz_r2, 0x20008: NOP_WORD,
+                               0x2000C: b_to_14, 0x20014: BCTRL, 0x20018: LD_R2_SAVE},
+                    opd_toc_loads=[0x20004]) == []
+    assert tf_check([good_bl, good_tail],
+                    words_map={**tf_words, 0x20004: lwz_r2, 0x20008: lwz_from_r2,
+                               0x2000C: BCTRL, 0x20010: LD_R2_SAVE},
+                    opd_toc_loads=[0x20004]) == [
+        (0x20004, "lwz r2, 4(rX) does not reach bctrl; ld r2, 0x28(r1)")]
+    assert tf_check([good_bl, good_tail],
+                    words_map={**tf_words, 0x20004: lwz_r2, 0x20008: BCTR},
+                    opd_toc_loads=[0x20004]) == [
+        (0x20004, "lwz r2, 4(rX) does not reach bctrl; ld r2, 0x28(r1)")]
+    assert tf_check([good_bl, good_tail],
+                    words_map={**tf_words, 0x20004: lwz_r2, 0x20008: BCTRL, 0x2000C: NOP_WORD},
+                    opd_toc_loads=[0x20004]) == [
+        (0x20004, "lwz r2, 4(rX) does not reach bctrl; ld r2, 0x28(r1)")]
     # 12. Direct branch targets: BD is a signed 16-bit byte offset, LI is a signed 26-bit byte
     # offset, and AA selects absolute addressing.
     assert branch_target((18 << 26) | 8, 0x1000) == 0x1008
