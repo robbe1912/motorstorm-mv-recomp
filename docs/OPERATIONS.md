@@ -587,11 +587,16 @@ line. Mutants of each rule must fail. The command
 with `--elf <debug ELF>` also decodes the twelve sites of the 1/30 s and 1/60 s
 constants and runs a bounded TOC-relative reader scan for the eight words, GOT
 `0xE915B8`, and GOT `0xE915B0`. The scan checks direct D/DS accesses through
-`r2`, rejects unmodeled `r2` reads and writes (allowing only verified `_start`
-descriptor initialization, verified linker TOC-switch stub pairs against their
-`.opd` destination TOC, ELFv1 ABI `ld r2, 0x28(r1)` restores, ELFv1 indirect-call
-`lwz r2, 4(rX)` descriptor loads, and `ld r2` in `.longjmp`/`._Unwind_*`), paired
-or reserved forms, and update forms on `r2`. For every function that creates a
+`r2`, rejects unmodeled `r2` reads and writes (allowing only verified `._start`
+`e_entry` descriptor initialization with no direct branch or fallthrough into it,
+verified linker TOC-switch stubs `std r2, 0x28(r1); addis; addi; b dst` outside
+all function spans and `.opd` entries whose only entries are caller-TOC-matched
+`bl` calls followed by `ld r2, 0x28(r1)` with no fallthrough except verified
+noreturn C++ unwind epilogues, ELFv1 ABI `ld r2, 0x28(r1)` restores, ELFv1
+indirect-call `lwz r2, 4(rX)` descriptor loads, and `ld r2` in
+`.longjmp`/`._Unwind_*`), rejects cross-TOC direct branches and cross-TOC
+function fallthroughs outside verified stubs, and rejects paired or reserved
+forms and update forms on `r2`. For every function that creates a
 non-`r2` TOC-relative root (`addi`, `addic`, `addic.`, `addis`, `mr`, or `mr.`),
 it runs a forward CFG dataflow pass across the whole function with no distance
 window, propagating arithmetic and update-form base updates and killing a
@@ -606,8 +611,9 @@ branch enters the non-`SHF_EXECINSTR` sections inside executable `PT_LOAD`
 segments. Stated limits (not an unconditional sole-reader proof): pointers
 loaded from memory or built from absolute constants, indirect calls or branches
 into non-`SHF_EXECINSTR` sections or across unmodeled TOC values, C++ exception
-unwinder edges (`.gcc_except_table` landing pads), runtime code patching, and
-opcode-4 vector instructions.
+unwinder edges (`.gcc_except_table` landing pads and noreturn unwind calls
+`._Unwind_Resume`, `.__cxa_rethrow`, `.__cxa_call_unexpected`), runtime code
+patching, and opcode-4 vector instructions.
 
 The death cam sets the time rate of TimeMode A to 0.2 for its slow motion
 (`GagActionDeathCam::Update`, store 0x19A75C). The destructor of the action sets

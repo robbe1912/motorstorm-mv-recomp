@@ -155,6 +155,21 @@ class Elf:
                 names[value] = text[name:text.index(b"\0", name)].decode("latin-1")
         return sorted(set(starts)), names
 
+    def entry_point(self):
+        """The 64-bit ELF header entry address (e_entry, the .opd descriptor of _start)."""
+        return struct.unpack_from(">Q", self.data, 24)[0]
+
+    def function_spans(self):
+        """Map function symbol start -> exclusive end (start + max size) for sized code symbols."""
+        table = self.section(".symtab")
+        spans = {}
+        for _, info, _, index, value, size in struct.iter_unpack(">IBBHQQ", self.data[table[4]:table[4] + table[5]]):
+            if index and info & 0xF == 2 and size and self.executable(value):
+                end = value + size
+                if end > spans.get(value, 0):
+                    spans[value] = end
+        return spans
+
     def descriptors(self):
         """entry address -> TOC, from the descriptors of .opd: two words, entry and TOC."""
         section = self.section(".opd")
@@ -244,8 +259,10 @@ VOLATILE_REGS = {0} | set(range(3, 13))
 CALL_ESCAPE_REGS = VOLATILE_REGS | {1, 13}
 NOP_WORD = 0x60000000  # ori r0, r0, 0
 LI_R2_0 = 0x38400000  # li r2, 0 (initial TOC setup in _start)
+STD_R2_SAVE = 0xF8410028  # std r2, 0x28(r1) (ELFv1 ABI TOC save in linker cross-TOC stub)
 LD_R2_SAVE = 0xE8410028  # ld r2, 0x28(r1) (ELFv1 ABI TOC restore after call)
 LWZ_R2_4_R2 = 0x80420004  # lwz r2, 4(r2) (_start descriptor TOC load)
+NORETURN_UNWIND = frozenset({"._Unwind_Resume", ".__cxa_rethrow", ".__cxa_call_unexpected"})
 OPERANDS = {}
 STATS = {"visits": 0}
 
@@ -598,6 +615,79 @@ def track(decoder, function, words, displacement):
     return sorted(hits), sorted(unresolved)
 
 
+def verify_toc_flow(start_entry, start_init_verified, verified_stubs, direct_edges, in_edges,
+                    starts, names, spans, tocs, exec_starts, sce_range,
+                    word_at, in_non_exec, owner):
+    """Verify complete direct-branch and fallthrough entry flow for _start TOC initialization,
+    every accepted linker TOC-switch stub, and all direct branches across executable sections.
+    Returns a list of (address, reason) violations."""
+    issues = []
+    if start_init_verified:
+        for offset in (0, 4, 8, 12):
+            if in_edges.get(start_entry + offset):
+                issues.append((start_entry + offset, "direct branch into _start TOC init"))
+        if start_entry not in exec_starts and not in_non_exec(start_entry - 4):
+            prev_word = word_at(start_entry - 4)
+            if prev_word is not None and falls_through(prev_word):
+                issues.append((start_entry, "fallthrough into _start TOC init"))
+
+    for pc, (expected_src, _, _) in verified_stubs.items():
+        for offset, label in ((0, "stub addis"), (4, "stub addi"), (8, "stub tail branch")):
+            if in_edges.get(pc + offset):
+                issues.append((pc + offset, f"direct branch into {label}"))
+        glue = pc - 4
+        callers = in_edges.get(glue)
+        if not callers:
+            issues.append((glue, "TOC stub has no direct bl caller"))
+        else:
+            for src, _, op, lk, next_word in callers:
+                if op != 18 or not lk:
+                    issues.append((src, "non-bl branch to TOC stub"))
+                elif tocs.get(owner(src)) != expected_src:
+                    issues.append((src, "TOC stub caller TOC mismatch"))
+                elif next_word != LD_R2_SAVE:
+                    issues.append((src, "TOC stub bl missing ld r2, 0x28(r1)"))
+        if glue not in exec_starts and not in_non_exec(glue - 4):
+            prev_word = word_at(glue - 4)
+            if prev_word is not None and falls_through(prev_word):
+                prev_own = owner(glue - 4)
+                call_word = word_at(glue - 8)
+                ok_noreturn = False
+                if (not in_edges.get(glue - 4)
+                        and prev_word in (LD_R2_SAVE, NOP_WORD)
+                        and prev_own is not None and spans.get(prev_own) == glue
+                        and call_word is not None
+                        and (call_word >> 26) == 18 and (call_word & 1)):
+                    callee = branch_target(call_word, glue - 8)
+                    if (callee + 4) in verified_stubs:
+                        callee = verified_stubs[callee + 4][2]
+                    if names.get(callee) in NORETURN_UNWIND:
+                        ok_noreturn = True
+                if not ok_noreturn:
+                    issues.append((glue, "fallthrough into TOC stub"))
+
+    sce_start, sce_end = sce_range
+    for src, tgt, op, lk, next_word in direct_edges:
+        if (src - 8) in verified_stubs:
+            continue
+        if (tgt + 4) in verified_stubs and op == 18 and lk:
+            continue
+        if sce_start <= tgt < sce_end:
+            if op != 18 or not lk or next_word != LD_R2_SAVE:
+                issues.append((src, "non-ABI branch to .sceStub.text"))
+            continue
+        if tocs.get(owner(src)) != tocs.get(owner(tgt)):
+            issues.append((src, "cross-TOC direct branch outside stub"))
+
+    for i in range(len(starts) - 1):
+        fn, nxt = starts[i], starts[i + 1]
+        if spans.get(fn) == nxt and tocs.get(fn) != tocs.get(nxt):
+            last_word = word_at(nxt - 4)
+            if last_word is not None and falls_through(last_word):
+                issues.append((nxt - 4, "cross-TOC function fallthrough"))
+    return issues
+
+
 def check_sites(path):
     """Decode the twelve sites and prove the readers of the words. Returns the ticker words."""
     import capstone
@@ -608,9 +698,30 @@ def check_sites(path):
     tocs = dict(elf.descriptors())
     assert set(tocs.values()) == {TOC, OTHER_TOC}, "the descriptors hold other TOC values"
     starts, names = elf.functions()
+    spans = elf.function_spans()
+    opd_sec = elf.section(".opd")
+    e_entry = elf.entry_point()
+    assert (opd_sec[3] <= e_entry and e_entry + 8 <= opd_sec[3] + opd_sec[5]
+            and (e_entry - opd_sec[3]) % 8 == 0), f"e_entry 0x{e_entry:06X} lies outside .opd"
+    start_entry = elf.word(e_entry)
+    start_toc = elf.word(e_entry + 4)
+    assert start_toc in (TOC, OTHER_TOC) and tocs.get(start_entry) == start_toc, (
+        f"e_entry descriptor (0x{start_entry:06X}, 0x{start_toc:06X}) disagrees with .opd")
+    assert names.get(start_entry) == "._start", (
+        f"e_entry 0x{start_entry:06X} symbol is {names.get(start_entry)!r}, not '._start'")
+    max_span_end = []
+    running_end = 0
+    for start in starts:
+        running_end = max(running_end, spans.get(start, start))
+        max_span_end.append(running_end)
+    start_set = set(starts)
 
     def owner(address):
         return starts[bisect.bisect_right(starts, address) - 1] if starts[0] <= address else None
+
+    def in_function_span(address):
+        index = bisect.bisect_right(starts, address) - 1
+        return index >= 0 and address < max_span_end[index]
 
     def decode_site(address, symbol, word, constant):
         """One site is one lfs through r2, and its word holds the constant."""
@@ -660,7 +771,9 @@ def check_sites(path):
     stub_hi_neg = (15 << 26) | (2 << 21) | (2 << 16) | hi_neg  # addis r2, r2, -1
     stub_lo_neg = (14 << 26) | (2 << 21) | (2 << 16) | lo_neg  # addi  r2, r2, +0x598
 
-    hits, unknown, targets, roots, toc_stubs = [], [], set(), defaultdict(set), 0
+    hits, unknown, targets, roots = [], [], set(), defaultdict(set)
+    direct_edges, in_edges = [], defaultdict(list)
+    verified_stubs, start_init_verified = {}, False
     for segment in elf.loads:
         if not segment[1] & 1:  # PF_X
             continue
@@ -677,38 +790,48 @@ def check_sites(path):
             target = branch_target(word, address)
             if target is not None:
                 targets.add(target)
+                next_word = (seg_words[index + 1]
+                             if index + 1 < seg_n and not in_non_exec_section(address + 4) else None)
+                edge = (address, target, opcode, word & 1, next_word)
+                direct_edges.append(edge)
+                in_edges[target].append(edge)
             if index in verified_start_init:
                 continue
-            # Verify _start's 4-instruction initial descriptor TOC load:
-            # `li r2, 0; oris r2, r2, hi; ori r2, r2, lo; lwz r2, 4(r2)` loading a known TOC.
-            if word == LI_R2_0 and index + 3 < seg_n:
+            # Verify _start's 4-instruction initial descriptor TOC load strictly at e_entry's
+            # ._start function, loading e_entry's own descriptor TOC (matching tocs[start_entry]).
+            if address == start_entry and word == LI_R2_0 and index + 3 < seg_n:
                 w1, w2, w3 = seg_words[index + 1], seg_words[index + 2], seg_words[index + 3]
                 if ((w1 >> 16) == ((25 << 10) | (2 << 5) | 2)
                         and (w2 >> 16) == ((24 << 10) | (2 << 5) | 2)
                         and w3 == LWZ_R2_4_R2):
                     desc_addr = ((w1 & 0xFFFF) << 16) | (w2 & 0xFFFF)
-                    try:
-                        init_toc = elf.word(desc_addr + 4)
-                    except AssertionError:
-                        init_toc = None
-                    if init_toc in (TOC, OTHER_TOC):
+                    if desc_addr == e_entry and elf.word(desc_addr + 4) == start_toc:
                         verified_start_init.update((index + 1, index + 2, index + 3))
+                        start_init_verified = True
                         continue
-            # Check linker TOC-switch pairs switching strictly between TOC and OTHER_TOC,
-            # with the trailing branch targeting a descriptor entry of the destination TOC.
+            # Check linker TOC-switch stubs: `std r2, 0x28(r1); addis; addi; b dst` outside every
+            # function span and .opd entry, with dst holding the destination TOC. Entry paths and
+            # caller TOCs are verified after the full direct-branch graph is collected.
             if word in (stub_hi_pos, stub_hi_neg):
                 expected_lo = stub_lo_pos if word == stub_hi_pos else stub_lo_neg
-                expected_toc = OTHER_TOC if word == stub_hi_pos else TOC
-                if (index + 2 < seg_n and seg_words[index + 1] == expected_lo
-                        and (seg_words[index + 2] >> 26) == 18 and not (seg_words[index + 2] & 1)
-                        and tocs.get(branch_target(seg_words[index + 2], address + 8)) == expected_toc):
-                    toc_stubs += 1
+                expected_src = TOC if word == stub_hi_pos else OTHER_TOC
+                expected_dst = OTHER_TOC if word == stub_hi_pos else TOC
+                dst = (branch_target(seg_words[index + 2], address + 8)
+                       if index + 2 < seg_n and (seg_words[index + 2] >> 26) == 18
+                       and not (seg_words[index + 2] & 1) else None)
+                stub_slots = (address - 4, address, address + 4, address + 8)
+                if (index > 0 and not in_non_exec_section(address - 4)
+                        and seg_words[index - 1] == STD_R2_SAVE
+                        and index + 2 < seg_n and seg_words[index + 1] == expected_lo
+                        and dst is not None and tocs.get(dst) == expected_dst
+                        and not any(slot in tocs or slot in start_set or in_function_span(slot)
+                                    for slot in stub_slots)):
+                    verified_stubs[address] = (expected_src, expected_dst, dst)
                     continue
                 unknown.append((address, "unmatched addis r2"))
                 continue
             if word in (stub_lo_pos, stub_lo_neg):
-                expected_hi = stub_hi_pos if word == stub_lo_pos else stub_hi_neg
-                if index > 0 and seg_words[index - 1] == expected_hi:
+                if (address - 4) in verified_stubs:
                     continue
                 unknown.append((address, "unmatched addi r2"))
                 continue
@@ -787,6 +910,22 @@ def check_sites(path):
                         unknown.append((address, "undecoded opcode-31"))
                     elif mnemonic.rstrip(".") not in SAFE_31 and 2 in gprs:
                         unknown.append((address, mnemonic))
+    toc_stubs = len(verified_stubs)
+    exec_starts = {header[3] for header in elf.headers if header[5] > 0 and (header[2] & 0x4) and header[3]}
+    sce_sec = elf.section(".sceStub.text")
+    sce_range = (sce_sec[3], sce_sec[3] + sce_sec[5])
+
+    def safe_word(addr):
+        try:
+            return elf.word(addr)
+        except AssertionError:
+            return None
+
+    flow_issues = verify_toc_flow(
+        start_entry, start_init_verified, verified_stubs, direct_edges, in_edges,
+        starts, names, spans, tocs, exec_starts, sce_range,
+        safe_word, in_non_exec_section, owner)
+    unknown.extend(flow_issues)
     assert not unknown, ("unresolved direct r2 use or TOC switch: "
                          f"{[f'0x{a:06X} {m}' for a, m in unknown[:24]]}")
 
@@ -1087,6 +1226,52 @@ def track_self_test():
     sc_word = (17 << 26) | 2
     assert track(None, base, [addi(3, 2, 0x6EF0), sc_word, kill(3)], 0x6EF0)[1] == [
         (base + 4, "sc with kept address")]
+    # F1/F2: verify_toc_flow checks _start entry flow, stub interior/caller/restore/fallthrough,
+    # and direct cross-TOC branches outside verified stubs.
+    tf_starts = [0x10240, 0x20000, 0x30000]
+    tf_names = {0x10240: "._start", 0x20000: ".caller", 0x30000: ".callee"}
+    tf_spans = {0x10240: 0x10260, 0x20000: 0x20020, 0x30000: 0x30020}
+    tf_tocs = {0x10240: TOC, 0x20000: TOC, 0x30000: OTHER_TOC}
+    tf_stub = 0x20024  # glue at 0x20020 right after .caller ending in blr
+    tf_stubs = {tf_stub: (TOC, OTHER_TOC, 0x30000)}
+    tf_words = {0x2001C: 0x4E800020, 0x20020: STD_R2_SAVE}
+
+    def tf_owner(addr):
+        idx = bisect.bisect_right(tf_starts, addr) - 1
+        return tf_starts[idx] if idx >= 0 else None
+
+    def tf_check(edges, words_map=tf_words, start_ok=True):
+        iedges = defaultdict(list)
+        for edge in edges:
+            iedges[edge[1]].append(edge)
+        return verify_toc_flow(
+            0x10240, start_ok, tf_stubs, edges, iedges, tf_starts, tf_names, tf_spans, tf_tocs,
+            {0x10240}, (0x40000, 0x40100), lambda a: words_map.get(a), lambda _: False, tf_owner)
+
+    good_bl = (0x20008, 0x20020, 18, 1, LD_R2_SAVE)
+    good_tail = (0x2002C, 0x30000, 18, 0, None)
+    assert tf_check([good_bl, good_tail]) == []
+    # Branch into _start TOC init interior (F1)
+    assert tf_check([good_bl, good_tail, (0x20004, 0x10244, 18, 0, None)]) == [
+        (0x10244, "direct branch into _start TOC init")]
+    # Branch into stub addi / tail (F2)
+    assert tf_check([good_bl, good_tail, (0x20004, 0x20028, 18, 0, None)]) == [
+        (0x20028, "direct branch into stub addi")]
+    assert tf_check([good_bl, good_tail, (0x20004, 0x2002C, 18, 0, None)]) == [
+        (0x2002C, "direct branch into stub tail branch")]
+    # Non-bl branch, wrong caller TOC, or missing ld r2, 0x28(r1) after bl stub-4
+    assert tf_check([(0x20008, 0x20020, 18, 0, LD_R2_SAVE), good_tail]) == [
+        (0x20008, "non-bl branch to TOC stub")]
+    assert tf_check([(0x30008, 0x20020, 18, 1, LD_R2_SAVE), good_tail]) == [
+        (0x30008, "TOC stub caller TOC mismatch")]
+    assert tf_check([(0x20008, 0x20020, 18, 1, NOP_WORD), good_tail]) == [
+        (0x20008, "TOC stub bl missing ld r2, 0x28(r1)")]
+    # Fallthrough into stub glue without noreturn unwind epilogue
+    assert tf_check([good_bl, good_tail], words_map={0x2001C: NOP_WORD, 0x20020: STD_R2_SAVE}) == [
+        (0x20020, "fallthrough into TOC stub")]
+    # Direct cross-TOC branch outside a verified stub
+    assert tf_check([good_bl, good_tail, (0x2000C, 0x30000, 18, 0, None)]) == [
+        (0x2000C, "cross-TOC direct branch outside stub")]
     # 12. Direct branch targets: BD is a signed 16-bit byte offset, LI is a signed 26-bit byte
     # offset, and AA selects absolute addressing.
     assert branch_target((18 << 26) | 8, 0x1000) == 0x1008
