@@ -1013,3 +1013,78 @@ guest RAM.
 Build and check. Build with `python scripts/project.py build --native-vehicle-batch`
 and run with `python scripts/run.py --vehicle-batch verify`. Check with
 `python scripts/check_native_vehicle_batch.py`.
+
+## Native bind varying
+
+The lifted `Technique::BindVaryingParams` (`func_007B9A08`) binds the varying
+parameters of each stream of a technique. The opt-in binding
+`src/motorstorm/bind_varying.cpp` replaces the function body. The entry
+`native_bind_varying` reads the binding vector of each stream and writes the
+graphics commands for each element. It calls the lifted `func_00C7DFE0` for
+the format command of each attribute through the guest call path with the same
+arguments. After each call it reads each guest pointer again. The lifted
+`func_00C8C980` and `func_00C8C890` are not re-implemented: they run inside
+the lifted `func_00C7DFE0`. Each other call goes to the renamed lifted
+function `game_original_bind_varying`.
+
+Admission rule. The native entry makes no test of a range before its body.
+Each access goes through `ppu_fm_read8`, `ppu_fm_read32` or `ppu_fm_write32`.
+The lean gate of `ppu_fastmem.h` selects the path of each access: inline for a
+plain page, alias correction for a page of the alias window, and the
+out-of-line route for a page with a route bit. A call goes to the lifted
+function when the mode is `0` or when a diagnostic route is on
+(`ppu_fm_slow` or `ppu_fm_spin_det`). This follows the rule of the lifted
+code: the range `[0x45000000, 0x50000000)` is not refused.
+
+Command buffer. Each command needs room. The fast path holds when
+`pointer + 8 <= limit` in 64-bit arithmetic without wrap. Then the adapter
+writes the payload at `pointer + 4` before the command word at `pointer`, or
+the pointer word at `ctx + 8`. This is the order of the lifted code. The three
+`InvalidatePostTransformCache` commands have one fast path for 24 bytes. When
+the room is not sufficient, the adapter runs the lifted reserve path through
+the guest call path.
+
+Switches. The runtime mode is `MS_NATIVE_BIND_VARYING`: unset or `0` keeps the
+lifted function, `1` uses the native entry, `shadow` runs the lifted function
+and then the native entry on the same input. Each other value throws
+`MS_NATIVE_BIND_VARYING must be 0, 1 or shadow`. The adapter reads the mode at
+its first call. In the `shadow` mode the lifted result is the result of the
+call. The adapter compares the registers, the command buffer, the stream
+records and the attribute records of each call below a cap of 64 KB for the
+command buffer and without a reserve path. The adapter writes
+`[native-bind-varying] enabled=<mode>` to `native.err` at its first call. It
+writes `[native-bind-varying] completed=<n> fallbacks=<n> shadow=<n>
+mismatch=<n>` at the first call, at 2, 4, 8, ... calls and at exit. A
+difference in the `shadow` mode adds the line
+`[native-bind-varying] mismatch at call=<n> ...`.
+
+Build: `python scripts/project.py build --native-bind-varying` sets
+`PORT_NATIVE_BIND_VARYING=ON` only for the verified production ELF. The build
+adds `src/motorstorm/bind_varying.cpp` to the target. The binding script
+renames `func_007B9A08` to `game_original_bind_varying` and binds the entry
+`native_bind_varying`. The contract pins the lifted body of the production
+tree. Build identity records the flag `bind_varying`. The launcher option is
+`--native-bind-varying {0,1,shadow}`; see
+[Native bind varying](OPERATIONS.md#native-bind-varying).
+
+Proof: the fixture of the check compiles the adapter with an authored model
+of the 7 lifted functions of the call closure. The model is not the lifted
+code. The 33 cases cover the streams, the elements, the field byte `0xFF`, the
+slot bits, the records of the two streams, the guest reserve handlers, a
+binding vector that the handler moves, the page kinds of the gate, the alias
+window and the spin detector. With `--lifted <tree>/ppu`, the check compiles
+the adapter with the real lifted functions of a local generated tree. The
+generated code is private and is not in the repository, so the workflows do
+not run this part. The real lifted run on 2026-12-11 found one error of the
+adapter and of the model: the field byte is at `state + usage * 8 + index +
+0x20`. Measured result: the time mode of the fixture with the real lifted
+code gives a ratio of about 1.9 for the largest case (96 elements). This is a
+microbenchmark of one call. No run of the game measures the frame time yet.
+
+Check: `python scripts/check_native_bind_varying.py`. It audits each launcher
+line and each registration line of the binding and rejects a mutant of each
+line. It compiles the adapter with the model, in the default build and in the
+build with `PPU_FM4=0`, and runs the modes `reference`, `native`, `shadow`,
+`cap`, `switch` and `report`. It rejects each mutant of a rule of the adapter.
+`--time` adds the time mode. `--lifted <tree>/ppu` adds the build with the
+real lifted functions of a local generated tree.
