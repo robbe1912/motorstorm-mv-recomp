@@ -23,6 +23,7 @@ Each subject has one canonical owner. Begin with [setup and target](BUILDING.md)
 | Changing the ps3recomp runtime: fork branches, atomic commits, integration, the copy in this repository | [Runtime changes](RUNTIME_CHANGES.md) |
 | Replacing one interpreted SPU function with native C and proving it without a game run | [Native rewrite playbook](NATIVE_REWRITE_PLAYBOOK.md) |
 | Git boundary, audit and legal-certainty limits | [Repository](REPOSITORY.md) |
+| Every launcher flag and environment switch, generated from the source scan | [Switch reference](reference/SWITCHES.md) |
 | All migrated notes and private evidence locations | [Source coverage](SOURCE_COVERAGE.md) |
 
 Canonical pages qualify historical successes against newer evidence. Public research records findings/identifiers, not original guest instruction or asset payloads.
