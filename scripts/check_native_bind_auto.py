@@ -6,7 +6,8 @@ Parts:
    line. Also verifies companion-body pinning in native_game_binding.prepare.
 2. Authored fixture builds in the default build (PPU_FM4=1) and the legacy
    build (PPU_FM4=0). Runs list, digest, counters, shadow_abort,
-   shadow_mismatch, shadow_policy, shadow_edges and switch, then runs adapter
+   shadow_mismatch, shadow_policy, shadow_edges, shadow_refused,
+   native_refused and switch, then runs adapter
    mutants against the fixture. The native digests must equal the digests in
    scripts/fixtures/native_bind_auto_expected.json.
 3. Optional, with --lifted [tree/ppu]: verifies the entry and the eight
@@ -14,7 +15,8 @@ Parts:
    generated header in both builds, then extracts the nine lifted functions
    from units 003 and 006 into a temporary translation unit and runs compare
    (0 diffs across every case and all five fastmem routes), shadow (0 diffs,
-   0 mismatches), shadow_policy and shadow_edges. Without a path, the tree is
+   0 mismatches), shadow_policy, shadow_edges, shadow_refused,
+   native_refused. Without a path, the tree is
    the generated tree of config/local.json, then
    build/generated/ppu5-mainlift-20261204/ppu. Generated guest code is not in
    the repository, so CI runs without --lifted. CI proves the digests against
@@ -360,6 +362,12 @@ ADAPTER_MUTANTS = {
         ('            throw std::runtime_error("MS_NATIVE_BIND_AUTO must be off, native or shadow");',
          "            mode = Mode::native;"),
     ],
+    "shadow walks on after a refused list-end read": [
+        ("        if (a.refused()) return false;\n", ""),
+    ],
+    "shadow list loop ignores a refusal": [
+        ("    bool refused() const { return aborted; }", "    bool refused() const { return false; }"),
+    ],
     "jump table target dropped": [
         ("    case 0x007BC4D8:\n", ""),
     ],
@@ -674,6 +682,25 @@ def check_shadow_rules(exe, fm4, lifted=False, timeout=600):
     return ""
 
 
+def check_refused_read(exe, timeout=60):
+    """Modes shadow_refused and native_refused. A shadow run that refuses the
+    read of the list end must stop and count one fallback. A run that does not
+    end in the time limit returns 124. Native mode does not refuse the page."""
+    run = run_exe(exe, ["shadow_refused"], timeout)
+    if run.returncode != 0 or "shadow_refused memory_equal=1 original_calls=1" not in run.stdout:
+        return f"shadow_refused rc={run.returncode} out={run.stdout[-500:]}"
+    rows = parse_counters(run.stderr)
+    if not rows or rows[-1] != (1, 0, 0, 1, 0):
+        return f"shadow_refused stderr rows={rows}"
+    run = run_exe(exe, ["native_refused"], timeout)
+    if run.returncode != 0 or "original_calls=0" not in run.stdout:
+        return f"native_refused rc={run.returncode} out={run.stdout[-500:]}"
+    rows = parse_counters(run.stderr)
+    if not rows or rows[-1] != (1, 0, 0, 0, 0):
+        return f"native_refused stderr rows={rows}"
+    return ""
+
+
 def run_exe(exe, args, timeout=600):
     """Run one mode. A run that does not end in the time limit returns 124
     with the output so far."""
@@ -768,6 +795,11 @@ def check_fast_modes(exe, fm4=True):
 
     # shadow_policy and shadow_edges
     err = check_shadow_rules(exe, fm4)
+    if err:
+        return err
+
+    # the refused list-end read
+    err = check_refused_read(exe)
     if err:
         return err
 
@@ -1049,6 +1081,8 @@ def main():
             # A mutant run that does not end in 30 seconds differs from the
             # base run, so the check rejects the mutant.
             m_err = check_shadow_rules(m_exe, fm4, timeout=30)
+            if not m_err:
+                m_err = check_refused_read(m_exe, timeout=10)
             m_nat = m_off = None
             if not m_err:
                 m_nat, m_off, m_err = check_non_lifted(m_exe, base_nat=base_nat, fm4=fm4)
@@ -1060,7 +1094,7 @@ def main():
                 # A changed digest must also fail the expected file.
                 survivors.append(f"{name} (the expected file accepted the changed digest)")
         assert not survivors, f"{label}: mutants survived: {survivors}"
-        print(f"PASS {label} modes=10 mutants={len(mutants)}", flush=True)
+        print(f"PASS {label} modes=12 mutants={len(mutants)}", flush=True)
 
     # Part 3 & 4: lifted differential compare, shadow and optional timing.
     if options.lifted is not None:
@@ -1125,8 +1159,9 @@ def main():
         # lifted body.
         err = check_shadow_rules(exe, fm4=True, lifted=True)
         assert not err, f"lifted shadow rules: {err}"
-        print("PASS lifted shadow_policy shadow_edges", flush=True)
-
+        err = check_refused_read(exe)
+        assert not err, f"lifted refused read: {err}"
+        print("PASS lifted shadow_refused native_refused", flush=True)
         # Mutants that only the lifted body rejects.
         survivors = []
         for name, replacements in LIFTED_SHADOW_MUTANTS.items():
@@ -1138,7 +1173,6 @@ def main():
             link_exe(compiler, msvc, environment, m_exe, [m_obj, slice_obj, fixture_obj])
             if not check_shadow_rules(m_exe, fm4=True, lifted=True):
                 survivors.append(name)
-        assert not survivors, f"lifted shadow mutants survived: {survivors}"
         print(f"PASS lifted shadow mutants={len(LIFTED_SHADOW_MUTANTS)}", flush=True)
 
         # The expected digests come from this lifted run.

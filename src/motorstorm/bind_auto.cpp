@@ -268,6 +268,7 @@ inline void vstore_vec(A& a, Vec4 x, uint64_t ea) {
 /* Native mode: the lean gate for scalar accesses, vm_base for vectors. */
 struct Native {
     static constexpr bool stops() { return false; }
+    static constexpr bool refused() { return false; }
     uint8_t r8(uint64_t a) const { return ppu_fm_read8(a); }
     uint16_t r16(uint64_t a) const { return ppu_fm_read16(a); }
     uint32_t r32(uint64_t a) const { return ppu_fm_read32(a); }
@@ -322,6 +323,9 @@ bool plain_read32(uint32_t address, uint32_t& value) {
  * value in `value` as well. */
 struct Shadow : Native {
     static constexpr bool stops() { return true; }
+    /* True after a refused access. The caller must stop before it uses a
+     * refused value. */
+    bool refused() const { return aborted; }
     static constexpr uint32_t page_size = 0x1000;
     static constexpr std::size_t capacity = 64;
     struct Page {
@@ -1248,8 +1252,11 @@ bool bind_auto(A& a, ppu_context* ctx) {
     frame.out_r30 = list;
     uint64_t element = a.r32(list + 4);                                     /* r4 [003:441614] */
     uint64_t end = a.r32(list + 8);                                         /* r10 [003:441615] */
-    bool again = (int32_t)end != (int32_t)element;                          /* [003:441616-441617] */
-    while (again) {
+    for (;;) {
+        /* A refused read of the shadow gives no end value. Stop here, before
+         * the value controls the walk. */
+        if (a.refused()) return false;
+        if ((int32_t)end == (int32_t)element) break;                        /* [003:441616-441617, 441657-441658] */
         const uint64_t current = element;                                   /* r31 [003:441618, 441656] */
         frame.out_r31 = current;
         const uint32_t kind = a.r32(element + 0x14);                        /* r0 [003:441620] */
@@ -1369,9 +1376,7 @@ bool bind_auto(A& a, ppu_context* ctx) {
             }
         }
         if (reread) end = a.r32(list + 8);                                  /* [003:441653-441937] */
-        const uint64_t next = ppc_rldicl(current + 0x24, 0, 32);            /* [003:441655-441656] */
-        again = (int32_t)end != (int32_t)next;                              /* [003:441657-441658] */
-        element = next;                                                     /* [003:441659] */
+        element = ppc_rldicl(current + 0x24, 0, 32);                        /* [003:441655-441656, 441659] */
     }
     ctx->lr = lr_entry;                                                     /* loc_007BC110 [003:441662-441665] */
     ctx->gpr[1] = r1_entry;                                                 /* [003:441667] */

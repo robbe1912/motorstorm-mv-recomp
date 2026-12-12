@@ -678,6 +678,29 @@ enum ReferenceHook {
     H_UNSTABLE_AFTER,  // a byte of the read set; the lifted body does not write it
     H_WRONG_BYTE,      // a byte of the write set of the native run
 };
+/* N1: the end field of the list is at self + 0xB4. The technique moves to
+ * TECH_BASE + 0xF4C, so that field lies on page 0x202, which is marked for
+ * read sync. The memory policy of the shadow refuses that page. The bytes
+ * after the one element are 0xFF: a walk that runs past the real end reads
+ * them. */
+constexpr std::uint32_t REFUSED_SELF = TECH_BASE + 0xF4Cu;
+void refused_end_input(ppu_context& ctx) {
+    std::memmove(g_mem + REFUSED_SELF, g_mem + TECH_BASE, 0x100u);
+    std::memset(g_mem + LIST_BASE + 0x124u, 0xFF, 0x50000u);
+    ctx.gpr[3] = REFUSED_SELF;
+    vm_read_sync_any = 1;
+    vm_read_sync_pages[(REFUSED_SELF + 0xB4u) >> 12] = 1;
+#if PPU_FM4
+    ppu_fm_kind[(REFUSED_SELF + 0xB4u) >> 12] = PPU_FM_K_SYNC;
+#endif
+}
+void refused_end_done() {
+    vm_read_sync_any = 0;
+    vm_read_sync_pages[(REFUSED_SELF + 0xB4u) >> 12] = 0;
+#if PPU_FM4
+    ppu_fm_kind[(REFUSED_SELF + 0xB4u) >> 12] = 0;
+#endif
+}
 ReferenceHook g_reference_hook = H_NONE;
 
 void reference_hook() {
@@ -2027,6 +2050,62 @@ int run_shadow_edges() {
     return bad ? 1 : 0;
 }
 
+/* Mode "shadow_refused" (N1): a shadow run that refuses the read of the list
+ * end must stop at once, run game_original_bind_auto once on the entry state
+ * and count a fallback. The result must equal the lifted run. */
+int run_shadow_refused() {
+    set_mode_env("shadow");
+    g_trace_enabled = false;
+    g_bind_auto_trace_on = false;
+    set_config("plain");
+    const Case* pc = find_case("kind0");
+    if (pc == nullptr) return 2;
+    ppu_context reference{}, actual{};
+    prepare(*pc, [&](ppu_context& ctx) { refused_end_input(ctx); game_original_bind_auto(&ctx); reference = ctx; });
+    refused_end_done();
+    std::memcpy(g_lifted_mem, g_mem, MEM_SIZE);
+    prepare(*pc, [&](ppu_context& ctx) { refused_end_input(ctx); native_bind_auto(&ctx); actual = ctx; });
+    refused_end_done();
+    const bool memory = std::memcmp(g_lifted_mem, g_mem, MEM_SIZE) == 0;
+    bool exact = memory && g_original_calls == 1;
+#if MOTORSTORM_BIND_AUTO_HAS_LIFTED
+    exact = exact && std::memcmp(&reference, &actual, sizeof(actual)) == 0;
+#endif
+    std::printf("shadow_refused memory_equal=%d original_calls=%llu\n", memory ? 1 : 0,
+                static_cast<unsigned long long>(g_original_calls));
+    return exact ? 0 : 1;
+}
+/* Mode "native_refused" (N1): the same input in native mode. Native mode
+ * reads through the lean gate and does not refuse the page, so the call does
+ * not reach game_original_bind_auto. */
+int run_native_refused() {
+    set_mode_env("native");
+    g_trace_enabled = false;
+    g_bind_auto_trace_on = false;
+    set_config("plain");
+    const Case* pc = find_case("kind0");
+    if (pc == nullptr) return 2;
+#if MOTORSTORM_BIND_AUTO_HAS_LIFTED
+    ppu_context reference{}, actual{};
+    prepare(*pc, [&](ppu_context& ctx) { refused_end_input(ctx); game_original_bind_auto(&ctx); reference = ctx; });
+    refused_end_done();
+    std::memcpy(g_lifted_mem, g_mem, MEM_SIZE);
+    prepare(*pc, [&](ppu_context& ctx) { refused_end_input(ctx); native_bind_auto(&ctx); actual = ctx; });
+    refused_end_done();
+    std::string diff;
+    const bool memory = live_memory_equal();
+    const bool registers = compare_regs(reference, actual, diff);
+    std::printf("native_refused live_memory_equal=%d contract_equal=%d original_calls=%d\n", memory ? 1 : 0,
+                registers ? 1 : 0, static_cast<int>(g_original_calls));
+    return memory && registers && g_original_calls == 0 ? 0 : 1;
+#else
+    prepare(*pc, [&](ppu_context& ctx) { refused_end_input(ctx); native_bind_auto(&ctx); });
+    refused_end_done();
+    std::printf("native_refused original_calls=%d\n", static_cast<int>(g_original_calls));
+    return g_original_calls == 0 ? 0 : 1;
+#endif
+}
+
 /* Mode "switch": the value of the environment variable at the first call. */
 int run_switch(const char* value) {
     if (std::strcmp(value, "unset") == 0)
@@ -2165,8 +2244,8 @@ int run_one(const char* name) {
 
 int usage() {
     std::printf("usage: native_bind_auto_fixture compare|digest native|off|counters <mode> <calls>|shadow|"
-                "shadow_abort|shadow_policy|shadow_edges|switch <value>|time|one <case>|list|"
-                "route_selftest|reg_selftest\n");
+                "shadow_abort|shadow_policy|shadow_edges|shadow_refused|native_refused|switch <value>|time|"
+                "one <case>|list|route_selftest|reg_selftest\n");
     return 2;
 }
 
@@ -2220,6 +2299,8 @@ int main(int argc, char** argv) {
 #endif
     }
     if (mode == "shadow_abort") return run_guarded(run_shadow_abort);
+    if (mode == "shadow_refused") return run_guarded(run_shadow_refused);
+    if (mode == "native_refused") return run_guarded(run_native_refused);
     if (mode == "shadow_policy") return run_guarded(run_shadow_policy);
     if (mode == "shadow_edges") return run_guarded(run_shadow_edges);
     if (mode == "route_selftest") return run_guarded(run_route_selftest);
