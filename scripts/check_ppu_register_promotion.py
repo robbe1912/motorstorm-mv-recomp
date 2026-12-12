@@ -324,16 +324,19 @@ def unit_tests(module):
 
 
 def toolchain():
-    """The C++ compiler, its form and the environment. CXX wins. Then clang++ of
-    the PATH. Then, on Windows, clang-cl of the Visual Studio environment. Then c++."""
+    """The C++ compiler, its form and the environment. MV_CLANG or CXX wins.
+    On Windows, clang-cl of the PATH or Visual Studio environment comes before
+    clang++ so MSVC STL flags in CL apply. Otherwise clang++ or c++."""
     env = os.environ.copy()
-    compiler = env.get('CXX') or shutil.which('clang++')
+    compiler = env.get('MV_CLANG') or env.get('CXX')
     if not compiler and os.name == 'nt':
-        import project
-        env.update(project.build_environment())
-        compiler = env.get('MV_CLANG') or shutil.which('clang-cl', path=env.get('PATH'))
-    compiler = compiler or shutil.which('c++')
-    assert compiler, 'No C++ compiler: set CXX, or put clang++ or clang-cl on the PATH'
+        compiler = shutil.which('clang-cl', path=env.get('PATH'))
+        if not compiler:
+            import project
+            env.update(project.build_environment())
+            compiler = env.get('MV_CLANG') or shutil.which('clang-cl', path=env.get('PATH'))
+    compiler = compiler or shutil.which('clang++') or shutil.which('c++')
+    assert compiler, 'No C++ compiler: set MV_CLANG or CXX, or put clang-cl, clang++ or c++ on the PATH'
     msvc = Path(compiler).name.lower() in {'cl', 'cl.exe', 'clang-cl', 'clang-cl.exe'}
     return compiler, msvc, env
 
