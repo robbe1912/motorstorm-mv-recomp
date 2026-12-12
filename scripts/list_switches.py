@@ -645,8 +645,15 @@ def render(tables, dynamic_calls):
 
 def scan():
     flags, dynamic_calls = scan_flags()
+    runtime = scan_runtime_env()
+    # A category that cannot be empty in this repository proves that the scan
+    # stopped finding rows. Fail instead of writing a page that only checks itself.
+    if not flags:
+        fail(f'no flag found under {FLAG_ROOT}/; the scan is broken')
+    if not runtime:
+        fail(f'no environment switch found in {" and ".join(ENV_ROOTS)}; the scan is broken')
     tables = {'flag': flags,
-              'env': scan_runtime_env(),
+              'env': runtime,
               'env tool': scan_python_env(TOOL_ROOT, 'env tool'),
               'env host': scan_python_env(FLAG_ROOT, 'env host')}
     blob, offsets = doc_blob()

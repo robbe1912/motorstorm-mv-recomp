@@ -73,7 +73,7 @@ repository path order and the `help=` text of that call.
 | `--capture-textures` | flag | scripts/run.py:59 | `Bounded run-local compressed source snapshots; adds observer overhead` | `docs/OPERATIONS.md` |
 | `--case-index` | flag | scripts/check_native_world_properties.py:43 | `explore just one case (0..511); mutation controls omitted` | `docs/NATIVE_WORLD_PROPERTIES.md` |
 | `--cc` | flag | scripts/check_rsx_record_cb_extent.py:78 |  | `docs/BUILDING.md` |
-| `--check` | flag | scripts/list_switches.py:660 | `compare docs/reference/SWITCHES.md with the scan and exit 1 on a difference` | `docs/BUILDING.md` |
+| `--check` | flag | scripts/list_switches.py:667 | `compare docs/reference/SWITCHES.md with the scan and exit 1 on a difference` | `docs/BUILDING.md` |
 | `--chunk` | flag | scripts/check_pvs_kernel.py:39 | `jobs per engine process` |  |
 | `--cnk` | flag | scripts/analysis/audit_ms1_asset_names.py:19 |  | `docs/BUILDING.md` |
 | `--code-end` | flag | scripts/spu/lift_flash_codec_at_base.py:96 | `passed through: trims data-tail pseudo-functions` | `docs/BUILDING.md` |
