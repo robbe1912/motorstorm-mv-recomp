@@ -1105,6 +1105,7 @@ static vu_status vu_enter(spu_context* ctx, MotorstormPvsState* s) {
             i = (i + 1u) & (2048 - 1u);
         }
     }
+    s->stop_reason = MOTORSTORM_PVS_STOP_LIFTED;   /* the target is not held */
     return vu_give_at(ctx, s, a, 1u);
 }
 
@@ -1157,6 +1158,7 @@ static vu_status vu_leaf(spu_context* ctx, MotorstormPvsState* s, uint32_t next,
     g_spu_trampoline_fn = 0;
     if (!indirect && fn) fn(ctx); else spu_indirect_branch(ctx);
     if (g_spu_trampoline_fn && (ctx->pc & 0x3ffffu) == next) return VU_RETURNED;
+    s->stop_reason = MOTORSTORM_PVS_STOP_LEAF;
     const vu_status given = vu_give(ctx, s);
     return given == VU_RETURNED ? VU_HANDED : given;
 }
@@ -1252,8 +1254,9 @@ static vu_status vu_follow(spu_context* ctx, MotorstormPvsState* s) {
       const vu_status _r = vu_leaf(ctx, s, (next), 0u); \
       if (_r != VU_RETURNED) return _r; \
       if ((next) == _ret) { g_spu_trampoline_fn = 0; return vu_left(s, MOTORSTORM_PVS_EXIT_DONE); } \
-      if (vu_stop_at(ctx, s, (next)) || ctx->irq_saved || ctx->irq_frame || \
-          ctx->status != SPU_STATUS_RUNNING) return vu_give(ctx, s); \
+      if (vu_stop_at(ctx, s, (next))) return vu_give(ctx, s); \
+      if (ctx->irq_saved || ctx->irq_frame || \
+          ctx->status != SPU_STATUS_RUNNING) { s->stop_reason = MOTORSTORM_PVS_STOP_STATE; return vu_give(ctx, s); } \
       g_spu_trampoline_fn = 0; \
       VU_TAIL return (call); }
 
@@ -1283,8 +1286,9 @@ static vu_status vu_follow(spu_context* ctx, MotorstormPvsState* s) {
       const vu_status _r = vu_leaf(ctx, s, (next), 1u); \
       if (_r != VU_RETURNED) return _r; \
       if ((next) == _ret) { g_spu_trampoline_fn = 0; return vu_left(s, MOTORSTORM_PVS_EXIT_DONE); } \
-      if (vu_stop_at(ctx, s, (next)) || ctx->irq_saved || ctx->irq_frame || \
-          ctx->status != SPU_STATUS_RUNNING) return vu_give(ctx, s); \
+      if (vu_stop_at(ctx, s, (next))) return vu_give(ctx, s); \
+      if (ctx->irq_saved || ctx->irq_frame || \
+          ctx->status != SPU_STATUS_RUNNING) { s->stop_reason = MOTORSTORM_PVS_STOP_STATE; return vu_give(ctx, s); } \
       g_spu_trampoline_fn = 0; \
       VU_TAIL return (call); }
 
@@ -23280,7 +23284,7 @@ int motorstorm_pvs_run(spu_context* ctx, MotorstormPvsState* s, uint32_t index) 
     s->exit_kind = 0;
     s->depth = 0;
     s->defer = 0;
-    s->stop_reason = 0;
+    s->stop_reason = MOTORSTORM_PVS_STOP_NONE;
     s->leaves = 0;
     s->follows = 0;
     s->ret = s->r0;

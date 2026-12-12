@@ -95,7 +95,7 @@ std::atomic<uint32_t> g_mode{env_mode()};
 std::atomic<uint64_t> g_calls{0}, g_kernel{0}, g_compared{0}, g_fallbacks{0}, g_stops{0}, g_mismatches{0}, g_pure{0};
 std::atomic<uint64_t> g_exits[7] = {0, 0, 0, 0, 0, 0, 0};   /* kernel runs by exit kind */
 std::atomic<uint64_t> g_leaf[2] = {0, 0};                   /* sum of leaves and of follows */
-std::atomic<uint64_t> g_stop_reasons[MOTORSTORM_PVS_STOP_COUNT] = {0, 0, 0, 0, 0};
+std::atomic<uint64_t> g_stop_reasons[MOTORSTORM_PVS_STOP_COUNT] = {0, 0, 0, 0, 0, 0};
 
 /* The stop sites of the kernel, a diagnostic table for MS_NATIVE_PVS_STOP_LOG=1: the stop address,
    the stop reason and the event bits that were pending at the stop. 64 sites; a site beyond them
@@ -129,6 +129,7 @@ const char* stop_name(uint32_t reason) {
         case MOTORSTORM_PVS_STOP_TEST: return "test";
         case MOTORSTORM_PVS_STOP_LIFTED: return "lifted";
         case MOTORSTORM_PVS_STOP_STATE: return "state";
+        case MOTORSTORM_PVS_STOP_LEAF: return "leaf";
         default: return "other";
     }
 }
@@ -200,7 +201,8 @@ void report() {
         motorstorm_pvs_leaf_counters(leaf);
         fprintf(stderr,
                 "[native-pvs] calls=%llu kernel=%llu returns=%llu stops=%llu stop_interrupt=%llu stop_defer=%llu "
-                "stop_test=%llu stop_lifted=%llu stop_state=%llu compared=%llu fallbacks=%llu mismatches=%llu "
+                "stop_test=%llu stop_lifted=%llu stop_state=%llu stop_leaf=%llu compared=%llu fallbacks=%llu "
+                "mismatches=%llu "
                 "shadow_lifted=%llu leaves=%llu follows=%llu\n",
                 static_cast<unsigned long long>(calls), static_cast<unsigned long long>(g_kernel.load(std::memory_order_relaxed)),
                 static_cast<unsigned long long>(exits[MOTORSTORM_PVS_EXIT_RETURN]),
@@ -210,6 +212,7 @@ void report() {
                 static_cast<unsigned long long>(leaf[2 + MOTORSTORM_PVS_STOP_TEST]),
                 static_cast<unsigned long long>(leaf[2 + MOTORSTORM_PVS_STOP_LIFTED]),
                 static_cast<unsigned long long>(leaf[2 + MOTORSTORM_PVS_STOP_STATE]),
+                static_cast<unsigned long long>(leaf[2 + MOTORSTORM_PVS_STOP_LEAF]),
                 static_cast<unsigned long long>(g_compared.load(std::memory_order_relaxed)),
                 static_cast<unsigned long long>(g_fallbacks.load(std::memory_order_relaxed)),
                 static_cast<unsigned long long>(g_mismatches.load(std::memory_order_relaxed)),
