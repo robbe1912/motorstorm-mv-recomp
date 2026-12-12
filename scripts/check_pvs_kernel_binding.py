@@ -348,6 +348,26 @@ PVS_STOP_LOG_MUTANTS = {
         'for (unsigned i = 0; i < n; ++i) {',
         'for (unsigned i = 0; false; ++i) {',
     ),
+    'sort-reverses-operands': (
+        'stop-site-order',
+        'copy[order[b - 1]].count < copy[key].count',
+        'copy[key].count < copy[order[b - 1]].count',
+    ),
+    'sort-drops-move': (
+        'stop-site-order',
+        'order[b] = order[b - 1];',
+        '(void)0;',
+    ),
+    'overflow-else-not-insert-else': (
+        'stop-table-overflow',
+        'else ++g_stop_other;',
+        'if (true) {} else ++g_stop_other;',
+    ),
+    'summary-other-is-zero': (
+        'stop-table-overflow',
+        'static_cast<unsigned long long>(other)',
+        'static_cast<unsigned long long>(0)',
+    ),
 }
 # Harmless edits of the adapter: renames of local names, whitespace, comments and literals that
 # mention a helper. Each must still pass the stop-log audit. One entry is a list of
@@ -1360,13 +1380,21 @@ def assert_stop_table(tokens, flat, capacity):
         ['++', 'g_stop_sites', '[', ('v', 'i'), ']', '.', 'count', ';'], site_env), (
         'stop-table-record: a repeat hit does not increment the matching slot count')
 
-    note = tokens[note_range[0]:note_range[1]]
-    insert = ['if', '(', ('v', 'free'), '<', ('num', 'cap'), ')', 'g_stop_sites', '[',
-              ('v', 'free'), ']', '=', 'StopSite', '{']
-    one_token(note, insert, free_decl, tag='stop-table-capacity')
-    record_tail = [state_name, '.', 'bail_pc', ',', state_name, '.', 'stop_reason', ',', ('v', 'events'), ',', '1', '}']
-    one_token(note, insert + record_tail, {**decl, **free_decl, **events}, tag='stop-table-record')
-    one_token(note, ['else', '++', 'g_stop_other', ';'], tag='stop-table-overflow')
+    insert_pat = ['if', '(', ('v', 'free'), '<', ('num', 'cap'), ')', 'g_stop_sites', '[',
+                  ('v', 'free'), ']', '=', 'StopSite', '{']
+    insert_stmts = [(s, e) for s, e in note_stmts if match_at(tokens, insert_pat, s, free_decl)]
+    assert len(insert_stmts) == 1, 'stop-table-capacity: note_stop() does not guard insertion by free < capacity'
+    ins_start, ins_end = insert_stmts[0]
+    record_tail = [state_name, '.', 'bail_pc', ',', state_name, '.', 'stop_reason', ',',
+                   ('v', 'events'), ',', '1', '}', ';']
+    assert match_at(tokens, insert_pat + record_tail, ins_start, {**decl, **free_decl, **events}), (
+        'stop-table-record: note_stop() insertion does not store {bail_pc, stop_reason, events, 1}')
+    else_pos = ins_start + len(insert_pat) + len(record_tail)
+    else_stmts = body_statements(tokens, else_pos + 1) if tokens[else_pos:else_pos + 1] == ['else'] else []
+    assert (len(else_stmts) == 1
+            and tokens[else_stmts[0][0]:else_stmts[0][1]] == ['++', 'g_stop_other', ';']
+            and statement_end(tokens, else_pos + 1) == ins_end), (
+        'stop-table-overflow: overflow increment is not the else branch of free-slot insertion')
     one_token(tokens, ['uint64_t', 'g_stop_other', '=', '0', ';'], tag='stop-table-overflow')
 
     # print_stop_sites(): snapshot copy, active-slot selection, sort, rows and summary.
@@ -1398,13 +1426,47 @@ def assert_stop_table(tokens, flat, capacity):
          ('v', 'order'), '[', ('v', 'n'), '++', ']', '=', ('v', 'i'), ';'], sel_env), (
         'stop-site-print: print_stop_sites() does not collect each active slot index')
 
-    # The summary line keeps the count of the stops beyond capacity.
-    prnt = tokens[prnt_range[0]:prnt_range[1]]
-    one_token(prnt, ['const', 'uint64_t', ('v', 'other'), '=', 'g_stop_other', ';'],
-              tag='stop-table-overflow')
-    one_token(prnt, ['fprintf', '(', 'stderr', ',', STOP_SUMMARY_FORMAT, ',', ('v', 'n'), ',', 'static_cast',
-                     '<', 'unsigned', 'long', 'long', '>', '(', ('v', 'other'), ')', ')', ';'],
-              prnt_env, tag='stop-table-overflow')
+    # The sort loop: insertion sort by descending count with bound operands, shift, decrement, and store.
+    sort_head = ['for', '(', 'unsigned', ('v', 'a'), '=', '1', ';', ('v', 'a'), '<', ('v', 'n'), ';', '++', ('v', 'a'), ')']
+    sort_env = match_at(tokens, sort_head, prnt_loops[2][0], prnt_env)
+    assert sort_env, 'stop-site-order: sort loop does not iterate from 1 to n'
+    sort_stmts = body_statements(tokens, prnt_loops[2][0] + len(sort_head))
+    assert len(sort_stmts) == 4, 'stop-site-order: sort loop does not hold key, cursor, shift loop and final store'
+    key_env = match_statement(
+        tokens, sort_stmts[0][0], sort_stmts[0][1],
+        ['const', 'unsigned', ('v', 'key'), '=', ('v', 'order'), '[', ('v', 'a'), ']', ';'], sort_env)
+    assert key_env, 'stop-site-order: sort loop does not load order[a] into key'
+    b_env = match_statement(
+        tokens, sort_stmts[1][0], sort_stmts[1][1],
+        ['unsigned', ('v', 'b'), '=', ('v', 'a'), ';'], key_env)
+    assert b_env, 'stop-site-order: sort loop does not initialize the inner cursor to a'
+    while_head = ['while', '(', ('v', 'b'), '>', '0', '&&',
+                  ('v', 'copy'), '[', ('v', 'order'), '[', ('v', 'b'), '-', '1', ']', ']', '.', 'count',
+                  '<', ('v', 'copy'), '[', ('v', 'key'), ']', '.', 'count', ')']
+    assert match_at(tokens, while_head, sort_stmts[2][0], b_env), (
+        'stop-site-order: the sort does not put the largest count first')
+    shift_stmts = body_statements(tokens, sort_stmts[2][0] + len(while_head))
+    assert len(shift_stmts) == 2 and match_statement(
+        tokens, shift_stmts[0][0], shift_stmts[0][1],
+        [('v', 'order'), '[', ('v', 'b'), ']', '=', ('v', 'order'), '[', ('v', 'b'), '-', '1', ']', ';'],
+        b_env) and match_statement(
+        tokens, shift_stmts[1][0], shift_stmts[1][1], ['--', ('v', 'b'), ';'], b_env), (
+        'stop-site-order: sort shift loop does not move order[b - 1] to order[b] and decrement b')
+    assert match_statement(
+        tokens, sort_stmts[3][0], sort_stmts[3][1],
+        [('v', 'order'), '[', ('v', 'b'), ']', '=', ('v', 'key'), ';'], b_env), (
+        'stop-site-order: sort loop does not store key at order[b]')
+
+    # The summary line keeps the bound snapshot of g_stop_other.
+    other_hits = [m for s, e in prnt_stmts if (m := match_statement(
+        tokens, s, e, ['const', 'uint64_t', ('v', 'other'), '=', 'g_stop_other', ';'], prnt_env))]
+    assert len(other_hits) == 1, 'stop-table-overflow: print_stop_sites() does not snapshot g_stop_other'
+    other_env = other_hits[0]
+    summary_pat = ['fprintf', '(', 'stderr', ',', STOP_SUMMARY_FORMAT, ',', ('v', 'n'), ',', 'static_cast',
+                   '<', 'unsigned', 'long', 'long', '>', '(', ('v', 'other'), ')', ')', ';']
+    summary_hits = [m for s, e in prnt_stmts if (m := match_statement(tokens, s, e, summary_pat, other_env))]
+    assert len(summary_hits) == 1, (
+        'stop-table-overflow: summary line does not print the bound snapshot of g_stop_other')
 
     # The row loop: cover all n selected sites, bind copy[order[i]], and print the four fields in order.
     row_head = ['for', '(', 'unsigned', ('v', 'i'), '=', '0', ';', ('v', 'i'), '<', ('v', 'n'), ';', '++', ('v', 'i'), ')']
@@ -1424,15 +1486,6 @@ def assert_stop_table(tokens, flat, capacity):
                  'static_cast', '<', 'unsigned', 'long', 'long', '>', '(', ('v', 'site'), '.', 'count', ')', ')', ';']
     assert match_statement(tokens, row_stmts[1][0], row_stmts[1][1], row_print, row_site), (
         f'stop-site-print: the row does not print {STOP_ROW_LABELS} of {STOP_SITE_FIELDS} in order')
-
-    # The order: the comparison of two .count values must put the larger count first. The copy of
-    # the table and the count field keep the search away from every other comparison.
-    cmps = [i for i in range(len(prnt) - 2)
-            if prnt[i] == '.' and prnt[i + 1] == 'count' and prnt[i + 2] in CMP_OPS
-            and prnt[i - 1] == ']']
-    assert len(cmps) == 1, f'stop-site-order: the stop sites have {len(cmps)} count comparisons'
-    assert prnt[cmps[0] + 2] == '<', (
-        'stop-site-order: the sort does not put the largest count first')
 
 
 RAN_PARAM_SPECS = (
