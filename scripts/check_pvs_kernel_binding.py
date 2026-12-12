@@ -173,6 +173,11 @@ PVS_STOP_LOG_MUTANTS = {
         'if (stop_log()) print_stop_sites();',
         'if (false) { if (stop_log()) print_stop_sites(); }',
     ),
+    'continued-comment-hides-note': (
+        'note-stop-guard',
+        'if (stop_log()) note_stop(*ctx, state);',
+        '// removed call \\\n        if (stop_log()) note_stop(*ctx, state);',
+    ),
 }
 # Harmless edits of the adapter: renames of local names, whitespace, comments and literals that
 # mention a helper. Each must still pass the stop-log audit. One entry is a list of
@@ -213,6 +218,24 @@ PVS_STOP_LOG_POSITIVE = {
     'blank-line-before-env-declaration': [(
         'const char* text = std::getenv("MS_NATIVE_PVS_STOP_LOG");',
         '\n        const char* text = std::getenv("MS_NATIVE_PVS_STOP_LOG");')],
+    'valid-line-splice': [(
+        'const char* text = std::getenv("MS_NATIVE_PVS_STOP_LOG");',
+        'const char* text = std::get\\\nenv("MS_NATIVE_PVS_STOP_LOG");')],
+    'valid-digraph-braces': [(
+        'uint32_t stop_log() {\n'
+        '    static const uint32_t on = [] {\n'
+        '        const char* text = std::getenv("MS_NATIVE_PVS_STOP_LOG");\n'
+        '        return text && !std::strcmp(text, "1") ? 1u : 0u;\n'
+        '    }();\n'
+        '    return on;\n'
+        '}',
+        'uint32_t stop_log() <%\n'
+        '    static const uint32_t on = [] <%\n'
+        '        const char* text = std::getenv("MS_NATIVE_PVS_STOP_LOG");\n'
+        '        return text && !std::strcmp(text, "1") ? 1u : 0u;\n'
+        '    %>();\n'
+        '    return on;\n'
+        '%>')],
 }
 
 
@@ -262,17 +285,116 @@ def audit_window():
     return windows
 
 
+# C++ line continuation: backslash, optional horizontal spaces and a line end.
+LINE_SPLICE = re.compile(r'\\[ \t]*(?:\r\n|\n)')
 # The opener of a C++ raw string: an optional encoding prefix, R, a delimiter of at most 16
-# characters with no space, parenthesis or backslash, then '('.
-RAW_OPEN = re.compile(r'(?:u8|u|U|L)?R"([^ \t()\\\n]{0,16})\(')
-# The punctuation of the lexer, longest first.
-PUNCT = (
-    '...', '<<=', '>>=', '->', '.*', '::', '++', '--', '<<', '>>', '<=', '>=', '==', '!=', '&&', '||',
-    '+=', '-=', '*=', '/=', '%=', '&=', '|=', '^=',
-    '{', '}', '(', ')', '[', ']', ';', ',', ':', '?', '.', '+', '-', '*', '/', '%', '&', '|', '^', '!',
-    '=', '<', '>', '~', '#',
+# characters with no space, parenthesis, backslash or line end, then '('.
+RAW_OPEN = re.compile(r'(?:u8|u|U|L)?R"([^ \t()\\\r\n]{0,16})\(')
+DIGRAPHS = {'<%': '{', '%>': '}', '<:': '[', ':>': ']', '%:': '#', '%:%:': '##'}
+CPP_LEX = re.compile(
+    r'(?P<space>(?:[ \t\r\n\f\v]|\\[ \t]*(?:\r\n|\n))+)'
+    r'|(?P<linecomment>//(?:\\[ \t]*(?:\r\n|\n)|[^\n])*)'
+    r'|(?P<blockcomment>/\*(?:[^*]|\*(?!/))*\*/)'
+    r'|(?P<raw>(?:u8|u|U|L)?R"(?P<delim>[^ \t()\\\r\n]{0,16})\(.*?\)(?P=delim)")'
+    r'|(?P<literal>(?:u8|u|U|L)?(?:"(?:\\[ \t]*(?:\r\n|\n)|\\[^\r\n]|[^"\\\n])*"'
+    r'|\'(?:\\[ \t]*(?:\r\n|\n)|\\[^\r\n]|[^\'\\\n])*\'))'
+    r'|(?P<number>(?:\.\d|\d)(?:\\[ \t]*(?:\r\n|\n)|[eEpP][+-]|\'[0-9A-Za-z_]|[\w.])*)'
+    r'|(?P<ident>(?:[^\W\d])(?:\\[ \t]*(?:\r\n|\n)|\w)*)'
+    r'|(?P<punct>%:%:|<<=|>>=|\.\.\.|->\*|->|\.\*|::|\+\+|--|<<|>>|<=|>=|==|!=|&&|\|\|'
+    r'|\+=|-=|\*=|/=|%=|&=|\|=|\^=|<%|%>|<:|:>|%:'
+    r'|[{}()\[\];,:?.+\-*/%&|^!=<>~#])',
+    re.S,
 )
-SPACE = ' \t\r\n\f\v'
+
+
+def skip_splice(source, pos):
+    """Advance pos past any C++ line continuations."""
+    while pos < len(source) and source[pos] == '\\':
+        hit = LINE_SPLICE.match(source, pos)
+        if not hit:
+            break
+        pos = hit.end()
+    return pos
+
+
+def lex_cpp(source):
+    """Every C++ token of source as (kind, text, start, end) tuples, in order.
+
+    Applies C++ line continuations outside raw strings, normalizes C++ digraphs to their primary
+    punctuation tokens, accepts C++14 digit separators in numbers, and keeps each ordinary or raw
+    literal as one token. start and end are exact character offsets in source.
+    """
+    out = []
+    pos, n = 0, len(source)
+    while pos < n:
+        match = CPP_LEX.match(source, pos)
+        if not match:
+            if source[pos] in '"\'':
+                raise AssertionError(f'unterminated literal at offset {pos}')
+            raise AssertionError(f'unlexed character {source[pos]!r} at offset {pos}')
+        kind, raw, end = match.lastgroup, match.group(), match.end()
+        if kind in ('raw', 'delim'):
+            out.append(('literal', raw, pos, end))
+            pos = end
+            continue
+        if kind == 'linecomment':
+            out.append(('comment', LINE_SPLICE.sub('', raw), pos, end))
+            pos = end
+            continue
+        if kind == 'blockcomment':
+            out.append(('comment', raw, pos, end))
+            pos = end
+            continue
+        if kind == 'punct' and raw == '/':
+            nxt = skip_splice(source, pos + 1)
+            if nxt < n and source[nxt] == '*':
+                j = nxt + 1
+                while True:
+                    j = skip_splice(source, j)
+                    assert j < n, f'unterminated block comment at offset {pos}'
+                    if source[j] == '*':
+                        after = skip_splice(source, j + 1)
+                        if after < n and source[after] == '/':
+                            end = after + 1
+                            out.append(('comment', source[pos:end], pos, end))
+                            pos = end
+                            break
+                    j += 1
+                continue
+            if nxt > pos + 1 and nxt < n and source[nxt] == '/':
+                j = nxt + 1
+                while j < n:
+                    j = skip_splice(source, j)
+                    if j >= n or source[j] == '\n':
+                        break
+                    j += 1
+                out.append(('comment', LINE_SPLICE.sub('', source[pos:j]), pos, j))
+                pos = j
+                continue
+        if kind == 'ident':
+            logical = LINE_SPLICE.sub('', raw)
+            if logical in ('R', 'u8R', 'uR', 'UR', 'LR') and RAW_OPEN.match(source, pos):
+                raise AssertionError(f'unterminated raw string at offset {pos}')
+            if logical in ('u8', 'u', 'U', 'L') and end < n and source[end] in '"\'':
+                raise AssertionError(f'unterminated literal at offset {pos}')
+            out.append(('ident', logical, pos, end))
+            pos = end
+            continue
+        if kind in ('literal', 'number'):
+            out.append((kind, LINE_SPLICE.sub('', raw), pos, end))
+            pos = end
+            continue
+        if kind == 'punct' and raw == '<:' and source[pos:pos + 3] == '<::' and source[pos + 3:pos + 4] not in (':', '>'):
+            out.append(('punct', '<', pos, pos + 1))
+            pos += 1
+            continue
+        if kind == 'punct':
+            out.append(('punct', DIGRAPHS.get(raw, raw), pos, end))
+            pos = end
+            continue
+        out.append((kind, raw, pos, end))
+        pos = end
+    return out
 
 
 def cpp_tokens(source):
@@ -281,84 +403,28 @@ def cpp_tokens(source):
     Kinds: 'space' for whitespace, 'comment' for a // or a /* */ comment, 'literal' for an ordinary
     string or char literal and for a raw string literal R"delim(...)delim" with an optional
     u8/u/U/L prefix, 'ident' for a name, 'number' for a number, 'punct' for an operator or delimiter.
-    Each token keeps its source bytes, so a literal keeps its embedded quotes, comment markers and
-    braces, and no scanner below reads the inside of a literal as code.
     """
-    out = []
-    i, n = 0, len(source)
-    while i < n:
-        ch = source[i]
-        if ch in SPACE:
-            j = i
-            while j < n and source[j] in SPACE:
-                j += 1
-            out.append(('space', source[i:j]))
-            i = j
-            continue
-        if ch == '/' and source[i + 1:i + 2] == '/':
-            j = source.find('\n', i)
-            j = n if j < 0 else j
-            out.append(('comment', source[i:j]))
-            i = j
-            continue
-        if ch == '/' and source[i + 1:i + 2] == '*':
-            j = source.find('*/', i + 2)
-            assert j >= 0, f'unterminated block comment at offset {i}'
-            out.append(('comment', source[i:j + 2]))
-            i = j + 2
-            continue
-        if ch in '"\'':
-            j = i + 1
-            while True:
-                assert j < n, f'unterminated literal at offset {i}'
-                c = source[j]
-                if c == '\\':
-                    j += 2
-                    continue
-                assert c != '\n', f'unterminated literal at offset {i}'
-                j += 1
-                if c == ch:
-                    break
-            out.append(('literal', source[i:j]))
-            i = j
-            continue
-        opener = RAW_OPEN.match(source, i)
-        if opener and (i == 0 or not (source[i - 1].isalnum() or source[i - 1] == '_')):
-            close = ')' + opener.group(1) + '"'
-            j = source.find(close, opener.end())
-            assert j >= 0, f'unterminated raw string at offset {i}'
-            out.append(('literal', source[i:j + len(close)]))
-            i = j + len(close)
-            continue
-        if ch.isdigit() or (ch == '.' and source[i + 1:i + 2].isdigit()):
-            j = i
-            while j < n and (source[j].isalnum() or source[j] in '._'):
-                j += 1
-            out.append(('number', source[i:j]))
-            i = j
-            continue
-        if ch.isalpha() or ch == '_' or ord(ch) > 127:
-            j = i
-            while j < n and (source[j].isalnum() or source[j] == '_' or ord(source[j]) > 127):
-                j += 1
-            out.append(('ident', source[i:j]))
-            i = j
-            continue
-        hit = next((p for p in PUNCT if source.startswith(p, i)), None)
-        assert hit, f'unlexed character {ch!r} at offset {i}'
-        out.append(('punct', hit))
-        i += len(hit)
-    return out
+    return [(kind, text) for kind, text, _, _ in lex_cpp(source)]
+
+
+def code_tokens_with_spans(source):
+    """The code tokens of source and their (start, end) spans in source."""
+    tokens, spans = [], []
+    for kind, text, start, end in lex_cpp(source):
+        if kind not in ('space', 'comment'):
+            tokens.append(text)
+            spans.append((start, end))
+    return tokens, spans
 
 
 def code_tokens(source):
     """The code tokens of source: whitespace and comments dropped, every literal kept as one token."""
-    return [text for kind, text in cpp_tokens(source) if kind not in ('space', 'comment')]
+    return code_tokens_with_spans(source)[0]
 
 
 def strip_cpp_comments(source):
     """Adapter source with every C/C++ comment replaced by one space. Literal bytes stay untouched."""
-    return ''.join(' ' if kind == 'comment' else text for kind, text in cpp_tokens(source))
+    return ''.join(' ' if kind == 'comment' else source[start:end] for kind, _, start, end in lex_cpp(source))
 
 
 def find_tokens(tokens, pattern, bound=None, start=0):
@@ -540,6 +606,22 @@ LEXER_FIXTURES = (
      ['const', 'char', 'c', '=', "'}'", ';', 'char', '*', 't', '=', '"a\\"b // c"', ';']),
     ('if (stop_log()) /* gate */ note_stop(*ctx, state);',
      ['if', '(', 'stop_log', '(', ')', ')', 'note_stop', '(', '*', 'ctx', ',', 'state', ')', ';']),
+    ('// hidden \\\nif (stop_log()) note_stop(*ctx, state);', []),
+    ('const char* text = std::get\\\nenv("MS_NATIVE_PVS_STOP_LOG");',
+     ['const', 'char', '*', 'text', '=', 'std', '::', 'getenv', '(', '"MS_NATIVE_PVS_STOP_LOG"', ')', ';']),
+    ('"a\\\r\nb"', ['"ab"']),
+    ("1'000", ["1'000"]),
+    ('uint32_t f() <% return 0; %>', ['uint32_t', 'f', '(', ')', '{', 'return', '0', ';', '}']),
+    ('"<% :> //"', ['"<% :> //"']),
+    ('L"note_stop( } //"', ['L"note_stop( } //"']),
+    ('u8R"xyz(a )x\\" } /* b)xyz"', ['u8R"xyz(a )x\\" } /* b)xyz"']),
+    ('R"tag(a \\\nb)tag"', ['R"tag(a \\\nb)tag"']),
+)
+# Unterminated inputs that must raise AssertionError in the shared lexer.
+LEXER_ERROR_FIXTURES = (
+    ('/*', 'unterminated block comment'),
+    ('"never closes', 'unterminated literal'),
+    ('R"tag(never closes', 'unterminated raw string'),
 )
 # Fixtures of strip_cpp_comments: (source, stripped source). Comment bytes become one space; the
 # bytes of every literal stay as they are.
@@ -549,6 +631,7 @@ LEXER_STRIP_FIXTURES = (
     ('const char* s = R"tag(raw " // literal\nend)tag";', 'const char* s = R"tag(raw " // literal\nend)tag";'),
     ('const char* s = R"tag(raw " /* literal */ end)tag";',
      'const char* s = R"tag(raw " /* literal */ end)tag";'),
+    ('// hidden \\\nif (stop_log()) note_stop(*ctx, state);', ' '),
 )
 # Fixtures of block extraction: (source, body tokens). A brace inside a literal or a comment does
 # not close the block.
@@ -567,6 +650,13 @@ def assert_lexer():
     for source, want in LEXER_FIXTURES:
         got = code_tokens(source)
         assert got == want, f'lexer tokens {got} != {want}'
+    for source, want in LEXER_ERROR_FIXTURES:
+        try:
+            code_tokens(source)
+        except AssertionError as error:
+            assert want in str(error), f'lexer error for {source!r}: {error}'
+        else:
+            raise AssertionError(f'lexer accepted invalid input: {source!r}')
     for source, want in LEXER_STRIP_FIXTURES:
         got = strip_cpp_comments(source)
         assert got == want, f'strip damaged {source!r}: {got!r} != {want!r}'
