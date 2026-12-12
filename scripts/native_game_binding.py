@@ -170,6 +170,14 @@ PVS_JOB = Contract(PRODUCTION.elf_sha256,
     matcher='game_pvs_4030_code_matches',
     windows=((0xf76f80, 0x4000, 0x12580), (0xf89510, 0x16590, 0xb0)))
 
+# PPU vehicle batch submit (ProcessAllVehiclesSPU) and wait (WaitForCompletionSPU).
+VEHICLE_BATCH_PROCESS = Contract(PRODUCTION.elf_sha256,
+    '27d66d9119a1413bfab4f52c600f7224ccdd2dbfdc4cba43d9a23610e379407a',
+    'func_008A5F38', 'game_original_vehicle_batch_process', 'motorstorm_vehicle_batch_process')
+VEHICLE_BATCH_WAIT = Contract(PRODUCTION.elf_sha256,
+    'dec525c251b963b83de6bef5c31b095adc676759ee136f1ed68e16f908e2667d',
+    'func_008A5F78', 'game_original_vehicle_batch_wait', 'motorstorm_vehicle_batch_wait')
+
 
 def digest(path):
     hasher = hashlib.sha256()
@@ -298,7 +306,8 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
         raise ValueError('Unsupported original ELF identity for native game binding')
     known = tuple(known_contracts) if known_contracts is not None else (
         (*VEHICLE_STEP_OBSERVERS, PRODUCTION, JOB_WAIT, VISIBILITY, VISIBILITY_BATCH, PCM_CUBIC, PARTICLE_RANDOM, PARTICLE_RANDOM_INIT, PARTICLE_COLLISION, VEHICLE_UPDATE,
-         PARTICLE_KERNEL, PVS_JOB, DEPTH_OBSERVER, QUEUE_RESET, QUEUE_RESET_MULTI, QUEUE_INIT, QUEUE_ADD_JOB, FRAME_COUNTDOWN, FRAME_TIME, MENU_VIDEO, MEMCPY, FW_MEMCPY, MENU_LANGUAGE, HAVOK_THREADS) if elf_sha == PRODUCTION.elf_sha256 else selected)
+         PARTICLE_KERNEL, PVS_JOB, DEPTH_OBSERVER, QUEUE_RESET, QUEUE_RESET_MULTI, QUEUE_INIT, QUEUE_ADD_JOB, FRAME_COUNTDOWN, FRAME_TIME, MENU_VIDEO, MEMCPY, FW_MEMCPY, MENU_LANGUAGE, HAVOK_THREADS)
+        + (VEHICLE_BATCH_PROCESS, VEHICLE_BATCH_WAIT) if elf_sha == PRODUCTION.elf_sha256 else selected)
     # Older observer copies used the same verified body without byte tracing.
     # Admit only that exact legacy recipe when enabling/disabling this feature.
     known = tuple(dict.fromkeys((*known, *selected,
@@ -436,6 +445,8 @@ def main():
                         help='Bind the verified particle-box collision loop of SPU image 213')
     parser.add_argument('--native-vehicle-update', action='store_true',
                         help='Bind the verified vehicle update of SPU image 219')
+    parser.add_argument('--native-vehicle-batch', action='store_true',
+                        help='Bind the PPU vehicle batch process/wait hooks and SPU vehicle template capture')
     parser.add_argument('--native-particle-kernel', action='store_true',
                         help='Bind the verified native particle command kernel of SPU image 213')
     parser.add_argument('--native-pvs', action='store_true',
@@ -466,6 +477,10 @@ def main():
         selected.append(PARTICLE_COLLISION)
     if args.native_vehicle_update:
         selected.append(VEHICLE_UPDATE)
+    if args.native_vehicle_batch:
+        selected.extend((VEHICLE_BATCH_PROCESS, VEHICLE_BATCH_WAIT))
+        if VEHICLE_UPDATE not in selected:
+            selected.append(VEHICLE_UPDATE)
     if args.native_particle_kernel:
         selected.append(PARTICLE_KERNEL)
     if args.native_pvs:

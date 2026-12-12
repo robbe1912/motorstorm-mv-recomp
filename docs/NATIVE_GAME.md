@@ -977,3 +977,39 @@ tree below `build/generated`, it also verifies the identity of the two lifted
 bodies and compiles the adapter with the real generated header.
 
 Measured result: none. No run yet.
+
+## Native vehicle batch shadow verification
+
+`VehicleSystemBase::ProcessAllVehiclesSPU` (`func_008A5F38`) submits a batch of
+vehicle physics jobs to SPURS image 219, and
+`VehicleSystemBase::WaitForCompletionSPU` (`func_008A5F78`) waits for them and
+restores PPU vtables. The opt-in binding
+`src/motorstorm/vehicle_batch_adapter.cpp` wraps both functions for shadow
+verification before any live SPURS bypass is enabled.
+
+Mode switch. `MS_VEHICLE_BATCH` is `0` (or unset/empty) by default, which
+passes directly through to `game_original_vehicle_batch_process` and
+`game_original_vehicle_batch_wait`. `MS_VEHICLE_BATCH=verify` enables shadow
+verification. Any other value throws
+`MS_VEHICLE_BATCH must be 0 or verify`.
+
+Template capture. On the first verified SPU entry into image 219 in
+`src/motorstorm/vehicle_update_adapter.cpp`, the adapter snapshots the static
+image range `[0x04000..0x21400)` and initial ABI registers (`r1`, `r3`, `r5`,
+`r7`) once and publishes them with release semantics. When `MS_VEHICLE_BATCH`
+is off, capture returns immediately on a cached boolean.
+
+Verification flow. At `ProcessAllVehiclesSPU`, the adapter stages all `0x50`-byte
+job descriptors and `0x1E20`-byte `Vehicle` inputs from guest RAM (including
+addresses in the `[0x45000000, 0x50000000)` alias window), invokes the lifted
+SPURS submit untouched, and runs `motorstorm_vehicle_update` on a thread-local
+256 KB scratch local store with `ctx = nullptr` after patching SPU vtables and
+internal LS pointers (`motorstorm_vehicle_patch_spu_vtables`). After the kernel
+finishes, it restores the saved pre-SPU PPU vtable and internal pointer words
+(`motorstorm_vehicle_restore_ppu_words`). At `WaitForCompletionSPU`, it runs
+the lifted wait first and compares all `0x1E20` bytes of each vehicle against
+guest RAM.
+
+Build and check. Build with `python scripts/project.py build --native-vehicle-batch`
+and run with `python scripts/run.py --vehicle-batch verify`. Check with
+`python scripts/check_native_vehicle_batch.py`.
