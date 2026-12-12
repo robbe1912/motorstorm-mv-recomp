@@ -178,6 +178,69 @@ PVS_STOP_LOG_MUTANTS = {
         'if (stop_log()) note_stop(*ctx, state);',
         '// removed call \\\n        if (stop_log()) note_stop(*ctx, state);',
     ),
+    'return-inside-initializer': (
+        'stop-log-reach',
+        'const char* text = std::getenv("MS_NATIVE_PVS_STOP_LOG");',
+        'return 0u;\n        const char* text = std::getenv("MS_NATIVE_PVS_STOP_LOG");',
+    ),
+    'uninvoked-env-lambda': (
+        'stop-log-reach',
+        'static const uint32_t on = [] {\n'
+        '        const char* text = std::getenv("MS_NATIVE_PVS_STOP_LOG");\n'
+        '        return text && !std::strcmp(text, "1") ? 1u : 0u;\n'
+        '    }();',
+        'static const uint32_t on = [] {\n'
+        '        auto unused = [] {\n'
+        '            const char* text = std::getenv("MS_NATIVE_PVS_STOP_LOG");\n'
+        '            return text && !std::strcmp(text, "1") ? 1u : 0u;\n'
+        '        };\n'
+        '        return 0u;\n'
+        '    }();',
+    ),
+    'unused-env-local-class': (
+        'stop-log-reach',
+        'static const uint32_t on = [] {\n'
+        '        const char* text = std::getenv("MS_NATIVE_PVS_STOP_LOG");\n'
+        '        return text && !std::strcmp(text, "1") ? 1u : 0u;\n'
+        '    }();',
+        'static const uint32_t on = [] {\n'
+        '        struct Unused { static uint32_t read() {\n'
+        '            const char* text = std::getenv("MS_NATIVE_PVS_STOP_LOG");\n'
+        '            return text && !std::strcmp(text, "1") ? 1u : 0u;\n'
+        '        }};\n'
+        '        return 0u;\n'
+        '    }();',
+    ),
+    'wrong-stop-log-function': (
+        'stop-log-reach',
+        'uint32_t stop_log() {\n'
+        '    static const uint32_t on = [] {\n'
+        '        const char* text = std::getenv("MS_NATIVE_PVS_STOP_LOG");\n'
+        '        return text && !std::strcmp(text, "1") ? 1u : 0u;\n'
+        '    }();\n'
+        '    return on;\n'
+        '}',
+        'unsigned stop_log() { return 0; }\n'
+        'struct UnusedSwitch {\n'
+        '    uint32_t stop_log() {\n'
+        '        static const uint32_t on = [] {\n'
+        '            const char* text = std::getenv("MS_NATIVE_PVS_STOP_LOG");\n'
+        '            return text && !std::strcmp(text, "1") ? 1u : 0u;\n'
+        '        }();\n'
+        '        return on;\n'
+        '    }\n'
+        '};',
+    ),
+    'inverted-switch-values': (
+        'stop-log-exact-1',
+        'return text && !std::strcmp(text, "1") ? 1u : 0u;',
+        'return text && !std::strcmp(text, "1") ? 0u : 1u;',
+    ),
+    'switch-trailing-or-true': (
+        'stop-log-exact-1',
+        'return text && !std::strcmp(text, "1") ? 1u : 0u;',
+        'return text && !std::strcmp(text, "1") || true ? 1u : 0u;',
+    ),
 }
 # Harmless edits of the adapter: renames of local names, whitespace, comments and literals that
 # mention a helper. Each must still pass the stop-log audit. One entry is a list of
@@ -236,6 +299,9 @@ PVS_STOP_LOG_POSITIVE = {
         '    %>();\n'
         '    return on;\n'
         '%>')],
+    'harmless-stop-log-overload': [(
+        'void print_stop_sites();',
+        'uint32_t stop_log(int) { return 0; }\nvoid print_stop_sites();')],
 }
 
 
@@ -427,28 +493,63 @@ def strip_cpp_comments(source):
     return ''.join(' ' if kind == 'comment' else source[start:end] for kind, _, start, end in lex_cpp(source))
 
 
-def find_tokens(tokens, pattern, bound=None, start=0):
-    """Every match of pattern in tokens[start:] as (index, bindings) pairs.
+IDENT_RE = re.compile(r'^(?:[^\W\d])\w*$')
+CPP_KEYWORDS = frozenset({
+    'auto', 'bool', 'break', 'case', 'catch', 'char', 'class', 'const', 'constexpr', 'continue',
+    'default', 'delete', 'do', 'double', 'else', 'enum', 'extern', 'false', 'float', 'for', 'goto',
+    'if', 'inline', 'int', 'long', 'namespace', 'new', 'noexcept', 'nullptr', 'operator', 'private',
+    'protected', 'public', 'return', 'short', 'signed', 'sizeof', 'static', 'static_cast', 'struct',
+    'switch', 'template', 'this', 'throw', 'true', 'try', 'typedef', 'typename', 'union', 'unsigned',
+    'using', 'virtual', 'void', 'volatile', 'while',
+})
+TYPE_KEYWORDS = frozenset({
+    'auto', 'bool', 'char', 'class', 'const', 'double', 'enum', 'float', 'int', 'long', 'short',
+    'signed', 'struct', 'typename', 'union', 'unsigned', 'void', 'volatile',
+})
+JUMPS = frozenset({'return', 'throw', 'break', 'continue', 'goto'})
 
-    A pattern item is a token string that must match, or ('v', name) for one token that the name
-    binds. One name binds one text: a second use of the name must equal the first. The bindings let
-    one check follow a local name of the source instead of hardcoding it.
+
+def is_ident(tok):
+    """True when tok is a C++ identifier and not a keyword."""
+    return bool(IDENT_RE.match(tok)) and tok not in CPP_KEYWORDS
+
+
+def match_item(item, tok, env):
+    """Match one pattern item against tok, updating env.
+
+    item is a literal token string, ('v', name) for an identifier token, ('num', name) for a
+    number token, ('lit', name) for a string literal token, or ('any', name) for any token.
     """
+    if isinstance(item, str):
+        return item == tok
+    kind, name = item
+    if kind == 'v' and not is_ident(tok):
+        return False
+    if kind == 'num' and not tok[0].isdigit():
+        return False
+    if kind == 'lit' and not (tok.startswith('"') or tok.endswith('"')):
+        return False
+    return env.setdefault(name, tok) == tok
+
+
+def match_at(tokens, pattern, at, bound=None):
+    """Return updated bindings when tokens[at:] starts with pattern, else None."""
+    if at + len(pattern) > len(tokens):
+        return None
+    env = dict(bound or {})
+    for off, item in enumerate(pattern):
+        if not match_item(item, tokens[at + off], env):
+            return None
+    return env
+
+
+def find_tokens(tokens, pattern, bound=None, start=0, stop=None):
+    """Every match of pattern in tokens[start:stop] as (index, bindings) pairs."""
     hits = []
-    for s in range(start, len(tokens) - len(pattern) + 1):
-        env = dict(bound or {})
-        ok = True
-        for off, item in enumerate(pattern):
-            tok = tokens[s + off]
-            if isinstance(item, str):
-                if item != tok:
-                    ok = False
-                    break
-                continue
-            if env.setdefault(item[1], tok) != tok:
-                ok = False
-                break
-        if ok:
+    limit = len(tokens) if stop is None else stop
+    for s in range(start, limit - len(pattern) + 1):
+        env = match_at(tokens, pattern, s, bound)
+        if env is not None:
             hits.append((s, env))
     return hits
 
@@ -487,26 +588,157 @@ def skip_parens(tokens, open_index):
 
 
 def statement_end(tokens, start):
-    """The index just after the statement that begins at start: its block, or its closing ';'.
+    """The index just after the statement that begins at start.
 
-    The header parentheses of an if, while or for come before the body, so a statement that starts
-    with one of those keywords ends with its body, not with a ';'.
+    A brace block ends at its matching '}'. An if/while/for/switch statement ends with its body
+    (including any else chain for if). A do-while ends after its closing ';'. Any other statement
+    ends at the first ';' at depth zero.
     """
-    k = start
-    if tokens[start] in ('if', 'while', 'for') and tokens[start + 1:start + 2] == ['(']:
-        k = skip_parens(tokens, start + 1)
-    if tokens[k] == '{':
-        return match_brace(tokens, k)
+    tok = tokens[start]
+    if tok == '{':
+        return match_brace(tokens, start)
+    if tok == 'do':
+        end = statement_end(tokens, start + 1)
+        assert tokens[end:end + 2] == ['while', '('], 'unterminated do-while statement'
+        close = skip_parens(tokens, end + 1)
+        assert tokens[close:close + 1] == [';'], 'unterminated do-while statement'
+        return close + 1
+    k = start + 1
+    if tok == 'if' and tokens[k:k + 1] == ['constexpr']:
+        k += 1
+    if tok in ('if', 'while', 'for', 'switch') and tokens[k:k + 1] == ['(']:
+        body = skip_parens(tokens, k)
+        end = statement_end(tokens, body)
+        if tok == 'if' and tokens[end:end + 1] == ['else']:
+            end = statement_end(tokens, end + 1)
+        return end
     depth = 0
     for k in range(start, len(tokens)):
-        tok = tokens[k]
-        if tok in ('(', '[', '{'):
+        t = tokens[k]
+        if t in ('(', '[', '{'):
             depth += 1
-        elif tok in (')', ']', '}'):
+        elif t in (')', ']', '}'):
             depth -= 1
-        elif tok == ';' and depth == 0:
+        elif t == ';' and depth == 0:
             return k + 1
     raise AssertionError('unterminated statement')
+
+
+def statements(tokens, lo, hi):
+    """The (start, end) ranges of the direct statements in tokens[lo:hi], in order."""
+    out, at = [], lo
+    while at < hi:
+        end = statement_end(tokens, at)
+        out.append((at, end))
+        at = end
+    return out
+
+
+def match_statement(tokens, stmt_lo, stmt_hi, pattern, bound=None):
+    """Return bindings when tokens[stmt_lo:stmt_hi] is exactly pattern, else None."""
+    if stmt_hi - stmt_lo != len(pattern):
+        return None
+    return match_at(tokens, pattern, stmt_lo, bound)
+
+
+def namespace_opener(tokens, open_index):
+    """True when the '{' at open_index opens a namespace or extern linkage block."""
+    j = open_index - 1
+    while j >= 0 and tokens[j] not in (';', '}', '{'):
+        j -= 1
+    head = tokens[j + 1:open_index]
+    if not head:
+        return False
+    if head[0] == 'namespace':
+        return True
+    return head[0] == 'extern' and len(head) == 2 and head[1].startswith('"')
+
+
+def namespace_flat(tokens):
+    """Boolean mask: True for each token directly inside namespace/extern-linkage scopes only."""
+    flat, stack = [], []
+    for k, tok in enumerate(tokens):
+        if tok == '{':
+            flat.append(all(stack))
+            stack.append(namespace_opener(tokens, k))
+        elif tok == '}':
+            if stack:
+                stack.pop()
+            flat.append(all(stack))
+        else:
+            flat.append(all(stack))
+    return flat
+
+
+def strip_specifiers(head):
+    """Remove leading C++ attributes [[...]] and storage/inline specifiers from a declaration head."""
+    k = 0
+    while k < len(head):
+        if head[k:k + 2] == ['[', '[']:
+            depth = 0
+            while k < len(head):
+                if head[k] == '[':
+                    depth += 1
+                elif head[k] == ']':
+                    depth -= 1
+                    if depth == 0:
+                        k += 1
+                        break
+                k += 1
+            continue
+        if head[k] in ('static', 'inline', 'constexpr'):
+            k += 1
+            continue
+        break
+    return head[k:]
+
+
+def parse_param(arg):
+    """Split one parameter token list into (type_tokens, param_name_or_None)."""
+    if (len(arg) > 1 and is_ident(arg[-1]) and arg[-1] not in TYPE_KEYWORDS
+            and arg[-2] not in ('::', 'const', 'volatile', 'struct', 'class', 'enum', 'union')):
+        return arg[:-1], arg[-1]
+    return arg, None
+
+
+def free_definitions(tokens, flat, return_type, name, param_specs):
+    """All namespace-level definitions of `return_type name(param_specs) { ... }`.
+
+    return_type may be a list of tokens or None to match any return type. param_specs is a list of
+    (type_tokens, bind_name_or_None) pairs. Returns ((body_lo, body_hi), bound_param_names) pairs.
+    """
+    found = []
+    for i, tok in enumerate(tokens):
+        if tok != name or not flat[i] or tokens[i + 1:i + 2] != ['(']:
+            continue
+        close = skip_parens(tokens, i + 1)
+        k = close
+        while k < len(tokens) and tokens[k] in ('const', 'noexcept'):
+            k += 1
+        if k >= len(tokens) or tokens[k] != '{':
+            continue
+        raw_params = split_args(tokens, i + 2, close - 1)
+        if raw_params == [['void']]:
+            raw_params = []
+        parsed = [parse_param(p) for p in raw_params]
+        if [t for t, _ in parsed] != [list(t) for t, _ in param_specs]:
+            continue
+        j = i - 1
+        while j >= 0 and tokens[j] not in (';', '}', '{'):
+            j -= 1
+        head = strip_specifiers(tokens[j + 1:i])
+        if return_type is not None and head != list(return_type):
+            continue
+        names = {bind: got_name for (_, bind), (_, got_name) in zip(param_specs, parsed) if bind}
+        found.append(((k + 1, match_brace(tokens, k) - 1), names))
+    return found
+
+
+def one_free_definition(tokens, flat, return_type, name, param_specs, tag, label):
+    """The single namespace-level definition matching return_type name(param_specs)."""
+    found = free_definitions(tokens, flat, return_type, name, param_specs)
+    assert len(found) == 1, f'{tag}: expected one free definition of {label}, found {len(found)}'
+    return found[0]
 
 
 DISABLED_CONDITIONS = ('false', '0', '0u', '0ul')
@@ -711,38 +943,50 @@ def guarded_call(tokens, name, tag, inside=None):
     return at
 
 
-def assert_stop_log(tokens):
-    """The MS_NATIVE_PVS_STOP_LOG switch: the exact environment test, and it must be reachable."""
-    body = body_of(tokens, ['uint32_t', 'stop_log', '('])
-    env_get = ['const', 'char', '*', ('v', 'guard'), '=', 'std', '::', 'getenv', '(',
-               '"MS_NATIVE_PVS_STOP_LOG"', ')']
-    get_index, env = one_token(body, env_get, tag='stop-log-env')
-    # Reachability first: no return may precede the getenv statement in the body of stop_log(), and
-    # the getenv statement may not sit under an always-false condition.
-    at = 0
-    while at < get_index:
-        if body[at] == 'return':
-            raise AssertionError('stop-log-reach: stop_log() returns before it reads the environment')
-        at = statement_end(body, at)
-    assert not disabled_hit(body, get_index), (
-        'stop-log-reach: the environment read of stop_log() sits under an always-false condition')
-    # The guard is on for the exact text "1" only: strcmp of the name against the literal "1".
-    one_token(body, ['return', ('v', 'guard'), '&&', '!', 'std', '::', 'strcmp', '(',
-                     ('v', 'guard'), ',', '"1"', ')'], env, tag='stop-log-exact-1')
-    _, cache = one_token(body, ['static', 'const', 'uint32_t', ('v', 'on'), '=', '[', ']', '{'],
-                         tag='stop-log-exact-1')
-    one_token(body, ['return', ('v', 'on'), ';'], cache, tag='stop-log-exact-1')
-    # An edit that drops strcmp and returns the pointer as a truth value must not pass.
-    assert not find_tokens(body, ['return', '!', ('v', 'guard')], env), (
-        'stop-log-exact-1: stop_log() selects on when the variable is set, not only for exact "1"')
-    assert not find_tokens(body, ['return', ('v', 'guard'), '&&', '*', ('v', 'guard')], env), (
-        'stop-log-exact-1: stop_log() selects on for any non-empty text, not only for exact "1"')
+def assert_stop_log(tokens, flat):
+    """The free uint32_t stop_log() switch: invoked cache initializer, exact env read and return."""
+    all_zero = free_definitions(tokens, flat, None, 'stop_log', [])
+    (lo, hi), _ = one_free_definition(
+        tokens, flat, ['uint32_t'], 'stop_log', [], 'stop-log-reach', 'uint32_t stop_log()')
+    assert len(all_zero) == 1, 'stop-log-reach: ambiguous free 0-arg stop_log() definitions'
+    stmts = statements(tokens, lo, hi)
+    assert len(stmts) >= 2, 'stop-log-reach: stop_log() does not cache and return the switch'
+    ret_env = match_statement(tokens, stmts[-1][0], stmts[-1][1], ['return', ('v', 'on'), ';'])
+    assert ret_env, 'stop-log-reach: stop_log() does not end by returning the cached switch'
+    for s, _ in stmts[:-1]:
+        assert tokens[s] not in JUMPS, 'stop-log-reach: stop_log() returns before it reads the environment'
+    cache_head = ['static', 'const', 'uint32_t', ('v', 'on'), '=', '[', ']', '{']
+    caches = []
+    for s, e in stmts[:-1]:
+        m = match_at(tokens, cache_head, s, ret_env)
+        if not m:
+            continue
+        brace = s + len(cache_head) - 1
+        close = match_brace(tokens, brace)
+        if tokens[close:close + 3] == ['(', ')', ';'] and close + 3 == e:
+            caches.append((brace + 1, close - 1))
+    assert len(caches) == 1, 'stop-log-reach: stop_log() does not initialize the cache with one invoked lambda'
+    inner = statements(tokens, caches[0][0], caches[0][1])
+    assert len(inner) >= 2, 'stop-log-reach: the stop_log() initializer does not read and return the switch'
+    for s, _ in inner[:-1]:
+        assert tokens[s] not in JUMPS, 'stop-log-reach: the stop_log() initializer exits before reading the environment'
+    env_pat = ['const', 'char', '*', ('v', 'guard'), '=', 'std', '::', 'getenv', '(', ('lit', 'env'), ')', ';']
+    reads = [m for s, e in inner[:-1] if (m := match_statement(tokens, s, e, env_pat))]
+    assert len(reads) == 1, (
+        'stop-log-reach: the environment read is not a direct statement of the invoked stop_log() initializer')
+    env = reads[0]
+    assert env['env'] == '"MS_NATIVE_PVS_STOP_LOG"', (
+        f'stop-log-env: stop_log() reads {env["env"]}, not "MS_NATIVE_PVS_STOP_LOG"')
+    switch_ret = ['return', ('v', 'guard'), '&&', '!', 'std', '::', 'strcmp', '(',
+                  ('v', 'guard'), ',', '"1"', ')', '?', '1u', ':', '0u', ';']
+    assert match_statement(tokens, inner[-1][0], inner[-1][1], switch_ret, env), (
+        'stop-log-exact-1: stop_log() does not return 1u only for exact "1" and 0u otherwise')
 
 
 def assert_stop_table(tokens, capacity):
     """The fixed capacity of the stop table, the record it writes, and the row and order it prints."""
-    _, decl = one_token(tokens, ['StopSite', 'g_stop_sites', '[', ('v', 'cap'), ']', '=', '{', '}'],
-                       tag='stop-table-capacity')
+    _, decl = one_token(tokens, ['StopSite', 'g_stop_sites', '[', ('num', 'cap'), ']', '=', '{', '}'],
+                        tag='stop-table-capacity')
     assert decl['cap'] == str(capacity), f'stop-table-capacity: g_stop_sites declares {decl["cap"]}'
     note = body_of(tokens, ['void', 'note_stop', '('])
     prnt = body_of(tokens, ['void', 'print_stop_sites', '('])
@@ -750,19 +994,19 @@ def assert_stop_table(tokens, capacity):
     fields = [env['name'] for _, env in find_tokens(struct, [('v', 'type'), ('v', 'name'), ';'])]
     assert tuple(fields) == STOP_SITE_FIELDS, f'stop-table-record: StopSite fields {fields}'
 
-    _, free_decl = one_token(note, ['unsigned', ('v', 'free'), '=', ('v', 'cap'), ';'], decl,
-                            tag='stop-table-capacity')
-    scan = ['for', '(', 'unsigned', 'i', '=', '0', ';', 'i', '<', ('v', 'cap'), ';', '++', 'i', ')']
+    _, free_decl = one_token(note, ['unsigned', ('v', 'free'), '=', ('num', 'cap'), ';'], decl,
+                             tag='stop-table-capacity')
+    scan = ['for', '(', 'unsigned', 'i', '=', '0', ';', 'i', '<', ('num', 'cap'), ';', '++', 'i', ')']
     assert len(find_tokens(note, scan, free_decl)) == 1, (
         f'stop-table-capacity: note_stop() does not scan the {capacity} slots once')
     assert len(find_tokens(prnt, scan, decl)) == 2, (
         f'stop-table-capacity: print_stop_sites() does not copy and number the {capacity} slots')
-    one_token(prnt, ['StopSite', ('v', 'copy'), '[', ('v', 'cap'), ']', ';'], decl,
+    one_token(prnt, ['StopSite', ('v', 'copy'), '[', ('num', 'cap'), ']', ';'], decl,
               tag='stop-table-capacity')
     _, order_decl = one_token(
-        prnt, ['unsigned', ('v', 'order'), '[', ('v', 'cap'), ']', ',', ('v', 'n'), '=', '0', ';'], decl,
+        prnt, ['unsigned', ('v', 'order'), '[', ('num', 'cap'), ']', ',', ('v', 'n'), '=', '0', ';'], decl,
         tag='stop-table-capacity')
-    insert = ['if', '(', ('v', 'free'), '<', ('v', 'cap'), ')', 'g_stop_sites', '[',
+    insert = ['if', '(', ('v', 'free'), '<', ('num', 'cap'), ')', 'g_stop_sites', '[',
               ('v', 'free'), ']', '=', 'StopSite', '{']
     one_token(note, insert, free_decl, tag='stop-table-capacity')
 
@@ -814,7 +1058,8 @@ def audit_pvs_stop_log(source):
     Returns the fixed stop-table capacity.
     """
     tokens = code_tokens(source)
-    assert_stop_log(tokens)
+    flat = namespace_flat(tokens)
+    assert_stop_log(tokens, flat)
 
     report = block_of(tokens, ['void', 'report', '('])
     # The stop branch of ran(): note_stop() must sit inside the branch on the stop exit, so an edit
@@ -826,7 +1071,7 @@ def audit_pvs_stop_log(source):
     guarded_call(tokens, 'print_stop_sites', 'print-stop-sites-guard', inside=report)
 
     caps = [env['cap'] for _, env in find_tokens(
-        tokens, ['StopSite', 'g_stop_sites', '[', ('v', 'cap'), ']', '=', '{', '}'])]
+        tokens, ['StopSite', 'g_stop_sites', '[', ('num', 'cap'), ']', '=', '{', '}'])]
     assert len(caps) == 1 and caps[0].isdigit() and int(caps[0]) > 0, (
         'stop-table-capacity: g_stop_sites does not declare a fixed positive capacity')
     capacity = int(caps[0])
