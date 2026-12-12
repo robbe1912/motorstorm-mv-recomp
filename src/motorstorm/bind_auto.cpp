@@ -122,6 +122,15 @@ inline double ppu_frsp(double b) {
     return (double)(float)b;
 }
 
+inline void set_cr_signed(ppu_context* ctx, int shift, int64_t a, int64_t b) {
+    const uint32_t v = (a < b) ? 8u : (a > b) ? 4u : 2u;
+    ctx->cr = (ctx->cr & ~(0xFu << shift)) | (v << shift);
+}
+inline void set_cr_unsigned(ppu_context* ctx, int shift, uint64_t a, uint64_t b) {
+    const uint32_t v = (a < b) ? 8u : (a > b) ? 4u : 2u;
+    ctx->cr = (ctx->cr & ~(0xFu << shift)) | (v << shift);
+}
+
 /* Host 4-lane float vector. Every arithmetic operation keeps exact non-FMA
  * IEEE-754 single-precision rounding identical to ppu_vx_* [003:111-164]. */
 #if BIND_AUTO_VX_SSE
@@ -475,6 +484,7 @@ bool set_vertex_constants(A& a, ppu_context* ctx, uint64_t r1, uint64_t toc, uin
         BIND_AUTO_TRACE_WORDS(4, host_words, r1, lr_entry, cmd, index, count, values, r11_low3);
         const uint32_t limit = a.r32(cmd + 4);                              /* [006:86500] */
         full = count >> 3;                                                  /* [006:86501] */
+        set_cr_signed(ctx, 28, (int64_t)(uint64_t)full, 0);                 /* CR7 [006:86509] */
         cur = a.r32(cmd + 8);                                               /* [006:86502] */
         const uint32_t r11_32 = (count & ~7u) | (r11_low3 & 7u);            /* [006:86503] */
         tail = (count & 7u) << 20;                                          /* [006:86505] */
@@ -723,6 +733,8 @@ bool set_vector(A& a, ppu_context* ctx, uint64_t r1_entry, uint64_t toc, uint64_
     BIND_AUTO_TRACE(2, r1_entry, lr_entry, self, param, vec);
     const uint64_t r1 = r1_entry - 0x80;                                    /* [003:441008] */
     const uint32_t space = a.r32(param + 0x1C);                             /* [003:441013] */
+    set_cr_signed(ctx, 0, (int32_t)space, 2);                               /* CR0 [003:441016] */
+    set_cr_signed(ctx, 4, (int32_t)space, 3);                               /* CR1 [003:441020] */
     uint32_t host_words[4];
     const uint32_t* host_ptr = nullptr;
     uint64_t values = vec;                                                  /* r6 [003:441023] */
@@ -840,6 +852,7 @@ bool set_matrix(A& a, ppu_context* ctx, uint64_t r1_entry, uint64_t toc, uint64_
     uint64_t link = 0x007BBE04;                                             /* [003:441452] */
     if (mode == 1) {                                                        /* [003:441270-441271] */
         const uint32_t kind = a.r32(param + 0x14);                          /* [003:441294] */
+        set_cr_signed(ctx, 0, (int32_t)kind, 2);                            /* CR0 [003:441295] */
         if (kind == 2) {                                                    /* [003:441296] */
             const uint32_t state = a.r32(self + 0x20);                      /* [003:441460] */
             values = (uint32_t)(a.r32(state + 0x10) + 0xB0u);               /* [003:441464-441466] */
@@ -857,6 +870,7 @@ bool set_matrix(A& a, ppu_context* ctx, uint64_t r1_entry, uint64_t toc, uint64_
         }
     } else if (mode == 2) {                                                 /* [003:441272-441274] */
         const uint32_t kind = a.r32(param + 0x14);                          /* [003:441407] */
+        set_cr_signed(ctx, 0, (int32_t)kind, 2);                            /* CR0 [003:441408] */
         if (kind == 2) {                                                    /* [003:441409] */
             const uint32_t state = a.r32(self + 0x20);                      /* [003:441460] */
             values = (uint32_t)(a.r32(state + 0x10) + 0xB0u);               /* [003:441464-441466] */
@@ -877,6 +891,7 @@ bool set_matrix(A& a, ppu_context* ctx, uint64_t r1_entry, uint64_t toc, uint64_
         }
     } else if (mode == 3) {                                                 /* [003:441275-441276] */
         const uint32_t kind = a.r32(param + 0x14);                          /* [003:441475] */
+        set_cr_signed(ctx, 0, (int32_t)kind, 2);                            /* CR0 [003:441476] */
         if (kind != 2) {                                                    /* [003:441477] */
             Vec4 r0, r1v, r2v, r3v;
             inverse(a, mat, r0, r1v, r2v, r3v);                             /* [003:441478-441575] */
@@ -891,10 +906,13 @@ bool set_matrix(A& a, ppu_context* ctx, uint64_t r1_entry, uint64_t toc, uint64_
         }
     } else if (mode != 0) {                                                 /* [003:441444-441446] */
         if (A::stops()) return false;
+        set_cr_signed(ctx, 0, (int32_t)mode, (int32_t)mode < 0 ? 0 : 3);    /* CR0 [003:441275, 441445] */
         a.w32(r1 + 0x70, a.r32(toc + 0x6278));                              /* [003:441278, 441282] */
         a.w32(r1 + 0x74, 0x820u);                                           /* [003:441279, 441283] */
         const uint32_t text = a.r32(toc + 0x62C0);                          /* r4 [003:441280] */
         return call_lifted<A>(ctx, r1, toc, func_00010E94, r1 + 0x70, text, 0x007BBB78);
+    } else {
+        set_cr_signed(ctx, 0, 0, 0);                                        /* CR0 [003:441445] */
     }
     return set_parameter(a, ctx, r1, toc, link, self, param + 4, 16, values, host_ptr);
 }
@@ -978,6 +996,7 @@ bool bind_auto(A& a, ppu_context* ctx) {
         if (kind > 0xCu) {                                                  /* [003:441621-441622] */
             reread = false;
         } else {
+            set_cr_unsigned(ctx, 0, kind, 0xCu);                            /* CR0 [003:441621] */
             const uint32_t table = a.r32(toc + 0x62C4);                     /* r11 [003:441623] */
             const uint32_t offset = a.r32(ppc_rldic(kind, 2, 30) + table);  /* r0 [003:441624-441625] */
             const int64_t wide = (int64_t)(int32_t)offset + table;          /* r0 [003:441626-441627] */
@@ -1149,9 +1168,10 @@ State& state() {
     return value;
 }
 
-/* The registers of the contract: r1, r2, r13..r31, lr, xer, CR2..CR4
- * (bits 12..23 of ctx->cr), f14..f31 and vr20..vr31. CR0, CR1, CR5, CR6 and
- * CR7 are volatile in the PPU ABI [003:441020, 006:86510]. */
+/* Compared guest state: r1, r2, r13..r31, lr, xer, CR1..CR7 (bits 4..31),
+ * f14..f31, vr20..vr31, fpscr, vscr, cia, thread_id, and reservation state.
+ * Allowlist (dead at the sole caller func_007BD740 [003:443330-443515]):
+ * r0, r3..r12, ctr, CR0 (bits 0..3), f0..f13, and vr0..vr19. */
 bool contract_equal(const ppu_context& native, const ppu_context& lifted, const char*& field) {
     static const int gpr[] = {1, 2, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31};
     for (int i : gpr)
@@ -1161,7 +1181,7 @@ bool contract_equal(const ppu_context& native, const ppu_context& lifted, const 
         }
     if (native.lr != lifted.lr) { field = "lr"; return false; }
     if (native.xer != lifted.xer) { field = "xer"; return false; }
-    if ((native.cr ^ lifted.cr) & 0x00FFF000u) { field = "cr"; return false; }
+    if ((native.cr ^ lifted.cr) & 0xFFFFFFF0u) { field = "cr"; return false; }
     for (int i = 14; i < 32; ++i) {
         uint64_t a, b;
         memcpy(&a, &native.fpr[i], 8);
@@ -1170,6 +1190,13 @@ bool contract_equal(const ppu_context& native, const ppu_context& lifted, const 
     }
     for (int i = 20; i < 32; ++i)
         if (memcmp(&native.vr[i], &lifted.vr[i], 16)) { field = "vr"; return false; }
+    if (native.fpscr != lifted.fpscr) { field = "fpscr"; return false; }
+    if (native.vscr != lifted.vscr) { field = "vscr"; return false; }
+    if (native.cia != lifted.cia) { field = "cia"; return false; }
+    if (native.thread_id != lifted.thread_id) { field = "thread_id"; return false; }
+    if (native.reserve_addr != lifted.reserve_addr) { field = "reserve_addr"; return false; }
+    if (native.reserve_value != lifted.reserve_value) { field = "reserve_value"; return false; }
+    if (native.reserve_valid != lifted.reserve_valid) { field = "reserve_valid"; return false; }
     return true;
 }
 
@@ -1313,5 +1340,11 @@ void native_set_fragment(ppu_context* ctx) {
     set_fragment_constants(a, ctx, ctx->gpr[1], ctx->gpr[2], ctx->lr,
                            ctx->gpr[3], ctx->gpr[4], (uint32_t)ctx->gpr[5], ctx->gpr[6],
                            nullptr, (uint32_t)ctx->gpr[7], (uint32_t)ctx->gpr[8], ctx->gpr[9]);
+}
+bool native_bind_auto_contract_equal(const ppu_context* native, const ppu_context* lifted, const char** field) {
+    const char* f = nullptr;
+    const bool ok = contract_equal(*native, *lifted, f);
+    if (field) *field = f;
+    return ok;
 }
 #endif

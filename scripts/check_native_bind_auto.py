@@ -383,6 +383,22 @@ ADAPTER_MUTANTS = {
         ("        a.w32(cur, 0x00840000u | 0x1EFCu);                                  /* [006:86515, 86518, 86520] */",
          "        a.w32(cur, 0x00840000u | 0x1EF8u);"),
     ],
+    "contract_equal narrows CR mask to CR2..CR4": [
+        ("    if ((native.cr ^ lifted.cr) & 0xFFFFFFF0u) { field = \"cr\"; return false; }",
+         "    if ((native.cr ^ lifted.cr) & 0x00FFF000u) { field = \"cr\"; return false; }"),
+    ],
+    "contract_equal omits fpscr": [
+        ("    if (native.fpscr != lifted.fpscr) { field = \"fpscr\"; return false; }", ""),
+    ],
+    "contract_equal omits reserve_valid": [
+        ("    if (native.reserve_valid != lifted.reserve_valid) { field = \"reserve_valid\"; return false; }", ""),
+    ],
+    "set_vector drops CR1 update": [
+        ("    set_cr_signed(ctx, 4, (int32_t)space, 3);                               /* CR1 [003:441020] */", ""),
+    ],
+    "set_vertex_constants drops CR7 update": [
+        ("        set_cr_signed(ctx, 28, (int64_t)(uint64_t)full, 0);                 /* CR7 [006:86509] */", ""),
+    ],
 }
 
 COUNTER_RE = re.compile(
@@ -455,6 +471,11 @@ def check_fast_modes(exe):
     run = run_exe(exe, ["route_selftest"])
     if run.returncode != 0 or " diffs=0" not in run.stdout:
         return f"route_selftest rc={run.returncode} out={run.stdout!r}"
+
+    # reg_selftest: compared and allowlisted register fields
+    run = run_exe(exe, ["reg_selftest"])
+    if run.returncode != 0 or " diffs=0" not in run.stdout:
+        return f"reg_selftest rc={run.returncode} out={run.stdout!r}"
 
     # counters off
     run = run_exe(exe, ["counters", "off", "5"])
@@ -754,7 +775,7 @@ def main():
             if not m_err and m_nat == base_nat and m_off == base_off:
                 survivors.append(name)
         assert not survivors, f"{label}: mutants survived: {survivors}"
-        print(f"PASS {label} modes=7 mutants={len(ADAPTER_MUTANTS)}", flush=True)
+        print(f"PASS {label} modes=8 mutants={len(ADAPTER_MUTANTS)}", flush=True)
 
     # Part 3 & 4: lifted differential compare, shadow and optional timing.
     if options.lifted is not None:

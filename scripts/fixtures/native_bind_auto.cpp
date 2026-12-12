@@ -317,51 +317,90 @@ void record_event(int id, const std::uint64_t* args, int n, std::uint32_t val_ad
     g_trace.push_back(e);
 }
 
-#if MOTORSTORM_BIND_AUTO_HAS_LIFTED
 bool compare_regs(const ppu_context& a, const ppu_context& b, std::string& diff) {
     static const int gprs[] = {1, 2, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31};
     char buf[160];
     for (int i : gprs) {
         if (a.gpr[i] != b.gpr[i]) {
-            std::snprintf(buf, sizeof(buf), "gpr[%d] lifted=0x%llx native=0x%llx", i,
+            std::snprintf(buf, sizeof(buf), " gpr[%d] lifted=0x%llx native=0x%llx", i,
                           static_cast<unsigned long long>(a.gpr[i]), static_cast<unsigned long long>(b.gpr[i]));
             diff = buf;
             return false;
         }
     }
     if (a.lr != b.lr) {
-        std::snprintf(buf, sizeof(buf), "lr lifted=0x%llx native=0x%llx",
+        std::snprintf(buf, sizeof(buf), " lr lifted=0x%llx native=0x%llx",
                       static_cast<unsigned long long>(a.lr), static_cast<unsigned long long>(b.lr));
         diff = buf;
         return false;
     }
     if (a.xer != b.xer) {
-        std::snprintf(buf, sizeof(buf), "xer lifted=0x%x native=0x%x", a.xer, b.xer);
+        std::snprintf(buf, sizeof(buf), " xer lifted=0x%x native=0x%x", a.xer, b.xer);
         diff = buf;
         return false;
     }
-    if ((a.cr ^ b.cr) & 0x00FFF000u) {
-        std::snprintf(buf, sizeof(buf), "cr lifted=0x%08x native=0x%08x", a.cr, b.cr);
+    if ((a.cr ^ b.cr) & 0xFFFFFFF0u) {
+        std::snprintf(buf, sizeof(buf), " cr lifted=0x%08x native=0x%08x", a.cr, b.cr);
         diff = buf;
         return false;
     }
     for (int i = 14; i < 32; ++i) {
         if (std::memcmp(&a.fpr[i], &b.fpr[i], 8) != 0) {
-            std::snprintf(buf, sizeof(buf), "fpr[%d] differs", i);
+            std::snprintf(buf, sizeof(buf), " fpr[%d] differs", i);
             diff = buf;
             return false;
         }
     }
     for (int i = 20; i < 32; ++i) {
         if (std::memcmp(&a.vr[i], &b.vr[i], 16) != 0) {
-            std::snprintf(buf, sizeof(buf), "vr[%d] differs", i);
+            std::snprintf(buf, sizeof(buf), " vr[%d] differs", i);
             diff = buf;
             return false;
         }
     }
+    if (a.fpscr != b.fpscr) {
+        std::snprintf(buf, sizeof(buf), " fpscr lifted=0x%x native=0x%x", a.fpscr, b.fpscr);
+        diff = buf;
+        return false;
+    }
+    if (a.vscr != b.vscr) {
+        std::snprintf(buf, sizeof(buf), " vscr lifted=0x%x native=0x%x", a.vscr, b.vscr);
+        diff = buf;
+        return false;
+    }
+    if (a.cia != b.cia) {
+        std::snprintf(buf, sizeof(buf), " cia lifted=0x%llx native=0x%llx",
+                      static_cast<unsigned long long>(a.cia), static_cast<unsigned long long>(b.cia));
+        diff = buf;
+        return false;
+    }
+    if (a.thread_id != b.thread_id) {
+        std::snprintf(buf, sizeof(buf), " thread_id lifted=0x%llx native=0x%llx",
+                      static_cast<unsigned long long>(a.thread_id), static_cast<unsigned long long>(b.thread_id));
+        diff = buf;
+        return false;
+    }
+    if (a.reserve_addr != b.reserve_addr) {
+        std::snprintf(buf, sizeof(buf), " reserve_addr lifted=0x%llx native=0x%llx",
+                      static_cast<unsigned long long>(a.reserve_addr), static_cast<unsigned long long>(b.reserve_addr));
+        diff = buf;
+        return false;
+    }
+    if (a.reserve_value != b.reserve_value) {
+        std::snprintf(buf, sizeof(buf), " reserve_value lifted=0x%llx native=0x%llx",
+                      static_cast<unsigned long long>(a.reserve_value), static_cast<unsigned long long>(b.reserve_value));
+        diff = buf;
+        return false;
+    }
+    if (a.reserve_valid != b.reserve_valid) {
+        std::snprintf(buf, sizeof(buf), " reserve_valid lifted=%d native=%d", a.reserve_valid, b.reserve_valid);
+        diff = buf;
+        return false;
+    }
     return true;
 }
 
+#if MOTORSTORM_BIND_AUTO_HAS_LIFTED
 bool compare_trace(const std::vector<Event>& a, const std::vector<Event>& b, std::string& diff) {
     char buf[200];
     if (a.size() != b.size()) {
@@ -737,15 +776,125 @@ ppu_context make_entry() {
     c.lr = 0x00ABCDEF0ull;
     c.cr = 0x89ABCDEFu;
     c.ctr = 0x1234;
-    c.xer = 0;
-    c.fpscr = 0;
-    c.vscr = 0;
-    c.cia = 0x7BC040;
-    c.thread_id = 0;
-    c.reserve_addr = 0;
-    c.reserve_value = 0;
-    c.reserve_valid = 0;
+    c.xer = 0xA0000037u;
+    c.fpscr = 0x82024001u;
+    c.vscr = 0x00010001u;
+    c.cia = 0x007BC040ull;
+    c.thread_id = 0x0000000001000203ull;
+    c.reserve_addr = 0x00201080ull;
+    c.reserve_value = 0x1122334455667788ull;
+    c.reserve_valid = 1;
     return c;
+}
+
+/* Mode "reg_selftest": flip every field of ppu_context and check both
+ * compare_regs and the adapter shadow comparator contract_equal. Compared
+ * fields must be rejected; allowlisted fields must be accepted. */
+int run_reg_selftest() {
+    const ppu_context base = make_entry();
+    int cases = 0;
+    int bad = 0;
+    const auto check_both = [&](const ppu_context& mod, bool expect_equal, const char* what) {
+        ++cases;
+        std::string diff;
+        const bool fix_ok = compare_regs(base, mod, diff);
+        const char* field = nullptr;
+        const bool adp_ok = native_bind_auto_contract_equal(&mod, &base, &field);
+        if (fix_ok != expect_equal || adp_ok != expect_equal ||
+            (!expect_equal && (diff.empty() || field == nullptr))) {
+            ++bad;
+            std::printf("DIFF reg_selftest case=%s expect=%d fix=%d adp=%d field=%s%s\n",
+                        what, expect_equal ? 1 : 0, fix_ok ? 1 : 0, adp_ok ? 1 : 0,
+                        field ? field : "null", diff.c_str());
+        }
+    };
+    check_both(base, true, "equal");
+    for (int i = 0; i < 32; ++i) {
+        ppu_context mod = base;
+        mod.gpr[i] ^= 1ull;
+        const bool allowed = (i == 0 || (i >= 3 && i <= 12));
+        char what[48];
+        std::snprintf(what, sizeof(what), "gpr[%d]", i);
+        check_both(mod, allowed, what);
+    }
+    {
+        ppu_context mod = base;
+        mod.lr ^= 4ull;
+        check_both(mod, false, "lr");
+    }
+    {
+        ppu_context mod = base;
+        mod.ctr ^= 1ull;
+        check_both(mod, true, "ctr");
+    }
+    {
+        ppu_context mod = base;
+        mod.xer ^= (1u << 29);
+        check_both(mod, false, "xer");
+    }
+    for (int f = 0; f < 8; ++f) {
+        for (int bit : {0, 3}) {
+            ppu_context mod = base;
+            mod.cr ^= (1u << (f * 4 + bit));
+            char what[48];
+            std::snprintf(what, sizeof(what), "cr%d_bit%d", f, bit);
+            check_both(mod, f == 0, what);
+        }
+    }
+    for (int i = 0; i < 32; ++i) {
+        ppu_context mod = base;
+        std::uint64_t bits = 0;
+        std::memcpy(&bits, &mod.fpr[i], 8);
+        bits ^= 1ull;
+        std::memcpy(&mod.fpr[i], &bits, 8);
+        char what[48];
+        std::snprintf(what, sizeof(what), "fpr[%d]", i);
+        check_both(mod, i < 14, what);
+    }
+    for (int i = 0; i < 32; ++i) {
+        ppu_context mod = base;
+        mod.vr[i].b[15] ^= 1u;
+        char what[48];
+        std::snprintf(what, sizeof(what), "vr[%d]", i);
+        check_both(mod, i < 20, what);
+    }
+    {
+        ppu_context mod = base;
+        mod.fpscr ^= 1u;
+        check_both(mod, false, "fpscr");
+    }
+    {
+        ppu_context mod = base;
+        mod.vscr ^= 1u;
+        check_both(mod, false, "vscr");
+    }
+    {
+        ppu_context mod = base;
+        mod.cia ^= 4ull;
+        check_both(mod, false, "cia");
+    }
+    {
+        ppu_context mod = base;
+        mod.thread_id ^= 1ull;
+        check_both(mod, false, "thread_id");
+    }
+    {
+        ppu_context mod = base;
+        mod.reserve_addr ^= 0x80ull;
+        check_both(mod, false, "reserve_addr");
+    }
+    {
+        ppu_context mod = base;
+        mod.reserve_value ^= 1ull;
+        check_both(mod, false, "reserve_value");
+    }
+    {
+        ppu_context mod = base;
+        mod.reserve_valid ^= 1;
+        check_both(mod, false, "reserve_valid");
+    }
+    std::printf("reg_selftest cases=%d diffs=%d\n", cases, bad);
+    return bad ? 1 : 0;
 }
 
 /* plain:  the lean gate takes every access.
@@ -1251,10 +1400,17 @@ std::string digest_run(const ppu_context& c) {
     for (int i : gprs) s.update(&c.gpr[i], 8);
     s.update(&c.lr, 8);
     s.update(&c.xer, 4);
-    const std::uint32_t cr = c.cr & 0x00FFF000u;
+    const std::uint32_t cr = c.cr & 0xFFFFFFF0u;
     s.update(&cr, 4);
     for (int i = 14; i < 32; ++i) s.update(&c.fpr[i], 8);
     for (int i = 20; i < 32; ++i) s.update(&c.vr[i], 16);
+    s.update(&c.fpscr, 4);
+    s.update(&c.vscr, 4);
+    s.update(&c.cia, 8);
+    s.update(&c.thread_id, 8);
+    s.update(&c.reserve_addr, 8);
+    s.update(&c.reserve_value, 8);
+    s.update(&c.reserve_valid, sizeof(c.reserve_valid));
     s.update(g_fr, sizeof(g_fr));
     s.update(g_fw, sizeof(g_fw));
     s.update(g_sync, sizeof(g_sync));
@@ -1619,7 +1775,7 @@ int run_one(const char* name) {
 
 int usage() {
     std::printf("usage: native_bind_auto_fixture compare|digest native|off|counters <mode> <calls>|shadow|"
-                "shadow_abort|switch <value>|time|one <case>|list|route_selftest\n");
+                "shadow_abort|switch <value>|time|one <case>|list|route_selftest|reg_selftest\n");
     return 2;
 }
 
@@ -1674,6 +1830,7 @@ int main(int argc, char** argv) {
     }
     if (mode == "shadow_abort") return run_guarded(run_shadow_abort);
     if (mode == "route_selftest") return run_guarded(run_route_selftest);
+    if (mode == "reg_selftest") return run_guarded(run_reg_selftest);
     if (mode == "shadow_mismatch") {
 #if !MOTORSTORM_BIND_AUTO_HAS_LIFTED
         return run_guarded(run_shadow_mismatch);

@@ -1045,6 +1045,20 @@ state, and the call counts as a fallback. The adapter writes
 first use and `[native-bind-auto] completed=<n> compared=<c> mismatches=<e>
 fallbacks=<k>` at call 1, each power of two, and exit.
 
+Register contract. Both the shadow comparator (`contract_equal`) and the
+differential fixture compare `r1`, `r2`, `r13`..`r31`, `LR`, `XER`,
+`CR1`..`CR7` (bits 4..31), `f14`..`f31`, `vr20`..`vr31`, `FPSCR`, `VSCR`,
+`CIA`, `thread_id`, `reserve_addr`, `reserve_value`, and `reserve_valid`. The
+native code maintains `CR1` in `set_vector`, `CR7` in `set_vertex_constants`,
+and `CR0` before each `set_parameter` entry so the saved `CR` word matches the
+lifted code. The allowlist omits only volatile registers `r0`, `r3`..`r12`,
+`CTR`, `CR0` (bits 0..3), `f0`..`f13`, and `vr0`..`vr19`. Caller evidence
+comes from the sole production caller `func_007BD740` (unit 003, after the
+call at line 443330 through function end at line 443515): it overwrites `r0`,
+`CR0`, `r9`, `r10`, `r5`, `r4`, `r3`, `r8`, `r11`, and `CTR` before any read,
+and never reads `r6`, `r7`, `r12`, `fpr`, `vr`, `FPSCR`, `VSCR`, `XER`, or
+reservation state.
+
 Build: `python scripts/project.py build --native-bind-auto` sets
 `PORT_NATIVE_BIND_AUTO=ON` only for the verified production ELF. The build adds
 `src/motorstorm/bind_auto.cpp` and pins the body hashes of `func_007BC040` and

@@ -88,3 +88,6 @@ void game_original_set_fragment(ppu_context* ctx);
 extern bool g_bind_auto_trace_on;
 void bind_auto_trace(int id, const ppu_context* ctx, const std::uint64_t* args, int n,
                      const std::uint32_t* host_words = nullptr);
+
+/* Shadow register comparator exposed to the fixture self-test. */
+bool native_bind_auto_contract_equal(const ppu_context* native, const ppu_context* lifted, const char** field);
