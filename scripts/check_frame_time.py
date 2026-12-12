@@ -681,10 +681,13 @@ def verify_toc_flow(start_entry, start_init_verified, verified_stubs, direct_edg
 
     for i in range(len(starts) - 1):
         fn, nxt = starts[i], starts[i + 1]
-        if spans.get(fn) == nxt and tocs.get(fn) != tocs.get(nxt):
-            last_word = word_at(nxt - 4)
-            if last_word is not None and falls_through(last_word):
-                issues.append((nxt - 4, "cross-TOC function fallthrough"))
+        # A fallthrough into `nxt` passes the word before it. That word lies in the sized span
+        # of `fn` or in the gap after that span. The span end does not bound the check.
+        if tocs.get(fn) == tocs.get(nxt) or in_non_exec(nxt - 4):
+            continue
+        last_word = word_at(nxt - 4)
+        if last_word is not None and falls_through(last_word):
+            issues.append((nxt - 4, "cross-TOC function fallthrough"))
     return issues
 
 
@@ -1240,13 +1243,13 @@ def track_self_test():
         idx = bisect.bisect_right(tf_starts, addr) - 1
         return tf_starts[idx] if idx >= 0 else None
 
-    def tf_check(edges, words_map=tf_words, start_ok=True):
+    def tf_check(edges, words_map=tf_words, start_ok=True, tocs=tf_tocs, non_exec=lambda _: False):
         iedges = defaultdict(list)
         for edge in edges:
             iedges[edge[1]].append(edge)
         return verify_toc_flow(
-            0x10240, start_ok, tf_stubs, edges, iedges, tf_starts, tf_names, tf_spans, tf_tocs,
-            {0x10240}, (0x40000, 0x40100), lambda a: words_map.get(a), lambda _: False, tf_owner)
+            0x10240, start_ok, tf_stubs, edges, iedges, tf_starts, tf_names, tf_spans, tocs,
+            {0x10240}, (0x40000, 0x40100), lambda a: words_map.get(a), non_exec, tf_owner)
 
     good_bl = (0x20008, 0x20020, 18, 1, LD_R2_SAVE)
     good_tail = (0x2002C, 0x30000, 18, 0, None)
@@ -1272,6 +1275,16 @@ def track_self_test():
     # Direct cross-TOC branch outside a verified stub
     assert tf_check([good_bl, good_tail, (0x2000C, 0x30000, 18, 0, None)]) == [
         (0x2000C, "cross-TOC direct branch outside stub")]
+    # G1: a fallthrough into a function of the other TOC is reported also when the word before
+    # it lies in the gap after the sized span of the previous function.
+    tf_gap = {**tf_words, 0x2FFFC: NOP_WORD}
+    assert tf_check([good_bl, good_tail], words_map=tf_gap) == [
+        (0x2FFFC, "cross-TOC function fallthrough")]
+    assert tf_check([good_bl, good_tail], words_map={**tf_words, 0x2FFFC: 0x4E800020}) == []
+    assert tf_check([good_bl, good_tail], words_map=tf_gap,
+                    non_exec=lambda a: a == 0x2FFFC) == []
+    assert tf_check([good_bl, good_tail], words_map=tf_gap,
+                    tocs={0x10240: TOC, 0x20000: TOC, 0x30000: TOC}) == []
     # 12. Direct branch targets: BD is a signed 16-bit byte offset, LI is a signed 26-bit byte
     # offset, and AA selects absolute addressing.
     assert branch_target((18 << 26) | 8, 0x1000) == 0x1008

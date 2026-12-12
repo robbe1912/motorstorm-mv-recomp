@@ -595,8 +595,10 @@ all function spans and `.opd` entries whose only entries are caller-TOC-matched
 noreturn C++ unwind epilogues, ELFv1 ABI `ld r2, 0x28(r1)` restores, ELFv1
 indirect-call `lwz r2, 4(rX)` descriptor loads, and `ld r2` in
 `.longjmp`/`._Unwind_*`), rejects cross-TOC direct branches and cross-TOC
-function fallthroughs outside verified stubs, and rejects paired or reserved
-forms and update forms on `r2`. For every function that creates a
+function fallthroughs outside verified stubs (the word before a function of the
+other TOC decides, in the sized span of the previous function or in the gap
+after it), and rejects paired or reserved forms and update forms on `r2`.
+For every function that creates a
 non-`r2` TOC-relative root (`addi`, `addic`, `addic.`, `addis`, `mr`, or `mr.`),
 it runs a forward CFG dataflow pass across the whole function with no distance
 window, propagating arithmetic and update-form base updates and killing a
