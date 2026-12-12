@@ -230,16 +230,22 @@ D_GPR_LOADS = {32, 33, 34, 35, 40, 41, 42, 43, 46}
 D_GPR_STORES = {36, 37, 38, 39, 44, 45, 62}  # store rS (field RT) to memory
 # Opcodes that read no GPR as an address in an instruction that the pass reaches with them:
 # tdi, twi, cmpli and cmpi (rA goes to a trap or a CR field), vector opcode 4 (AltiVec vector
-# registers only on Cell PPU), branches and XL-form 19, system call 17, and FP forms 59, 63.
-NO_GPR = {2, 3, 4, 10, 11, 16, 17, 18, 19, 59, 63}
+# registers only on Cell PPU), branches and XL-form 19, and FP forms 59, 63.
+# System call 17 (sc) is excluded because it consumes implicit ABI argument registers.
+NO_GPR = {2, 3, 4, 10, 11, 16, 18, 19, 59, 63}
 # X-form instructions that read GPRs and write no GPR (result is a CR field or none).
 SAFE_31 = {"cmpw", "cmpd", "cmplw", "cmpld", "tw", "td",
            "mtcrf", "mtocrf", "mtcr", "mtmsr", "mtmsrd", "mtsr", "mtsrin"}
 # X-form moves from SPR/CR/MSR/TB that read no GPR and unconditionally overwrite rT.
 MF_SPR_CR = {"mflr", "mfctr", "mfxer", "mfspr", "mftb", "mfcr", "mfocrf", "mfmsr"}
 VOLATILE_REGS = {0} | set(range(3, 13))
+# Registers a callee may read without saving: volatile registers, stack pointer r1, and
+# thread/SDA pointer r13.
+CALL_ESCAPE_REGS = VOLATILE_REGS | {1, 13}
 NOP_WORD = 0x60000000  # ori r0, r0, 0
 LI_R2_0 = 0x38400000  # li r2, 0 (initial TOC setup in _start)
+LD_R2_SAVE = 0xE8410028  # ld r2, 0x28(r1) (ELFv1 ABI TOC restore after call)
+LWZ_R2_4_R2 = 0x80420004  # lwz r2, 4(r2) (_start descriptor TOC load)
 OPERANDS = {}
 STATS = {"visits": 0}
 
@@ -293,6 +299,77 @@ def other_arith_io(word):
     return (rt,), ra
 
 
+def other_arith_write(word):
+    """Return the destination GPR written by an OTHER_ARITHMETIC instruction."""
+    opcode, rt, ra, _ = fields(word)
+    return rt if opcode in (7, 8) else ra
+
+
+def string_regs(rt, rb):
+    """Return the GPRs read by stswi or written by lswi for (rT, NB=rb)."""
+    nregs = ((32 if rb == 0 else rb) + 3) // 4
+    return {(rt + k) % 32 for k in range(nregs)}
+
+
+def falls_through(word):
+    """Return True if instruction `word` can fall through to the next sequential word."""
+    opcode = word >> 26
+    if opcode == 18:
+        return bool(word & 1)
+    if opcode == 16:
+        bo, lk = (word >> 21) & 0x1F, word & 1
+        return bool(lk or (bo & 0x14) != 0x14)
+    if opcode == 19:
+        xo, bo, lk = (word >> 1) & 0x3FF, (word >> 21) & 0x1F, word & 1
+        return not (xo in (16, 528) and not lk and (bo & 0x14) == 0x14)
+    return True
+
+
+def is_abi_opd_toc_load(word):
+    """Return True for ELFv1 indirect-call descriptor TOC load `lwz r2, 4(rX)` (rX != r0, r2)."""
+    opcode, rt, ra, _ = fields(word)
+    return opcode == 32 and rt == 2 and ra not in (0, 2) and sign16(word & 0xFFFF) == 4
+
+
+def unmodeled_r2_write(decoder, word, address):
+    """Return a reason string if `word` writes r2 outside ELFv1 ABI TOC restores (`ld r2, 0x28(r1)`)
+    and indirect-call descriptor loads (`lwz r2, 4(rX)`), else None."""
+    if word == NOP_WORD or word == LD_R2_SAVE or is_abi_opd_toc_load(word):
+        return None
+    opcode, rt, ra, rb = fields(word)
+    if opcode in (12, 13, 14, 15) and rt == 2:
+        return f"{D_FORM[opcode]} into r2"
+    if copy_source(word) is not None:
+        return "mr into r2" if ra == 2 else None
+    if opcode in OTHER_ARITHMETIC and other_arith_write(word) == 2:
+        return f"{OTHER_ARITHMETIC[opcode]} into r2"
+    if opcode in D_GPR_LOADS and (rt == 2 or (opcode == 46 and rt <= 2)):
+        return f"{D_FORM[opcode]} into r2"
+    if opcode in UPDATE_D and ra == 2:
+        return f"update form {D_FORM[opcode]} on r2"
+    if opcode in DS_FORM:
+        mnemonic, _, width = decode_ds(word)
+        if not width and (rt == 2 or ra == 2):
+            return "reserved DS form on r2"
+        if word & 3 == 1 and ra == 2:
+            return f"update form {mnemonic} on r2"
+        if opcode == 58 and rt == 2:
+            return f"{mnemonic} into r2"
+    if opcode == 31:
+        xo = (word >> 1) & 0x3FF
+        if xo == 597 and 2 in string_regs(rt, rb):
+            return "lswi into r2"
+        if xo == 533:
+            return "lswx"
+        if 2 in (rt, ra, rb):
+            name, registers = decode_operands(decoder, word, address)
+            if name is None:
+                return "undecoded opcode-31 on r2"
+            if name.rstrip(".") not in SAFE_31 and 2 in registers:
+                return f"{name} on r2"
+    return None
+
+
 def decode_operands(decoder, word, address):
     """The mnemonic and the numbers of the GPR operands of one X-form instruction, or
     (None, []) when the decoder is absent or does not know the instruction. The decoder
@@ -329,26 +406,11 @@ def track(decoder, function, words, displacement):
     for i, word in enumerate(words):
         pc = function + 4 * i
         opcode = word >> 26
-        if opcode == 18:
+        if opcode in (16, 18):
             target = branch_target(word, pc)
             if function <= target < end:
                 succ[i].append((target - function) // 4)
-            if (word & 1) and i + 1 < n:
-                succ[i].append(i + 1)
-        elif opcode == 16:
-            target = branch_target(word, pc)
-            if function <= target < end:
-                succ[i].append((target - function) // 4)
-            if i + 1 < n:
-                succ[i].append(i + 1)
-        elif opcode == 19:
-            xo, bo, lk = (word >> 1) & 0x3FF, (word >> 21) & 0x1F, word & 1
-            unconditional = not lk and (bo & 0x14) == 0x14
-            if xo in (16, 528) and unconditional:
-                pass  # blr or bctr ends this intra-procedural path
-            elif i + 1 < n:
-                succ[i].append(i + 1)
-        elif i + 1 < n:
+        if i + 1 < n and falls_through(word):
             succ[i].append(i + 1)
 
     in_state = [{} for _ in range(n)]
@@ -381,6 +443,10 @@ def track(decoder, function, words, displacement):
             queue.append(index)
 
     for i, word in enumerate(words):
+        pc = function + 4 * i
+        r2_issue = unmodeled_r2_write(decoder, word, pc)
+        if r2_issue is not None:
+            unresolved.add((pc, r2_issue))
         root = root_offset(word)
         if root is not None and root[0] != 2:
             in_queue[i] = True
@@ -445,6 +511,12 @@ def track(decoder, function, words, displacement):
                         hits.add(pc)
                     if opcode in UPDATE_D:
                         st[ra] = effective
+            # A load through a kept base into r2 could load a crafted TOC address.
+            if ra not in (0, 2) and ra in st and (
+                (opcode in D_GPR_LOADS and (rt == 2 or (opcode == 46 and rt <= 2)))
+                or (opcode == 58 and (word & 3) != 3 and rt == 2)
+            ):
+                unresolved.add((pc, "load r2 from kept address"))
             # Unconditional GPR load kills rT (never FP loads 48..51, never stores).
             if opcode in D_GPR_LOADS:
                 if opcode == 46:  # lmw kills rT..r31 (excluding invalid r == rA)
@@ -462,33 +534,51 @@ def track(decoder, function, words, displacement):
                 unresolved.add((pc, OTHER_ARITHMETIC[opcode]))
             elif dst is not None:
                 st.pop(dst, None)
+        elif opcode == 17:
+            if st:
+                unresolved.add((pc, "sc with kept address"))
         elif opcode == 31:
             if st:
-                name, registers = decode_operands(decoder, word, pc)
-                if name is None:
-                    if any(reg in st for reg in (rt, ra, rb)):
-                        unresolved.add((pc, "undecoded"))
-                elif name.rstrip(".") in SAFE_31:
-                    pass
-                elif name.rstrip(".") in MF_SPR_CR:
-                    st.pop(rt, None)
-                elif any(reg in st for reg in registers):
-                    unresolved.add((pc, name))
+                xo = (word >> 1) & 0x3FF
+                if xo == 725:  # stswi: implicit registers rT..(rT + ceil(NB/4) - 1) mod 32 plus rA
+                    read_regs = string_regs(rt, rb)
+                    if ra != 0:
+                        read_regs.add(ra)
+                    if any(reg in st for reg in read_regs):
+                        unresolved.add((pc, "stswi"))
+                elif xo == 661:  # stswx: dynamic XER count can read any GPR
+                    unresolved.add((pc, "stswx"))
+                elif xo == 597:  # lswi: reads rA if nonzero
+                    if ra != 0 and ra in st:
+                        unresolved.add((pc, "lswi"))
+                elif xo == 533:  # lswx: dynamic XER count and base/index
+                    unresolved.add((pc, "lswx"))
+                else:
+                    name, registers = decode_operands(decoder, word, pc)
+                    if name is None:
+                        if any(reg in st for reg in (rt, ra, rb)):
+                            unresolved.add((pc, "undecoded"))
+                    elif name.rstrip(".") in SAFE_31:
+                        pass
+                    elif name.rstrip(".") in MF_SPR_CR:
+                        st.pop(rt, None)
+                    elif any(reg in st for reg in registers):
+                        unresolved.add((pc, name))
         elif opcode not in NO_GPR:
             if st:
                 unresolved.add((pc, f"opcode {opcode}"))
 
         if st:
-            # Check register escape across calls, returns, tail branches, and bctr.
+            # Check register escape across calls, returns, tail branches, bctr, and fallthrough.
             if opcode == 18:
                 target = branch_target(word, pc)
-                if (word & 1) and any(reg in VOLATILE_REGS for reg in st):
+                if (word & 1) and any(reg in CALL_ESCAPE_REGS for reg in st):
                     unresolved.add((pc, "call with volatile kept address"))
                 elif not (word & 1) and not (function <= target < end):
                     unresolved.add((pc, "tail branch with kept address"))
             elif opcode == 16:
                 target = branch_target(word, pc)
-                if (word & 1) and any(reg in VOLATILE_REGS for reg in st):
+                if (word & 1) and any(reg in CALL_ESCAPE_REGS for reg in st):
                     unresolved.add((pc, "call with volatile kept address"))
                 elif not (word & 1) and not (function <= target < end):
                     unresolved.add((pc, "tail branch with kept address"))
@@ -496,10 +586,12 @@ def track(decoder, function, words, displacement):
                 xo, lk = (word >> 1) & 0x3FF, word & 1
                 if xo == 16 and not lk:
                     unresolved.add((pc, "return with kept address"))
-                elif xo in (16, 528) and lk and any(reg in VOLATILE_REGS for reg in st):
+                elif xo in (16, 528) and lk and any(reg in CALL_ESCAPE_REGS for reg in st):
                     unresolved.add((pc, "indirect call with volatile kept address"))
                 elif xo == 528 and not lk:
                     unresolved.add((pc, "bctr with kept address"))
+            if i + 1 == n and falls_through(word):
+                unresolved.add((pc, "fallthrough with kept address"))
             for next_i in succ[i]:
                 enqueue(next_i, st)
     STATS["visits"] = max(STATS["visits"], visits)
@@ -575,6 +667,7 @@ def check_sites(path):
         seg_vaddr, seg_filesz = segment[3], segment[5]
         seg_words = elf.words_range(seg_vaddr, seg_filesz)
         seg_n = len(seg_words)
+        verified_start_init = set()
         for index, word in enumerate(seg_words):
             address = seg_vaddr + 4 * index
             if in_non_exec_section(address):
@@ -584,6 +677,23 @@ def check_sites(path):
             target = branch_target(word, address)
             if target is not None:
                 targets.add(target)
+            if index in verified_start_init:
+                continue
+            # Verify _start's 4-instruction initial descriptor TOC load:
+            # `li r2, 0; oris r2, r2, hi; ori r2, r2, lo; lwz r2, 4(r2)` loading a known TOC.
+            if word == LI_R2_0 and index + 3 < seg_n:
+                w1, w2, w3 = seg_words[index + 1], seg_words[index + 2], seg_words[index + 3]
+                if ((w1 >> 16) == ((25 << 10) | (2 << 5) | 2)
+                        and (w2 >> 16) == ((24 << 10) | (2 << 5) | 2)
+                        and w3 == LWZ_R2_4_R2):
+                    desc_addr = ((w1 & 0xFFFF) << 16) | (w2 & 0xFFFF)
+                    try:
+                        init_toc = elf.word(desc_addr + 4)
+                    except AssertionError:
+                        init_toc = None
+                    if init_toc in (TOC, OTHER_TOC):
+                        verified_start_init.update((index + 1, index + 2, index + 3))
+                        continue
             # Check linker TOC-switch pairs switching strictly between TOC and OTHER_TOC,
             # with the trailing branch targeting a descriptor entry of the destination TOC.
             if word in (stub_hi_pos, stub_hi_neg):
@@ -603,7 +713,7 @@ def check_sites(path):
                 unknown.append((address, "unmatched addi r2"))
                 continue
             # Check roots from r2: non-r2 destinations go to CFG tracking; any other arithmetic
-            # write to r2 is rejected.
+            # write to r2 (even from another register) is rejected.
             root = root_offset(word)
             if root is not None:
                 if root[0] == 2:
@@ -615,44 +725,68 @@ def check_sites(path):
                     else:
                         roots[fn].add(root)
                 continue
+            if opcode in (12, 13, 14, 15) and rt == 2:
+                unknown.append((address, f"{D_FORM[opcode]} into r2"))
+                continue
             if copy_source(word) is not None and ra == 2:
                 unknown.append((address, "mr into r2"))
                 continue
-            if opcode in D_FORM and opcode > 15 and ra == 2:
-                if opcode in UPDATE_D:
-                    unknown.append((address, f"update form {D_FORM[opcode]} on r2"))
-                else:
-                    displacement = sign16(field)
-                    width = d_width(opcode, rt)
-                    hits.append((address, D_FORM[opcode], displacement, width))
-            elif opcode in DS_FORM and ra == 2:
+            if opcode in D_FORM and opcode > 15:
+                if ra == 2:
+                    if opcode in UPDATE_D:
+                        unknown.append((address, f"update form {D_FORM[opcode]} on r2"))
+                    elif opcode in D_GPR_LOADS and (rt == 2 or (opcode == 46 and rt <= 2)):
+                        unknown.append((address, f"{D_FORM[opcode]} into r2"))
+                    else:
+                        displacement = sign16(field)
+                        width = d_width(opcode, rt)
+                        hits.append((address, D_FORM[opcode], displacement, width))
+                elif opcode in D_GPR_LOADS and (rt == 2 or (opcode == 46 and rt <= 2)):
+                    if not is_abi_opd_toc_load(word):
+                        unknown.append((address, f"{D_FORM[opcode]} into r2"))
+            elif opcode in DS_FORM:
                 mnemonic, displacement, width = decode_ds(word)
-                if not width:
-                    unknown.append((address, "reserved DS form"))
-                elif word & 3 == 1:
-                    unknown.append((address, f"update form {mnemonic} on r2"))
-                else:
-                    hits.append((address, mnemonic, displacement, width))
+                if ra == 2:
+                    if not width:
+                        unknown.append((address, "reserved DS form"))
+                    elif word & 3 == 1:
+                        unknown.append((address, f"update form {mnemonic} on r2"))
+                    elif opcode == 58 and rt == 2:
+                        unknown.append((address, f"{mnemonic} into r2"))
+                    else:
+                        hits.append((address, mnemonic, displacement, width))
+                elif opcode == 58 and rt == 2:
+                    fn_name = names.get(owner(address), "")
+                    is_unwind_or_longjmp = (word & 3 == 0 and (
+                        fn_name == ".longjmp" or fn_name.startswith("._Unwind_")))
+                    if not width:
+                        unknown.append((address, "reserved DS form"))
+                    elif word != LD_R2_SAVE and not is_unwind_or_longjmp:
+                        unknown.append((address, f"{mnemonic} into r2"))
             elif opcode in PSQ and ra == 2:
                 unknown.append((address, "paired single"))
             elif opcode in OTHER_ARITHMETIC and word != NOP_WORD:
                 sources, _ = other_arith_io(word)
-                if 2 in sources:
-                    # Allow only _start's `li r2, 0; oris r2, r2, hi; ori r2, r2, lo` constant load.
-                    prev1 = seg_words[index - 1] if index > 0 else 0
-                    prev2 = seg_words[index - 2] if index > 1 else 0
-                    is_init_oris = (opcode == 25 and rt == 2 and ra == 2 and prev1 == LI_R2_0)
-                    is_init_ori = (opcode == 24 and rt == 2 and ra == 2 and prev2 == LI_R2_0
-                                   and (prev1 >> 26) == 25 and (prev1 >> 21 & 0x1F) == 2
-                                   and (prev1 >> 16 & 0x1F) == 2)
-                    if not (is_init_oris or is_init_ori):
-                        unknown.append((address, OTHER_ARITHMETIC[opcode]))
-            elif opcode == 31 and 2 in (rt, ra, rb):
-                mnemonic, gprs = decode_operands(decode, word, address)
-                if mnemonic is None:
-                    unknown.append((address, "undecoded opcode-31"))
-                elif mnemonic.rstrip(".") not in SAFE_31 and 2 in gprs:
-                    unknown.append((address, mnemonic))
+                if 2 in sources or other_arith_write(word) == 2:
+                    unknown.append((address, OTHER_ARITHMETIC[opcode]))
+            elif opcode == 31:
+                xo = (word >> 1) & 0x3FF
+                if xo == 597:
+                    if ra == 2 or 2 in string_regs(rt, rb):
+                        unknown.append((address, "lswi on r2"))
+                elif xo == 533:
+                    unknown.append((address, "lswx"))
+                elif xo == 725:
+                    if ra == 2 or 2 in string_regs(rt, rb):
+                        unknown.append((address, "stswi on r2"))
+                elif xo == 661:
+                    unknown.append((address, "stswx"))
+                elif 2 in (rt, ra, rb):
+                    mnemonic, gprs = decode_operands(decode, word, address)
+                    if mnemonic is None:
+                        unknown.append((address, "undecoded opcode-31"))
+                    elif mnemonic.rstrip(".") not in SAFE_31 and 2 in gprs:
+                        unknown.append((address, mnemonic))
     assert not unknown, ("unresolved direct r2 use or TOC switch: "
                          f"{[f'0x{a:06X} {m}' for a, m in unknown[:24]]}")
 
@@ -821,6 +955,8 @@ def track_self_test():
         (14 << 26) | (8 << 21) | (8 << 16) | 0x3000,          # addi r8, r8, 0x3000: 0x3200
         (14 << 26) | (8 << 21) | (8 << 16) | 0x3CF0,          # addi r8, r8, 0x3CF0: 0x6EF0
         d_form | (3 << 21) | (8 << 16),                       # lfs f3, 0(r8): reaches 0x6EF0 too
+        (14 << 26) | (3 << 21), (14 << 26) | (4 << 21),       # li r3, 0; li r4, 0
+        (14 << 26) | (7 << 21), (14 << 26) | (8 << 21),       # li r7, 0; li r8, 0
     ]
     base = 0x1000
     assert root_offset(words[0]) == (3, 0x6EF0) and root_offset(words[4]) == (4, 0), "root offsets"
@@ -846,23 +982,26 @@ def track_self_test():
     def b_rel(offset, lk=False):  # unconditional relative branch (I-form)
         return (18 << 26) | (offset & 0x3FFFFFC) | int(lk)
 
+    def kill(reg):  # li reg, 0
+        return addi(reg, 0, 0)
+
     # 1. A copy of the TOC as the base of an access with a large displacement reaches the word.
-    hits, unresolved = track(None, base, [mr(3, 2), access(48, 0, 3, 0x6EF0)], 0x6EF0)
+    hits, unresolved = track(None, base, [mr(3, 2), access(48, 0, 3, 0x6EF0), kill(3)], 0x6EF0)
     assert hits == [base + 4] and not unresolved, (hits, unresolved)
     # 2. r1 is a valid base register.
-    hits, unresolved = track(None, base, [addi(1, 2, 0x6EF0), access(48, 0, 1, 0)], 0x6EF0)
+    hits, unresolved = track(None, base, [addi(1, 2, 0x6EF0), access(48, 0, 1, 0), kill(1)], 0x6EF0)
     assert hits == [base + 4] and not unresolved, (hits, unresolved)
     # 3. mr. copies too.
     assert root_offset(mr(3, 2, True)) == (3, 0) and copy_source(mr(5, 3, True)) == 3
-    hits, unresolved = track(None, base, [mr(3, 2, True), addi(3, 3, 0x6EF0), access(48, 0, 3, 0)], 0x6EF0)
+    hits, unresolved = track(None, base, [mr(3, 2, True), addi(3, 3, 0x6EF0), access(48, 0, 3, 0), kill(3)], 0x6EF0)
     assert hits == [base + 8] and not unresolved, (hits, unresolved)
     # 4. ori reads rS (RT field) and nop (ori r0, r0, 0) is safe even when r0 holds a kept value.
-    words4 = [addi(3, 2, 0x6EF0), d_form_word(24, 3, 4, 0), access(48, 0, 4, 0)]  # ori r4, r3, 0
+    words4 = [addi(3, 2, 0x6EF0), d_form_word(24, 3, 4, 0), access(48, 0, 4, 0), kill(3)]  # ori r4, r3, 0
     hits, unresolved = track(None, base, words4, 0x6EF0)
     assert not hits and unresolved == [(base + 4, "ori")], (hits, unresolved)
-    assert track(None, base, [mr(0, 2), NOP_WORD], 0x6EF0) == ([], [])
+    assert track(None, base, [mr(0, 2), NOP_WORD, kill(0)], 0x6EF0) == ([], [])
     # 5. An update form propagates its effective address to its base (no false hit on itself).
-    words5 = [addi(3, 2, 0x6EE8), access(33, 4, 3, 4), access(48, 0, 3, 4)]
+    words5 = [addi(3, 2, 0x6EE8), access(33, 4, 3, 4), access(48, 0, 3, 4), kill(3)]
     hits, unresolved = track(None, base, words5, 0x6EF0)
     assert hits == [base + 8] and not unresolved, (hits, unresolved)
     # 6. A reverse-order branch chain converges through the CFG; a tiny budget or a loop hitting
@@ -873,7 +1012,7 @@ def track_self_test():
         mr(5, 4), b_rel(-12),                           # 5..6 -> 3
         mr(4, 3), b_rel(-12),                           # 7..8 -> 5
         addi(3, 2, 0x6EF0), b_rel(-12),                 # 9..10 -> 7
-        NOP_WORD,                                       # 11: exit
+        kill(3), kill(4), kill(5),                      # 11..13: exit
     ]
     hits, unresolved = track(None, base, chain, 0x6EF0)
     assert hits == [base] and not unresolved, (hits, unresolved)
@@ -889,35 +1028,36 @@ def track_self_test():
     assert unresolved == [(base + 4, f"more than {MAX_VALUES} kept offsets")], unresolved
     # 7. An indexed access through a far root is reported at any distance.
     lwzx = x_form | (5 << 21) | (3 << 16) | (6 << 11) | (23 << 1)
-    hits, unresolved = track(None, base, [addi(3, 2, 0x100), lwzx], 0x6EF0)
+    hits, unresolved = track(None, base, [addi(3, 2, 0x100), lwzx, kill(3)], 0x6EF0)
     assert not hits and unresolved == [(base + 4, "undecoded")], (hits, unresolved)
     # 8. addi with rA = 0 loads an immediate (kills rT); addic reads r0.
-    hits, unresolved = track(None, base, [mr(0, 2), addi(4, 0, 5), access(48, 0, 4, 5)], 0x6EF0)
+    hits, unresolved = track(None, base, [mr(0, 2), addi(4, 0, 5), access(48, 0, 4, 5), kill(0)], 0x6EF0)
     assert not hits and not unresolved, (hits, unresolved)
-    hits, unresolved = track(None, base, [mr(0, 2), addi(4, 0, 0x6EF0, 12), access(48, 0, 4, 0)], 0x6EF0)
+    hits, unresolved = track(None, base, [mr(0, 2), addi(4, 0, 0x6EF0, 12), access(48, 0, 4, 0), kill(0), kill(4)], 0x6EF0)
     assert hits == [base + 8] and not unresolved, (hits, unresolved)
     # 9. Rotate forms: rlwinm (21), rlwimi (20 reads rS and rA), rlwnm (23 reads rS and rB).
     rotate = (21 << 26) | (3 << 21) | (4 << 16)  # rlwinm r4, r3, 0, 0, 31
-    hits, unresolved = track(None, base, [addi(3, 2, 0x6EF0), rotate, access(48, 0, 4, 0)], 0x6EF0)
+    hits, unresolved = track(None, base, [addi(3, 2, 0x6EF0), rotate, access(48, 0, 4, 0), kill(3)], 0x6EF0)
     assert not hits and unresolved == [(base + 4, "rlwinm")], (hits, unresolved)
     rlwimi = (20 << 26) | (4 << 21) | (5 << 16)  # rlwimi r5, r4, ...: reads both r4 and r5
-    assert track(None, base, [addi(5, 2, 0x6EF0), rlwimi], 0x6EF0)[1] == [(base + 4, "rlwimi")]
+    assert track(None, base, [addi(5, 2, 0x6EF0), rlwimi, kill(5)], 0x6EF0)[1] == [(base + 4, "rlwimi")]
     rlwnm = (23 << 26) | (4 << 21) | (5 << 16) | (3 << 11)  # rlwnm r5, r4, r3: rS and rB
     assert track(None, base, [rlwnm], 0x6EF0)[1] == []
-    assert track(None, base, [addi(3, 2, 0x6EF0), rlwnm], 0x6EF0)[1] == [(base + 4, "rlwnm")]
-    assert track(None, base, [addi(4, 2, 0x6EF0), rlwnm], 0x6EF0)[1] == [(base + 4, "rlwnm")]
+    assert track(None, base, [addi(3, 2, 0x6EF0), rlwnm, kill(3)], 0x6EF0)[1] == [(base + 4, "rlwnm")]
+    assert track(None, base, [addi(4, 2, 0x6EF0), rlwnm, kill(4)], 0x6EF0)[1] == [(base + 4, "rlwnm")]
     assert track(None, base, [addi(5, 2, 0x6EF0), rlwnm], 0x6EF0)[1] == []  # rA is destination
     # 10. Reserved DS form rejected; exact kills (GPR load kills, FP load does not).
     reserved = (58 << 26) | (4 << 21) | (3 << 16) | 4 | 3
-    hits, unresolved = track(None, base, [addi(3, 2, 0x6EE8), reserved], 0x6EF0)
+    hits, unresolved = track(None, base, [addi(3, 2, 0x6EE8), reserved, kill(3)], 0x6EF0)
     assert not hits and unresolved == [(base + 4, "reserved DS form")], (hits, unresolved)
     assert decode_ds(reserved)[2] == 0 and decode_ds((58 << 26) | 2)[0] == "lwa"
     assert track(None, base, [addi(3, 2, 0x6EF0), access(32, 3, 4, 0), lwzx], 0x6EF0) == ([], [])
-    assert track(None, base, [addi(3, 2, 0x6EF0), access(48, 3, 4, 0), lwzx], 0x6EF0)[1] == [
+    assert track(None, base, [addi(3, 2, 0x6EF0), access(48, 3, 4, 0), lwzx, kill(3)], 0x6EF0)[1] == [
         (base + 8, "undecoded")]
-    # 11. Escapes: storing a kept address, returning/tail-branching with one, or calling with
-    # a volatile kept register each report an unresolved entry.
-    assert track(None, base, [addi(3, 2, 0x6EF0), access(36, 3, 1, 0)], 0x6EF0)[1] == [
+    # 11. Escapes: storing a kept address, returning/tail-branching/falling through with one,
+    # calling with a volatile/r1/r13 kept register, implicit string stores, sc, or r2 writes
+    # each report an unresolved entry.
+    assert track(None, base, [addi(3, 2, 0x6EF0), access(36, 3, 1, 0), kill(3)], 0x6EF0)[1] == [
         (base + 4, "store of kept address")]
     blr = (19 << 26) | (20 << 21) | (16 << 1)
     bctr = (19 << 26) | (20 << 21) | (528 << 1)
@@ -925,9 +1065,28 @@ def track_self_test():
     assert track(None, base, [addi(31, 2, 0x6EF0), bctr], 0x6EF0)[1] == [(base + 4, "bctr with kept address")]
     assert track(None, base, [addi(31, 2, 0x6EF0), b_rel(0x100)], 0x6EF0)[1] == [
         (base + 4, "tail branch with kept address")]
-    assert track(None, base, [addi(3, 2, 0x6EF0), b_rel(0x100, lk=True)], 0x6EF0)[1] == [
+    assert track(None, base, [addi(3, 2, 0x6EF0), b_rel(0x100, lk=True), kill(3)], 0x6EF0)[1] == [
         (base + 4, "call with volatile kept address")]
-    assert track(None, base, [addi(31, 2, 0x6EF0), b_rel(0x100, lk=True)], 0x6EF0) == ([], [])
+    assert track(None, base, [addi(1, 2, 0x6EF0), b_rel(0x100, lk=True), kill(1)], 0x6EF0)[1] == [
+        (base + 4, "call with volatile kept address")]
+    assert track(None, base, [addi(13, 2, 0x6EF0), b_rel(0x100, lk=True), kill(13)], 0x6EF0)[1] == [
+        (base + 4, "call with volatile kept address")]
+    assert track(None, base, [addi(31, 2, 0x6EF0), b_rel(0x100, lk=True), kill(31)], 0x6EF0) == ([], [])
+    # N1: unmodeled r2 writes (arithmetic/logical from another register) are rejected.
+    n1_arith = [addi(3, 2, 4), addi(2, 3, 0x6EEC), kill(3), access(48, 0, 2, 0)]
+    assert track(None, base, n1_arith, 0x6EF0)[1] == [(base + 4, "addi into r2")]
+    n1_ori = [d_form_word(24, 3, 2, 0x100)]  # ori r2, r3, 0x100
+    assert track(None, base, n1_ori, 0x6EF0)[1] == [(base, "ori into r2")]
+    # N2: live kept state falling off the end of the function range is reported.
+    assert track(None, base, [addi(3, 2, 0x6EF0)], 0x6EF0)[1] == [(base, "fallthrough with kept address")]
+    # N3: stswi implicit register range, stswx, and sc (opcode 17) are reported.
+    stswi_r3_8 = x_form | (3 << 21) | (1 << 16) | (8 << 11) | (725 << 1)  # stswi r3, r1, 8 (r3, r4)
+    assert track(None, base, [addi(4, 2, 0x6EF0), stswi_r3_8, kill(4)], 0x6EF0)[1] == [(base + 4, "stswi")]
+    stswx_r3 = x_form | (3 << 21) | (1 << 16) | (5 << 11) | (661 << 1)
+    assert track(None, base, [addi(20, 2, 0x6EF0), stswx_r3, kill(20)], 0x6EF0)[1] == [(base + 4, "stswx")]
+    sc_word = (17 << 26) | 2
+    assert track(None, base, [addi(3, 2, 0x6EF0), sc_word, kill(3)], 0x6EF0)[1] == [
+        (base + 4, "sc with kept address")]
     # 12. Direct branch targets: BD is a signed 16-bit byte offset, LI is a signed 26-bit byte
     # offset, and AA selects absolute addressing.
     assert branch_target((18 << 26) | 8, 0x1000) == 0x1008
@@ -963,10 +1122,17 @@ def track_self_test():
         (hits, unresolved)
     # Compare is safe, vector load through kept address is reported, mflr kills r0.
     root = (14 << 26) | (4 << 21) | (2 << 16) | 0x6EF0  # addi r4, r2, 0x6EF0
-    hits, unresolved = track(decoder, base, [root, x(0, 4, 9, 0), x(2, 0, 4, 103)], 0x6EF0)
+    hits, unresolved = track(decoder, base, [root, x(0, 4, 9, 0), x(2, 0, 4, 103), kill(4)], 0x6EF0)
     assert not hits and unresolved == [(base + 8, "lvx")], (hits, unresolved)
     mflr_r0 = (31 << 26) | (0 << 21) | (8 << 16) | (339 << 1)  # mflr r0
     assert track(decoder, base, [mr(0, 2), mflr_r0, access(48, 0, 0, 0)], 0x6EF0) == ([], [])
+    # Verify N1, N3, and N4 with Capstone enabled too.
+    assert track(decoder, base, n1_arith, 0x6EF0)[1] == [(base + 4, "addi into r2")]
+    assert track(decoder, base, [addi(4, 2, 0x6EF0), stswi_r3_8, kill(4)], 0x6EF0)[1] == [(base + 4, "stswi")]
+    assert track(decoder, base, [addi(3, 2, 0x6EF0), sc_word, kill(3)], 0x6EF0)[1] == [
+        (base + 4, "sc with kept address")]
+    assert track(decoder, base, [addi(1, 2, 0x6EF0), b_rel(0x100, lk=True), kill(1)], 0x6EF0)[1] == [
+        (base + 4, "call with volatile kept address")]
     print("PASS: the CFG tracking pass handles arithmetic chains, kills, escapes, branch decoding, "
           "and Capstone X-form operands")
 

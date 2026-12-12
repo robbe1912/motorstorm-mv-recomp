@@ -587,15 +587,19 @@ line. Mutants of each rule must fail. The command
 with `--elf <debug ELF>` also decodes the twelve sites of the 1/30 s and 1/60 s
 constants and runs a bounded TOC-relative reader scan for the eight words, GOT
 `0xE915B8`, and GOT `0xE915B0`. The scan checks direct D/DS accesses through
-`r2`, rejects unresolved `r2` uses, paired or reserved forms, and update forms
-on `r2`, and verifies each linker TOC-switch stub pair against its `.opd`
-destination TOC. For every function that creates a non-`r2` TOC-relative root
-(`addi`, `addic`, `addic.`, `addis`, `mr`, or `mr.`), it runs a forward CFG
-dataflow pass across the whole function with no distance window, propagating
-arithmetic and update-form base updates and killing a register only on an
-unconditional GPR overwrite whose inputs hold no kept address. The gate fails
-for any target word (including `0xE915B8` and `0xE915B0`) if the pass reports
-an unfollowed use, a store/call/return/tail-branch/`bctr` escape, value-set
+`r2`, rejects unmodeled `r2` reads and writes (allowing only verified `_start`
+descriptor initialization, verified linker TOC-switch stub pairs against their
+`.opd` destination TOC, ELFv1 ABI `ld r2, 0x28(r1)` restores, ELFv1 indirect-call
+`lwz r2, 4(rX)` descriptor loads, and `ld r2` in `.longjmp`/`._Unwind_*`), paired
+or reserved forms, and update forms on `r2`. For every function that creates a
+non-`r2` TOC-relative root (`addi`, `addic`, `addic.`, `addis`, `mr`, or `mr.`),
+it runs a forward CFG dataflow pass across the whole function with no distance
+window, propagating arithmetic and update-form base updates and killing a
+register only on an unconditional GPR overwrite whose inputs hold no kept
+address. The gate fails for any target word (including `0xE915B8` and
+`0xE915B0`) if the pass reports an unfollowed use, an implicit string store
+(`stswi`/`stswx`) or `sc` escape, a store/call (including `r1`/`r13`)/return/
+tail-branch/`bctr`/fallthrough escape, an unmodeled `r2` write, value-set
 overflow, or budget exhaustion. It also verifies `SHF_WRITE` on `0xE915B8`,
 `0xE915B0`, and `0xE915B4`, and verifies that no function symbol and no direct
 branch enters the non-`SHF_EXECINSTR` sections inside executable `PT_LOAD`
