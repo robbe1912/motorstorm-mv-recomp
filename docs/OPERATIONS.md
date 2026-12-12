@@ -747,6 +747,30 @@ write `mismatch_<count>.bin` under `temp/vehicle-batch-shadow/`. See
 `python scripts/check_native_vehicle_batch.py` checks the launcher lines,
 registration, adapter fixture, and mutants.
 
+### Register promotion
+
+The build option is off by default: `python scripts/project.py
+build --register-promotion`. The binding step promotes each lifted PPU unit
+into the prepared copy below the build directory. The generated tree does not
+change. Build identity records `register_promotion` and the binding manifest.
+The launcher has no option for the pass. `launch.json` records the SHA-256
+of the executable in `exe_sha256`. The `build_identity.json` next to that
+executable holds `register_promotion`.
+
+One build directory serves both forms of the option. After a change of the
+option, the binding step restores each lifted PPU unit of the copy to the
+form of the build. The restore runs the pass on each unit of the copy that
+does not match. The first configure after the change takes longer.
+
+Compare arms only with the menu replay. Leave the death cam seconds out of
+the ride window. See
+[Compare arms over the same race frames](#compare-arms-over-the-same-race-frames).
+
+`python scripts/check_ppu_register_promotion.py` checks the pass with unit
+tests and a differential fuzz. With `--tree DIR`, it also checks each unit of
+a lifted tree. The rule and the limits are in
+[Register promotion](NATIVE_GAME.md#register-promotion).
+
 ### Present limit (issue 481)
 
 The game takes the frame delta of the vehicle physics from real time (issue

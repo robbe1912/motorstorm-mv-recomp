@@ -212,16 +212,31 @@ def main():
             + 'endif()\nendforeach()\n', encoding='utf-8')
         configured = subprocess.run(['cmake', '-P', str(script)], capture_output=True, text=True)
         assert configured.returncode == 0, configured.stdout + configured.stderr
+        # A promoted unit replaces its original. A unit with a binding is replaced once.
+        promoted = [{'original_tu': 'original.cpp', 'copied_tu': 'original_promoted.cpp'},
+                    {'original_tu': 'plain.cpp', 'copied_tu': 'plain_promoted.cpp'}]
+        script.write_text('cmake_minimum_required(VERSION 3.20)\nset(last 0)\n'
+            + 'set(binding [==[' + json.dumps({'bindings': entries[:1], 'promoted_units': promoted}) + ']==])\n'
+            + 'set(RECOMP_SOURCES keep.cpp original.cpp plain.cpp)\n'
+            + replacement
+            + 'if(NOT RECOMP_SOURCES STREQUAL "keep.cpp;copied.cpp;plain_promoted.cpp")\n'
+            + 'message(FATAL_ERROR "Promoted TU replacement lost or duplicated a source")\n'
+            + 'endif()\n', encoding='utf-8')
+        configured = subprocess.run(['cmake', '-P', str(script)], capture_output=True, text=True)
+        assert configured.returncode == 0, configured.stdout + configured.stderr
         whole_cmake = (Path(__file__).resolve().parents[1] / 'src/motorstorm/native_world.cmake').read_text()
         option_start = whole_cmake.index('    set(binding_options)')
         option_end = whole_cmake.index('    execute_process(', option_start)
         option_block = whole_cmake[option_start:option_end]
-        for world, menu, expected in ((0, 1, '--without-world-transforms;--menu-boot'),
-                                      (1, 1, '--menu-boot'), (1, 0, '')):
+        for world, menu, register, expected in ((0, 1, 0, '--without-world-transforms;--menu-boot'),
+                                      (1, 1, 0, '--menu-boot'), (1, 0, 0, ''),
+                                      (1, 0, 1, '--register-promotion'),
+                                      (0, 1, 1, '--without-world-transforms;--menu-boot;--register-promotion')):
             option_script = base / 'menu-options.cmake'
             option_script.write_text(
                 f'set(PORT_NATIVE_WORLD_TRANSFORMS {world})\n'
-                f'set(PORT_NATIVE_MENU_BOOT {menu})\n' + option_block
+                f'set(PORT_NATIVE_MENU_BOOT {menu})\n'
+                f'set(PORT_REGISTER_PROMOTION {register})\n' + option_block
                 + f'if(NOT "${{binding_options}}" STREQUAL "{expected}")\n'
                 + ' message(FATAL_ERROR "Menu boot changed the world binding selection")\nendif()\n')
             options = subprocess.run(['cmake', '-P', str(option_script)], capture_output=True, text=True)
@@ -239,6 +254,92 @@ def main():
         # The same root for both trees is one input.
         prepare(source, base/'one-root', elf, base/'one-root.json', contract, spu_generated=source/'spu'/'..')
         assert (base/'one-root'/'spu'/'spu_recomp.c').read_text() == 'int first_tree_image;\n'
+        # Register promotion is the second form of each lifted PPU unit.
+        # The tree has more than one unit, so the pass runs in worker processes.
+        lifted = base/'lifted'
+        (lifted/'ppu').mkdir(parents=True)
+        (lifted/'ppu/ppu_recomp.h').write_text(
+            '#pragma once\n#include <cstdint>\n'
+            'struct ppu_context { int value; uint64_t gpr[32]; uint32_t cr, reserve_addr; };\n')
+        first_unit = lifted/'ppu/ppu_recomp.cpp_000.cpp'
+        first_code = (b'#include "ppu_recomp.h"\n'+body+b'\n'+second_body+b'\n'
+            b'void func_00111111(ppu_context* ctx) {\n ctx->gpr[1] = ctx->gpr[1] + 1;\n callee(ctx); ctx->gpr[2] = 3;\n}\n')
+        first_unit.write_bytes(first_code)
+        second_unit = lifted/'ppu/ppu_recomp.cpp_001.cpp'
+        second_code = (b'#include "ppu_recomp.h"\nvoid func_00111112(ppu_context* ctx) {\n'
+            b' ctx->gpr[3] = ctx->gpr[1] + ctx->gpr[2];\n if (ctx->cr) return;\n ctx->reserve_addr = 0u;\n}\n')
+        second_unit.write_bytes(second_code)
+        third_unit = lifted/'ppu/ppu_recomp.cpp_002.cpp'
+        third_code = b'#include "ppu_recomp.h"\nvoid func_00111113(ppu_context* ctx) {\n return;\n}\n'
+        third_unit.write_bytes(third_code)
+        copy, manifest = base/'promotion', base/'promotion.json'
+        def promoted_copy(on, selected=contract):
+            return prepare(lifted, copy, elf, manifest, selected, known_contracts=catalog, register_promotion=on)
+        plain = promoted_copy(False)
+        assert plain['register_promotion'] is False and plain['promoted_units'] == []
+        bound = (copy/'ppu/ppu_recomp.cpp_000.cpp').read_bytes()
+        assert b'void game_original_scene_list_evaluate(ppu_context* ctx)' in bound and b'rpp_c' not in bound
+        assert (copy/'ppu/ppu_recomp.cpp_001.cpp').read_bytes() == second_code
+        third_stamp = (copy/'ppu/ppu_recomp.cpp_002.cpp').stat().st_mtime_ns
+        result = promoted_copy(True)
+        assert result['register_promotion'] is True and plain['input_files'] == result['input_files']
+        assert [item['unit'] for item in result['promoted_units']] == [
+            'ppu/ppu_recomp.cpp_000.cpp', 'ppu/ppu_recomp.cpp_001.cpp']
+        for item in result['promoted_units']:
+            assert item['sha256'] == digest(copy/item['unit'])
+            assert item['original_tu'] == (lifted/item['unit']).as_posix()
+            assert item['copied_tu'] == (copy/item['unit']).as_posix()
+        forms = {name: (copy/'ppu'/name).read_bytes() for name in (
+            'ppu_recomp.cpp_000.cpp', 'ppu_recomp.cpp_001.cpp')}
+        # A pinned function keeps its text. A known binding that is not selected also pins.
+        assert forms['ppu_recomp.cpp_000.cpp'].count(b'ppu_context rpp_c;') == 1
+        assert forms['ppu_recomp.cpp_001.cpp'].count(b'ppu_context rpp_c;') == 1
+        assert b'void game_original_scene_list_evaluate(ppu_context* ctx)' in forms['ppu_recomp.cpp_000.cpp']
+        assert b'void func_00111110(ppu_context* ctx) { ctx->value+=2; }' in forms['ppu_recomp.cpp_000.cpp']
+        # The reservation fields stay on the context.
+        assert b'ctx->reserve_addr = 0u;' in forms['ppu_recomp.cpp_001.cpp']
+        # A unit without a promoted function keeps its copy.
+        assert (copy/'ppu/ppu_recomp.cpp_002.cpp').stat().st_mtime_ns == third_stamp
+        # On to off: the copy holds the promoted units. The plain form comes back.
+        assert promoted_copy(False)['register_promotion'] is False
+        assert (copy/'ppu/ppu_recomp.cpp_000.cpp').read_bytes() == bound
+        assert (copy/'ppu/ppu_recomp.cpp_001.cpp').read_bytes() == second_code
+        # Off to on: the copy holds the plain units. The promoted form comes back.
+        promoted_copy(True)
+        assert (copy/'ppu/ppu_recomp.cpp_000.cpp').read_bytes() == forms['ppu_recomp.cpp_000.cpp']
+        assert (copy/'ppu/ppu_recomp.cpp_001.cpp').read_bytes() == forms['ppu_recomp.cpp_001.cpp']
+        assert (copy/'ppu/ppu_recomp.cpp_002.cpp').stat().st_mtime_ns == third_stamp
+        # The promoted form of another binding selection is a known form. It is restored.
+        other = promoted_copy(True, second)['promoted_units'][0]['sha256']
+        assert other != result['promoted_units'][0]['sha256']
+        assert b'original_second' in (copy/'ppu/ppu_recomp.cpp_000.cpp').read_bytes()
+        promoted_copy(True)
+        assert (copy/'ppu/ppu_recomp.cpp_000.cpp').read_bytes() == forms['ppu_recomp.cpp_000.cpp']
+        # An edit of a copy is rejected with the option on. The copy is not written.
+        (copy/'ppu/ppu_recomp.cpp_001.cpp').write_bytes(forms['ppu_recomp.cpp_001.cpp']+b'// unauthorized\n')
+        rejects(lambda: promoted_copy(True), 'changed or stale')
+        assert (copy/'ppu/ppu_recomp.cpp_001.cpp').read_bytes() == forms['ppu_recomp.cpp_001.cpp']+b'// unauthorized\n'
+        assert first_unit.read_bytes() == first_code and second_unit.read_bytes() == second_code
+        # The promoted copy compiles and gives the result of the original functions.
+        promoted_copy(True)
+        promotion_exe = base/('promotion-fixture.exe' if os.name=='nt' else 'promotion-fixture')
+        caller = base/'promotion-caller.cpp'
+        caller.write_text('#include "ppu_recomp.h"\n'
+            'void motorstorm_scene_evaluate(ppu_context* c) { c->value=20; }\n'
+            'void callee(ppu_context* c) { c->gpr[5] = c->gpr[1] + c->gpr[2]; }\n'
+            'int main() { ppu_context c{}; c.gpr[1]=4; c.gpr[2]=10; func_00111111(&c);\n'
+            ' if(c.gpr[1]!=5||c.gpr[2]!=3||c.gpr[5]!=15) return 1;\n'
+            ' func_00111112(&c); if(c.gpr[3]!=8||c.reserve_addr!=0) return 2;\n'
+            ' func_006BEAE0(&c); if(c.value!=20) return 3;\n'
+            ' c.cr=1; c.gpr[3]=0; c.reserve_addr=0xFFFFFFFFu; func_00111112(&c);\n'
+            ' return c.gpr[3]==8&&c.reserve_addr==0xFFFFFFFFu?0:4; }\n')
+        command=[compiler,str(copy/'ppu/ppu_recomp.cpp_000.cpp'),str(copy/'ppu/ppu_recomp.cpp_001.cpp'),str(caller)]
+        command += ['/nologo','/std:c++17','/O2','/UNDEBUG','/I'+str(copy/'ppu'),'/Fo'+str(base)+os.sep,'/Fe'+str(promotion_exe)] if os.name=='nt' else ['-std=c++17','-O2','-UNDEBUG','-I'+str(copy/'ppu'),'-o',str(promotion_exe)]
+        built=subprocess.run(command,cwd=base,capture_output=True,text=True)
+        (out/'promotion-build.log').write_text(built.stdout+built.stderr)
+        assert built.returncode==0,built.stdout+built.stderr
+        ran = subprocess.run([str(promotion_exe)],capture_output=True,text=True)
+        assert ran.returncode==0, 'Promoted copy must give the result of the original functions: '+str(ran.returncode)
 
     # Exercise the actual CLI selection, including the derived reset used by live callers.
     import native_game_binding as binding
@@ -253,6 +354,15 @@ def main():
     selected = prepared.call_args.kwargs['contracts']
     assert {entry.symbol for entry in selected} == {
         'func_00C5BF38', 'func_00C5D4C0', 'func_00C5D1C0', 'func_00C5C6A0'}
+    # The register promotion option reaches prepare().
+    arguments = ['native_game_binding', '--generated', 'input', '--output', 'output',
+                 '--elf', 'original.elf', '--manifest', 'manifest.json',
+                 '--without-world-transforms', '--register-promotion']
+    with patch.object(sys, 'argv', arguments):
+        with patch.object(binding, 'prepare', return_value={'bindings': [], 'promoted_units': []}) as prepared:
+            binding.main()
+    assert prepared.call_args.kwargs['register_promotion'] is True
+    assert prepared.call_args.kwargs['contracts'] == []
 
     print('PASS native binding: exact identities, direct/table callers, unchanged originals, stable copy, duplicate/stale/junction rejection')
 

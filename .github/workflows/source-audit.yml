@@ -169,6 +169,8 @@ jobs:
         run: python scripts/check_native_visibility_binding.py
       - name: Verified native game binding and input isolation
         run: python scripts/check_native_game_binding.py
+      - name: Register promotion pass of the lifted PPU units
+        run: python scripts/check_ppu_register_promotion.py
       - name: Queue-call observation and concurrent identity controls
         run: python scripts/check_job_queue_lifecycle.py --mutants
       - name: Native scene transaction and original fallback
@@ -682,6 +684,8 @@ jobs:
         run: python scripts/check_native_visibility_binding.py
       - name: Verified native game binding and input isolation
         run: python scripts/check_native_game_binding.py
+      - name: Register promotion pass of the lifted PPU units
+        run: python scripts/check_ppu_register_promotion.py
       - name: Queue-call observation and concurrent identity controls
         run: python scripts/check_job_queue_lifecycle.py --mutants
       - name: Native scene transaction and original fallback
