@@ -759,12 +759,14 @@ callees can run through `src/motorstorm/bind_auto.cpp`. Build with
 the executable SHA-256; otherwise the launcher stops without starting the game.
 
 The adapter writes `[native-bind-auto] mode=<mode>` on first use and
-`[native-bind-auto] completed=<n> compared=<c> mismatches=<e> fallbacks=<k>` at
-call 1, each power of two, and exit. The contract and shadow comparison rules
-are in [Native BindAutoParams](NATIVE_GAME.md#native-bindautoparams).
+`[native-bind-auto] completed=<n> compared=<c> mismatches=<e> fallbacks=<k>
+unstable=<u>` at call 1, each power of two, and exit. The contract and shadow
+comparison rules are in
+[Native BindAutoParams](NATIVE_GAME.md#native-bindautoparams).
 
 `python scripts/check_native_bind_auto.py` checks the launcher lines, the
-registration, companion body pinning, the adapter fixture and mutants. Add
+registration, companion body pinning, the adapter fixture, the expected native
+digests in `scripts/fixtures/native_bind_auto_expected.json`, and mutants. Add
 `--lifted <tree>/ppu` and `--time` locally when the generated PPU tree is
 present. The lifted part also compiles the adapter with the real header.
 

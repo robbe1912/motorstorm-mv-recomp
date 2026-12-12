@@ -284,30 +284,79 @@ struct Native {
     }
 };
 
-/* Shadow mode: the native run writes copies of the 4 KiB pages it touches
- * and reads the copies back. Guest memory keeps its state, so the lifted
- * body then runs on the original state. A read of a page without a copy
- * goes through the gate. */
+/* Memory policy of the shadow. A page is isolated only when the native run
+ * and the lifted body read and write it as plain memory. Refused: the null
+ * and MMIO ranges, pages past the end of the VM, the LV1 alias window, the
+ * page of the GCM ref-poll word, pages of a read-sync range, and pages with
+ * an armed coherence line. The slow route bits of a page stay allowed: the
+ * out-of-line gate takes the lean body for them. */
+bool plain_page(uint32_t base) {
+    if (base < 0x10000u || base >= 0xE0000000u) return false;
+    if (ppu_vm_size && (uint64_t)base + 0x1000u > ppu_vm_size) return false;
+    if (base >= PPU_FM_ALIAS_LO && base < PPU_FM_ALIAS_HI) return false;
+    if (base == ((ppu_hle_inject_base + 0x2008u) & ~0xFFFu)) return false;
+    const uint32_t page = base >> 12;
+#if PPU_FM4
+    if (ppu_fm_kind[page] & (PPU_FM_K_SYNC | PPU_FM_K_ALIAS)) return false;
+#endif
+    if (vm_read_sync_any && vm_read_sync_page(page)) return false;
+    if (g_spu_coh_armed)
+        for (uint32_t off = 0; off < 0x1000u; off += 1u << PPU_FM_COH_LINE_SHIFT)
+            if (spu_coh_bitmap_test(base + off)) return false;
+    return true;
+}
+
+/* A raw 4-byte read of a plain page. False when the policy refuses the page. */
+bool plain_read32(uint32_t address, uint32_t& value) {
+    if (!plain_page(address & ~0xFFFu)) return false;
+    memcpy(&value, vm_base + address, 4);
+    value = ppu_vbswap32(value);
+    return true;
+}
+
+/* Shadow mode. The native run reads the guest memory and keeps the bytes of
+ * its write set in page copies, so the guest memory keeps the entry state
+ * until the comparison ends. Each page keeps the first value of every byte
+ * the run read (`first`) and the value of every byte the run wrote
+ * (`value`). A byte of the read set that was not written keeps its first
+ * value in `value` as well. */
 struct Shadow : Native {
     static constexpr bool stops() { return true; }
     static constexpr uint32_t page_size = 0x1000;
     static constexpr std::size_t capacity = 64;
     struct Page {
         uint32_t number;
-        std::size_t valid;
-        uint8_t bytes[page_size];
+        uint8_t value[page_size];
+        uint8_t first[page_size];
+        uint8_t read[page_size / 8];
+        uint8_t written[page_size / 8];
     };
     static Page* storage() {
         static thread_local Page pages[capacity];
         return pages;
     }
+    /* The command buffer window of the call: [put, min(limit, put + 0x10000)). */
+    static constexpr uint32_t window_max = 0x10000;
     Page* pages;
     std::size_t count;
     mutable std::size_t last;
     bool aborted;
-    uint8_t spare[16];
+    uint32_t put;
+    uint32_t limit;
 
-    Shadow() : pages(storage()), count(0), last(0), aborted(false), spare{} {}
+    Shadow() : pages(storage()), count(0), last(0), aborted(false), put(0), limit(0) {}
+
+    /* Entry refusal and the command buffer window [003:440343, 006:86500, 86502]. */
+    bool begin(uint64_t toc) {
+        if (ppu_fm_slow != 0) return false;
+        uint32_t cmd, new_limit, new_put;
+        if (plain_read32((uint32_t)toc + 0x6268, cmd) && cmd != 0 && plain_read32(cmd + 4, new_limit) &&
+            plain_read32(cmd + 8, new_put) && new_put <= new_limit) {
+            put = new_put;
+            limit = new_limit;
+        }
+        return true;
+    }
 
     Page* find(uint32_t number) const {
         if (count && pages[last].number == number) return &pages[last];
@@ -318,113 +367,104 @@ struct Shadow : Native {
             }
         return nullptr;
     }
-    /* The bytes of the copy for an access of n bytes. The first access of a
-     * page copies the page from the memory. */
-    uint8_t* copy(uint64_t address, std::size_t n) {
+    /* The page of an access. The first access of a page applies the memory
+     * policy. A write past the window of the command buffer stops the run. */
+    Page* touch(uint64_t address, bool write) {
         const uint32_t ea = (uint32_t)address;
-        const uint32_t number = ea >> 12;
-        if ((ea & (page_size - 1)) + n > page_size) {
+        if (write && put <= ea && ea < limit && ea - put >= window_max) {
             aborted = true;
-            return spare;
+            return nullptr;
         }
-        Page* page = find(number);
+        Page* page = find(ea >> 12);
         if (!page) {
-            if (count == capacity) {
+            if (count == capacity || !plain_page(ea & ~(page_size - 1u))) {
                 aborted = true;
-                return spare;
+                return nullptr;
             }
             page = &pages[count++];
             last = count - 1;
-            page->number = number;
-            const uint64_t base = (uint64_t)number << 12;
-            page->valid = page_size;
-            if (ppu_vm_size && base + page_size > ppu_vm_size)
-                page->valid = ppu_vm_size > base ? (std::size_t)(ppu_vm_size - base) : 0;
-            memcpy(page->bytes, vm_base + base, page->valid);
+            page->number = ea >> 12;
+            memset(page->read, 0, sizeof(page->read));
+            memset(page->written, 0, sizeof(page->written));
         }
-        return page->bytes + (ea & (page_size - 1));
-    }
-    static uint16_t bswap16(uint16_t v) { return static_cast<uint16_t>((v >> 8) | (v << 8)); }
-    static uint32_t bswap32(uint32_t v) { return ppu_vbswap32(v); }
-    static uint64_t bswap64(uint64_t v) {
-        return (static_cast<uint64_t>(ppu_vbswap32(static_cast<uint32_t>(v))) << 32) |
-               ppu_vbswap32(static_cast<uint32_t>(v >> 32));
+        return page;
     }
     /* Guest pages hold big-endian bytes, matching vm_base and ppu_fastmem.h.
-     * Scalars returned to the caller are in host byte order. */
+     * Scalars are in host byte order. */
     uint8_t r8(uint64_t a) {
-        const uint32_t ea = (uint32_t)a;
-        const Page* page = find(ea >> 12);
-        if (page) return page->bytes[ea & (page_size - 1)];
-        return Native::r8(a);
-    }
-    uint16_t r16(uint64_t a) {
-        const uint32_t ea = (uint32_t)a;
-        const uint32_t off = ea & (page_size - 1);
-        if (off + 2 > page_size) return static_cast<uint16_t>((static_cast<uint16_t>(r8(a)) << 8) | r8(a + 1));
-        const Page* page = find(ea >> 12);
-        if (page) {
-            uint16_t raw;
-            memcpy(&raw, page->bytes + off, 2);
-            return bswap16(raw);
+        Page* page = touch(a, false);
+        if (!page) return 0;
+        const uint32_t off = (uint32_t)a & (page_size - 1);
+        const uint8_t bit = static_cast<uint8_t>(1u << (off & 7));
+        if (!(page->read[off >> 3] & bit)) {
+            page->first[off] = vm_base[(uint32_t)a];
+            page->read[off >> 3] |= bit;
+            if (!(page->written[off >> 3] & bit)) page->value[off] = page->first[off];
         }
-        return Native::r16(a);
+        return page->value[off];
     }
-    uint32_t r32(uint64_t a) {
-        const uint32_t ea = (uint32_t)a;
-        const uint32_t off = ea & (page_size - 1);
-        if (off + 4 > page_size) {
-            return (static_cast<uint32_t>(r8(a)) << 24) | (static_cast<uint32_t>(r8(a + 1)) << 16) |
-                   (static_cast<uint32_t>(r8(a + 2)) << 8) | r8(a + 3);
-        }
-        const Page* page = find(ea >> 12);
-        if (page) {
-            uint32_t raw;
-            memcpy(&raw, page->bytes + off, 4);
-            return bswap32(raw);
-        }
-        return Native::r32(a);
+    uint16_t r16(uint64_t a) { return static_cast<uint16_t>((static_cast<uint16_t>(r8(a)) << 8) | r8(a + 1)); }
+    uint32_t r32(uint64_t a) { return (static_cast<uint32_t>(r16(a)) << 16) | r16(a + 2); }
+    uint64_t r64(uint64_t a) { return (static_cast<uint64_t>(r32(a)) << 32) | r32(a + 4); }
+    void w8(uint64_t a, uint8_t v) {
+        Page* page = touch(a, true);
+        if (!page) return;
+        const uint32_t off = (uint32_t)a & (page_size - 1);
+        page->value[off] = v;
+        page->written[off >> 3] |= static_cast<uint8_t>(1u << (off & 7));
     }
-    uint64_t r64(uint64_t a) {
-        const uint32_t ea = (uint32_t)a;
-        const uint32_t off = ea & (page_size - 1);
-        if (off + 8 > page_size) return (static_cast<uint64_t>(r32(a)) << 32) | r32(a + 4);
-        const Page* page = find(ea >> 12);
-        if (page) {
-            uint64_t raw;
-            memcpy(&raw, page->bytes + off, 8);
-            return bswap64(raw);
-        }
-        return Native::r64(a);
-    }
-    void w8(uint64_t a, uint8_t v) { *copy(a, 1) = v; }
     void w16(uint64_t a, uint16_t v) {
-        const uint16_t be = bswap16(v);
-        memcpy(copy(a, 2), &be, 2);
+        w8(a, static_cast<uint8_t>(v >> 8));
+        w8(a + 1, static_cast<uint8_t>(v));
     }
     void w32(uint64_t a, uint32_t v) {
-        const uint32_t be = bswap32(v);
-        memcpy(copy(a, 4), &be, 4);
+        w16(a, static_cast<uint16_t>(v >> 16));
+        w16(a + 2, static_cast<uint16_t>(v));
     }
     void w64(uint64_t a, uint64_t v) {
-        const uint64_t be = bswap64(v);
-        memcpy(copy(a, 8), &be, 8);
+        w32(a, static_cast<uint32_t>(v >> 32));
+        w32(a + 4, static_cast<uint32_t>(v));
     }
     void vload(ppu_vr& d, uint64_t ea) {
-        const uint32_t address = (uint32_t)(ea & ~0xFULL);
-        const Page* page = find(address >> 12);
-        if (page) memcpy(&d, page->bytes + (address & (page_size - 1)), 16);
-        else Native::vload(d, address);
+        uint8_t* out = reinterpret_cast<uint8_t*>(&d);
+        const uint64_t address = ea & ~0xFULL;
+        for (int i = 0; i < 16; ++i) out[i] = r8(address + static_cast<unsigned>(i));
     }
     void vstore(const ppu_vr& s, uint64_t ea) {
-        memcpy(copy(ea & ~0xFULL, 16), &s, 16);
+        const uint8_t* in = reinterpret_cast<const uint8_t*>(&s);
+        const uint64_t address = ea & ~0xFULL;
+        for (int i = 0; i < 16; ++i) w8(address + static_cast<unsigned>(i), in[i]);
     }
-    /* The native byte at an address, when the run wrote in its page. */
-    bool byte(uint64_t address, uint8_t& value) const {
+    /* True when the native run wrote the byte. */
+    bool wrote(uint64_t address) const {
         const Page* page = find((uint32_t)address >> 12);
         if (!page) return false;
-        value = page->bytes[(uint32_t)address & (page_size - 1)];
-        return true;
+        const uint32_t off = (uint32_t)address & (page_size - 1);
+        return (page->written[off >> 3] & (1u << (off & 7))) != 0;
+    }
+    /* The first byte of the read set that no longer has its first-read value.
+     * `skip_written` leaves out the write set: the lifted body wrote it.
+     * False when the read set is stable. */
+    bool changed(bool skip_written, uint64_t& address, uint8_t& first, uint8_t& live) const {
+        for (std::size_t i = 0; i < count; ++i) {
+            const Page& page = pages[i];
+            const uint32_t base = page.number << 12;
+            for (uint32_t b = 0; b < page_size / 8; ++b) {
+                if (!page.read[b]) continue;
+                for (uint32_t k = 0; k < 8; ++k) {
+                    if (!(page.read[b] & (1u << k))) continue;
+                    if (skip_written && (page.written[b] & (1u << k))) continue;
+                    const uint32_t off = 8 * b + k;
+                    if (page.first[off] != vm_base[base + off]) {
+                        address = base + off;
+                        first = page.first[off];
+                        live = vm_base[base + off];
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
     }
 };
 
@@ -441,13 +481,126 @@ void drain(ppu_context* ctx) {
  * [006:497421]. */
 constexpr uint64_t unit6_toc = (uint64_t)(int64_t)(int32_t)(0x1u << 16) + (uint64_t)(int64_t)(-1432);
 
-/* A lifted callee with side effects. Sets the exact guest stack pointer, TOC,
- * LR, r3 and r4 of the lifted call site and restores r1, r2 and LR on return.
- * Shadow mode stops before the call so the lifted body sees the original state. */
+/* Active lifted frame chain held on the host stack. Fast paths write no dead
+ * guest frames; materialize_frames spills every active frame, saved state,
+ * live local payload, and veneer TOC slot before any lifted call-out. */
+struct Frame {
+    enum Kind : std::uint8_t {
+        bind_auto_k,
+        set_vector_k,
+        set_matrix_k,
+        set_parameter_k,
+        reserve_retry_k,
+        set_fragment_k
+    };
+    const Frame* parent = nullptr;
+    Kind kind = bind_auto_k;
+    uint64_t r1 = 0;
+    uint64_t r1_entry = 0;
+    uint64_t lr_entry = 0;
+    uint64_t toc = 0;
+    uint64_t r29 = 0;
+    uint64_t r30 = 0;
+    uint64_t r31 = 0;
+    uint64_t out_r29 = 0;
+    uint64_t out_r30 = 0;
+    uint64_t out_r31 = 0;
+    uint32_t cr_entry = 0;
+    uint32_t stage = 0;
+    uint32_t index = 0;
+    uint32_t extra = 0;
+    bool has_toc_slot = false;
+    const uint32_t* words = nullptr;
+    uint64_t words_ea = 0;
+    uint32_t word_count = 0;
+    bool has_time = false;
+    int64_t time64 = 0;
+    uint32_t time_f32 = 0;
+    uint64_t rr_cmd = 0;
+    uint64_t rr_index = 0;
+    uint64_t rr_count = 0;
+    uint64_t rr_values = 0;
+};
+
+/* The r6 data of SetParameterValuefc. Lifted stores each 16-byte block with
+ * one vector store [003:441070, 441592-441595]. The words are in host order. */
 template <class A>
-bool call_lifted(ppu_context* ctx, uint64_t r1_callee, uint64_t toc_callee,
+void store_words(A& a, const Frame* f) {
+    for (uint32_t i = 0; i < f->word_count; i += 4) {
+        ppu_vr raw;
+        for (int k = 0; k < 4; ++k) raw.w[k] = ppu_vbswap32(f->words[i + k]);
+        a.vstore(raw, f->words_ea + 4u * i);
+    }
+}
+
+template <class A>
+void materialize_frames(A& a, const ppu_context* ctx, const Frame* f) {
+    if (!f) return;
+    if (f->parent) materialize_frames(a, ctx, f->parent);
+    switch (f->kind) {
+    case Frame::bind_auto_k:
+        a.w64(f->r1, f->r1_entry);                                          /* [003:441605] */
+        a.w64(f->r1 + 0x98, f->r29);                                        /* [003:441610] */
+        a.w64(f->r1 + 0xA0, f->r30);                                        /* [003:441607] */
+        a.w64(f->r1 + 0xA8, f->r31);                                        /* [003:441613] */
+        a.w64(f->r1_entry + 0x10, f->lr_entry);                             /* [003:441608] */
+        if (f->has_time) {
+            a.w64(f->r1 + 0x80, static_cast<uint64_t>(f->time64));          /* [003:441922] */
+            a.w32(f->r1 + 0x70, f->time_f32);                               /* [003:441926] */
+        }
+        break;
+    case Frame::set_vector_k:
+        a.w64(f->r1, f->r1_entry);                                          /* [003:441008] */
+        a.w64(f->r1_entry + 0x10, f->lr_entry);                             /* [003:441010] */
+        if (f->words) store_words(a, f);                                    /* [003:441070, 441105] */
+        break;
+    case Frame::set_matrix_k:
+        a.w64(f->r1, f->r1_entry);                                          /* [003:441264] */
+        a.vstore(ctx->vr[31], f->r1 + 0xC0);                                /* [003:441265] */
+        a.w64(f->r1_entry + 0x10, f->lr_entry);                             /* [003:441268] */
+        if (f->words) store_words(a, f);                                    /* [003:441393-441398, 441431-441436, 441592-441595] */
+        break;
+    case Frame::set_parameter_k:
+        a.w64(f->r1, f->r1_entry);                                          /* [003:440310] */
+        a.w32(f->r1 + 0x70, f->stage);                                      /* [003:440326] */
+        a.w32(f->r1 + 0x74, f->index);                                      /* [003:440323] */
+        a.w32(f->r1 + 0x78, f->extra);                                      /* [003:440325] */
+        a.w64(f->r1 + 0x88, f->r29);                                        /* [003:440314] */
+        a.w64(f->r1 + 0x90, f->r30);                                        /* [003:440315] */
+        a.w64(f->r1 + 0x98, f->r31);                                        /* [003:440312] */
+        a.w32(f->r1_entry + 0x08, f->cr_entry);                             /* [003:440317] */
+        a.w64(f->r1_entry + 0x10, f->lr_entry);                             /* [003:440319] */
+        if (f->has_toc_slot) a.w64(f->r1 + 0x28, f->toc);                   /* [006:497360, 497419] */
+        break;
+    case Frame::reserve_retry_k:
+        a.w64(f->r1, f->r1_entry);                                          /* [006:518261] */
+        a.w64(f->r1 + 0x60, f->rr_values);                                  /* [006:518265] */
+        a.w64(f->r1 + 0x68, f->rr_count);                                   /* [006:518264] */
+        a.w64(f->r1 + 0x70, f->rr_index);                                   /* [006:518263] */
+        a.w64(f->r1 + 0x78, f->rr_cmd);                                     /* [006:518262] */
+        a.w64(f->r1_entry + 0x10, f->lr_entry);                             /* [006:518267] */
+        break;
+    case Frame::set_fragment_k:
+        a.w64(f->r1, f->r1_entry);                                          /* [006:67970] */
+        for (int i = 0; i < 8; ++i)
+            a.w64(f->r1 + 0x78 + static_cast<uint64_t>(i) * 8, ctx->gpr[21 + i]);
+        a.w64(f->r1 + 0xB8, f->r29);                                        /* [006:67972] */
+        a.w64(f->r1 + 0xC0, f->r30);                                        /* [006:67977] */
+        a.w64(f->r1 + 0xC8, f->r31);                                        /* [006:67998] */
+        a.w64(f->r1_entry + 0x10, f->lr_entry);                             /* [006:67974] */
+        break;
+    }
+}
+
+/* A lifted callee with side effects. Materializes the active guest frame
+ * chain, sets the exact guest stack pointer, TOC, LR, r3 and r4 of the lifted
+ * call site, and restores r1, r2 and LR on return. Shadow mode stops before
+ * the call so the lifted body sees the original state. */
+template <class A>
+bool call_lifted(A& a, ppu_context* ctx, const Frame* frame, uint64_t r1_callee, uint64_t toc_callee,
                  void (*callee)(ppu_context*), uint64_t r3, uint64_t r4, uint64_t link) {
     if (A::stops()) return false;
+    materialize_frames(a, ctx, frame);
     const uint64_t saved_r1 = ctx->gpr[1];
     const uint64_t saved_r2 = ctx->gpr[2];
     const uint64_t saved_lr = ctx->lr;
@@ -474,9 +627,27 @@ bool call_lifted(ppu_context* ctx, uint64_t r1_callee, uint64_t toc_callee,
  * is non-null, the caller already computed the host-endian constant words in
  * registers and passes them without a guest stack round-trip. */
 template <class A>
-bool set_vertex_constants(A& a, ppu_context* ctx, uint64_t r1, uint64_t toc, uint64_t lr_entry,
-                          uint64_t cmd, uint64_t index, uint32_t count, uint64_t values,
-                          const uint32_t* host_words, uint32_t r11_low3) {
+bool upload_vertex_constants(A& a, ppu_context* ctx, const Frame* parent, uint64_t r1, uint64_t toc,
+                             uint64_t lr_entry, uint64_t cmd, uint64_t& index, uint32_t count,
+                             uint64_t values, const uint32_t* host_words, uint32_t r11_low3);
+
+/* The lifted function leaves r4 = index + 8 * (count >> 3), or the entry
+ * index when the reserve fails [006:86577, 86627]. SetParameterValuefc then
+ * passes that r4 to the destructor and the free callback [003:440369-440374]. */
+template <class A>
+bool set_vertex_constants(A& a, ppu_context* ctx, const Frame* parent, uint64_t r1, uint64_t toc,
+                          uint64_t lr_entry, uint64_t cmd, uint64_t index, uint32_t count,
+                          uint64_t values, const uint32_t* host_words, uint32_t r11_low3) {
+    const bool done = upload_vertex_constants(a, ctx, parent, r1, toc, lr_entry, cmd, index, count, values,
+                                              host_words, r11_low3);
+    ctx->gpr[4] = index;
+    return done;
+}
+
+template <class A>
+bool upload_vertex_constants(A& a, ppu_context* ctx, const Frame* parent, uint64_t r1, uint64_t toc,
+                             uint64_t lr_entry, uint64_t cmd, uint64_t& index, uint32_t count,
+                             uint64_t values, const uint32_t* host_words, uint32_t r11_low3) {
     uint64_t cur = 0;
     uint32_t full = 0;
     uint32_t tail = 0;
@@ -491,8 +662,18 @@ bool set_vertex_constants(A& a, ppu_context* ctx, uint64_t r1, uint64_t toc, uin
         const uint64_t needed = (uint64_t)(count << 4) + 8 + cur + r11_32;  /* [006:86499, 86504, 86506, 86508] */
         if ((uint32_t)needed > limit) {
             /* Reserve retry 0x00C8E008 [006:518261-518282]. */
-            if (!call_lifted<A>(ctx, r1 - 0x80, toc, func_00C87D3C, cmd,
-                                ppc_rldicl(needed - cur, 62, 2), 0x00C8E030))
+            Frame rr;
+            rr.parent = parent;
+            rr.kind = Frame::reserve_retry_k;
+            rr.r1 = r1 - 0x80;
+            rr.r1_entry = r1;
+            rr.lr_entry = lr_entry;
+            rr.rr_cmd = cmd;
+            rr.rr_index = index;
+            rr.rr_count = count;
+            rr.rr_values = values;
+            if (!call_lifted(a, ctx, &rr, rr.r1, toc, func_00C87D3C, cmd,
+                             ppc_rldicl(needed - cur, 62, 2), 0x00C8E030))
                 return false;
             if (ctx->gpr[3] != 0) return true;                              /* [006:518272, 518280] */
             r11_low3 = (uint32_t)ctx->gpr[11] & 7u;
@@ -558,12 +739,22 @@ bool set_vertex_constants(A& a, ppu_context* ctx, uint64_t r1, uint64_t toc, uin
 /* Entry registers of the lifted call [003:440386-440395, 006:497360-497363]:
  * r3 cmd, r4 program, r5 index, r6 values, r7 offset, r8 count, r9 = 0. */
 template <class A>
-bool set_fragment_constants(A& a, ppu_context* ctx, uint64_t r1_entry, uint64_t toc, uint64_t lr_entry,
-                            uint64_t cmd, uint64_t program, uint32_t index, uint64_t values,
-                            const uint32_t* host_words, uint64_t offset, uint32_t count,
-                            uint64_t skip_header) {
+bool set_fragment_constants(A& a, ppu_context* ctx, const Frame* parent, uint64_t r1_entry,
+                            uint64_t toc, uint64_t lr_entry, uint64_t cmd, uint64_t program,
+                            uint32_t index, uint64_t values, const uint32_t* host_words,
+                            uint64_t offset, uint32_t count, uint64_t skip_header) {
     BIND_AUTO_TRACE_WORDS(5, host_words, r1_entry, lr_entry, cmd, program, index, values, offset, count);
     const uint64_t r1 = r1_entry - 0xD0;                                    /* [006:67970] */
+    if (!parent) a.w64(r1_entry + 0x10, lr_entry);                          /* [006:67974] */
+    Frame frame;
+    frame.parent = parent;
+    frame.kind = Frame::set_fragment_k;
+    frame.r1 = r1;
+    frame.r1_entry = r1_entry;
+    frame.lr_entry = lr_entry;
+    frame.r29 = parent ? parent->out_r29 : ctx->gpr[29];
+    frame.r30 = parent ? parent->out_r30 : ctx->gpr[30];
+    frame.r31 = parent ? parent->out_r31 : ctx->gpr[31];
     const uint32_t shader = a.r32(program);                                 /* r29 [006:67976] */
     const uint32_t image = a.r32(shader);                                   /* r4, r10 [006:67985, 67987] */
     const uint32_t location = a.r32(shader + 0xC);                          /* [006:67986] */
@@ -580,7 +771,7 @@ bool set_fragment_constants(A& a, ppu_context* ctx, uint64_t r1_entry, uint64_t 
         cur = a.r32(cmd + 8);                                               /* r6 [006:68013] */
         const uint32_t limit = a.r32(cmd + 4);                              /* [006:68014] */
         if ((uint32_t)(cur + 0x20) > limit) {                               /* [006:68015-68017] */
-            if (!call_lifted<A>(ctx, r1, toc, func_00C87D3C, cmd, 8, 0x00C7E4E0)) return false;
+            if (!call_lifted(a, ctx, &frame, r1, toc, func_00C87D3C, cmd, 8, 0x00C7E4E0)) return false;
             if (ctx->gpr[3] != 0) return true;                              /* [006:68172-68173] */
             cur = a.r32(cmd + 8);                                           /* [006:68174] */
         }
@@ -609,7 +800,7 @@ bool set_fragment_constants(A& a, ppu_context* ctx, uint64_t r1_entry, uint64_t 
                 const uint32_t space = a.r32(cmd + 4);                      /* r10 [006:68067] */
                 const uint32_t words = patches * 9u;                        /* r9, r4 [006:68068-68072] */
                 if ((uint32_t)(cur + patches * 0x24u) > space) {            /* [006:68064-68073] */
-                    if (!call_lifted<A>(ctx, r1, toc, func_00C87D3C, cmd, words, 0x00C7E4C0)) return false;
+                    if (!call_lifted(a, ctx, &frame, r1, toc, func_00C87D3C, cmd, words, 0x00C7E4C0)) return false;
                     if (ctx->gpr[3] != 0) return true;                      /* [006:68158-68159] */
                     cur = a.r32(cmd + 8);                                   /* [006:68160] */
                 }
@@ -652,13 +843,36 @@ bool set_fragment_constants(A& a, ppu_context* ctx, uint64_t r1_entry, uint64_t 
 /* ------------------------------------------------------------------ */
 
 template <class A>
-bool set_parameter(A& a, ppu_context* ctx, uint64_t r1_entry, uint64_t toc, uint64_t lr_entry,
-                   uint64_t self, uint64_t handle, uint64_t count, uint64_t values,
+bool set_parameter(A& a, ppu_context* ctx, const Frame* parent, uint64_t r1_entry, uint64_t toc,
+                   uint64_t lr_entry, uint64_t self, uint64_t handle, uint64_t count, uint64_t values,
                    const uint32_t* host_words) {
     BIND_AUTO_TRACE(3, r1_entry, lr_entry, self, handle, count, values);
     const uint64_t r1 = r1_entry - 0xA0;                                    /* [003:440310] */
+    const uint32_t cr_entry = ctx->cr;                                      /* [003:440309] */
+    if (!parent) {
+        a.w32(r1_entry + 0x08, cr_entry);                                   /* [003:440317] */
+        a.w64(r1_entry + 0x10, lr_entry);                                   /* [003:440319] */
+    }
     const uint32_t stage = a.r32(handle);                                   /* r11 [003:440320] */
-    const uint32_t index = a.r32(handle + 4);                               /* r9 [003:440321] */
+    uint32_t index = a.r32(handle + 4);                                     /* r9 [003:440321] */
+    const uint32_t extra = a.r32(handle + 8);                               /* r0 [003:440322] */
+    Frame frame;
+    frame.parent = parent;
+    frame.kind = Frame::set_parameter_k;
+    frame.r1 = r1;
+    frame.r1_entry = r1_entry;
+    frame.lr_entry = lr_entry;
+    frame.toc = toc;
+    frame.r29 = parent ? parent->out_r29 : ctx->gpr[29];
+    frame.r30 = parent ? parent->out_r30 : ctx->gpr[30];
+    frame.r31 = parent ? parent->out_r31 : ctx->gpr[31];
+    frame.out_r29 = frame.r29;
+    frame.out_r30 = frame.r30;
+    frame.out_r31 = self;
+    frame.cr_entry = cr_entry;
+    frame.stage = stage;
+    frame.index = index;
+    frame.extra = extra;
     const uint32_t vectors =                                                /* [003:440342, 440345-440346] */
         (uint32_t)ppc_rldicl((uint64_t)ppc_sraw(&ctx->xer, (int32_t)((uint32_t)count + 3u), 2), 0, 32);
     if (stage == 0) {
@@ -669,18 +883,20 @@ bool set_parameter(A& a, ppu_context* ctx, uint64_t r1_entry, uint64_t toc, uint
             a.w32(shader + 0x20, uses);                                     /* [003:440340] */
         }
         const uint32_t cmd = a.r32(toc + 0x6268);                           /* r3 [003:440343] */
-        if (!set_vertex_constants(a, ctx, r1, toc + unit6_toc, 0x007BAE68, cmd, index, vectors,
-                                  values, host_words, 0))
+        frame.has_toc_slot = true;
+        if (!set_vertex_constants(a, ctx, &frame, r1, toc + unit6_toc, 0x007BAE68, cmd, index,
+                                  vectors, values, host_words, 0))
             return false;
+        const uint64_t vs_r4 = ctx->gpr[4];                                 /* r4 after the upload [006:86577] */
         if (shader != 0) {
             const int32_t left = (int32_t)(a.r32(shader + 0x20) - 1u);      /* r9 [003:440350-440353] */
             a.w32(shader + 0x20, (uint32_t)left);                           /* [003:440354] */
             if (left == 0) {                                                /* [003:440355] */
                 const uint8_t free_flag = a.r8(shader + 0x1C);              /* r29 [003:440367] */
-                if (!call_lifted<A>(ctx, r1, toc, func_007B868C, shader, ctx->gpr[4], 0x007BAEB8))
+                if (!call_lifted(a, ctx, &frame, r1, toc, func_007B868C, shader, vs_r4, 0x007BAEB8))
                     return false;
                 if (free_flag != 0) {                                       /* [003:440371-440372] */
-                    if (!call_lifted<A>(ctx, r1, toc, func_007B85FC, shader, ctx->gpr[4], 0x007BAECC))
+                    if (!call_lifted(a, ctx, &frame, r1, toc, func_007B85FC, shader, ctx->gpr[4], 0x007BAECC))
                         return false;
                 }
             }
@@ -689,7 +905,8 @@ bool set_parameter(A& a, ppu_context* ctx, uint64_t r1_entry, uint64_t toc, uint
         /* Fragment program [003:440386-440395]. */
         const uint32_t cmd = a.r32(toc + 0x6268);                           /* r3 [003:440387] */
         a.w8(self + 0xEC, 1);                                               /* [003:440392] */
-        if (!set_fragment_constants(a, ctx, r1, toc + unit6_toc, 0x007BAF1C, cmd, self + 0x6C,
+        frame.has_toc_slot = true;
+        if (!set_fragment_constants(a, ctx, &frame, r1, toc + unit6_toc, 0x007BAF1C, cmd, self + 0x6C,
                                     index, values, host_words, 0, vectors, 0))
             return false;
     }
@@ -728,10 +945,20 @@ void transform(A& a, uint64_t vec, uint64_t base, uint32_t out[4]) {
 }
 
 template <class A>
-bool set_vector(A& a, ppu_context* ctx, uint64_t r1_entry, uint64_t toc, uint64_t lr_entry,
-                uint64_t self, uint64_t param, uint64_t vec) {
+bool set_vector(A& a, ppu_context* ctx, const Frame* parent, uint64_t r1_entry, uint64_t toc,
+                uint64_t lr_entry, uint64_t self, uint64_t param, uint64_t vec) {
     BIND_AUTO_TRACE(2, r1_entry, lr_entry, self, param, vec);
     const uint64_t r1 = r1_entry - 0x80;                                    /* [003:441008] */
+    if (!parent) a.w64(r1_entry + 0x10, lr_entry);                          /* [003:441010] */
+    Frame frame;
+    frame.parent = parent;
+    frame.kind = Frame::set_vector_k;
+    frame.r1 = r1;
+    frame.r1_entry = r1_entry;
+    frame.lr_entry = lr_entry;
+    frame.out_r29 = parent ? parent->out_r29 : ctx->gpr[29];
+    frame.out_r30 = parent ? parent->out_r30 : ctx->gpr[30];
+    frame.out_r31 = parent ? parent->out_r31 : ctx->gpr[31];
     const uint32_t space = a.r32(param + 0x1C);                             /* [003:441013] */
     set_cr_signed(ctx, 0, (int32_t)space, 2);                               /* CR0 [003:441016] */
     set_cr_signed(ctx, 4, (int32_t)space, 3);                               /* CR1 [003:441020] */
@@ -750,8 +977,13 @@ bool set_vector(A& a, ppu_context* ctx, uint64_t r1_entry, uint64_t toc, uint64_
         host_ptr = host_words;
         values = r1 + 0x70;
     }
+    if (host_ptr) {
+        frame.words = host_ptr;
+        frame.words_ea = values;
+        frame.word_count = 4;
+    }
     const uint64_t link = (space == 2) ? 0x007BB8FCu : 0x007BB7CCu;         /* [003:441028, 441106] */
-    return set_parameter(a, ctx, r1, toc, link, self, param + 4, 4, values, host_ptr);
+    return set_parameter(a, ctx, &frame, r1, toc, link, self, param + 4, 4, values, host_ptr);
 }
 
 /* ------------------------------------------------------------------ */
@@ -841,10 +1073,20 @@ void inverse(A& a, uint64_t mat, Vec4& out0, Vec4& out1, Vec4& out2, Vec4& out3)
 }
 
 template <class A>
-bool set_matrix(A& a, ppu_context* ctx, uint64_t r1_entry, uint64_t toc, uint64_t lr_entry,
-                uint64_t self, uint64_t param, uint64_t mat) {
+bool set_matrix(A& a, ppu_context* ctx, const Frame* parent, uint64_t r1_entry, uint64_t toc,
+                uint64_t lr_entry, uint64_t self, uint64_t param, uint64_t mat) {
     BIND_AUTO_TRACE(1, r1_entry, lr_entry, self, param, mat);
     const uint64_t r1 = r1_entry - 0xE0;                                    /* [003:441264] */
+    if (!parent) a.w64(r1_entry + 0x10, lr_entry);                          /* [003:441268] */
+    Frame frame;
+    frame.parent = parent;
+    frame.kind = Frame::set_matrix_k;
+    frame.r1 = r1;
+    frame.r1_entry = r1_entry;
+    frame.lr_entry = lr_entry;
+    frame.out_r29 = parent ? parent->out_r29 : ctx->gpr[29];
+    frame.out_r30 = parent ? parent->out_r30 : ctx->gpr[30];
+    frame.out_r31 = parent ? parent->out_r31 : ctx->gpr[31];
     const uint32_t mode = a.r32(param + 0x18);                              /* [003:441269] */
     uint32_t host_words[16];
     const uint32_t* host_ptr = nullptr;
@@ -907,14 +1149,21 @@ bool set_matrix(A& a, ppu_context* ctx, uint64_t r1_entry, uint64_t toc, uint64_
     } else if (mode != 0) {                                                 /* [003:441444-441446] */
         if (A::stops()) return false;
         set_cr_signed(ctx, 0, (int32_t)mode, (int32_t)mode < 0 ? 0 : 3);    /* CR0 [003:441275, 441445] */
-        a.w32(r1 + 0x70, a.r32(toc + 0x6278));                              /* [003:441278, 441282] */
+        const uint32_t file = a.r32(toc + 0x6278);                          /* r9 [003:441278] */
+        a.w32(r1 + 0x70, file);                                             /* [003:441282] */
         a.w32(r1 + 0x74, 0x820u);                                           /* [003:441279, 441283] */
         const uint32_t text = a.r32(toc + 0x62C0);                          /* r4 [003:441280] */
-        return call_lifted<A>(ctx, r1, toc, func_00010E94, r1 + 0x70, text, 0x007BBB78);
+        ctx->gpr[9] = file;                                                 /* r9 stays live [003:441282] */
+        return call_lifted(a, ctx, &frame, r1, toc, func_00010E94, r1 + 0x70, text, 0x007BBB78);
     } else {
         set_cr_signed(ctx, 0, 0, 0);                                        /* CR0 [003:441445] */
     }
-    return set_parameter(a, ctx, r1, toc, link, self, param + 4, 16, values, host_ptr);
+    if (host_ptr) {
+        frame.words = host_ptr;
+        frame.words_ea = values;
+        frame.word_count = 16;
+    }
+    return set_parameter(a, ctx, &frame, r1, toc, link, self, param + 4, 16, values, host_ptr);
 }
 
 /* ------------------------------------------------------------------ */
@@ -985,12 +1234,24 @@ bool bind_auto(A& a, ppu_context* ctx) {
     const uint64_t toc = ctx->gpr[2];
     BIND_AUTO_TRACE(0, r1_entry, lr_entry, self);
     const uint64_t r1 = r1_entry - 0xB0;                                    /* [003:441605] */
+    a.w64(r1_entry + 0x10, lr_entry);                                       /* [003:441608] */
     const uint32_t list = static_cast<uint32_t>(self + 0xAC);               /* r30 [003:441609, 441612] */
+    Frame frame;
+    frame.kind = Frame::bind_auto_k;
+    frame.r1 = r1;
+    frame.r1_entry = r1_entry;
+    frame.lr_entry = lr_entry;
+    frame.r29 = ctx->gpr[29];
+    frame.r30 = ctx->gpr[30];
+    frame.r31 = ctx->gpr[31];
+    frame.out_r29 = self;
+    frame.out_r30 = list;
     uint64_t element = a.r32(list + 4);                                     /* r4 [003:441614] */
     uint64_t end = a.r32(list + 8);                                         /* r10 [003:441615] */
     bool again = (int32_t)end != (int32_t)element;                          /* [003:441616-441617] */
     while (again) {
         const uint64_t current = element;                                   /* r31 [003:441618, 441656] */
+        frame.out_r31 = current;
         const uint32_t kind = a.r32(element + 0x14);                        /* r0 [003:441620] */
         bool reread = true;
         if (kind > 0xCu) {                                                  /* [003:441621-441622] */
@@ -1015,18 +1276,18 @@ bool bind_auto(A& a, ppu_context* ctx) {
                     a.w8(state + 0x1A, 0);                                  /* [003:441963] */
                     lazy_multiply(a, state + 0x30, rows_b, state + 0xF0);   /* [003:441941-441997] */
                 }
-                if (!set_matrix(a, ctx, r1, toc, 0x007BC0F4, self, current, state + 0xF0)) return false;
+                if (!set_matrix(a, ctx, &frame, r1, toc, 0x007BC0F4, self, current, state + 0xF0)) return false;
                 break;
             case 0x007BC12C:                                                /* kind 1 */
-                if (!set_matrix(a, ctx, r1, toc, 0x007BC140, self, current, state + 0x30)) return false;
+                if (!set_matrix(a, ctx, &frame, r1, toc, 0x007BC140, self, current, state + 0x30)) return false;
                 break;
             case 0x007BC148:                                                /* kind 2 */
-                if (!set_matrix(a, ctx, r1, toc, 0x007BC160, self, current,
+                if (!set_matrix(a, ctx, &frame, r1, toc, 0x007BC160, self, current,
                                 (uint32_t)(a.r32(state + 0x10) + 0x30u)))
                     return false;
                 break;
             case 0x007BC168:                                                /* kind 3 */
-                if (!set_matrix(a, ctx, r1, toc, 0x007BC17C, self, current, state + 0x1F0)) return false;
+                if (!set_matrix(a, ctx, &frame, r1, toc, 0x007BC17C, self, current, state + 0x1F0)) return false;
                 break;
             case 0x007BC184:                                                /* kind 5 */
                 if (a.r8(state + 0x1C) != 0) {                              /* [003:441697-441699] */
@@ -1036,7 +1297,7 @@ bool bind_auto(A& a, ppu_context* ctx) {
                     a.w8(state + 0x1C, 0);                                  /* [003:441723] */
                     lazy_multiply(a, state + 0xB0, rows_b, state + 0x170);  /* [003:441701-441757] */
                 }
-                if (!set_matrix(a, ctx, r1, toc, 0x007BC0F4, self, current, state + 0x170)) return false;
+                if (!set_matrix(a, ctx, &frame, r1, toc, 0x007BC0F4, self, current, state + 0x170)) return false;
                 break;
             case 0x007BC284:                                                /* kind 6 */
                 if (a.r8(state + 0x1B) != 0) {                              /* [003:441762-441764] */
@@ -1044,7 +1305,7 @@ bool bind_auto(A& a, ppu_context* ctx) {
                     a.w8(state + 0x1B, 0);                                  /* [003:441794] */
                     lazy_multiply(a, state + 0x30, rows_b, state + 0x130);  /* [003:441766-441821] */
                 }
-                if (!set_matrix(a, ctx, r1, toc, 0x007BC0F4, self, current, state + 0x130)) return false;
+                if (!set_matrix(a, ctx, &frame, r1, toc, 0x007BC0F4, self, current, state + 0x130)) return false;
                 break;
             case 0x007BC380:                                                /* kind 7 */
                 if (a.r8(state + 0x1D) != 0) {                              /* [003:441826-441828] */
@@ -1052,13 +1313,13 @@ bool bind_auto(A& a, ppu_context* ctx) {
                     a.w8(state + 0x1D, 0);                                  /* [003:441858] */
                     lazy_multiply(a, state + 0xB0, rows_b, state + 0x1B0);  /* [003:441830-441885] */
                 }
-                if (!set_matrix(a, ctx, r1, toc, 0x007BC0F4, self, current, state + 0x1B0)) return false;
+                if (!set_matrix(a, ctx, &frame, r1, toc, 0x007BC0F4, self, current, state + 0x1B0)) return false;
                 break;
             case 0x007BC49C:                                                /* kind 8 */
-                if (!set_matrix(a, ctx, r1, toc, 0x007BC4B0, self, current, state + 0x230)) return false;
+                if (!set_matrix(a, ctx, &frame, r1, toc, 0x007BC4B0, self, current, state + 0x230)) return false;
                 break;
             case 0x007BC4B8:                                                /* kind 9 */
-                if (!set_vector(a, ctx, r1, toc, 0x007BC4D0, self, current,
+                if (!set_vector(a, ctx, &frame, r1, toc, 0x007BC4D0, self, current,
                                 (uint32_t)(a.r32(state + 0x10) + 0xE0u)))
                     return false;
                 break;
@@ -1072,14 +1333,18 @@ bool bind_auto(A& a, ppu_context* ctx) {
                 host_words[1] = a.r32(r1 + 0x74);
                 host_words[2] = a.r32(r1 + 0x78);
                 host_words[3] = a.r32(r1 + 0x7C);
-                if (!set_parameter(a, ctx, r1, toc, 0x007BC510, self,
-                                   ppc_rldicl(current + 4, 0, 32), 4, r1 + 0x70, host_words))
-                    return false;
+                frame.has_time = true;
+                frame.time64 = time;
+                frame.time_f32 = host_words[0];
+                const bool ok = set_parameter(a, ctx, &frame, r1, toc, 0x007BC510, self,
+                                              ppc_rldicl(current + 4, 0, 32), 4, r1 + 0x70, host_words);
+                frame.has_time = false;
+                if (!ok) return false;
                 break;
             }
             case 0x007BC518: {                                              /* kind 12 */
                 const uint32_t time_pointer = a.r32(toc + 0x62C8);          /* r6 [003:441932] */
-                if (!set_parameter(a, ctx, r1, toc, 0x007BC530, self,
+                if (!set_parameter(a, ctx, &frame, r1, toc, 0x007BC530, self,
                                    ppc_rldicl(current + 4, 0, 32), 4, time_pointer, nullptr))
                     return false;
                 break;
@@ -1089,12 +1354,8 @@ bool bind_auto(A& a, ppu_context* ctx) {
                  * ps3_indirect_call and return without running the epilogue.
                  * Shadow mode stops before the call. */
                 if (A::stops()) return false;
+                materialize_frames(a, ctx, &frame);
                 ctx->gpr[1] = r1;
-                a.w64(r1, r1_entry);
-                a.w64(r1 + 0x98, ctx->gpr[29]);
-                a.w64(r1 + 0xA0, ctx->gpr[30]);
-                a.w64(r1 + 0xA8, ctx->gpr[31]);
-                a.w64(r1 + 0xC0, lr_entry);
                 ctx->ctr = target;
                 ctx->gpr[0] = (uint64_t)wide;
                 ctx->gpr[4] = current;
@@ -1126,7 +1387,7 @@ State& state();
 struct State {
     enum class Mode : std::uint8_t { off, native, shadow };
     Mode mode;
-    std::atomic<std::uint64_t> completed{0}, compared{0}, mismatches{0}, fallbacks{0}, details{0};
+    std::atomic<std::uint64_t> completed{0}, compared{0}, mismatches{0}, fallbacks{0}, unstable{0}, details{0};
 
     State() {
         const char* text = std::getenv("MS_NATIVE_BIND_AUTO");
@@ -1150,17 +1411,25 @@ struct State {
     }
     static void report() {
         const State& s = state();
-        std::fprintf(stderr, "[native-bind-auto] completed=%llu compared=%llu mismatches=%llu fallbacks=%llu\n",
+        std::fprintf(stderr,
+                     "[native-bind-auto] completed=%llu compared=%llu mismatches=%llu fallbacks=%llu unstable=%llu\n",
                      static_cast<unsigned long long>(s.completed.load()),
                      static_cast<unsigned long long>(s.compared.load()),
                      static_cast<unsigned long long>(s.mismatches.load()),
-                     static_cast<unsigned long long>(s.fallbacks.load()));
+                     static_cast<unsigned long long>(s.fallbacks.load()),
+                     static_cast<unsigned long long>(s.unstable.load()));
     }
     static void detail(const char* what, std::uint64_t address, std::uint64_t mine, std::uint64_t lifted) {
         if (state().details.fetch_add(1, std::memory_order_relaxed) < 64)
             std::fprintf(stderr, "[native-bind-auto] mismatch %s address=0x%llx native=0x%llx lifted=0x%llx\n",
                          what, static_cast<unsigned long long>(address),
                          static_cast<unsigned long long>(mine), static_cast<unsigned long long>(lifted));
+    }
+    static void changed_input(std::uint64_t address, std::uint64_t first, std::uint64_t live) {
+        if (state().details.fetch_add(1, std::memory_order_relaxed) < 64)
+            std::fprintf(stderr, "[native-bind-auto] unstable address=0x%llx first=0x%llx live=0x%llx\n",
+                         static_cast<unsigned long long>(address), static_cast<unsigned long long>(first),
+                         static_cast<unsigned long long>(live));
     }
 };
 State& state() {
@@ -1200,8 +1469,11 @@ bool contract_equal(const ppu_context& native, const ppu_context& lifted, const 
     return true;
 }
 
-/* Ranges the lifted body can write outside the pages of the native run. The
- * bytes come from the memory before the lifted body runs. */
+/* Output ranges. The lifted body can write them outside the write set of the
+ * native run. A byte that the lifted body changes there and that the native
+ * run did not write is a missing write. The bytes come from the memory
+ * before the lifted body runs. A range with a page that the memory policy
+ * refuses is not kept. */
 struct Ranges {
     struct Range {
         uint64_t address;
@@ -1221,62 +1493,83 @@ struct Ranges {
         if (ppu_vm_size && address + length > ppu_vm_size)
             length = ppu_vm_size > address ? (std::size_t)(ppu_vm_size - address) : 0;
         if (!length || used + length > capacity) return;
+        for (uint64_t page = address & ~0xFFFull; page < address + length; page += 0x1000)
+            if (!plain_page((uint32_t)page)) return;
         memcpy(before + used, vm_base + address, length);
         items[count++] = Range{address, length};
         used += length;
     }
 };
 
-/* Shadow mode. The native run writes page copies. The lifted body then runs
- * on the original state. Each copied page, each range and the registers of the
- * contract must be equal. A run that stops before a lifted callee, an unknown
- * jump target or the end of a page is not verified: nothing of the native run
- * is kept. The lifted body runs once on the entry state and the call counts
- * as a fallback. */
+/* Shadow mode. The native run keeps its write set in page copies. Every byte
+ * of the read set must keep its first-read value up to the lifted run and,
+ * outside the write set, after the lifted run. A changed read set is an
+ * unstable sample: it is not compared and not a mismatch. Otherwise the
+ * write set, the output ranges, and the registers of the contract must be
+ * equal. A run that stops before a lifted callee, an unknown jump target, a
+ * page of the memory policy, or the end of the command buffer window is not
+ * verified: nothing of the native run is kept. The lifted body runs once on
+ * the entry state and the call counts as a fallback. */
 void shadow_run(ppu_context* ctx) {
     State& s = state();
     Shadow shadow;
     const ppu_context entry = *ctx;
-    if (!bind_auto(shadow, ctx) || shadow.aborted) {
+    if (!shadow.begin(entry.gpr[2]) || !bind_auto(shadow, ctx) || shadow.aborted) {
         *ctx = entry;
         s.fallbacks.fetch_add(1, std::memory_order_relaxed);
         game_original_bind_auto(ctx);
         return;
     }
     const ppu_context native_final = *ctx;
+    uint64_t address = 0;
+    uint8_t first = 0;
+    uint8_t live = 0;
+    const bool stable = !shadow.changed(false, address, first, live);
     Ranges ranges;
-    ranges.add(entry.gpr[3], 0x100);                                        /* the technique: this + 0xEC [003:440392] */
-    const uint32_t state = ppu_fm_read32(entry.gpr[3] + 0x20);              /* [003:441644] */
-    if (state) ranges.add(state, 0x400);                                    /* the flags and the matrices [003:441645-441646, 441758] */
-    const uint32_t cmd = ppu_fm_read32(entry.gpr[2] + 0x6268);              /* [003:440343] */
-    if (cmd) {
-        ranges.add(cmd, 0xC);                                               /* limit and put [006:86500, 86502] */
-        const uint32_t put = ppu_fm_read32((uint64_t)cmd + 8);
-        const uint32_t limit = ppu_fm_read32((uint64_t)cmd + 4);
-        if (put <= limit) ranges.add(put, (std::size_t)(limit - put < 0x10000u ? limit - put : 0x10000u));
+    if (stable) {
+        ranges.add(entry.gpr[3], 0x100);                                    /* the technique: this + 0xEC [003:440392] */
+        uint32_t state = 0;
+        if (plain_read32((uint32_t)entry.gpr[3] + 0x20, state) && state)
+            ranges.add(state, 0x400);                                       /* the flags and the matrices [003:441644-441646, 441758] */
+        if (shadow.limit > shadow.put)                                      /* the command buffer window [006:86500, 86502] */
+            ranges.add(shadow.put,
+                       (std::size_t)(shadow.limit - shadow.put < Shadow::window_max ? shadow.limit - shadow.put
+                                                                                   : Shadow::window_max));
     }
     *ctx = entry;
     game_original_bind_auto(ctx);
+    if (!stable || shadow.changed(true, address, first, live)) {
+        s.unstable.fetch_add(1, std::memory_order_relaxed);
+        State::changed_input(address, first, live);
+        return;
+    }
     s.compared.fetch_add(1, std::memory_order_relaxed);
     std::size_t bad = 0;
     const auto note = [&](std::uint64_t address, std::uint64_t mine, std::uint64_t lifted) {
         if (++bad <= 8) State::detail("byte", address, mine, lifted);
     };
+    /* The write set. */
     for (std::size_t i = 0; i < shadow.count; ++i) {
         const Shadow::Page& page = shadow.pages[i];
-        const uint64_t base = (uint64_t)page.number << 12;
-        for (std::size_t k = 0; k < page.valid; ++k)
-            if (vm_base[base + k] != page.bytes[k]) note(base + k, page.bytes[k], vm_base[base + k]);
+        const uint32_t base = page.number << 12;
+        for (uint32_t b = 0; b < Shadow::page_size / 8; ++b) {
+            if (!page.written[b]) continue;
+            for (uint32_t k = 0; k < 8; ++k) {
+                if (!(page.written[b] & (1u << k))) continue;
+                const uint32_t off = 8 * b + k;
+                if (vm_base[base + off] != page.value[off]) note(base + off, page.value[off], vm_base[base + off]);
+            }
+        }
     }
+    /* The output ranges: a byte that the lifted body changed and the native
+     * run did not write. */
     std::size_t offset = 0;
     for (std::size_t i = 0; i < ranges.count; ++i) {
         const Ranges::Range& range = ranges.items[i];
         for (std::size_t k = 0; k < range.length; ++k) {
             const uint8_t lifted = vm_base[range.address + k];
-            if (lifted == ranges.before[offset + k]) continue;
-            uint8_t mine = ranges.before[offset + k];
-            shadow.byte(range.address + k, mine);
-            if (mine != lifted) note(range.address + k, mine, lifted);
+            if (lifted == ranges.before[offset + k] || shadow.wrote(range.address + k)) continue;
+            note(range.address + k, ranges.before[offset + k], lifted);
         }
         offset += range.length;
     }
@@ -1318,26 +1611,26 @@ void native_native_bind(ppu_context* ctx) {
 }
 void native_set_parameter(ppu_context* ctx) {
     Native a;
-    set_parameter(a, ctx, ctx->gpr[1], ctx->gpr[2], ctx->lr,
+    set_parameter(a, ctx, nullptr, ctx->gpr[1], ctx->gpr[2], ctx->lr,
                   ctx->gpr[3], ctx->gpr[4], ctx->gpr[5], ctx->gpr[6], nullptr);
 }
 void native_set_vector(ppu_context* ctx) {
     Native a;
-    set_vector(a, ctx, ctx->gpr[1], ctx->gpr[2], ctx->lr, ctx->gpr[3], ctx->gpr[4], ctx->gpr[5]);
+    set_vector(a, ctx, nullptr, ctx->gpr[1], ctx->gpr[2], ctx->lr, ctx->gpr[3], ctx->gpr[4], ctx->gpr[5]);
 }
 void native_set_matrix(ppu_context* ctx) {
     Native a;
-    set_matrix(a, ctx, ctx->gpr[1], ctx->gpr[2], ctx->lr, ctx->gpr[3], ctx->gpr[4], ctx->gpr[5]);
+    set_matrix(a, ctx, nullptr, ctx->gpr[1], ctx->gpr[2], ctx->lr, ctx->gpr[3], ctx->gpr[4], ctx->gpr[5]);
 }
 void native_set_vertex(ppu_context* ctx) {
     Native a;
-    set_vertex_constants(a, ctx, ctx->gpr[1], ctx->gpr[2], ctx->lr,
+    set_vertex_constants(a, ctx, nullptr, ctx->gpr[1], ctx->gpr[2], ctx->lr,
                          ctx->gpr[3], ctx->gpr[4], (uint32_t)ctx->gpr[5], ctx->gpr[6],
                          nullptr, (uint32_t)ctx->gpr[11] & 7u);
 }
 void native_set_fragment(ppu_context* ctx) {
     Native a;
-    set_fragment_constants(a, ctx, ctx->gpr[1], ctx->gpr[2], ctx->lr,
+    set_fragment_constants(a, ctx, nullptr, ctx->gpr[1], ctx->gpr[2], ctx->lr,
                            ctx->gpr[3], ctx->gpr[4], (uint32_t)ctx->gpr[5], ctx->gpr[6],
                            nullptr, (uint32_t)ctx->gpr[7], (uint32_t)ctx->gpr[8], ctx->gpr[9]);
 }
@@ -1347,4 +1640,8 @@ bool native_bind_auto_contract_equal(const ppu_context* native, const ppu_contex
     if (field) *field = f;
     return ok;
 }
+/* The memory policy of one page of the shadow. The fixture has no memory in
+ * the MMIO range and in the LV1 alias window, so it tests those two rules
+ * through this entry. */
+bool native_bind_auto_plain_page(std::uint32_t base) { return plain_page(base); }
 #endif

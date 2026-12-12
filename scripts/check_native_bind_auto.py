@@ -6,24 +6,35 @@ Parts:
    line. Also verifies companion-body pinning in native_game_binding.prepare.
 2. Authored fixture builds in the default build (PPU_FM4=1) and the legacy
    build (PPU_FM4=0). Runs list, digest, counters, shadow_abort,
-   shadow_mismatch and switch, then runs adapter mutants against the fixture.
+   shadow_mismatch, shadow_policy, shadow_edges and switch, then runs adapter
+   mutants against the fixture. The native digests must equal the digests in
+   scripts/fixtures/native_bind_auto_expected.json.
 3. Optional, with --lifted [tree/ppu]: verifies the entry and the eight
    companion body hashes of the tree, compiles the adapter with the real
    generated header in both builds, then extracts the nine lifted functions
    from units 003 and 006 into a temporary translation unit and runs compare
-   (0 diffs across every case and all five fastmem routes) and shadow (0
-   diffs, 0 mismatches). Without a path, the tree is the generated tree of
-   config/local.json, then build/generated/ppu5-mainlift-20261204/ppu.
-   Generated guest code is not in the repository, so CI runs without --lifted.
+   (0 diffs across every case and all five fastmem routes), shadow (0 diffs,
+   0 mismatches), shadow_policy and shadow_edges. Without a path, the tree is
+   the generated tree of config/local.json, then
+   build/generated/ppu5-mainlift-20261204/ppu. Generated guest code is not in
+   the repository, so CI runs without --lifted. CI proves the digests against
+   the expected file. It does not run the lifted code.
 4. Optional, with --time (implies --lifted): runs the timing benchmark (3
    warm-up + 20 timed reps on case big) and prints median lifted_us, native_us
    and ratio.
 No game runs.
 
-Run: python scripts/check_native_bind_auto.py [--lifted [tree/ppu]] [--time] [--lifted-only]
+Run: python scripts/check_native_bind_auto.py [--lifted [tree/ppu]] [--time] [--lifted-only] [--write-expected]
 
---lifted-only runs part 1 and part 3 without part 2. Use it for a fast local
-run of the lifted comparison. CI runs the complete check.
+--lifted-only runs part 1 and part 3 without part 2. It skips the authored
+fixture mutants and the legacy PPU_FM4=0 build. Use it for a fast local run
+of the lifted comparison. Run the complete check before a push. CI runs the
+complete check without --lifted.
+
+--write-expected with --lifted writes the native digests of the lifted fixture
+to scripts/fixtures/native_bind_auto_expected.json after compare and shadow
+pass. Run it after a change of the fixture, of the adapter, or of the lifted
+slice. Commit the file with that change.
 """
 
 import argparse
@@ -338,8 +349,8 @@ ADAPTER_MUTANTS = {
          "    bind_auto(a, ctx);"),
     ],
     "shadow ignores abort before lifted callee": [
-        ("    if (!bind_auto(shadow, ctx) || shadow.aborted) {",
-         "    if (!bind_auto(shadow, ctx) && shadow.aborted) {"),
+        ("    if (!shadow.begin(entry.gpr[2]) || !bind_auto(shadow, ctx) || shadow.aborted) {",
+         "    if (!shadow.begin(entry.gpr[2]) || !bind_auto(shadow, ctx) && shadow.aborted) {"),
     ],
     "shadow skips mismatch increment": [
         ("    if (bad) s.mismatches.fetch_add(1, std::memory_order_relaxed);",
@@ -401,8 +412,146 @@ ADAPTER_MUTANTS = {
     ],
 }
 
+# The native digests of the lifted fixture after compare and shadow passed.
+# Ordinary CI has no lifted tree, so it compares the native digests of the
+# authored fixture builds with this file.
+EXPECTED = FIXTURES / "native_bind_auto_expected.json"
+
+# Mutants of the memory policy of the shadow. Each one lets one refused probe
+# or one rule check of mode shadow_policy pass. The rule checks call the
+# policy function for the MMIO range and the LV1 alias window, because the
+# fixture has no memory there.
+SHADOW_POLICY_MUTANTS = {
+    "shadow ignores ppu_fm_slow": [
+        ("        if (ppu_fm_slow != 0) return false;\n"
+         "        uint32_t cmd, new_limit, new_put;",
+         "        uint32_t cmd, new_limit, new_put;"),
+    ],
+    "shadow policy allows the null pages": [
+        ("    if (base < 0x10000u || base >= 0xE0000000u) return false;",
+         "    if (base >= 0xE0000000u) return false;"),
+    ],
+    "shadow policy allows the MMIO range": [
+        ("    if (base < 0x10000u || base >= 0xE0000000u) return false;",
+         "    if (base < 0x10000u) return false;"),
+    ],
+    "shadow policy allows pages past the VM end": [
+        ("    if (ppu_vm_size && (uint64_t)base + 0x1000u > ppu_vm_size) return false;", ""),
+    ],
+    "shadow policy allows the LV1 alias window": [
+        ("    if (base >= PPU_FM_ALIAS_LO && base < PPU_FM_ALIAS_HI) return false;", ""),
+    ],
+    "shadow policy allows the ref-poll page": [
+        ("    if (base == ((ppu_hle_inject_base + 0x2008u) & ~0xFFFu)) return false;", ""),
+    ],
+    "shadow policy allows read-sync pages": [
+        ("    if (vm_read_sync_any && vm_read_sync_page(page)) return false;", ""),
+    ],
+    "shadow policy allows armed coherence lines": [
+        ("    if (g_spu_coh_armed)\n"
+         "        for (uint32_t off = 0; off < 0x1000u; off += 1u << PPU_FM_COH_LINE_SHIFT)\n"
+         "            if (spu_coh_bitmap_test(base + off)) return false;",
+         ""),
+    ],
+    "shadow ignores the command buffer window": [
+        ("        if (write && put <= ea && ea < limit && ea - put >= window_max) {",
+         "        if (false) {"),
+    ],
+}
+
+# Mutants of the write set, the read set, and the output ranges of the
+# shadow. The counters of mode shadow_edges reject each one.
+SHADOW_SET_MUTANTS = {
+    "shadow skips the read set check before the lifted body": [
+        ("    const bool stable = !shadow.changed(false, address, first, live);",
+         "    const bool stable = true;"),
+    ],
+    "shadow skips the read set check after the lifted body": [
+        ("    if (!stable || shadow.changed(true, address, first, live)) {",
+         "    if (!stable) {"),
+    ],
+    "shadow counts an unstable sample as compared": [
+        ("        s.unstable.fetch_add(1, std::memory_order_relaxed);\n"
+         "        State::changed_input(address, first, live);\n"
+         "        return;",
+         "        State::changed_input(address, first, live);"),
+    ],
+    "shadow counts an unstable sample as a mismatch": [
+        ("        s.unstable.fetch_add(1, std::memory_order_relaxed);\n",
+         "        s.mismatches.fetch_add(1, std::memory_order_relaxed);\n"),
+    ],
+    "shadow skips the write set": [
+        ("                if (vm_base[base + off] != page.value[off]) note(base + off, page.value[off], vm_base[base + off]);",
+         "                (void)off;"),
+    ],
+    "shadow skips the output ranges": [
+        ("            if (lifted == ranges.before[offset + k] || shadow.wrote(range.address + k)) continue;\n"
+         "            note(range.address + k, ranges.before[offset + k], lifted);",
+         "            (void)lifted;"),
+    ],
+}
+
+# Mutants of the guest frames before a lifted callee. The stack bytes and the
+# stack hash of the call-out events reject each one through a changed native
+# digest.
+FRAME_MUTANTS = {
+    "shader destructor gets the handle, not the index": [
+        ("                if (!call_lifted(a, ctx, &frame, r1, toc, func_007B868C, shader, vs_r4, 0x007BAEB8))",
+         "                if (!call_lifted(a, ctx, &frame, r1, toc, func_007B868C, shader, handle, 0x007BAEB8))"),
+    ],
+    "bind_auto omits the entry link slot": [
+        ("    a.w64(r1_entry + 0x10, lr_entry);                                       /* [003:441608] */", ""),
+    ],
+    "BindAuto frame saves the live r31, not the entry r31": [
+        ("        a.w64(f->r1 + 0xA8, f->r31);                                        /* [003:441613] */",
+         "        a.w64(f->r1 + 0xA8, f->out_r31);                                   /* [003:441613] */"),
+    ],
+    "SetParameter frame omits the TOC slot": [
+        ("        if (f->has_toc_slot) a.w64(f->r1 + 0x28, f->toc);                   /* [006:497360, 497419] */", ""),
+    ],
+    "SetParameter frame omits the saved CR": [
+        ("        a.w32(f->r1_entry + 0x08, f->cr_entry);                             /* [003:440317] */", ""),
+    ],
+    "SetMatrix frame omits vr31": [
+        ("        a.vstore(ctx->vr[31], f->r1 + 0xC0);                                /* [003:441265] */", ""),
+    ],
+    "ReserveRetry frame omits the saved values pointer": [
+        ("        a.w64(f->r1 + 0x60, f->rr_values);                                  /* [006:518265] */", ""),
+    ],
+    "SetFragment frame omits the callee saves": [
+        ("        for (int i = 0; i < 8; ++i)\n"
+         "            a.w64(f->r1 + 0x78 + static_cast<uint64_t>(i) * 8, ctx->gpr[21 + i]);",
+         ""),
+    ],
+    "SetFragment frame omits the saved link register": [
+        ("        a.w64(f->r1_entry + 0x10, f->lr_entry);                             /* [006:67974] */", ""),
+    ],
+    "BindAuto frame omits the time slots of kind 11": [
+        ("            a.w64(f->r1 + 0x80, static_cast<uint64_t>(f->time64));          /* [003:441922] */\n"
+         "            a.w32(f->r1 + 0x70, f->time_f32);                               /* [003:441926] */",
+         ""),
+    ],
+}
+
+# The page kind bits exist in the default build (PPU_FM4=1) only. The write
+# set and frame mutants change adapter logic that is the same in both builds,
+# so they run in the default build only.
+ADAPTER_MUTANTS_FM4 = {
+    "shadow policy allows the sync page kind": [
+        ("    if (ppu_fm_kind[page] & (PPU_FM_K_SYNC | PPU_FM_K_ALIAS)) return false;",
+         "    if (ppu_fm_kind[page] & PPU_FM_K_ALIAS) return false;"),
+    ],
+    "shadow policy allows the alias page kind": [
+        ("    if (ppu_fm_kind[page] & (PPU_FM_K_SYNC | PPU_FM_K_ALIAS)) return false;",
+         "    if (ppu_fm_kind[page] & PPU_FM_K_SYNC) return false;"),
+    ],
+}
+ADAPTER_MUTANTS.update(SHADOW_POLICY_MUTANTS)
+ADAPTER_MUTANTS_FM4.update(SHADOW_SET_MUTANTS)
+ADAPTER_MUTANTS_FM4.update(FRAME_MUTANTS)
+
 COUNTER_RE = re.compile(
-    r"^\[native-bind-auto\] completed=(\d+) compared=(\d+) mismatches=(\d+) fallbacks=(\d+)$"
+    r"^\[native-bind-auto\] completed=(\d+) compared=(\d+) mismatches=(\d+) fallbacks=(\d+) unstable=(\d+)$"
 )
 TIME_RE = re.compile(
     r"^\[native-bind-auto\] time case=(\S+) calls=(\d+) lifted_us=([0-9.]+) native_us=([0-9.]+) ratio=([0-9.]+)$"
@@ -425,16 +574,118 @@ LIFTED_COUNT_MUTANTS = {
 # route counters are part of the digest.
 ADAPTER_MUTANTS.update(LIFTED_COUNT_MUTANTS)
 
+# Mutants that only the lifted body rejects. The counters of mode
+# shadow_edges of the lifted fixture reject each one.
+LIFTED_SHADOW_MUTANTS = {
+    "shadow compares unwritten bytes of the write set": [
+        ("                if (!(page.written[b] & (1u << k))) continue;", ""),
+    ],
+}
+
 
 def parse_counters(stderr):
     rows = [tuple(map(int, m.groups())) for m in map(COUNTER_RE.match, stderr.splitlines()) if m]
     return rows
 
 
-def run_exe(exe, args):
+def expected_error(digests, expected):
+    """Compare native digests with kept digests. Returns "" when they are equal."""
+    kept = expected.get("native")
+    if not isinstance(kept, dict):
+        return "no native digests"
+    if set(kept) != set(digests):
+        return f"configs {sorted(kept)} != {sorted(digests)}"
+    for config, cases in sorted(digests.items()):
+        if set(kept[config]) != set(cases):
+            return f"{config}: case names differ"
+        for name, value in sorted(cases.items()):
+            if kept[config][name] != value:
+                return f"{config} {name}: expected {kept[config][name]} != {value}"
+    return ""
+
+
+def check_expected(digests):
+    """The native digests must equal the kept digests of a verified lifted run.
+    A changed copy of the expected file must be rejected."""
+    text = EXPECTED.read_text(encoding="utf-8")
+    expected = json.loads(text)
+    if expected.get("kind") != "native_bind_auto_digest":
+        return f"{EXPECTED.name}: unknown kind"
+    err = expected_error(digests, expected)
+    if err:
+        return f"{EXPECTED.name}: {err}"
+    first = sorted(digests["plain"])[0]
+    value = expected["native"]["plain"][first]
+    expected["native"]["plain"][first] = ("0" if value[0] != "0" else "1") + value[1:]
+    if not expected_error(digests, expected):
+        return "a changed digest was accepted"
+    del expected["native"]["plain"][first]
+    if not expected_error(digests, expected):
+        return "a missing case was accepted"
+    return ""
+
+
+def write_expected(digests):
+    EXPECTED.write_text(
+        json.dumps(
+            {
+                "kind": "native_bind_auto_digest",
+                "note": (
+                    "Output of 'digest native' of scripts/fixtures/native_bind_auto.cpp built with the "
+                    "lifted tree ppu5-mainlift-20261204 after 'compare' and 'shadow' passed. "
+                    "Write it with: python scripts/check_native_bind_auto.py --lifted <tree>/ppu --write-expected"
+                ),
+                "native": {config: dict(sorted(cases.items())) for config, cases in sorted(digests.items())},
+            },
+            indent=1,
+        )
+        + "\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+
+
+def check_shadow_rules(exe, fm4, lifted=False, timeout=600):
+    """Modes shadow_policy and shadow_edges. Returns "" when the adapter counts
+    each probe as the memory policy, the write set, and the read set require."""
+    # Each refused probe: one fallback. The three allowed probes: compared.
+    run = run_exe(exe, ["shadow_policy"], timeout)
+    refused = 7 + (2 if fm4 else 0) + (0 if lifted else 2)
+    probes = refused + 3
+    if run.returncode != 0 or f"shadow_policy probes={probes} refused={refused} diffs=0" not in run.stdout:
+        return f"shadow_policy rc={run.returncode} out={run.stdout[-2000:]}"
+    rows = parse_counters(run.stderr)
+    if not rows or rows[-1] != (probes, 3, 0, refused, 0):
+        return f"shadow_policy stderr rows={rows}"
+
+    # The probes are untouched_byte, missing_write, wrong_byte,
+    # unstable_after, unstable_before. The adapter prints its counters at
+    # call 1, 2, and 4, and at exit. The first three calls are compared and
+    # the last two are unstable. Without the lifted tree the stub writes the
+    # link register slot only, so the write set of probe 1 (case kind11) is a
+    # mismatch too.
+    run = run_exe(exe, ["shadow_edges"], timeout)
+    if run.returncode != 0 or "shadow_edges probes=5 diffs=0" not in run.stdout:
+        return f"shadow_edges rc={run.returncode} out={run.stdout[-2000:]}"
+    rows = parse_counters(run.stderr)
+    wrong = 0 if lifted else 1
+    if rows != [(1, 1, wrong, 0, 0), (2, 2, 1 + wrong, 0, 0), (4, 3, 2 + wrong, 0, 1), (5, 3, 2 + wrong, 0, 2)]:
+        return f"shadow_edges stderr rows={rows}"
+    return ""
+
+
+def run_exe(exe, args, timeout=600):
+    """Run one mode. A run that does not end in the time limit returns 124
+    with the output so far."""
     env = os.environ.copy()
     env.pop(VARIABLE, None)
-    return subprocess.run([str(exe), *args], env=env, capture_output=True, text=True, timeout=600)
+    try:
+        return subprocess.run([str(exe), *args], env=env, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired as exc:
+        def text(part):
+            # POSIX keeps the output of a text run as bytes in the exception.
+            return part.decode("utf-8", "replace") if isinstance(part, bytes) else (part or "")
+        return subprocess.CompletedProcess([str(exe), *args], 124, text(exc.output), text(exc.stderr))
 
 
 def check_digest(exe, path):
@@ -455,8 +706,9 @@ def check_digest(exe, path):
     return out, ""
 
 
-def check_fast_modes(exe):
-    """Run fast non-lifted modes (list, counters, shadow_abort, shadow_mismatch, switch)."""
+def check_fast_modes(exe, fm4=True):
+    """Run fast non-lifted modes (list, counters, shadow_abort, shadow_mismatch,
+    shadow_policy, shadow_edges, switch)."""
     # list
     run = run_exe(exe, ["list"])
     if run.returncode != 0:
@@ -484,7 +736,7 @@ def check_fast_modes(exe):
     if "counters mode=off calls=5 original_calls=5" not in run.stdout:
         return f"counters off stdout={run.stdout!r}"
     rows = parse_counters(run.stderr)
-    if [r[0] for r in rows] != [1, 2, 4, 5] or rows[-1] != (5, 0, 0, 5):
+    if [r[0] for r in rows] != [1, 2, 4, 5] or rows[-1] != (5, 0, 0, 5, 0):
         return f"counters off stderr rows={rows}"
 
     # counters native
@@ -494,7 +746,7 @@ def check_fast_modes(exe):
     if "counters mode=native calls=5 original_calls=0" not in run.stdout:
         return f"counters native stdout={run.stdout!r}"
     rows = parse_counters(run.stderr)
-    if [r[0] for r in rows] != [1, 2, 4, 5] or rows[-1] != (5, 0, 0, 0):
+    if [r[0] for r in rows] != [1, 2, 4, 5] or rows[-1] != (5, 0, 0, 0, 0):
         return f"counters native stderr rows={rows}"
 
     # shadow_abort
@@ -503,7 +755,7 @@ def check_fast_modes(exe):
         return f"shadow_abort rc={run.returncode} out={run.stdout!r}"
     rows = parse_counters(run.stderr)
     # The five calls fall back to game_original_bind_auto: fallbacks = 5.
-    if not rows or rows[-1] != (5, 0, 0, 5):
+    if not rows or rows[-1] != (5, 0, 0, 5, 0):
         return f"shadow_abort stderr rows={rows}"
 
     # shadow_mismatch
@@ -511,8 +763,13 @@ def check_fast_modes(exe):
     if run.returncode != 0 or "shadow_mismatch original_calls=1" not in run.stdout:
         return f"shadow_mismatch rc={run.returncode} out={run.stdout!r}"
     rows = parse_counters(run.stderr)
-    if not rows or rows[-1] != (1, 1, 1, 0):
+    if not rows or rows[-1] != (1, 1, 1, 0, 0):
         return f"shadow_mismatch stderr rows={rows}"
+
+    # shadow_policy and shadow_edges
+    err = check_shadow_rules(exe, fm4)
+    if err:
+        return err
 
     # switch controls
     for val in ("unset", "off", "native", "shadow"):
@@ -527,22 +784,23 @@ def check_fast_modes(exe):
     return ""
 
 
-def check_non_lifted(exe, base_nat=None):
-    """Run non-lifted modes; when base_nat is given (mutant check), stop as soon as a diff is found."""
+def check_non_lifted(exe, base_nat=None, fm4=True):
+    """Run non-lifted modes; when base_nat is given (mutant check), stop as soon as a diff is found.
+    Without it, the native digests must also equal the expected file."""
     if base_nat is not None:
         nat_digests, err = check_digest(exe, "native")
         if err or nat_digests is None:
             return None, None, err or "missing native digests"
         if nat_digests != base_nat:
             return nat_digests, None, ""
-        err = check_fast_modes(exe)
+        err = check_fast_modes(exe, fm4)
         if err:
             return None, None, err
         off_digests, err = check_digest(exe, "off")
         if err or off_digests is None:
             return None, None, err or "missing off digests"
         return nat_digests, off_digests, ""
-    err = check_fast_modes(exe)
+    err = check_fast_modes(exe, fm4)
     if err:
         return None, None, err
     nat_digests, err = check_digest(exe, "native")
@@ -553,6 +811,9 @@ def check_non_lifted(exe, base_nat=None):
         return None, None, err or "missing off digests"
     if nat_digests["plain"]["kind11"] == off_digests["plain"]["kind11"]:
         return None, None, "native digest matched off stub digest"
+    err = check_expected(nat_digests)
+    if err:
+        return None, None, err
     return nat_digests, off_digests, ""
 
 
@@ -707,6 +968,11 @@ def main():
         action="store_true",
         help="with --lifted: skip part 2 (the not lifted fixture builds and the adapter mutants)",
     )
+    parser.add_argument(
+        "--write-expected",
+        action="store_true",
+        help="with --lifted: write the native digests of the lifted fixture to the expected file",
+    )
     options = parser.parse_args()
     if (options.time or options.lifted_only) and options.lifted is None:
         options.lifted = "AUTO"
@@ -747,6 +1013,7 @@ def main():
     hook = texts["hook"]
     include = [FIXTURES, VENDOR]
     ext = ".obj" if msvc else ".o"
+    authored_nat = None
     for label, defines in (() if options.lifted_only else BUILDS):
         directory = work / label
         directory.mkdir()
@@ -760,22 +1027,40 @@ def main():
         compile_obj(compiler, msvc, environment, fixture_obj, include, FIXTURE, defs, warnings=label == "default")
         compile_obj(compiler, msvc, environment, hook_obj, include, HOOK, defs, warnings=True)
         link_exe(compiler, msvc, environment, exe, [hook_obj, fixture_obj])
-        base_nat, base_off, err = check_non_lifted(exe)
+        fm4 = "PPU_FM4=1" in defines
+        base_nat, base_off, err = check_non_lifted(exe, fm4=fm4)
         assert not err, f"{label}: {err}"
+        if fm4:
+            authored_nat = base_nat
         survivors = []
         mutant_opt = "Od" if msvc else "O0"
-        for name, replacements in ADAPTER_MUTANTS.items():
+        mutants = dict(ADAPTER_MUTANTS)
+        if fm4:
+            mutants.update(ADAPTER_MUTANTS_FM4)
+        for name, replacements in mutants.items():
             mutant = directory / "mutant.cpp"
             mutant.write_text(changed(hook, replacements), encoding="utf-8", newline="\n")
             m_obj = directory / ("mutant" + ext)
             m_exe = directory / ("mutant.exe" if msvc else "mutant")
             compile_obj(compiler, msvc, environment, m_obj, include, mutant, defs, warnings=False, opt=mutant_opt)
             link_exe(compiler, msvc, environment, m_exe, [m_obj, fixture_obj])
-            m_nat, m_off, m_err = check_non_lifted(m_exe, base_nat=base_nat)
-            if not m_err and m_nat == base_nat and m_off == base_off:
+            # The shadow rules are fast. They reject the policy and write set
+            # mutants before the digests run. The base run ends in one second.
+            # A mutant run that does not end in 30 seconds differs from the
+            # base run, so the check rejects the mutant.
+            m_err = check_shadow_rules(m_exe, fm4, timeout=30)
+            m_nat = m_off = None
+            if not m_err:
+                m_nat, m_off, m_err = check_non_lifted(m_exe, base_nat=base_nat, fm4=fm4)
+            if m_err:
+                continue
+            if m_nat == base_nat and m_off == base_off:
                 survivors.append(name)
+            elif m_nat != base_nat and not check_expected(m_nat):
+                # A changed digest must also fail the expected file.
+                survivors.append(f"{name} (the expected file accepted the changed digest)")
         assert not survivors, f"{label}: mutants survived: {survivors}"
-        print(f"PASS {label} modes=8 mutants={len(ADAPTER_MUTANTS)}", flush=True)
+        print(f"PASS {label} modes=10 mutants={len(mutants)}", flush=True)
 
     # Part 3 & 4: lifted differential compare, shadow and optional timing.
     if options.lifted is not None:
@@ -802,6 +1087,9 @@ def main():
         assert "diffs=0" in run.stdout, f"lifted compare had diffs:\n{run.stdout}"
         print(f"PASS lifted {run.stdout.strip().splitlines()[-1]}")
 
+        lifted_nat, err = check_digest(exe, "native")
+        assert not err and lifted_nat is not None, f"lifted digest native: {err}"
+
         # The route counters: each mutant keeps the memory equal and changes
         # one route counter of the native run.
         slice_obj = directory / ("lifted_slice" + ext)
@@ -824,11 +1112,46 @@ def main():
         assert run.returncode == 0, f"lifted shadow failed (rc={run.returncode}):\n{run.stdout}\n{run.stderr}"
         assert "diffs=0" in run.stdout, f"lifted shadow had diffs:\n{run.stdout}"
         rows = parse_counters(run.stderr)
-        assert rows and rows[-1][2] == 0 and rows[-1][1] > 0, f"lifted shadow bad counters: {rows}\n{run.stderr}"
+        assert rows and rows[-1][2] == 0 and rows[-1][1] > 0 and rows[-1][4] == 0, (
+            f"lifted shadow bad counters: {rows}\n{run.stderr}"
+        )
         print(
             f"PASS lifted {run.stdout.strip().splitlines()[-1]} "
-            f"completed={rows[-1][0]} compared={rows[-1][1]} mismatches={rows[-1][2]} fallbacks={rows[-1][3]}"
+            f"completed={rows[-1][0]} compared={rows[-1][1]} mismatches={rows[-1][2]} fallbacks={rows[-1][3]} "
+            f"unstable={rows[-1][4]}"
         )
+
+        # The memory policy, the write set, and the read set against the
+        # lifted body.
+        err = check_shadow_rules(exe, fm4=True, lifted=True)
+        assert not err, f"lifted shadow rules: {err}"
+        print("PASS lifted shadow_policy shadow_edges", flush=True)
+
+        # Mutants that only the lifted body rejects.
+        survivors = []
+        for name, replacements in LIFTED_SHADOW_MUTANTS.items():
+            mutant = directory / "shadow_mutant.cpp"
+            mutant.write_text(changed(hook, replacements), encoding="utf-8", newline="\n")
+            m_obj = directory / ("shadow_mutant" + ext)
+            m_exe = directory / ("shadow_mutant.exe" if msvc else "shadow_mutant")
+            compile_obj(compiler, msvc, environment, m_obj, include, mutant, defs, warnings=False, opt="Od" if msvc else "O0")
+            link_exe(compiler, msvc, environment, m_exe, [m_obj, slice_obj, fixture_obj])
+            if not check_shadow_rules(m_exe, fm4=True, lifted=True):
+                survivors.append(name)
+        assert not survivors, f"lifted shadow mutants survived: {survivors}"
+        print(f"PASS lifted shadow mutants={len(LIFTED_SHADOW_MUTANTS)}", flush=True)
+
+        # The expected digests come from this lifted run.
+        if options.write_expected:
+            write_expected(lifted_nat)
+            print(f"WROTE {EXPECTED.relative_to(ROOT)} configs={len(lifted_nat)}", flush=True)
+        else:
+            err = check_expected(lifted_nat)
+            assert not err, f"the lifted digests and the expected file differ: {err}"
+        if authored_nat is not None:
+            err = expected_error(lifted_nat, {"native": authored_nat})
+            assert not err, f"the lifted digests and the authored digests differ: {err}"
+        print(f"PASS expected {EXPECTED.name}", flush=True)
 
         # Verify counters with lifted tree too.
         run = run_exe(exe, ["counters", "off", "4"])

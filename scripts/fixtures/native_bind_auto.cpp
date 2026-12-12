@@ -30,6 +30,7 @@
 #include <cstring>
 #include <exception>
 #include <functional>
+#include <iterator>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -57,6 +58,7 @@ constexpr std::uint32_t FS_SHADER  = 0x00206000u;
 constexpr std::uint32_t FS_IMAGE   = 0x00207000u;
 constexpr std::uint32_t CMD_BUF    = 0x00300000u;
 constexpr std::uint32_t STACK_TOP  = 0x003FF000u;
+constexpr std::uint32_t FAR_LIST   = 0x00280000u;  // a long element list: 1000 * 0x24 bytes
 
 // The 13 ELF jump-table targets at 0x007BC0A0 (kinds 0..12).
 constexpr std::uint32_t REAL_TARGETS[13] = {
@@ -75,6 +77,9 @@ struct Event {
     int n;
     std::uint32_t words[16];
     int nw;
+    /* FNV-1a of the guest stack bytes that the lifted code wrote for the
+     * active frames when the call-out happened. 0 for internal events. */
+    std::uint64_t stack;
 };
 
 bool g_trace_enabled = true;
@@ -306,6 +311,130 @@ void wrf(std::uint8_t* m, std::uint32_t a, float v) {
     wr32(m, a, b);
 }
 
+/* The guest stack at a call-out. Lifted writes only the linkage, the saved
+ * registers, and the live data of each active frame. Bytes between those
+ * slots are not written and are skipped. The decoder starts at the stack
+ * pointer of the callee and follows the back chain to STACK_TOP. The return
+ * address names the lifted function of each frame. When the chain is not a
+ * lifted chain, the hash covers the raw bytes up to STACK_TOP, so a wrong
+ * chain of the native code changes the hash. */
+enum FrameKind { F_NONE, F_BIND_AUTO, F_SET_VECTOR, F_SET_MATRIX, F_SET_PARAMETER, F_RESERVE_RETRY, F_SET_FRAGMENT };
+struct FrameSlot {
+    std::uint32_t offset;
+    std::uint32_t size;
+};
+struct FrameLayout {
+    FrameKind kind;
+    std::uint32_t size;
+    std::uint32_t lr_offset;
+    const FrameSlot* slots;
+    std::uint32_t slot_count;
+};
+#define SLOT_COUNT(a) (static_cast<std::uint32_t>(sizeof(a) / sizeof((a)[0])))
+constexpr FrameSlot kBindAutoSlots[] = {{0x00, 8}, {0x98, 8}, {0xA0, 8}, {0xA8, 8}, {0xC0, 8}};
+constexpr FrameSlot kBindAutoKind11Slots[] = {{0x70, 4}, {0x80, 8}};
+constexpr FrameSlot kSetVectorSlots[] = {{0x00, 8}, {0x90, 8}};
+constexpr FrameSlot kSetMatrixSlots[] = {{0x00, 8}, {0xC0, 16}, {0xF0, 8}};
+constexpr FrameSlot kSetParameterSlots[] = {
+    {0x00, 8}, {0x70, 4}, {0x74, 4}, {0x78, 4}, {0x88, 8}, {0x90, 8}, {0x98, 8}, {0xA8, 4}, {0xB0, 8},
+};
+/* The unit 003 TOC slot of the SetParameter frame. The import veneers
+ * func_007B86AC and func_007B869C write it before the constant upload
+ * [006:497419, 497360]. The reporter path of a matrix has no veneer, so the
+ * slot is hashed at events 6, 7 and 8 only. */
+constexpr FrameSlot kSetParameterTocSlots[] = {{0x28, 8}};
+constexpr FrameSlot kReserveRetrySlots[] = {{0x00, 8}, {0x60, 8}, {0x68, 8}, {0x70, 8}, {0x78, 8}, {0x90, 8}};
+constexpr FrameSlot kSetFragmentSlots[] = {{0x00, 8}, {0x78, 0x58}, {0xE0, 8}};  /* r21..r31 at +0x78..+0xC8 */
+
+/* The return address inside the function that owns the frame. */
+FrameKind frame_of_return(std::uint64_t lr) {
+    switch (lr) {
+    case 0x007BC0F4u: case 0x007BC140u: case 0x007BC160u: case 0x007BC17Cu:
+    case 0x007BC4B0u: case 0x007BC4D0u: case 0x007BC510u: case 0x007BC530u:
+        return F_BIND_AUTO;          /* calls from func_007BC040 */
+    case 0x007BB7CCu: case 0x007BB8FCu:
+        return F_SET_VECTOR;         /* calls from func_007BB774 */
+    case 0x007BBB78u: case 0x007BBD3Cu: case 0x007BBDD0u: case 0x007BBE04u:
+    case 0x007BBE3Cu: case 0x007BC03Cu:
+        return F_SET_MATRIX;         /* calls from func_007BBB24 */
+    case 0x007BAE68u: case 0x007BAEB8u: case 0x007BAECCu: case 0x007BAF1Cu:
+        return F_SET_PARAMETER;      /* calls from func_007BADD4 */
+    case 0x00C7E4E0u: case 0x00C7E4C0u:
+        return F_SET_FRAGMENT;       /* calls from func_00C7E1FC */
+    case 0x00C8E030u:
+        return F_RESERVE_RETRY;      /* call from func_00C8E008 */
+    default:
+        return F_NONE;
+    }
+}
+
+std::uint64_t stack_hash(const ppu_context* ctx, int id) {
+    std::uint64_t h = 0xCBF29CE484222325ull;
+    const auto add = [&](const std::uint8_t* p, std::size_t n) {
+        for (std::size_t i = 0; i < n; ++i) {
+            h ^= p[i];
+            h *= 0x100000001B3ull;
+        }
+    };
+    const auto add_range = [&](std::uint32_t a, std::uint32_t n) { add(g_mem + a, n); };
+    const std::uint32_t callee_r1 = static_cast<std::uint32_t>(ctx->gpr[1]);
+    std::uint32_t r1 = callee_r1;
+    std::uint64_t lr = ctx->lr;
+    bool lifted_chain = true;
+    FrameKind inner = F_NONE;
+    for (int depth = 0; r1 != STACK_TOP; ++depth) {
+        const FrameKind kind = (depth == 0 && id == 10) ? F_BIND_AUTO : frame_of_return(lr);
+        if (depth == 0) inner = kind;
+        FrameLayout layout{};
+        switch (kind) {
+        case F_BIND_AUTO: layout = {kind, 0xB0, 0xC0, kBindAutoSlots, SLOT_COUNT(kBindAutoSlots)}; break;
+        case F_SET_VECTOR: layout = {kind, 0x80, 0x90, kSetVectorSlots, SLOT_COUNT(kSetVectorSlots)}; break;
+        case F_SET_MATRIX: layout = {kind, 0xE0, 0xF0, kSetMatrixSlots, SLOT_COUNT(kSetMatrixSlots)}; break;
+        case F_SET_PARAMETER: layout = {kind, 0xA0, 0xB0, kSetParameterSlots, SLOT_COUNT(kSetParameterSlots)}; break;
+        case F_RESERVE_RETRY: layout = {kind, 0x80, 0x90, kReserveRetrySlots, SLOT_COUNT(kReserveRetrySlots)}; break;
+        case F_SET_FRAGMENT: layout = {kind, 0xD0, 0xE0, kSetFragmentSlots, SLOT_COUNT(kSetFragmentSlots)}; break;
+        default: break;
+        }
+        if (depth == 8 || kind == F_NONE || (r1 & 0xFu) != 0 || r1 < STACK_TOP - 0x1000u ||
+            r1 + layout.size > STACK_TOP || rd64(g_mem, r1) != r1 + layout.size) {
+            lifted_chain = false;
+            break;
+        }
+        for (std::uint32_t i = 0; i < layout.slot_count; ++i)
+            add_range(r1 + layout.slots[i].offset, layout.slots[i].size);
+        if (kind == F_SET_PARAMETER && (id == 6 || id == 7 || id == 8))
+            for (const FrameSlot& s : kSetParameterTocSlots) add_range(r1 + s.offset, s.size);
+        /* The time slots of kind 11 [003:441922, 441926]: the SetParameter call
+         * of the frame returns into 0x007BC510 [003:441929]. */
+        if (kind == F_BIND_AUTO && lr == 0x007BC510ull)
+            for (const FrameSlot& s : kBindAutoKind11Slots) add_range(r1 + s.offset, s.size);
+        /* Transformed matrix and vector stack payloads written before SetParameter. */
+        if (kind == F_SET_MATRIX && (lr == 0x007BBD3Cu || lr == 0x007BBDD0u || lr == 0x007BC03Cu))
+            add_range(r1 + 0x80u, 64u);
+        if (kind == F_SET_VECTOR && lr == 0x007BB8FCu)
+            add_range(r1 + 0x70u, 16u);
+        lr = rd64(g_mem, r1 + layout.lr_offset);
+        r1 = static_cast<std::uint32_t>(rd64(g_mem, r1));
+    }
+    if (!lifted_chain) {
+        h = 0x84222325CBF29CEull ^ callee_r1;
+        if (callee_r1 < STACK_TOP) add_range(callee_r1, STACK_TOP - callee_r1);
+        return h;
+    }
+    /* Stack data that the callee receives through a pointer argument: the
+     * constant vectors through r6 of ReserveFailed [006:518265, 518270]
+     * (r5 is the vector count, 16 bytes per vector), or the error record
+     * through r3 of the reporter [003:441282-441286]. */
+    const std::uint32_t data =
+        (id == 9) ? static_cast<std::uint32_t>(ctx->gpr[3])
+                  : (inner == F_RESERVE_RETRY) ? static_cast<std::uint32_t>(rd64(g_mem, callee_r1 + 0x60)) : callee_r1;
+    const std::uint64_t bytes =
+        (id == 9) ? 8u : (inner == F_RESERVE_RETRY) ? (16u * rd64(g_mem, callee_r1 + 0x68)) : 0u;
+    const std::uint64_t end = (std::uint64_t)data + bytes;
+    if (bytes && data >= callee_r1 && end <= STACK_TOP) add_range(data, static_cast<std::uint32_t>(bytes));
+    return h;
+}
+
 void record_event(int id, const std::uint64_t* args, int n, std::uint32_t val_addr = 0, int val_words = 0) {
     if (!g_trace_enabled) return;
     Event e{};
@@ -314,6 +443,17 @@ void record_event(int id, const std::uint64_t* args, int n, std::uint32_t val_ad
     for (int i = 0; i < e.n; ++i) e.args[i] = args[i];
     e.nw = val_words < 16 ? val_words : 16;
     for (int i = 0; i < e.nw; ++i) e.words[i] = rd32(g_mem, val_addr + static_cast<std::uint32_t>(i * 4));
+    g_trace.push_back(e);
+}
+
+/* A lifted call-out. The event keeps the hash of the active guest frames. */
+void record_call(int id, const ppu_context* ctx, const std::uint64_t* args, int n) {
+    if (!g_trace_enabled) return;
+    Event e{};
+    e.id = id;
+    e.n = n < 8 ? n : 8;
+    for (int i = 0; i < e.n; ++i) e.args[i] = args[i];
+    e.stack = stack_hash(ctx, id);
     g_trace.push_back(e);
 }
 
@@ -434,6 +574,12 @@ bool compare_trace(const std::vector<Event>& a, const std::vector<Event>& b, std
                 return false;
             }
         }
+        if (x.stack != y.stack) {
+            std::snprintf(buf, sizeof(buf), "trace[%zu] id=%d stack lifted=%016llx native=%016llx", i, x.id,
+                          static_cast<unsigned long long>(x.stack), static_cast<unsigned long long>(y.stack));
+            diff = buf;
+            return false;
+        }
     }
     return true;
 }
@@ -514,14 +660,51 @@ void ps3_indirect_call(ppu_context* ctx) {
         ctx->gpr[1], ctx->lr, ctx->gpr[2], ctx->ctr,
         ctx->gpr[4], ctx->gpr[29], ctx->gpr[30], ctx->gpr[31],
     };
-    record_event(10, args, 8);
+    record_call(10, ctx, args, 8);
 }
 }  // extern "C"
 
 bool g_bind_auto_trace_on = false;
 
+/* Hooks of mode shadow_edges. The trace hook changes a byte of the read set
+ * during the native run, after the native code read it and wrote its copy.
+ * The reference hook runs inside game_original_bind_auto after its body, so
+ * its change happens during the lifted run of the shadow. */
+int g_trace_hook_event = -1;
+enum ReferenceHook {
+    H_NONE,
+    H_UNTOUCHED,       // a byte beside a written byte; no run reads or writes it
+    H_MISSING,         // a byte of the command buffer window; the native run does not write it
+    H_UNSTABLE_AFTER,  // a byte of the read set; the lifted body does not write it
+    H_WRONG_BYTE,      // a byte of the write set of the native run
+};
+ReferenceHook g_reference_hook = H_NONE;
+
+void reference_hook() {
+    switch (g_reference_hook) {
+    case H_UNTOUCHED:
+        wr8(g_mem, VS_SHADER + 0x24u, rd8(g_mem, VS_SHADER + 0x24u) ^ 0x5Au);
+        break;
+    case H_MISSING:
+        wr8(g_mem, CMD_BUF + 0x40u, rd8(g_mem, CMD_BUF + 0x40u) ^ 0xA5u);
+        break;
+    case H_UNSTABLE_AFTER:
+        wr32(g_mem, TECH_BASE + 0xB4u, rd32(g_mem, TECH_BASE + 0xB4u) ^ 0x24u);
+        break;
+    case H_WRONG_BYTE:
+        wr8(g_mem, STACK_TOP + 0x10u, rd8(g_mem, STACK_TOP + 0x10u) ^ 0x5Au);
+        break;
+    default:
+        break;
+    }
+}
+
 void bind_auto_trace(int id, const ppu_context*, const std::uint64_t* args, int n,
                      const std::uint32_t* host_words) {
+    if (id == g_trace_hook_event) {
+        g_trace_hook_event = -1;
+        wr8(g_mem, STATE_BASE + 0x1Au, 0u);
+    }
     if (!g_trace_enabled || !g_internal_trace) return;
     std::uint32_t val_addr = 0;
     int val_words = 0;
@@ -547,8 +730,10 @@ void bind_auto_trace(int id, const ppu_context*, const std::uint64_t* args, int 
 
 // Lifted callees with side effects.
 void func_00C87D3C(ppu_context* ctx) {
+    /* The callee reads r3 and r4 only [006:79439]. r5 and r6 are not compared:
+     * lifted r5 and r6 differ by call site and the callee does not read them. */
     const std::uint64_t args[5] = {ctx->gpr[1], ctx->lr, ctx->gpr[2], ctx->gpr[3], ctx->gpr[4]};
-    record_event(6, args, 5);
+    record_call(6, ctx, args, 5);
     const std::uint32_t cmd = static_cast<std::uint32_t>(ctx->gpr[3]);
     const std::uint32_t words = static_cast<std::uint32_t>(ctx->gpr[4]);
     if (g_reserve_rc == 0) {
@@ -557,26 +742,33 @@ void func_00C87D3C(ppu_context* ctx) {
     }
     ctx->gpr[3] = g_reserve_rc;
     ctx->gpr[11] = 0x55AA0000ull;  // volatile scratch
+    ctx->gpr[5] = 0x5A5A0000ull;   // volatile scratch
+    ctx->gpr[6] = 0x6A6A0000ull;   // volatile scratch
+}
+
+/* The fatal reporter. Lifted SetMatrixAutoParam enters it with r4 = [toc + 0x62C0]
+ * and r9 = [toc + 0x6278] [003:441278-441283]. The reporter reads entry r3, r4
+ * and r5 and saves r7..r10 (its register save area) [000:1395]. r5..r8 and r10
+ * stay the entry values of the ported functions in both runs. */
+void func_00010E94(ppu_context* ctx) {
+    const std::uint64_t args[7] = {
+        ctx->gpr[1], ctx->lr, ctx->gpr[2], ctx->gpr[3], ctx->gpr[4], ctx->gpr[9],
+        rd32(g_mem, static_cast<std::uint32_t>(ctx->gpr[3]) + 4),
+    };
+    record_call(9, ctx, args, 7);
 }
 
 void func_007B868C(ppu_context* ctx) {
-    const std::uint64_t args[4] = {ctx->gpr[1], ctx->lr, ctx->gpr[2], ctx->gpr[3]};
-    record_event(7, args, 4);
+    const std::uint64_t args[5] = {ctx->gpr[1], ctx->lr, ctx->gpr[2], ctx->gpr[3], ctx->gpr[4]};
+    record_call(7, ctx, args, 5);
     wr32(g_mem, static_cast<std::uint32_t>(ctx->gpr[3]) + 0x18u, 0xDEAD0001u);
+    ctx->gpr[4] = 0xC0DE0001ull;   // volatile scratch
 }
 
 void func_007B85FC(ppu_context* ctx) {
-    const std::uint64_t args[4] = {ctx->gpr[1], ctx->lr, ctx->gpr[2], ctx->gpr[3]};
-    record_event(8, args, 4);
+    const std::uint64_t args[5] = {ctx->gpr[1], ctx->lr, ctx->gpr[2], ctx->gpr[3], ctx->gpr[4]};
+    record_call(8, ctx, args, 5);
     wr32(g_mem, static_cast<std::uint32_t>(ctx->gpr[3]) + 0x1Cu, 0xDEAD0002u);
-}
-
-void func_00010E94(ppu_context* ctx) {
-    const std::uint64_t args[6] = {
-        ctx->gpr[1], ctx->lr, ctx->gpr[2], ctx->gpr[3], ctx->gpr[4],
-        rd32(g_mem, static_cast<std::uint32_t>(ctx->gpr[3]) + 4),
-    };
-    record_event(9, args, 6);
 }
 
 void game_original_bind_auto(ppu_context* ctx) {
@@ -584,9 +776,13 @@ void game_original_bind_auto(ppu_context* ctx) {
 #if MOTORSTORM_BIND_AUTO_HAS_LIFTED
     game_original_native_bind(ctx);
 #else
+    // The stub writes what the lifted prologue writes: the link register at
+    // r1 + 0x10 [003:441608].
+    wr64(g_mem, static_cast<std::uint32_t>(ctx->gpr[1]) + 0x10u, ctx->lr);
     const std::uint64_t args[3] = {ctx->gpr[1], ctx->lr, ctx->gpr[3]};
     record_event(99, args, 3);
 #endif
+    reference_hook();
 }
 
 /* END OF PART 1 */
@@ -610,6 +806,7 @@ struct Knobs {
     bool bad_jtable = false;         // replace jump-table entry 10 with an unknown target
     std::vector<std::vector<std::uint16_t>> slots;  // slots per fragment constant index
     std::vector<std::uint16_t> patch_counts;         // patches per slot
+    bool far_list = false;           // the element list at FAR_LIST, not at LIST_BASE + 0x100
 };
 
 Knobs g_k;
@@ -743,7 +940,7 @@ void apply_case(const std::function<void()>& setup) {
         }
     }
     // The list of the auto parameters.
-    std::uint32_t addr = LIST_BASE + 0x100u;
+    std::uint32_t addr = g_k.far_list ? FAR_LIST : LIST_BASE + 0x100u;
     const std::uint32_t first = addr;
     for (const Element& e : g_list) {
         wr32(g_mem, addr + 0x0, 0x11111111u);
@@ -1238,6 +1435,14 @@ void build_cases() {
             g_k.patch_counts = {1, 2, 3, 4, 2, 1, 0, 5};
         });
     }
+    add_case("window_overflow", [] {
+        // 1000 matrix elements upload 0x48 bytes each: 0x11940 bytes. This is
+        // more than the 0x10000 byte command buffer window of the shadow.
+        // vs_refs stays positive so the vertex shader destructor does not run.
+        g_k.far_list = true;
+        g_k.vs_refs = 2000;
+        for (int i = 0; i < 1000; ++i) add(1);
+    });
     // The largest input of the timing mode (valid matrix modes 0..3).
     add_case("big", [] {
         for (int i = 0; i < 64; ++i) {
@@ -1423,13 +1628,18 @@ std::string digest_run(const ppu_context& c) {
         s.update(e.args, sizeof(std::uint64_t) * static_cast<std::size_t>(e.n));
         s.update(&e.nw, sizeof(e.nw));
         s.update(e.words, sizeof(std::uint32_t) * static_cast<std::size_t>(e.nw));
+        s.update(&e.stack, sizeof(e.stack));
     }
     return s.final();
 }
 
 #if MOTORSTORM_BIND_AUTO_HAS_LIFTED
-constexpr std::size_t DEAD_STACK_LO = STACK_TOP - 0x1000u;
-constexpr std::size_t DEAD_STACK_HI = STACK_TOP + 0x20u;
+/* The lifted frames below STACK_TOP. The deepest chain is BindAutoParams
+ * (0xB0), SetParameter (0xA0), SetFragment (0xD0), and a callee frame. The
+ * native code writes these bytes only at a call-out. stack_hash compares
+ * them there. */
+constexpr std::size_t DEAD_STACK_LO = STACK_TOP - 0x340u;
+constexpr std::size_t DEAD_STACK_HI = STACK_TOP;
 
 bool live_memory_equal() {
     return std::memcmp(g_lifted_mem, g_mem, DEAD_STACK_LO) == 0 &&
@@ -1579,9 +1789,9 @@ int run_shadow() {
 /* Mode "shadow_abort": cases that reach a lifted callee or an unknown jump
  * target. The shadow run stops before the call. Nothing of the native run is
  * verified, so the adapter must run game_original_bind_auto once on the
- * entry state and count a fallback. With the lifted tree the result must
- * equal the lifted run. Without it the stub changes nothing, so the image
- * must stay as it was. */
+ * entry state and count a fallback. The result must equal the reference run
+ * of game_original_bind_auto. Without the lifted tree the stub writes the
+ * link register slot only. */
 int run_shadow_abort() {
     set_mode_env("shadow");
     g_trace_enabled = false;
@@ -1597,11 +1807,7 @@ int run_shadow_abort() {
             return 2;
         }
         ppu_context reference{};
-#if MOTORSTORM_BIND_AUTO_HAS_LIFTED
-        prepare(*it, [&](ppu_context& ctx) { game_original_native_bind(&ctx); reference = ctx; });
-#else
-        prepare(*it, [&](ppu_context& ctx) { reference = ctx; });
-#endif
+        prepare(*it, [&](ppu_context& ctx) { game_original_bind_auto(&ctx); reference = ctx; });
         std::memcpy(g_lifted_mem, g_mem, MEM_SIZE);
         ppu_context actual{};
         prepare(*it, [&](ppu_context& ctx) { native_bind_auto(&ctx); actual = ctx; });
@@ -1637,6 +1843,189 @@ int run_shadow_mismatch() {
     return g_original_calls == 1 ? 0 : 1;
 }
 #endif
+
+const Case* find_case(const char* name) {
+    const auto it = std::find_if(g_cases.begin(), g_cases.end(),
+                                 [name](const Case& c) { return c.name == name; });
+    return it == g_cases.end() ? nullptr : &*it;
+}
+
+/* Mode "shadow_policy": the memory policy of the shadow. Each refused call
+ * must run game_original_bind_auto once and count a fallback. The two
+ * allowed calls must be compared. The adapter prints its counters.
+ * The fixture memory is 4 MiB. The lifted body cannot run on an entry in
+ * the MMIO range or in the LV1 alias window, so those two probes run
+ * without the lifted tree only. */
+int run_shadow_policy() {
+    set_mode_env("shadow");
+    g_trace_enabled = false;
+    g_bind_auto_trace_on = false;
+    set_config("plain");
+    struct Probe {
+        const char* name;
+        const char* case_name;
+        std::function<void()> policy;
+        std::uint64_t r3;   // the entry r3; 0 keeps the technique of the case
+        bool refused;
+    };
+    if (find_case("empty") == nullptr || find_case("kind11") == nullptr ||
+        find_case("window_overflow") == nullptr) {
+        std::printf("shadow_policy missing case\n");
+        return 2;
+    }
+    const auto arm_line = [](std::uint32_t a) {
+        const std::uint32_t line = a >> PPU_FM_COH_LINE_SHIFT;
+        g_spu_coh_bitmap[line >> 3] |= static_cast<unsigned char>(1u << (line & 7));
+        g_spu_coh_armed = 1;
+    };
+#if PPU_FM4
+    constexpr std::uint32_t kSlowR = PPU_FM_K_SLOW_R;
+    constexpr std::uint32_t kSlowW = PPU_FM_K_SLOW_W;
+#else
+    constexpr std::uint32_t kSlowR = PPU_FM_K_READ;
+    constexpr std::uint32_t kSlowW = PPU_FM_K_WRITE;
+#endif
+    std::vector<Probe> probes;
+    const auto refused = [&](const char* name, const char* case_name, std::function<void()> policy,
+                             std::uint64_t r3 = 0) {
+        probes.push_back(Probe{name, case_name, std::move(policy), r3, true});
+    };
+    const auto allowed = [&](const char* name, std::function<void()> policy) {
+        probes.push_back(Probe{name, "empty", std::move(policy), 0, false});
+    };
+    refused("slow", "empty", [] { ppu_fm_slow = PPU_FM_S_ALL; });
+    refused("null_page", "empty", [] {}, 0x8000u);
+#if !MOTORSTORM_BIND_AUTO_HAS_LIFTED
+    refused("mmio_page", "empty", [] {}, 0xE0001000ull);
+    refused("alias_page", "empty", [] {}, 0x45001000ull);
+#endif
+    refused("past_vm_page", "empty", [] { ppu_vm_size = TECH_BASE + 0x800u; });
+    refused("refpoll_page", "kind11", [] { ppu_hle_inject_base = CMD_BUF - 0x2008u; });
+#if PPU_FM4
+    refused("sync_bit_page", "empty", [] { ppu_fm_kind[TECH_BASE >> 12] = PPU_FM_K_SYNC; });
+    refused("alias_bit_page", "empty", [] {
+        ppu_fm_kind[TECH_BASE >> 12] = static_cast<unsigned char>(PPU_FM_K_ALIAS | PPU_FM_K_READ);
+    });
+#endif
+    refused("read_sync_page", "empty", [] {
+        vm_read_sync_any = 1;
+        vm_read_sync_pages[TECH_BASE >> 12] = 1;
+    });
+    refused("coherence_line", "kind11", [&arm_line] { arm_line(VS_SHADER + 0x20u); });
+    refused("window", "window_overflow", [] {});
+    allowed("slow_route_bits", [] {
+        for (std::size_t i = 0; i < sizeof(ppu_fm_kind); ++i)
+            ppu_fm_kind[i] = static_cast<std::uint8_t>(kSlowR | kSlowW);
+    });
+    allowed("coherence_other_page", [&arm_line] { arm_line(0x00380000u); });
+    allowed("spin_det", [] { ppu_fm_spin_det = 1; });
+
+    int bad = 0;
+    for (const Probe& probe : probes) {
+        const Case* pc = find_case(probe.case_name);
+        probe.policy();
+        prepare(*pc, [&](ppu_context& ctx) {
+            if (probe.r3) {
+                if (probe.r3 + 0x100u <= MEM_SIZE) std::memcpy(g_mem + probe.r3, g_mem + TECH_BASE, 0x100);
+                ctx.gpr[3] = probe.r3;
+            }
+            native_bind_auto(&ctx);
+        });
+        set_config("plain");
+        ppu_vm_size = MEM_SIZE;
+        ppu_hle_inject_base = 0;
+        ppu_fm_spin_det = 0;
+        if (g_original_calls != 1) {
+            ++bad;
+            std::printf("DIFF shadow_policy probe=%s original_calls=%llu\n", probe.name,
+                        static_cast<unsigned long long>(g_original_calls));
+        }
+    }
+    /* The MMIO range and the LV1 alias window lie past the fixture memory.
+     * Each base passes all other rules of the policy. The rule check calls
+     * the policy function: the rule alone must refuse the base. A VM size of
+     * 0 disables the rule for pages past the end of the VM. */
+    struct Rule {
+        const char* name;
+        std::uint32_t vm_size;
+        std::uint32_t base;
+    };
+    const Rule rules[] = {
+        {"mmio_range", 0u, 0xE0001000u},
+        {"lv1_alias_window", 0x60000000u, 0x45001000u},
+    };
+    for (const Rule& rule : rules) {
+        ppu_vm_size = rule.vm_size;
+        if (native_bind_auto_plain_page(rule.base)) {
+            ++bad;
+            std::printf("DIFF shadow_policy rule=%s page_accepted\n", rule.name);
+        }
+    }
+    ppu_vm_size = MEM_SIZE;
+    std::printf("shadow_policy probes=%zu refused=%zu diffs=%d\n", probes.size(),
+                probes.size() - 3, bad);
+    return bad ? 1 : 0;
+}
+
+/* Mode "shadow_edges": the write set, the read set, and the output ranges
+ * of the shadow. The adapter prints its counters at call 1, 2, and 4.
+ *   untouched_byte: the lifted body changes a byte beside a written byte.
+ *     The native run does not read or write it.
+ *   missing_write: the lifted body changes a byte of the command buffer
+ *     window. The native run does not write it.
+ *   wrong_byte: the lifted body changes a byte of the write set of the
+ *     native run.
+ *   unstable_after: a byte of the read set changes during the lifted run.
+ *   unstable_before: a byte of the read set changes during the native run.
+ *     The native code read the byte and wrote its copy before the change.
+ * The last two calls are unstable: the adapter does not compare them and
+ * does not count a mismatch. */
+int run_shadow_edges() {
+    set_mode_env("shadow");
+    g_trace_enabled = false;
+    set_config("plain");
+    const struct Probe {
+        const char* name;
+        const char* case_name;
+        ReferenceHook hook;
+    } probes[] = {
+        {"untouched_byte", "kind11", H_UNTOUCHED},
+        {"missing_write", "empty", H_MISSING},
+        {"wrong_byte", "empty", H_WRONG_BYTE},
+        {"unstable_after", "empty", H_UNSTABLE_AFTER},
+    };
+    int bad = 0;
+    const auto note = [&](const char* name) {
+        if (g_original_calls != 1) {
+            ++bad;
+            std::printf("DIFF shadow_edges probe=%s original_calls=%llu\n", name,
+                        static_cast<unsigned long long>(g_original_calls));
+        }
+    };
+    for (const auto& probe : probes) {
+        const Case* pc = find_case(probe.case_name);
+        if (pc == nullptr) {
+            std::printf("shadow_edges missing case %s\n", probe.case_name);
+            return 2;
+        }
+        g_reference_hook = probe.hook;
+        prepare(*pc, [](ppu_context& ctx) { native_bind_auto(&ctx); });
+        g_reference_hook = H_NONE;
+        note(probe.name);
+    }
+    {
+        const Case* pc = find_case("kind4_lazy1");
+        if (pc == nullptr) return 2;
+        g_bind_auto_trace_on = true;
+        g_trace_hook_event = 4;  // after kind 4 read and cleared STATE_BASE + 0x1A
+        prepare(*pc, [](ppu_context& ctx) { native_bind_auto(&ctx); });
+        g_bind_auto_trace_on = false;
+        g_trace_hook_event = -1;
+        note("unstable_before");
+    }
+    std::printf("shadow_edges probes=%zu diffs=%d\n", std::size(probes) + 1, bad);
+    return bad ? 1 : 0;
+}
 
 /* Mode "switch": the value of the environment variable at the first call. */
 int run_switch(const char* value) {
@@ -1766,6 +2155,7 @@ int run_one(const char* name) {
             std::printf(" words:");
             for (int k = 0; k < e.nw; ++k) std::printf(" %08x", e.words[k]);
         }
+        if (e.stack) std::printf(" stack=%016llx", static_cast<unsigned long long>(e.stack));
         std::printf("\n");
     }
     std::printf("one case=%s events=%zu put=%x refcount=%x\n", name, g_trace.size(), rd32(g_mem, CMD_CTX + 8),
@@ -1775,7 +2165,8 @@ int run_one(const char* name) {
 
 int usage() {
     std::printf("usage: native_bind_auto_fixture compare|digest native|off|counters <mode> <calls>|shadow|"
-                "shadow_abort|switch <value>|time|one <case>|list|route_selftest|reg_selftest\n");
+                "shadow_abort|shadow_policy|shadow_edges|switch <value>|time|one <case>|list|"
+                "route_selftest|reg_selftest\n");
     return 2;
 }
 
@@ -1829,6 +2220,8 @@ int main(int argc, char** argv) {
 #endif
     }
     if (mode == "shadow_abort") return run_guarded(run_shadow_abort);
+    if (mode == "shadow_policy") return run_guarded(run_shadow_policy);
+    if (mode == "shadow_edges") return run_guarded(run_shadow_edges);
     if (mode == "route_selftest") return run_guarded(run_route_selftest);
     if (mode == "reg_selftest") return run_guarded(run_reg_selftest);
     if (mode == "shadow_mismatch") {

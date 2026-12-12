@@ -1035,15 +1035,21 @@ targets) remain lifted calls.
 Switches. `MS_NATIVE_BIND_AUTO` selects `off`, `native`, or `shadow` (unset or
 empty defaults to `native` when built in; the launcher passes `off` by
 default). Any other value throws `MS_NATIVE_BIND_AUTO must be off, native or
-shadow`. In `shadow` mode, the native implementation writes into a
-thread-local copy of up to 64 guest pages and compares guest memory and
-registers against `game_original_bind_auto`. When a call reaches a side-effect
-lifted callee or exceeds the page limit, the native run stops before the call.
-Nothing of that run is kept. The lifted body then runs once on the entry
-state, and the call counts as a fallback. The adapter writes
-`[native-bind-auto] mode=<mode>` on
-first use and `[native-bind-auto] completed=<n> compared=<c> mismatches=<e>
-fallbacks=<k>` at call 1, each power of two, and exit.
+shadow`. The adapter writes `[native-bind-auto] mode=<mode>` on first use and
+`[native-bind-auto] completed=<n> compared=<c> mismatches=<e> fallbacks=<k>
+unstable=<u>` at call 1, each power of two, and exit.
+
+Active frames at call-outs. Fast paths write no dead guest frames below the
+caller stack pointer. Before any lifted call-out (`func_00C87D3C`,
+`func_007B868C`, `func_007B85FC`, `func_00010E94`, or `ps3_indirect_call`),
+`materialize_frames` spills every active frame's back chain, saved registers,
+saved `CR` (`SetParameterValuefc`), saved `LR`, veneer TOC slot (`+0x28`),
+and live stack payloads (`kind 11` time slots and transformed vector or matrix
+rows). At `func_007B868C`, the adapter passes the `r4` value left by
+`SetVertexProgramConstants` (`index + 8 * (count >> 3)`, or `index` on reserve
+failure). The differential fixture excludes only dead stack bytes in
+`[STACK_TOP - 0x340, STACK_TOP)` and hashes the active frame slots at call-out
+events 6..10.
 
 Register contract. Both the shadow comparator (`contract_equal`) and the
 differential fixture compare `r1`, `r2`, `r13`..`r31`, `LR`, `XER`,
@@ -1059,6 +1065,34 @@ call at line 443330 through function end at line 443515): it overwrites `r0`,
 and never reads `r6`, `r7`, `r12`, `fpr`, `vr`, `FPSCR`, `VSCR`, `XER`, or
 reservation state.
 
+Shadow memory policy and comparison. In `shadow` mode, the native run stores
+its writes in thread-local copies of up to 64 guest pages (4 KiB each) and
+keeps guest memory at the entry state until the lifted body runs. The shadow
+refuses entry up front when `ppu_fm_slow != 0` (it does not refuse
+`ppu_fm_spin_det` or slow route bits `PPU_FM_K_SLOW_R` and `PPU_FM_K_SLOW_W`).
+Per page, `plain_page` refuses addresses `< 0x10000`, addresses `>= 0xE0000000`,
+pages past `ppu_vm_size`, the LV1 alias window `[0x45000000, 0x50000000)`, the
+GCM ref-poll page `((ppu_hle_inject_base + 0x2008) & ~0xFFF)`, `PPU_FM4` kind
+bits `PPU_FM_K_SYNC | PPU_FM_K_ALIAS`, read-sync pages
+(`vm_read_sync_any && vm_read_sync_page(page)`), and pages with an armed SPU
+coherence line (`spu_coh_bitmap_test`) when `g_spu_coh_armed` is set. A write
+past the command buffer window `[put, min(limit, put + 0x10000))` also stops
+the shadow run. When a shadow run stops before a lifted callee, exceeds 64
+pages, hits a refused page, or writes past the command buffer window, nothing
+of that run is kept, the lifted body runs once on the entry state, and the call
+counts as a fallback.
+
+Each shadow page tracks per-byte `read` and `written` bitmaps and stores the
+first-read value of every read byte. Before `game_original_bind_auto` runs,
+the adapter checks that every read byte still equals its first-read value.
+After `game_original_bind_auto` runs, it checks that every read byte outside
+the native write set still equals its first-read value. If any read byte
+changed, the call counts as `unstable` (neither `compared` nor `mismatches`)
+and keeps the lifted state. Otherwise the adapter compares every written byte
+against live guest memory, checks plain output ranges (technique `0x100` bytes,
+state `0x400` bytes, and the command buffer window up to `0x10000` bytes) for
+lifted writes missing from the native write set, and checks `contract_equal`.
+
 Build: `python scripts/project.py build --native-bind-auto` sets
 `PORT_NATIVE_BIND_AUTO=ON` only for the verified production ELF. The build adds
 `src/motorstorm/bind_auto.cpp` and pins the body hashes of `func_007BC040` and
@@ -1070,11 +1104,22 @@ identity records `native_bind_auto`. The launcher option is
 Check: `python scripts/check_native_bind_auto.py`. It audits the launcher,
 CMake, build script, contract companion pinning, adapter, and workflow with
 mutants, then compiles and runs `scripts/fixtures/native_bind_auto.cpp` in
-both `PPU_FM4=1` and `PPU_FM4=0` builds with adapter mutants. With
-`--lifted <tree>/ppu`, it compiles the adapter with the real generated header
-of that tree, then extracts the nine lifted functions from units 003 and 006
-and runs differential `compare` and `shadow` across all five fastmem routes.
-With `--time`, it measures `lifted_us`, `native_us`, and `ratio` on the `big`
-case.
+both `PPU_FM4=1` and `PPU_FM4=0` builds with adapter mutants. Ordinary CI
+verifies the non-lifted native digests against
+`scripts/fixtures/native_bind_auto_expected.json` (generated from the verified
+lifted run with `--lifted <tree>/ppu --write-expected`) and checks that a
+changed or missing digest fails. With `--lifted <tree>/ppu`, it compiles the
+adapter with the real generated header of that tree, extracts the nine lifted
+functions from units 003 and 006, and runs differential `compare` and `shadow`
+across all five fastmem routes. Pass `--lifted-only` locally to skip Part 2
+during iteration. With `--time`, it measures `lifted_us`, `native_us`, and
+`ratio` on the `big` case.
+
+Limits. The differential fixture checks final guest memory and call-out traces,
+not individual scalar store order. The reserve stub extends `limit` in place
+and does not relocate the command buffer pointer. The register allowlist relies
+on `func_007BD740` being the sole caller. Shadow output-range checks cover only
+plain pages inside the three captured ranges (`0x21000` byte buffer); lifted
+writes outside both the native write set and those ranges are not caught.
 
 Measured result: no frame time is measured on this commit alone.

@@ -91,3 +91,7 @@ void bind_auto_trace(int id, const ppu_context* ctx, const std::uint64_t* args, 
 
 /* Shadow register comparator exposed to the fixture self-test. */
 bool native_bind_auto_contract_equal(const ppu_context* native, const ppu_context* lifted, const char** field);
+
+/* Memory policy of one 4 KiB page of the shadow. False: the shadow refuses
+ * the page and the lifted body runs. */
+bool native_bind_auto_plain_page(std::uint32_t base);
