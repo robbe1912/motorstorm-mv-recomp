@@ -42,17 +42,60 @@ bool enabled() {
     return value;
 }
 
-// MS_FIXED_STEP=0 (default) uses the measured step of DT4/DT5/DT6.
-// MS_FIXED_STEP=1 enables the fixed 1/60 s step with an accumulator for T1.
-bool fixedStepEnabled() {
-    static const bool value = [] {
+// MS_FIXED_STEP selects the fixed step of T1 from a grid.
+struct FixedGrid {
+    const char* names[2]; // The values of the switch that select the grid.
+    std::int64_t stepUs;  // The fixed step, in microseconds.
+    std::int64_t maxSteps; // The step cap of one frame.
+    bool pacing; // A frame with one step waits for the end of the step.
+};
+
+// The step time and the step cap of each grid come from this table. The step is
+// 1,000,000 / rate in microseconds, rounded.
+constexpr FixedGrid kFixedGrids[] = {
+    {{"1", "60"}, 16667, 4, true},
+    {{"240", ""}, 4167, 12, false},
+};
+
+// MS_FIXED_STEP=0 (default) uses the measured step of DT4/DT5/DT6. 1 and 60
+// select the grid of 60 Hz. 240 selects the grid of 240 Hz. Another value is
+// off, with one line in the log. Returns 0 when the fixed step is off.
+const FixedGrid* fixedGrid() {
+    static const FixedGrid* value = [] {
         const char* mode = std::getenv("MS_FIXED_STEP");
-        if (mode && std::strcmp(mode, "0") && std::strcmp(mode, "1"))
-            throw std::runtime_error("MS_FIXED_STEP must be 0 or 1");
-        return mode && std::strcmp(mode, "1") == 0;
+        if (!mode || !std::strcmp(mode, "0"))
+            return static_cast<const FixedGrid*>(nullptr);
+        for (const auto& grid : kFixedGrids)
+            for (const auto name : grid.names)
+                if (*name && !std::strcmp(mode, name))
+                    return &grid;
+        std::fprintf(stderr,
+                     "[dt5] MS_FIXED_STEP=%s is not 0, 1, 60 or 240: the fixed step is off\n",
+                     mode);
+        return static_cast<const FixedGrid*>(nullptr);
     }();
     return value;
 }
+
+// MS_VEHICLE_SUBSTEPS=8 sets the count of the vehicle sub-steps of each half
+// step to the count of the console. The default (unset or 0) writes no word.
+bool vehicleSubsteps() {
+    static const bool value = [] {
+        const char* mode = std::getenv("MS_VEHICLE_SUBSTEPS");
+        if (mode && std::strcmp(mode, "0") && std::strcmp(mode, "8"))
+            throw std::runtime_error("MS_VEHICLE_SUBSTEPS must be 0 or 8");
+        return mode && std::strcmp(mode, "0") != 0;
+    }();
+    return value;
+}
+
+// GOT 0xE915B8. applyActionPreUpdate reads the word with lfs at 0x8A36A4 and
+// computes count = ceil(half x word), with half = the step of T1 x 0.5. No
+constexpr std::uint32_t kSubstepWord = 0xE915B8u;
+constexpr std::uint32_t kSubstepMultiplierBits = 0x43EF999Au; // 479.2f, the constant of the ELF
+// The forced multiplier of the last writeFrameWords on this thread. 0: the
+// last write stored the constant of the ELF, or there was no write.
+thread_local std::uint32_t substepBits = 0;
 
 // MS_FRAME_TIME_LOG=1 prints the rate of the main game timer T1 against the
 // wall clock once per second. An unset value or 0 prints nothing. The log
@@ -166,11 +209,6 @@ constexpr std::uint32_t kMainTimer = 0x50u;
 constexpr std::uint32_t kTimerStep = 0x10u;
 constexpr std::uint32_t kTimerPaused = 0x1Cu;
 
-// Fixed 1/60 s simulation step (rounded from 1,000,000 / 60 us) and per-frame
-// step cap to prevent a spiral of steps after a stall.
-constexpr std::int64_t kFixedStepUs = 16667;
-constexpr std::int64_t kMaxFixedSteps = 4;
-
 // One line for each second of the thread that calls the frame function: wall
 // microseconds, the sum of the T1 steps, the number of calls, the fixed-step
 // count, the dropped microseconds and the microseconds of the frame pacing.
@@ -196,11 +234,19 @@ void logMainTimer(std::int64_t frameSteps, std::int64_t frameDroppedUs) {
         return;
     const auto wall =
         std::chrono::duration_cast<std::chrono::microseconds>(now - lineStart).count();
+    // The forced multiplier rounds to an integer, as 900 at 60 Hz. The line
+    // prints - when the switch is off or the word holds the constant of the ELF.
+    char substepText[16] = "-";
+    if (vehicleSubsteps() && substepBits) {
+        float forced = 0;
+        std::memcpy(&forced, &substepBits, sizeof(forced));
+        std::snprintf(substepText, sizeof(substepText), "%d", static_cast<int>(forced + 0.5f));
+    }
     std::fprintf(stderr,
-                 "[dt5] t1 wall_us=%lld t1_us=%lld frames=%lld steps=%lld dropped_us=%lld pace_us=%lld\n",
+                 "[dt5] t1 wall_us=%lld t1_us=%lld frames=%lld steps=%lld dropped_us=%lld pace_us=%lld substep_k=%s\n",
                  static_cast<long long>(wall), static_cast<long long>(t1Us),
                  static_cast<long long>(calls), static_cast<long long>(steps),
-                 static_cast<long long>(droppedUs), static_cast<long long>(pacedTotal));
+                 static_cast<long long>(droppedUs), static_cast<long long>(pacedTotal), substepText);
     lineStart = now;
     t1Us = 0;
     calls = 0;
@@ -244,7 +290,12 @@ constexpr std::uint32_t kFrameSecondWords[] = {0xE87558u, 0xE8F2B8u, 0xE8E314u};
 // stores the fixed step in TimeMode + 0x00, in microseconds: fixed step count
 // x 1,000,000 / refresh rate. The value does not depend on the step mode. It
 // is 16,666 us at one step of 60 Hz, 33,333 us at two steps (the vehicle
-// preview) and in the frames of ProgressUpdate (refresh 30).
+// preview) and in the frames of ProgressUpdate (refresh 30). The update then
+// multiplies that step by the time rate (+0x14) in float32 and truncates the
+// product to microseconds (fctidz, then Time::SetTimeMicroSeconds 0x671654,
+// called at 0x672D30). TimeMode::SetTimeRate 0x672E68 calls the update. Thus
+// the fixed step of the mode holds the time rate, and Timer::Step in the step
+// mode 0 gives T1 the time of that rate.
 constexpr std::uint32_t kTimerMode = 0x18u;
 constexpr std::uint32_t kTimeModeStep = 0x00u;
 
@@ -272,9 +323,9 @@ std::uint32_t mainTimerMode() {
 // Microseconds in double, then one rounding to float: the form of
 // Time::GetSeconds 0x67173C. A frame that equals the baseline gives equal
 // floats, so the word is the guest constant.
-// rate is the time rate of T1 for a measured frame. The fixed step path
-// passes 1.0: in the step mode 0, Timer::Step 0x673778 copies the fixed step
-// without the rate.
+// rate is the time rate of T1 in the frame. The measured step and the fixed
+// grids pass the rate of the mode: the 1/30 s words hold the time that T1
+// advances in the frame, rate x frame, on each path.
 void writeFrameWords(std::int64_t frameUs, std::uint32_t mode, float rate) {
     float clamp = 0.0f, step = 0.0f;
     std::memcpy(&clamp, &kFrameClampBits, sizeof(clamp));
@@ -298,6 +349,30 @@ void writeFrameWords(std::int64_t frameUs, std::uint32_t mode, float rate) {
     std::uint32_t t1Bits = 0;
     std::memcpy(&t1Bits, &t1, sizeof(t1Bits));
     for (const auto word : kFrameSecondWords) vm_write32(word, t1Bits);
+    // The sub-step count of the console. The vehicle code reads the step of
+    // T1, so the window and the multiplier use t1: at a time rate below 1.0
+    // the step of T1 is shorter than the frame of the host. With
+    // k = 7.5 / (0.5 x t1) the guest computes ceil(half x k) = 8 for each
+    // step of T1 in the window. Outside the window the word holds the
+    // constant of the ELF.
+    if (vehicleSubsteps()) {
+        std::uint32_t substep = 0;
+        if (0.014f < t1 && t1 < 0.028f) {
+            const float forced = 7.5f / (0.5f * t1);
+            std::memcpy(&substep, &forced, sizeof(substep));
+        }
+        substepBits = substep;
+        vm_write32(kSubstepWord, substep ? substep : kSubstepMultiplierBits);
+    }
+}
+
+// Microseconds of T1 in the step mode 0 for a frame of n grid steps. The form
+// is that of TimeMode::updateValues 0x672CC8: the time rate times the fixed
+// step, both in float32, then a truncation to microseconds (fctidz). The
+// product 0.7 x 16667 = 11666.9 gives 11666. With the rate 1.0 the step is the
+// frame of the grid.
+std::int64_t fixedStepUs(std::int64_t frameUs, float rate) {
+    return static_cast<std::int64_t>(rate * static_cast<float>(frameUs));
 }
 
 // DT4 at run time, before the original steps T1 at 0x112DC: one store when the
@@ -313,10 +388,12 @@ void forceMeasuredStep(std::uint32_t mode) {
 // 0x672E68); the destructor stores 1.0 (0x19ADE4). Timer::Step 0x6737FC
 // multiplies the measured time by the rate of the mode of its timer, so T1
 // runs at one fifth of the wall clock in the hold. TimeMode A is GlobalVars
-// + 0x00. The rate has no second field: updateValues 0x672CC8 computes the
-// minimum interval of TimeMode + 0x08 from +0x18, +0x10, +0x20 and +0x21, and
-// Timer::Step 0x673704 does not read +0x08. One store of the rate is the full
-// change.
+// + 0x00, and T1 holds its address (GlobalVars + 0x68). The rate also stands
+// in the fixed step of the mode (TimeMode + 0x00, see kTimeModeStep), which
+// Timer::Step reads in the step mode 0 only. On the measured step one store of
+// the rate is the full change. updateValues 0x672CC8 computes the minimum
+// interval of TimeMode + 0x08 from +0x18, +0x10, +0x20 and +0x21, and
+// Timer::Step 0x673704 does not read +0x08.
 constexpr std::uint32_t kTimeModeRate = 0x14u;
 
 float rateOf(std::uint32_t mode) {
@@ -471,7 +548,8 @@ void motorstorm_frame_time(ppu_context* context) {
     static thread_local bool lastValid = false;
     static thread_local std::int64_t accumulatorUs = 0;
     const auto now = hostTime();
-    if (!fixedStepEnabled()) {
+    const FixedGrid* grid = fixedGrid();
+    if (!grid) {
         if (lastValid) {
             const auto frameUs =
                 std::chrono::duration_cast<std::chrono::microseconds>(now - last).count();
@@ -517,24 +595,36 @@ void motorstorm_frame_time(ppu_context* context) {
             0, std::chrono::duration_cast<std::chrono::microseconds>(now - last).count());
         accumulatorUs += frameUs;
         const std::int64_t rawSteps =
-            (accumulatorUs >= 0) ? (accumulatorUs + kFixedStepUs / 2) / kFixedStepUs : 0;
-        if (rawSteps > kMaxFixedSteps) {
-            steps = kMaxFixedSteps;
-            droppedUs = accumulatorUs - steps * kFixedStepUs;
+            (accumulatorUs >= 0) ? (accumulatorUs + grid->stepUs / 2) / grid->stepUs : 0;
+        if (rawSteps > grid->maxSteps) {
+            steps = grid->maxSteps;
+            droppedUs = accumulatorUs - steps * grid->stepUs;
             accumulatorUs = 0;
         } else {
             steps = std::max<std::int64_t>(1, rawSteps);
-            accumulatorUs -= steps * kFixedStepUs;
-            pacing = steps == 1 && accumulatorUs < 0;
+            accumulatorUs -= steps * grid->stepUs;
+            pacing = grid->pacing && steps == 1 && accumulatorUs < 0;
         }
-        writeFrameWords(steps * kFixedStepUs, mode, 1.0f);
+        writeFrameWords(steps * grid->stepUs, mode, rate);
     }
     last = now;
     lastValid = true;
+    // The death cam cannot hold the game in slow motion. With the switch the
+    // wrapper sets the rate to 1.0 before the original, and the step of T1
+    // uses that rate.
+    float stepRate = rate;
+    if (deathCamSlowMotionOff()) {
+        forceFullRate();
+        stepRate = rateOf(mode);
+    }
+    // Timer::Step 0x673778 copies TimeMode + 0x00 to Timer + 0x10 in the step
+    // mode 0. The wrapper puts the time of the frame there: n steps of the
+    // grid with the time rate, in the form of TimeMode::updateValues.
     const auto savedModeStep = vm_read64(mode + kTimeModeStep);
     if (vm_read32(mode + kTimeModeStepMode) != kStepModeFixed)
         vm_write32(mode + kTimeModeStepMode, kStepModeFixed);
-    vm_write64(mode + kTimeModeStep, static_cast<std::uint64_t>(steps * kFixedStepUs));
+    vm_write64(mode + kTimeModeStep,
+               static_cast<std::uint64_t>(fixedStepUs(steps * grid->stepUs, stepRate)));
     game_original_application_processing(context);
     vm_write64(mode + kTimeModeStep, savedModeStep);
     // Frame pacing at the end of a 1-step frame. Account for the wall time

@@ -8,7 +8,9 @@ python scripts/run.py --seconds 600 --capture-havok
 python scripts/run.py --seconds 600 --capture-havok-only
 ```
 
-Each invocation creates a unique temp/runs/UTC_TIMESTAMP with launch.json, stdout/stderr logs, resources.jsonl, frames.csv, pad.txt and final.json after closure. Launch identity includes EXE/ELF hashes, PID/create_time and capture profile. It uses configured isolated userdata and mutes host audio. `--capture-havok` activates existing hooks if present plus graphics/audio probes and sparse RSX capture. `--capture-havok-only` enables the existing Havok observer without those additional probes. The flags are mutually exclusive; empty output does not prove those boundaries executed.
+Each invocation creates a unique temp/runs/UTC_TIMESTAMP with launch.json, stdout/stderr logs, resources.jsonl, threads.jsonl, frames.csv, pad.txt and final.json after closure. Launch identity includes EXE/ELF hashes, PID/create_time and capture profile. It uses configured isolated userdata and mutes host audio. `--capture-havok` activates existing hooks if present plus graphics/audio probes and sparse RSX capture. `--capture-havok-only` enables the existing Havok observer without those additional probes. The flags are mutually exclusive; empty output does not prove those boundaries executed.
+
+`threads.jsonl` holds one row per sample of the resource guard (about 2 s): `elapsed`, `main` and `threads`. `threads` is a list of `[id, user, system]` for each thread of the game process, with the CPU time of the thread in seconds; it is `null` when the guard cannot read the threads. `main` is the host thread id of the game main thread: the primary thread of the process, taken at the launch when the process has one thread. It is `null` when other threads exist at that read. `launch.json` holds the same value as `main_tid`. Thread names are in `native.err` as `[thr] tid=<id> name=<name>`. A difference of the CPU time between two rows over their time span is the CPU share of one thread in that window.
 
 `--spu-interp-pc-hist` turns on the histogram of the guest pcs that the SPU
 interpreter steps. Each host thread that interprets writes `[spu-pchist]`
@@ -460,7 +462,9 @@ executable then holds both arms of an A/B test.
   the UI step and without the baseline. `rate` is the time rate of T1
   (`TimeMode + 0x14`, float; 1.0 is the default). The product is truncated to
   microseconds, as `Timer::Step` does (0x6737FC, `fctidz` at 0x673800).
-  `MS_FIXED_STEP=1` writes `n x 16,667 us`: the fixed step has no rate.
+  A fixed grid (`MS_FIXED_STEP` = `1`, `60` or `240`) writes
+  `min(rate x n x step, 0.05084746)`: the time of T1 holds the rate on a
+  grid too.
   - At 30 FPS the word is the guest constant `0x3D088889` up to a difference
     of 1e-5.
   - At another frame time each site gets the time of its frame. The angle and
@@ -500,20 +504,67 @@ oscillation (16.7 ms alternating with 33.3 ms per frame) that caused vertical
 vehicle and camera jitter under the accumulator mode.
 `MS_FIXED_STEP=1` opts in to the fixed 1/60 s microsecond accumulator on the
 host clock: it advances the main timer T1 and the eight time words by `n` fixed
-steps of 16,667 us (`n = round(acc / 16667)`, clamped to 1..4). A stall above 4
-steps drops the rest. A pause (`SetGamePause` 0x38DD88, `Timer + 0x1C`) resets
-the accumulator. Frame pacing: a frame with one step waits at its end until the
-frame has lasted one step of wall time. A frame with two or more steps keeps a
-rest of less than half a step for the next frame and does not wait. The
-`[dt5] t1` log line appends `steps=<K> dropped_us=<D> pace_us=<P>`.
+steps of 16,667 us (`n = round(acc / 16667)`, clamped to 1..4) with the time
+rate of T1. A stall above 4 steps drops the rest. A pause (`SetGamePause`
+0x38DD88, `Timer + 0x1C`) resets the accumulator. Frame pacing: a frame with
+one step waits at its end until the frame has lasted one step of wall time. A
+frame with two or more steps keeps a rest of less than half a step for the
+next frame and does not wait. The `[dt5] t1` log line appends
+`steps=<K> dropped_us=<D> pace_us=<P>`.
+
+`MS_FIXED_STEP` has these values:
+
+| Value | Grid | Step | Cap | Frame pacing |
+|---|---|---|---|---|
+| `0` or unset | None: the measured step | Measured frame time | None | No |
+| `1` or `60` | 60 Hz | 16,667 us | 4 steps | Yes, on a 1-step frame |
+| `240` | 240 Hz | 4,167 us | 12 steps | No |
+
+Another value turns the fixed step off and prints one line:
+`[dt5] MS_FIXED_STEP=<value> is not 0, 1, 60 or 240: the fixed step is off`.
+On the 240 Hz grid a frame of `n` steps advances T1 and the eight time words by
+`n x 4,167 us`. The accumulator carries the remainder to the next frame. A
+remainder above 12 steps is dropped once and counted in `dropped_us`. A pause
+resets the accumulator. A switch becomes a default only after the visual check
+of the owner. `docs/research/FRAME_RATE.md` states the reason for the 240 Hz
+grid.
+
+`MS_VEHICLE_SUBSTEPS` sets the count of the vehicle sub-steps of the game to
+the count of the console. The default is off.
+
+| Value | Result |
+|---|---|
+| `0` or unset | Off. The wrapper does not write the word. |
+| `8` | On. At each frame the wrapper stores one word at guest address `0xE915B8`. |
+
+Another value stops the run with `MS_VEHICLE_SUBSTEPS must be 0 or 8`. The
+launcher flag is `--vehicle-substeps 8`. `launch.json` records the value in
+`environment`.
+
+`applyActionPreUpdate` reads the word and computes
+`count = ceil(half x 479.2)`, with `half` = the step of T1 / 2. The count is 8
+at the console step of 33.333 ms and 4 at a step of 16.667 ms. With the switch
+on and a step of T1 from 14 ms to 28 ms, the wrapper stores
+`7.5 / (0.5 x T1 step)`. The game then computes the count 8. Outside that
+window the wrapper stores the constant of the ELF (479.2). At a time rate
+below 1.0 (the death cam slow motion) the step of T1 is shorter than the
+frame time of the host.
+
+With `MS_FRAME_TIME_LOG=1` the `[dt5] t1` line ends with `substep_k=<n>` when
+the wrapper stores the forced multiplier, for example `substep_k=900` at 60
+FPS. The line ends with `substep_k=-` when the switch is off or the wrapper
+stores the constant of the ELF.
 
 `python scripts/check_frame_time.py` checks the step mode of T1, the countdown,
 the five words, the three 1/30 s words, the accelerator ramp, the UI step rule
-with forced frame times at both baselines, the base arm, the T1 log and the
-fixed step with its frame pacing. Mutants of each rule must fail. The command
+with forced frame times at both baselines, the base arm, the T1 log, the
+fixed step with its frame pacing and the vehicle sub-step word with its log
+line. Mutants of each rule must fail. The command
 with `--elf <debug ELF>` also decodes the twelve sites of the 1/30 s and 1/60 s
 constants and proves that each of the eight words has its sites as the only
-instructions that reach it with the TOC as base register.
+instructions that reach it with the TOC as base register, and it proves that
+GOT `0xE915B8` lies in a section with `SHF_WRITE` and that the `lfs` at
+`0x8A36A4` is its only reader.
 
 The death cam sets the time rate of TimeMode A to 0.2 for its slow motion
 (`GagActionDeathCam::Update`, store 0x19A75C). The destructor of the action sets
@@ -522,10 +573,22 @@ T1 by that rate (0x6737FC). One death cam holds the rate for about 16 s of wall
 time: 0.5 s of ramp, 15 s of hold and 1 s of fade.
 
 `MS_DEATH_CAM_SLOWMO=0` keeps TimeMode A at the time rate 1.0. Before the
-original of each frame with the measured step, the wrapper stores 1.0 to the
-rate (`TimeMode + 0x14`) when the rate is below 1.0. It stores no other field.
-The game sets the rate inside the frame. Thus the ramp and the first frame of
-each hold keep their slow rate. The default (unset or `1`) changes nothing.
+original of each frame, the wrapper stores 1.0 to the rate (`TimeMode + 0x14`)
+when the rate is below 1.0. It stores no other field. The game sets the rate
+inside the frame. Thus the ramp and the first frame of each hold keep their
+slow rate. The default (unset or `1`) changes nothing.
+On a fixed grid (`MS_FIXED_STEP` = `1`, `60` or `240`) the wrapper sets the
+step mode of T1 to the fixed step for the frame and writes the time of the
+frame to `TimeMode + 0x00`. `Timer::Step` then copies that step (`0x673778`).
+The time of the frame holds the time rate: `float(rate) x float(n x step)`,
+truncated to microseconds. This is the form of `TimeMode::updateValues`
+(`0x672CC8`) for the fixed step of the mode. `SetTimeRate` (`0x672E68`) calls
+that update. Thus the death cam slow motion acts on a fixed grid: the step of
+T1 and the three 1/30 s words hold `rate x n x step`. `MS_DEATH_CAM_SLOWMO=0`
+acts there in the same way as on the measured step: the wrapper stores the
+full rate before the original, and the step of T1 uses that rate.
+`MS_DEATH_CAM_LOG=1` prints its line on each path; on a fixed grid its
+`stepmode` is `0`.
 
 `MS_DEATH_CAM_LOG=1` prints one line for each second on the thread of
 `ApplicationProcessing`:
@@ -584,6 +647,47 @@ of two workers.
 The hook does not change the step order, the substeps, or the stack size of a
 thread (256 KiB). `python scripts/check_havok_threads.py` checks the launcher
 lines, the registration, the hook and the lifted body.
+
+### Vehicle step log
+
+The game runs one Havok step for each frame. `HavokUpdate` (`0x4F0BF0`) takes
+the full frame time. `HavokSystem::Update` (`0x4F05D0`) runs two vehicle half
+steps of half the frame time. A half step sets the count of the PPU iterations
+of `Vehicle::update`. See
+[Vehicle Step Rate and the Frame Time](research/VEHICLE_STEP_RATE.md).
+
+Build with `python scripts/project.py build --vehicle-step-log`. Then start
+with `--vehicle-step-log 1`. The launcher sets `MS_VEHICLE_STEP_LOG=1` and
+records it in `launch.json`. The value 1 needs a build with the identity flag
+`vehicle_step_log`. Without that build, the launcher stops and starts no
+process. An unset value or 0 prints nothing.
+
+The hook `src/motorstorm/vehicle_step_log.cpp` wraps six lifted functions:
+`HavokUpdate`, `HavokSystem::Update`, `applyActionPreUpdate`,
+`applyActionPostPostUpdate`, `applyCarAction` and `applyBikeAction`. It reads
+the float argument and one word of the action. It writes no guest memory. It
+prints one line to `native.err` for each second on the game thread:
+
+`[vstep] wall_us=<n> frames=<n> skip=<n> substeps=<a/b/c/d/e/f/g/h> pre=<n> fixed=<n> n=<a/b/c/d/e/f/g/h> vel=<n> chassis=<n> car=<n> bike=<n> chassis_max_frame=<n> pre_dt_ms=<mean>/<max>`
+
+- `frames` is the count of `HavokUpdate` calls with one step or more. `skip`
+  is the count of calls without a step.
+- `substeps` is the histogram of `HavokSystem::Update` calls per frame.
+- `pre` is the count of `applyActionPreUpdate` calls. `fixed` is the count of
+  them with a half step above 16.694 ms.
+- `n` is the histogram of the iteration count of the PPU loop.
+- `vel` is the count of `applyActionPostPostUpdate` calls. `chassis` is the
+  count of `applyCarAction` and `applyBikeAction` calls. `car` and `bike`
+  are the two parts. `chassis_max_frame` is the largest count of one frame.
+- `pre_dt_ms` is the mean and the maximum half step in milliseconds.
+- Each histogram has 8 buckets. Buckets 0 to 6 hold exact counts. Bucket 7
+  holds 7 and more.
+
+The code predicts these values. At 30 FPS: `substeps` in bucket 1, `n` in
+bucket 8, and a `pre_dt_ms` maximum near 16.67. At 60 FPS: `n` in bucket 4
+and a maximum near 8.33. No run of this log exists yet.
+`python scripts/check_vehicle_step_log.py` checks the launcher lines, the
+registration, the hook and the lifted bodies.
 
 ### Native memory copy
 

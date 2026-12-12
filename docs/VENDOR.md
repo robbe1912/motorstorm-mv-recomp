@@ -6255,6 +6255,47 @@ use without the draw-target test; draw-target test without the MRT entries;
 failed creation returns a resource; copy count print rule off by one; miss
 report without the program mask; miss report without the pipeline mask.
 
+## SPURS kick event for the coordinator wait
+
+Game commit on `perf/spurs-kick-event`, based on `672c9c2d`. Fork commit
+`c3654161c9` on `codex/spurs-kick-event`, based on `4630c6bd`. The fork copy
+of `cellSpurs.c` is older (its coordinator waits without a deadline), so the
+change is ported by hand. Files: `libs/spurs/cellSpurs.c`,
+`libs/spurs/spurs_notify_wait.h`.
+
+Reason: a kick woke the coordinator late. With `SPURS_KERNEL_NOTIFY=1` the
+coordinator waits on a manual-reset high-resolution timer. A kick re-armed the
+timer to expire at once. On Windows 11 that ends the wait at the next system
+tick. Microbenchmark on the test host (6 busy threads and 0 busy threads give
+the same result): timer wake median 522 us, 90 % below 917 us; `SetEvent`
+median 6 us, 90 % below 10 us.
+
+Cost in the game (binary lane trace of run `20261210T192936.185052Z`, 40 s of
+the race, K options): the wait of the vehicle marker (caller `0x8AC670`) has
+a mean duration of 868 us. The first run of the waited workload starts p50
+181 us after the wait start (p90 506 us). A kick reaches the next coordinator
+pass after p50 about 300 us. A lane wake leads to a run start in 0 us. Each
+frame has 3.6 such waits.
+
+Change:
+1. The coordinator waits on two objects: the timer and the new auto-reset
+   event `si->kick_event`. It uses `WaitForMultipleObjects` with the fallback
+   period.
+2. `spurs_kick_wake` sets the event under `timer_lock`. It no longer re-arms
+   the timer. `spurs_poll_wake` is removed.
+3. `spurs_scheduler_start` creates the event with the timer. Without the event
+   the coordinator keeps the `Sleep(1)` cadence. `spurs_poll_timer_close`
+   clears and closes the event under `si->lock`.
+4. The stop path wakes the coordinator through the event.
+
+Switch: none. The change is active with `--spurs-kernel-notify 1`.
+
+Check: `check_spurs_notify_wait.py` compiles a fixture of the header. The
+fixture tests the event from another thread (wait index 1) and the latency of
+200 kicks: the median is below 400 us, and 90 % of the kicks end through the
+event. The check audits the wiring of `cellSpurs.c` (19 mutants) and the
+header (8 mutants). It runs in `source-audit.yml`.
+
 ## Live FF-composite GET guard (#468)
 
 `mfc_do_transfer_mode` in `spu_dma.h` now skips an image-200 policy GET
@@ -6359,6 +6400,50 @@ Checks:
 
 Measured result: none. No game frame time is measured yet.
 
+## SPU LS 128-bit inlining and M42 PM bridge outlining
+
+Fork branch `perf/spu-ls-write-inline` from `combined` `42dc97e7` (fork commit
+`fa745487`, fork PR 38, merged into `combined` as `170bd3f7`).
+
+1. Fork `fa745487`: define portable `SPU_NOINLINE_COLD` and `SPU_ALWAYS_INLINE`
+   qualifiers in `runtime/spu/spu_context.h`. Replace bare
+   `__attribute__((noinline, cold))` on the six cold LS probe helpers with
+   `SPU_NOINLINE_COLD`. Mark `spu__ls_swap`, `spu_ls_load16`, `spu_ls_read128`,
+   `spu_ls_store16`, and `spu_ls_write128` with `SPU_ALWAYS_INLINE`. Fork test
+   `tools/test_spu_ls_inline.py` verifies scalar and SSSE3 paths for
+   `SPU_LS_PROBES=0` and `SPU_LS_PROBES=1`, emitted assembly with zero hot LS
+   calls, unused `-O0` compilation, and 7 mutants on Windows `clang-cl`, Linux
+   `gcc`, and Linux `clang`.
+2. Vendor carry in `vendor/ps3recomp/runtime/spu/spu_context.h`: apply the fork
+   qualifier changes and move the game-only M42 PM store-commit bridge out of
+   `spu_ls_write128` into `static inline SPU_NOINLINE_COLD void spu_ls_write_pm_commit(spu_context* ctx, const uint8_t* p)`
+   (guarded with `#pragma GCC diagnostic ignored "-Wattributes"` on GCC so
+   unused `-O0` translation units do not emit references to `vm_base` or
+   `spu_lockline_*`). Check `lsa == 0x12F0u` first in the cold guard so
+   compile-time constant stores (`lsa != 0x12F0`) fold out the guard completely
+   and dynamic stores test only `lsa == 0x12F0u` on the hot path.
+   `spu_ls_read128`, `spu_ls_load16`, and `spu_ls_store16` keep their existing
+   SSSE3 `_mm_shuffle_epi8` fast paths and out-of-line probe helpers.
+
+Checks:
+- `python scripts/check_spu_ls_inline.py` (Windows `clang-cl`, Linux Docker
+  `gcc`, Linux Docker `clang`): passes 4 functional configurations
+  (`SPU_LS_PROBES=0/1` x `SPU_SIMD=0/1`), M42 PM store-commit bridge checks,
+  emitted-code check (zero out-of-line hot LS calls, out-of-line
+  `spu_ls_write_pm_commit`, zero `0x12F0` checks in constant-offset stores),
+  unused `-O0` link check without M42 hooks, and 8/8 mutants killed.
+- Existing SPU and observer checks on Windows `clang-cl` and Linux Docker
+  `mv-ci-linux:latest`: `scripts/check_spu_interp_dispatch.py`,
+  `scripts/check_spu_simd_helpers.py`, `scripts/check_spu_inplace_merge.py`,
+  `scripts/check_task_exit_source.py`, and
+  `scripts/check_native_atomic_observer.py --mutants --syntax`.
+- `python scripts/check_docs.py` and `python scripts/check_repository.py`.
+
+Measured result: measured together with the SPU drain host diet in chain
+`w6-sd` (base `87823f20`, 4 pairs, 8 rides): ride p50 19.67 to 19.18 ms
+(-0.50 ms, t -0.87), race scene 23.14 to 22.51 ms (-0.63 ms, t -0.54),
+ride without death cam 20.25 to 19.71 ms (-0.54 ms, t -0.67); no regression.
+
 ## SPU drain call: less host work in the slow path
 
 A lifted guest function call ends in `spu_drain_call` in
@@ -6422,10 +6507,14 @@ Checks:
   `scripts/check_spu_mfc_registry.py`, `scripts/check_spu_inplace_merge.py`,
   `scripts/check_docs.py`, and `scripts/check_repository.py`.
 
-Fork carry: branch `perf/spu-host-diet` in `robbe1912/ps3recomp` (draft PR #48,
-base `combined` `da01a9e1`), commits `2fe05e6f` (lean drain call slow path),
-`ca76b268` (depth guard stack frame), `16651bcb` (skip drain gate on resolver
-hops), and `d477fc64` (non-x86 `spu_sf_csr_is_spu` stub).
+Fork carry: branch `perf/spu-host-diet` in `robbe1912/ps3recomp` (fork PR #48,
+base `combined` `da01a9e1`, merged into `combined` as `c8c20497`), commits
+`2fe05e6f` (lean drain call slow path), `ca76b268` (depth guard stack frame),
+`16651bcb` (skip drain gate on resolver hops), and `d477fc64` (non-x86
+`spu_sf_csr_is_spu` stub).
 
-Measured result: none. No game frame time is measured yet. The benchmark
-gives host nanoseconds per call only.
+Measured result: measured together with PR #513 in chain `w6-sd` (base
+`87823f20`, 4 pairs, 8 rides): ride p50 19.67 to 19.18 ms (-0.50 ms, t -0.87),
+race scene 23.14 to 22.51 ms (-0.63 ms, t -0.54), ride without death cam 20.25
+to 19.71 ms (-0.54 ms, t -0.67); no regression. The microbenchmark gives host
+nanoseconds per call only.
