@@ -22,7 +22,7 @@ The game ELF is a private input, so CI runs without --elf.
 import argparse
 import array
 import bisect
-from collections import defaultdict
+from collections import Counter, defaultdict
 import hashlib
 import json
 import os
@@ -83,7 +83,7 @@ DS_FORM = {58, 62}
 PSQ = {56, 57, 60, 61}
 NO_INDEX = {597, 725}  # lswi and stswi hold a byte count in the field of the index register
 LOAD_STORE = ("l", "st", "dcb", "icbi", "eciw", "ecow")
-ADDRESS_WINDOW = 0x40  # offsets that code adds to an address from addi rD, r2, d
+
 
 
 class Elf:
@@ -172,53 +172,137 @@ def touches_word(start, width, displacement):
 
 def reaches(hit, displacement):
     """Does a load or a store with the TOC as base register touch the word at the displacement?"""
-    _, mnemonic, field, width = hit
-    if mnemonic == "addis":
-        # addis rD, r2, 0 gives the TOC address. Any other value lies more than 32 KiB away.
-        return field == 0
+    _, _, field, width = hit
     return touches_word(field, width, displacement)
 
 
-def formed(elf, starts, hit, displacement):
-    """addi/addic/addic. rD, r2, d makes an address. Does a load or a store of
-    the rest of the function through rD (or a register copied from rD) touch the
-    word? Unresolved indexed accesses through a derived register return True so
-    the gate never certifies a sole reader on an incomplete scan."""
-    address, _, field, _ = hit
-    target = elf.word(address) >> 21 & 0x1F
-    following = bisect.bisect_right(starts, address)
-    end = min(starts[following], address + 0x4000) if following < len(starts) else address + 0x4000
-    if target == 0:  # r0 is no base register in the D form: an indexed access is possible
-        return True
-    derived = {target}
-    for other in range(address + 4, end, 4):
-        word = elf.word(other)
-        opcode = word >> 26
-        ra = word >> 16 & 0x1F
-        rt = word >> 21 & 0x1F
-        rb = word >> 11 & 0x1F
-        # Track register copies (mr rA, rS is ori/or rA, rS, rS -> opcode 31, xo 444).
-        if opcode == 31 and (word >> 1 & 0x3FF) == 444 and rt == rb and rt in derived:
-            derived.add(ra)
-            continue
-        if opcode == 31 and (ra in derived or (rb in derived and (word >> 1 & 0x3FF) not in NO_INDEX)):
-            # Indexed load/store through a TOC-derived register: cannot bound statically.
-            xo = word >> 1 & 0x3FF
-            if xo in (23, 55, 87, 119, 151, 183, 215, 247, 279, 311, 343, 375, 407, 439,
-                      535, 567, 599, 631, 663, 695, 727, 759, 341, 373, 21, 53, 149, 181):
-                return True
-        if ra not in derived:
-            continue
-        if opcode in D_FORM and opcode not in (12, 13, 14, 15):
-            offset = sign16(word & 0xFFFF)
-            width = (32 - rt) * 4 if opcode in MULTIPLE else (8 if opcode in DOUBLE else 4)
-        elif opcode in DS_FORM:
-            _, offset, width = decode_ds(word)
-        else:
-            continue
-        if touches_word(field + offset, width, displacement):
-            return True
-    return False
+ONE_STEP = 0x8000  # one addi step bridges at most this distance
+WINDOW = 0x1000  # the tracking keeps an address within this distance of the word
+# D-form instructions that make a new value in a register from rA and a 16-bit field. Each
+# can move a TOC address, so the pass reports one that reads a kept address.
+OTHER_ARITHMETIC = {7: "mulli", 8: "subfic", 24: "ori", 25: "oris", 26: "xori", 27: "xoris",
+                    28: "andi.", 29: "andis."}
+# X-form instructions that read a register and make no new value in a register: the result
+# is a CR field, or none. Every other X-form instruction that reads a kept address makes a
+# new value from it, or accesses memory through it, so the pass reports it.
+SAFE_31 = {"cmpw", "cmpd", "cmplw", "cmpld", "tw", "td",
+           "mtcrf", "mtocrf", "mtcr", "mtmsr", "mtmsrd", "mtsr", "mtsrin"}
+MNEMONICS = {}
+OPERANDS = {}
+
+
+def near_values(kept, register, displacement):
+    """The kept addresses of a register within WINDOW of the word."""
+    return {value for value in kept.get(register, ()) if abs(value - displacement) <= WINDOW}
+
+
+def root_offset(word):
+    """The register and the offset from the TOC that an instruction gives, when it makes an
+    address from r2: addi, addic, addic., addis, and mr (or rA, r2, r2). None otherwise."""
+    opcode, rt, ra, rb = word >> 26, word >> 21 & 0x1F, word >> 16 & 0x1F, word >> 11 & 0x1F
+    if opcode in (12, 13, 14) and ra == 2:
+        return rt, sign16(word & 0xFFFF)
+    if opcode == 15 and ra == 2:
+        return rt, sign16(word & 0xFFFF) << 16
+    if opcode == 31 and (word >> 1 & 0x3FF) == 444 and not word & 1 and rt == 2 and rb == 2:
+        return ra, 0  # or rA, r2, r2: rA is in the RA field, r2 in the RT and RB fields
+    return None
+
+
+def mnemonic_of(decoder, word, address):
+    """The mnemonic of one instruction, or None when the decoder is absent or does not know
+    the instruction. Such an instruction can be a load or a store: the caller keeps it.
+    The decode of a word does not depend on its address, so each word decodes once."""
+    if word not in MNEMONICS:
+        instruction = (next(decoder.disasm(word.to_bytes(4, "big"), address), None)
+                       if decoder else None)
+        MNEMONICS[word] = instruction.mnemonic if instruction else None
+    return MNEMONICS[word]
+
+
+def decode_operands(decoder, word, address):
+    """The mnemonic and the numbers of the GPR operands of one X-form instruction, or
+    (None, []) when the decoder is absent or does not know the instruction. The decoder
+    must give the operands. Each word decodes once for each state of the decoder."""
+    key = (word, decoder is not None)
+    if key not in OPERANDS:
+        import capstone
+        mnemonic, registers = None, []
+        instruction = (next(decoder.disasm(word.to_bytes(4, "big"), address), None)
+                       if decoder else None)
+        if instruction is not None:
+            mnemonic = instruction.mnemonic
+            for operand in instruction.operands:
+                if operand.type == capstone.CS_OP_REG:
+                    name = decoder.reg_name(operand.reg) or ""
+                    if name.startswith("r"):  # a GPR: not a VR, FPR, CR or SPR operand
+                        registers.append(int(name[1:]))
+        OPERANDS[key] = mnemonic, registers
+    return OPERANDS[key]
+
+
+def track(decoder, function, words, displacement):
+    """One tracking pass along the address order of a function, for the word at `displacement`
+    from the TOC. A register keeps each address from the TOC that an addi, addic, addis or mr
+    gives it from r2 (a root, kept at any distance: one addi step from it can reach the word)
+    and each address that an addi, addic, addis or mr gives it from such a register within
+    WINDOW of the word. The sweeps stop when nothing changes (three at most), so a backward
+    branch sees the end of the function. A definition of a register by another instruction is
+    not a kill: the pass can report an access that runs with another value in the register,
+    never miss one with a kept value. Returns the D and DS form accesses that reach the word,
+    and the indexed or paired accesses through a register with a kept address within WINDOW
+    of the word (their index can reach any word)."""
+    kept, hits, unresolved, root_values = {2: {0}}, set(), set(), defaultdict(set)
+    for _ in range(3):
+        before = {reg: set(values) for reg, values in kept.items()}
+        for index, word in enumerate(words):
+            address, opcode, rt, ra, rb = (function + 4 * index, word >> 26, word >> 21 & 0x1F,
+                                           word >> 16 & 0x1F, word >> 11 & 0x1F)
+            # In a D-form instruction a base register of 0 is no base, and 2 is the TOC (scan 2).
+            near = near_values(kept, ra, displacement) if ra > 2 else set()
+            direct_form = opcode in D_FORM and opcode > 15
+            copy = opcode == 31 and rt == rb and (word >> 1 & 0x3FF) == 444  # mr rA, rS
+            if near and (direct_form or opcode in DS_FORM):
+                if direct_form:
+                    offset = sign16(word & 0xFFFF)
+                    width = (32 - rt) * 4 if opcode in MULTIPLE else (8 if opcode in DOUBLE else 4)
+                else:
+                    _, offset, width = decode_ds(word)
+                if any(touches_word(value + offset, width, displacement) for value in near):
+                    hits.add(address)
+            elif near and opcode in PSQ:
+                unresolved.add((address, "paired single"))
+            elif near and opcode in OTHER_ARITHMETIC:
+                unresolved.add((address, OTHER_ARITHMETIC[opcode]))
+            elif opcode == 31 and not copy and any(
+                    near_values(kept, register, displacement) for register in {rt, ra, rb} - {2}):
+                mnemonic, registers = decode_operands(decoder, word, address)
+                if mnemonic is None:
+                    unresolved.add((address, "undecoded"))
+                elif (mnemonic.rstrip(".") not in SAFE_31
+                      and any(near_values(kept, register, displacement) for register in registers)):
+                    unresolved.add((address, mnemonic))
+            root = root_offset(word)
+            if root is not None:
+                register, values = root[0], {root[1]}
+                root_values[register].add(root[1])
+            elif opcode in (12, 13, 14) and ra in kept:
+                register, values = rt, {value + sign16(word & 0xFFFF) for value in kept[ra]}
+            elif opcode == 15 and ra in kept:
+                register, values = rt, {value + (sign16(word & 0xFFFF) << 16) for value in kept[ra]}
+            elif copy and rt in kept:
+                register, values = ra, kept[rt] | root_values[rt]
+            else:
+                continue
+            # A root value stays whatever its distance: one addi step from it can reach the
+            # word. Any other value stays only within WINDOW of the word, so the sets stay
+            # small. The limit: a second step from a far value is not tracked.
+            kept.setdefault(register, set()).update(
+                value for value in values
+                if abs(value - displacement) <= WINDOW or value in root_values[register])
+        if kept == before:
+            break
+    return sorted(hits), sorted(unresolved)
 
 
 def check_sites(path):
@@ -226,6 +310,7 @@ def check_sites(path):
     import capstone
 
     decode = capstone.Cs(capstone.CS_ARCH_PPC, capstone.CS_MODE_64 | capstone.CS_MODE_BIG_ENDIAN)
+    decode.detail = True
     elf = Elf(path)
     assert set(elf.descriptors().values()) == {TOC, OTHER_TOC}, "the descriptors hold other TOC values"
     starts, names = elf.functions()
@@ -271,7 +356,7 @@ def check_sites(path):
     def in_non_exec_section(va):
         return any(start <= va < end for start, end in non_exec_sections)
 
-    hits, unknown, callers = [], [], defaultdict(set)
+    hits, unknown, callers, roots = [], [], defaultdict(set), defaultdict(set)
     for segment in elf.loads:
         if not segment[1] & 1:  # PF_X
             continue
@@ -282,7 +367,10 @@ def check_sites(path):
                 continue
             base = word >> 16 & 0x1F  # RA: the base register of the D, DS and W forms
             field = word & 0xFFFF
-            if opcode in D_FORM and base == 2:
+            root = root_offset(word) if starts[0] <= address else None  # before it: no function
+            if root is not None:
+                roots[owner(address)].add(root)
+            if opcode in D_FORM and opcode > 15 and base == 2:
                 displacement = sign16(field)
                 rt = word >> 21 & 0x1F
                 width = (32 - rt) * 4 if opcode in MULTIPLE else (8 if opcode in DOUBLE else 4)
@@ -291,16 +379,30 @@ def check_sites(path):
                 mnemonic, displacement, width = decode_ds(word)
                 hits.append((address, mnemonic, displacement, width))
             elif opcode in PSQ and base == 2:
-                unknown.append(address)
+                unknown.append((address, "paired single"))
             elif opcode == 31 and (base == 2 or (word >> 11 & 0x1F == 2 and word >> 1 & 0x3FF not in NO_INDEX)):
-                instruction = next(decode.disasm(word.to_bytes(4, "big"), address), None)
-                if instruction and instruction.mnemonic.startswith(LOAD_STORE):
-                    unknown.append(address)
+                mnemonic = mnemonic_of(decode, word, address)
+                if mnemonic is None or mnemonic.startswith(LOAD_STORE):
+                    unknown.append((address, mnemonic or "undecoded"))
             elif opcode in (16, 18):
                 li = word & 0x3FFFFFC
                 callers[owner(address + (li - 0x4000000 if li >= 0x2000000 else li))].add(owner(address))
     # An indexed access reaches any word: its address is not in the instruction.
-    assert not unknown, f"unresolved indexed or paired load/store uses r2: {[f'0x{a:06X}' for a in unknown]}"
+    assert not unknown, ("unresolved indexed or paired load/store uses r2: "
+                         f"{[f'0x{a:06X} {m}' for a, m in unknown[:24]]}")
+
+    # 2b. A register that holds a TOC-relative address hides r2 from the access instruction:
+    # addi r3, r2, 0x6EF0; addi r3, r3, 4; then lfs f0, -4(r3). For each word, each function
+    # with a root less than 32 KiB from the word runs the tracking pass (see track): one
+    # addi step can bridge that distance. Limit: a root farther away needs two steps.
+    def function_end(function):
+        following = bisect.bisect_right(starts, function)
+        return starts[following] if following < len(starts) else next(
+            segment[3] + segment[5] for segment in elf.loads
+            if segment[3] <= function < segment[3] + segment[5])
+
+    def function_words(function):
+        return elf.words_range(function, function_end(function) - function)
 
     # The TOC of a function is the TOC of its descriptor, else the TOC of its callers.
     tocs = dict(elf.descriptors())
@@ -318,32 +420,46 @@ def check_sites(path):
         TOC counts for both: the import stubs hold no such instruction."""
         readers = []
         for base in (TOC, OTHER_TOC):
+            displacement = word - base
             for hit in hits:
                 function = owner(hit[0])
                 if function in tocs and tocs[function] != base:
                     continue
-                displacement = word - base
-                if hit[1] in ("addi", "addic", "addic."):
-                    reached = (0 <= displacement - hit[2] <= ADDRESS_WINDOW
-                               and formed(elf, starts, hit, displacement))
-                else:
-                    reached = reaches(hit, displacement)
-                if reached:
+                if reaches(hit, displacement):
                     readers.append(hit[0])
-        return sorted(readers)
+            near = 0
+            for function, function_roots in roots.items():
+                if function in tocs and tocs[function] != base:
+                    continue
+                if not any(abs(offset - displacement) < ONE_STEP for _, offset in function_roots):
+                    continue  # every root is more than one addi step from the word (limit)
+                near += 1
+                found, rest = track(decode, function, function_words(function), displacement)
+                issues.extend(f"0x{word:06X} from TOC 0x{base:06X}, 0x{address:06X} {name}, "
+                              f"function 0x{function:06X}" for address, name in rest)
+                readers.extend(found)
+            print(f"  0x{word:06X} from TOC 0x{base:06X}: {near} functions with a root less than "
+                  f"32 KiB from the word tracked, {len(roots)} functions hold a root")
+        return sorted(set(readers))
 
     # 3. Each word has the sites of the table as its only readers.
     expected = defaultdict(list)
     for address, _, word, _ in SITES:
         expected[word].append(address)
     assert set(expected) == {site[2] for site in SITES}, "two sites share a word in the table"
+    issues = []
     for word, sites in expected.items():
         readers = readers_of(word)
         assert readers == sorted(sites), (
             f"0x{word:06X}: the readers are {[f'0x{a:06X}' for a in readers]}, "
             f"the sites are {[f'0x{a:06X}' for a in sorted(sites)]}")
+    assert not issues, (f"{len(issues)} instructions read a kept TOC address in a way that the pass "
+                        f"does not track: {dict(Counter(issue.split(', ')[1].rsplit(' ', 1)[1] for issue in issues))}, "
+                        f"{issues[:40]}")
     print(f"PASS: each of the eight words has its sites as the only readers; {len(hits)} r2 instructions, "
-          f"{len(tocs)} functions with a TOC")
+          f"{len(tocs)} functions with a TOC, {len(roots)} functions with a root of a TOC-relative "
+          f"address, each root less than 32 KiB from a word is tracked, and no instruction reads "
+          f"a kept address in a way that the pass does not track")
 
     # 3b. The vehicle sub-step word GOT 0xE915B8: it lies in a section with
     # SHF_WRITE, it holds 479.2f, and its only reader with the TOC as base
@@ -418,11 +534,70 @@ def check_sites(path):
     return [site[2] for site in SITES[7:]]
 
 
+def track_self_test():
+    """The tracking pass on fifteen hand-made instructions: a root, a second addi step, a
+    negative displacement, a copy of the TOC, an indexed access, a far root with one addi
+    step, and a far root with two addi steps through far values (the limit)."""
+    d_form, x_form, or_ = 48 << 26, 31 << 26, (31 << 26) | (444 << 1)
+    words = [
+        (14 << 26) | (3 << 21) | (2 << 16) | 0x6EF0,          # addi r3, r2, 0x6EF0
+        (14 << 26) | (3 << 21) | (3 << 16) | 4,               # addi r3, r3, 4
+        d_form | (3 << 16) | 0xFFFC,                          # lfs f0, -4(r3): reaches 0x6EF0
+        d_form | (1 << 21) | (3 << 16),                       # lfs f1, 0(r3): reaches 0x6EF0 and 0x6EF4
+        or_ | (2 << 21) | (4 << 16) | (2 << 11),              # mr r4, r2
+        (14 << 26) | (4 << 21) | (4 << 16) | 0x6EF0,          # addi r4, r4, 0x6EF0
+        (32 << 26) | (5 << 21) | (4 << 16),                   # lwz r5, 0(r4): reaches 0x6EF0
+        x_form | (5 << 21) | (4 << 16) | (6 << 11) | (23 << 1),  # lwzx r5, r4, r6: unresolved
+        (14 << 26) | (7 << 21) | (2 << 16) | 0x100,           # addi r7, r2, 0x100: a far root
+        (14 << 26) | (7 << 21) | (7 << 16) | 0x6DF0,          # addi r7, r7, 0x6DF0: 0x6EF0
+        d_form | (2 << 21) | (7 << 16),                       # lfs f2, 0(r7): reaches 0x6EF0
+        (14 << 26) | (8 << 21) | (2 << 16) | 0x200,           # addi r8, r2, 0x200: a far root
+        (14 << 26) | (8 << 21) | (8 << 16) | 0x3000,          # addi r8, r8, 0x3000: 0x3200, far
+        (14 << 26) | (8 << 21) | (8 << 16) | 0x3CF0,          # addi r8, r8, 0x3CF0: 0x6EF0 on the path
+        d_form | (3 << 21) | (8 << 16),                       # lfs f3, 0(r8): the limit, not a hit
+    ]
+    base = 0x1000
+    assert root_offset(words[0]) == (3, 0x6EF0) and root_offset(words[4]) == (4, 0), "root offsets"
+    assert root_offset(or_ | (2 << 21) | (4 << 16) | (5 << 11)) is None, "or r4, r2, r5 is not mr"
+    hits, unresolved = track(None, base, words, 0x6EF0)
+    assert hits == [base + 8, base + 12, base + 24, base + 40], hits
+    assert unresolved == [(base + 28, "undecoded")], unresolved
+    # The second sweep also reports lfs f0, -4(r3) for 0x6EF4: r3 can hold 0x6EF8 there in
+    # the order of the addresses. The pass reports such an access and never misses one.
+    hits, unresolved = track(None, base, words, 0x6EF4)
+    assert hits == [base + 8, base + 12] and unresolved == [(base + 28, "undecoded")], (hits, unresolved)
+    # With the decoder: the shift amount and the vector register of an instruction are not GPR
+    # operands, a load through a kept address stays unresolved, and a compare is safe.
+    import capstone
+    decoder = capstone.Cs(capstone.CS_ARCH_PPC, capstone.CS_MODE_64 | capstone.CS_MODE_BIG_ENDIAN)
+    decoder.detail = True
+
+    def x(*fields):  # one X-form word from its RT, RA and RB fields and its opcode
+        return x_form | (fields[0] << 21) | (fields[1] << 16) | (fields[2] << 11) | (fields[3] << 1)
+
+    assert decode_operands(decoder, words[7], base) == ("lwzx", [5, 4, 6]), "lwzx operands"
+    assert decode_operands(decoder, x(9, 4, 6, 824), base) == ("srawi", [4, 9]), \
+        "the shift amount is not a register operand"
+    assert decode_operands(decoder, x(2, 0, 11, 103), base) == ("lvx", [11]), \
+        "a vector register is not a GPR operand"
+    hits, unresolved = track(decoder, base, words, 0x6EF0)
+    assert hits == [base + 8, base + 12, base + 24, base + 40] and unresolved == [(base + 28, "lwzx")], \
+        (hits, unresolved)
+    # A compare and a vector load through a kept address: the compare is safe, the load is
+    # reported, also with a vector register in the RT field.
+    root = (14 << 26) | (4 << 21) | (2 << 16) | 0x6EF0  # addi r4, r2, 0x6EF0
+    hits, unresolved = track(decoder, base, [root, x(0, 4, 9, 0), x(2, 0, 4, 103)], 0x6EF0)
+    assert not hits and unresolved == [(base + 8, "lvx")], (hits, unresolved)
+    print("PASS: the tracking pass reaches a word through addi, a second addi step, mr and one "
+          "addi step from a far root, and reports an indexed access")
+
+
 def main():
     parser = argparse.ArgumentParser(description="Check the frame-time natives and their eight time words.")
     parser.add_argument("--elf", type=Path,
                         help="Also decode the twelve sites of this ELF and prove the readers of the eight words")
     args = parser.parse_args()
+    track_self_test()
     words = list(TICKER_WORDS)
     if args.elf is not None:
         words = check_sites(args.elf)

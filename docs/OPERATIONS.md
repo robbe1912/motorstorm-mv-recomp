@@ -585,10 +585,21 @@ with forced frame times at both baselines, the base arm, the T1 log, the
 fixed step with its frame pacing and the vehicle sub-step word with its log
 line. Mutants of each rule must fail. The command
 with `--elf <debug ELF>` also decodes the twelve sites of the 1/30 s and 1/60 s
-constants and proves that each of the eight words has its sites as the only
-instructions that reach it with the TOC as base register, and it proves that
-GOT `0xE915B8` lies in a section with `SHF_WRITE` and that the `lfs` at
-`0x8A36A4` is its only reader.
+constants and proves that each of the eight words, GOT `0xE915B8` and GOT
+`0xE915B0` has its site as the only reader. It proves this for each load or
+store with the TOC as base register. It also proves it for each access through
+a register that holds an address made from the TOC by `addi`, `addis` or `mr`:
+the pass follows each function with such a root less than 32 KiB from the word.
+The pass reports each instruction that reads such an address and that it does
+not follow: an indexed or paired access, a load or a store, or an arithmetic
+instruction. The gate fails when the pass reports one. It also proves that
+`0xE915B8` lies in a section with `SHF_WRITE`. Limits of the pass: a pointer
+loaded from memory, a root 32 KiB or more from the word, an indexed access
+through a TOC address 4 KiB or more from the word, a second `addi` step from a
+value that is far from the word, a TOC switch inside a function, and an
+instruction of opcode 4 (vector arithmetic). The pass follows no definition of
+a register. It can report an access that runs with another value in the
+register. It does not miss one with a kept value.
 
 The death cam sets the time rate of TimeMode A to 0.2 for its slow motion
 (`GagActionDeathCam::Update`, store 0x19A75C). The destructor of the action sets
