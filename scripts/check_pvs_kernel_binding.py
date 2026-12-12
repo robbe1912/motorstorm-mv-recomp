@@ -66,6 +66,7 @@ STOP_LOG_ASSERTIONS = (
     'stop-log-env',
     'stop-log-exact-1',
     'stop-log-reach',
+    'stop-log-binding',
     'note-stop-guard',
     'print-stop-sites-guard',
     'stop-table-capacity',
@@ -240,6 +241,77 @@ PVS_STOP_LOG_MUTANTS = {
         'stop-log-exact-1',
         'return text && !std::strcmp(text, "1") ? 1u : 0u;',
         'return text && !std::strcmp(text, "1") || true ? 1u : 0u;',
+    ),
+    'return-before-print': (
+        'print-stop-sites-guard',
+        'void report() {',
+        'void report() {\n    return;',
+    ),
+    'return-before-note': (
+        'note-stop-guard',
+        'void ran(const spu_context* ctx, const MotorstormPvsState& state) {',
+        'void ran(const spu_context* ctx, const MotorstormPvsState& state) {\n    return;',
+    ),
+    'uninvoked-print-lambda': (
+        'print-stop-sites-guard',
+        'if (stop_log()) print_stop_sites();',
+        'auto unused = [] { if (stop_log()) print_stop_sites(); };',
+    ),
+    'unused-print-local-class': (
+        'print-stop-sites-guard',
+        'if (stop_log()) print_stop_sites();',
+        'struct Unused { static void emit() { if (stop_log()) print_stop_sites(); } };',
+    ),
+    'uninvoked-note-lambda': (
+        'note-stop-guard',
+        'if (stop_log()) note_stop(*ctx, state);',
+        'auto unused = [&] { if (stop_log()) note_stop(*ctx, state); };',
+    ),
+    'note-branch-in-other-function': (
+        'note-stop-guard',
+        'void ran(const spu_context* ctx, const MotorstormPvsState& state) {',
+        'void ran(const spu_context*, const MotorstormPvsState&) {}\n'
+        'void unused_ran(const spu_context* ctx, const MotorstormPvsState& state) {',
+    ),
+    'constant-guard-macro': (
+        'stop-log-binding',
+        'void print_stop_sites();',
+        '#define stop_log() 0\nvoid print_stop_sites();',
+    ),
+    'constant-guard-local': (
+        'stop-log-binding',
+        'if (stop_log()) print_stop_sites();',
+        'const auto stop_log = [] { return true; };\n        if (stop_log()) print_stop_sites();',
+    ),
+    'preprocessor-disables-note': (
+        'stop-log-binding',
+        'if (stop_log()) note_stop(*ctx, state);',
+        '\n#if 0\n        if (stop_log()) note_stop(*ctx, state);\n#endif',
+    ),
+    'while-false-hides-note': (
+        'note-stop-guard',
+        'if (stop_log()) note_stop(*ctx, state);',
+        'while (false) { if (stop_log()) note_stop(*ctx, state); }',
+    ),
+    'constexpr-false-hides-note': (
+        'note-stop-guard',
+        'if (stop_log()) note_stop(*ctx, state);',
+        'if constexpr (false) { if (stop_log()) note_stop(*ctx, state); }',
+    ),
+    'parenthesized-false-hides-note': (
+        'note-stop-guard',
+        'if (stop_log()) note_stop(*ctx, state);',
+        'if ((false)) { if (stop_log()) note_stop(*ctx, state); }',
+    ),
+    'extra-parenthesized-note-call': (
+        'note-stop-guard',
+        'if (stop_log()) note_stop(*ctx, state);',
+        'if (stop_log()) note_stop(*ctx, state);\n        (note_stop)(*ctx, state);',
+    ),
+    'wrong-note-arguments': (
+        'note-stop-guard',
+        'if (stop_log()) note_stop(*ctx, state);',
+        'if (stop_log()) note_stop(*ctx, MotorstormPvsState{});',
     ),
 }
 # Harmless edits of the adapter: renames of local names, whitespace, comments and literals that
@@ -473,14 +545,78 @@ def cpp_tokens(source):
     return [(kind, text) for kind, text, _, _ in lex_cpp(source)]
 
 
-def code_tokens_with_spans(source):
-    """The code tokens of source and their (start, end) spans in source."""
+AUDITED_MACRO_NAMES = frozenset({
+    'stop_log', 'note_stop', 'print_stop_sites', 'stop_name', 'ran', 'report',
+    'StopSite', 'g_stop_sites', 'g_stop_other', 'MOTORSTORM_PVS_EXIT_STOP',
+    'fprintf', 'stderr', 'getenv', 'strcmp', 'std', 'if', 'else', 'for', 'while', 'return',
+})
+CONDITIONAL_DIRECTIVES = frozenset({'if', 'ifdef', 'ifndef', 'elif', 'else', 'endif'})
+
+
+def scan_preprocessor(lexed):
+    """Extract preprocessor directives from lexed tokens and the set of token indices they occupy."""
+    directives, pp_indices = [], set()
+    at_line_start = True
+    i, n = 0, len(lexed)
+    while i < n:
+        kind, text, _, _ = lexed[i]
+        if kind == 'space':
+            if '\n' in LINE_SPLICE.sub('', text):
+                at_line_start = True
+            i += 1
+            continue
+        if kind == 'comment':
+            i += 1
+            continue
+        if at_line_start and kind == 'punct' and text == '#':
+            words = []
+            pp_indices.add(i)
+            i += 1
+            while i < n:
+                k2, t2, _, _ = lexed[i]
+                if k2 == 'space' and '\n' in LINE_SPLICE.sub('', t2):
+                    at_line_start = True
+                    i += 1
+                    break
+                pp_indices.add(i)
+                if k2 not in ('space', 'comment'):
+                    words.append(t2)
+                i += 1
+            directives.append(words)
+            continue
+        at_line_start = False
+        i += 1
+    return directives, pp_indices
+
+
+def assert_preprocessor(directives):
+    """Reject conditional preprocessing and any macro redefining an audited name."""
+    for words in directives:
+        if not words:
+            continue
+        cmd = words[0]
+        assert cmd not in CONDITIONAL_DIRECTIVES, (
+            f'stop-log-binding: conditional preprocessing #{cmd} is not allowed in the audited adapter')
+        if cmd in ('define', 'undef') and len(words) >= 2:
+            assert words[1] not in AUDITED_MACRO_NAMES, (
+                f'stop-log-binding: preprocessor #{cmd} replaces audited name {words[1]}')
+
+
+def code_tokens_from_lexed(lexed, pp_indices):
+    """The C++ code tokens and their (start, end) spans, excluding whitespace, comments and directives."""
     tokens, spans = [], []
-    for kind, text, start, end in lex_cpp(source):
-        if kind not in ('space', 'comment'):
+    for idx, (kind, text, start, end) in enumerate(lexed):
+        if kind not in ('space', 'comment') and idx not in pp_indices:
             tokens.append(text)
             spans.append((start, end))
     return tokens, spans
+
+
+def code_tokens_with_spans(source):
+    """The code tokens of source and their (start, end) spans in source."""
+    lexed = lex_cpp(source)
+    _, pp_indices = scan_preprocessor(lexed)
+    return code_tokens_from_lexed(lexed, pp_indices)
 
 
 def code_tokens(source):
@@ -741,20 +877,109 @@ def one_free_definition(tokens, flat, return_type, name, param_specs, tag, label
     return found[0]
 
 
-DISABLED_CONDITIONS = ('false', '0', '0u', '0ul')
+ZERO_LITERALS = frozenset({'false', '0', '0u', '0U', '0l', '0L', '0ul', '0UL', '0ull', '0ULL', 'nullptr'})
+INT_LITERAL_RE = re.compile(r'^(?:0[xX][0-9a-fA-F\']+|[0-9][0-9\']*)[uUlL]*$')
 
 
-def disabled_hit(tokens, target):
-    """True when a statement with an always-false condition (`if (false)`, `if (0)`) encloses target."""
-    for k, tok in enumerate(tokens):
-        if tok != 'if' or k + 4 > len(tokens):
-            continue
-        if tokens[k + 1] != '(' or tokens[k + 3] != ')' or tokens[k + 2] not in DISABLED_CONDITIONS:
-            continue
-        stmt = k + 4
-        if stmt <= target < statement_end(tokens, stmt):
-            return True
-    return False
+def paren_free(cond):
+    """Strip matching outer parentheses from a token list."""
+    while len(cond) > 1 and cond[0] == '(' and cond[-1] == ')' and skip_parens(cond, 0) == len(cond):
+        cond = cond[1:-1]
+    return cond
+
+
+def is_nonzero_int(tok):
+    """True when tok is an integer literal with a nonzero value."""
+    if not INT_LITERAL_RE.match(tok):
+        return False
+    digits = tok.rstrip('uUlL').replace("'", '')
+    try:
+        return int(digits, 0) != 0
+    except ValueError:
+        return False
+
+
+def is_always_false(cond):
+    """True when cond is a constant false expression (`false`, `0`, `((false))`, `!true`)."""
+    c = paren_free(list(cond))
+    if len(c) == 1 and c[0] in ZERO_LITERALS:
+        return True
+    return len(c) >= 2 and c[0] == '!' and is_always_true(c[1:])
+
+
+def is_always_true(cond):
+    """True when cond is a constant true expression (`true`, `1`, `!false`)."""
+    c = paren_free(list(cond))
+    if len(c) == 1 and (c[0] == 'true' or is_nonzero_int(c[0])):
+        return True
+    return len(c) >= 2 and c[0] == '!' and is_always_false(c[1:])
+
+
+def split_clauses(tokens, lo, hi, sep=';'):
+    """Split tokens[lo:hi] at depth zero by sep, keeping empty clauses."""
+    clauses, depth, start = [], 0, lo
+    for k in range(lo, hi):
+        tok = tokens[k]
+        if tok in ('(', '[', '{'):
+            depth += 1
+        elif tok in (')', ']', '}'):
+            depth -= 1
+        elif tok == sep and depth == 0:
+            clauses.append(tokens[start:k])
+            start = k + 1
+    clauses.append(tokens[start:hi])
+    return clauses
+
+
+def compound_sub_ranges(tokens, start):
+    """The (lo, hi, is_dead) body ranges of a compound statement at start; empty for other statements."""
+    tok = tokens[start]
+    if tok == '{':
+        return [(start + 1, match_brace(tokens, start) - 1, False)]
+    if tok == 'do':
+        return [(start + 1, statement_end(tokens, start + 1), False)]
+    k = start + 1
+    if tok == 'if' and tokens[k:k + 1] == ['constexpr']:
+        k += 1
+    if tok not in ('if', 'while', 'for') or tokens[k:k + 1] != ['(']:
+        return []
+    close = skip_parens(tokens, k)
+    cond = tokens[k + 1:close - 1]
+    body_end = statement_end(tokens, close)
+    if tok == 'if':
+        ranges = [(close, body_end, is_always_false(cond))]
+        if tokens[body_end:body_end + 1] == ['else']:
+            else_end = statement_end(tokens, body_end + 1)
+            ranges.append((body_end + 1, else_end, is_always_true(cond)))
+        return ranges
+    if tok == 'while':
+        return [(close, body_end, is_always_false(cond))]
+    clauses = split_clauses(tokens, k + 1, close - 1, ';')
+    dead = len(clauses) >= 2 and bool(clauses[1]) and is_always_false(clauses[1])
+    return [(close, body_end, dead)]
+
+
+def assert_stmt_on_path(tokens, body, target_start, tag, what):
+    """Require target_start to be a reachable statement on the control-flow path of body (lo, hi)."""
+    lo, hi = body
+    while True:
+        for s, e in statements(tokens, lo, hi):
+            if s <= target_start < e:
+                break
+            if tokens[s] in JUMPS:
+                raise AssertionError(f'{tag}: {what} comes after a {tokens[s]} statement')
+        else:
+            raise AssertionError(f'{tag}: {what} is not on the statement path of its function')
+        if s == target_start:
+            return
+        sub = [r for r in compound_sub_ranges(tokens, s) if r[0] <= target_start < r[1]]
+        if not sub:
+            raise AssertionError(
+                f'{tag}: {what} sits inside a lambda, local class or expression, not on the statement path')
+        sub_lo, sub_hi, dead = sub[0]
+        if dead:
+            raise AssertionError(f'{tag}: {what} sits under an always-false condition')
+        lo, hi = sub_lo, sub_hi
 
 
 def block_of(tokens, header):
@@ -903,43 +1128,62 @@ def body_of(tokens, header):
     return tokens[lo:hi]
 
 
-def call_sites(tokens, name):
-    """Every call of name: name followed by '(' and not the 'void name' of a declaration."""
-    return [i for i, tok in enumerate(tokens)
-            if tok == name and tokens[i + 1:i + 2] == ['('] and tokens[i - 1:i] != ['void']]
+def helper_uses(tokens, flat, name):
+    """Every non-declaration, non-definition reference to free helper name in tokens.
+
+    Counts direct calls, parenthesized calls `(name)(...)`, and address-of references.
+    """
+    uses = []
+    for i, tok in enumerate(tokens):
+        if tok != name:
+            continue
+        if flat[i] and tokens[i - 1:i] == ['void'] and tokens[i + 1:i + 2] == ['(']:
+            close = skip_parens(tokens, i + 1)
+            k = close
+            while k < len(tokens) and tokens[k] in ('const', 'noexcept'):
+                k += 1
+            if k < len(tokens) and tokens[k] in ('{', ';'):
+                continue
+        uses.append(i)
+    return uses
 
 
 def split_args(tokens, lo, hi):
     """The comma-separated arguments of tokens[lo:hi] at depth one, as a list of token lists."""
-    args, depth, start = [], 0, lo
+    return [arg for arg in split_clauses(tokens, lo, hi, ',') if arg]
+
+
+def assert_no_stop_log_shadowing(tokens, body, fn_name):
+    """Reject any non-guard occurrence (such as a local variable or lambda) of stop_log in body."""
+    lo, hi = body
     for k in range(lo, hi):
-        tok = tokens[k]
-        if tok in ('(', '[', '{'):
-            depth += 1
-        elif tok in (')', ']', '}'):
-            depth -= 1
-        elif tok == ',' and depth == 0:
-            args.append(tokens[start:k])
-            start = k + 1
-    args.append(tokens[start:hi])
-    return [arg for arg in args if arg]
+        if tokens[k] != 'stop_log':
+            continue
+        if tokens[k - 2:k + 4] != GUARD:
+            raise AssertionError(
+                f'stop-log-binding: local declaration or non-guard use shadows stop_log() in {fn_name}()')
 
 
-def guarded_call(tokens, name, tag, inside=None):
-    """The index of the single call of name, guarded by `if (stop_log())` and reachable.
-
-    inside is an optional (lo, hi) range that must hold the call. Rejects a second call of name, a
-    call without the guard, and a call under an always-false condition.
-    """
-    sites = call_sites(tokens, name)
-    assert len(sites) == 1, f'{tag}: {name}() has {len(sites)} call sites, expected one'
-    at = sites[0]
-    direct = tokens[at - len(GUARD):at + 1] == GUARD + [name]
-    blocked = tokens[at - len(GUARD) - 1:at + 1] == GUARD + ['{', name]
-    assert direct or blocked, f'{tag}: {name}() does not run only when stop_log() is on'
-    assert not disabled_hit(tokens, at), f'{tag}: {name}() sits under an always-false condition'
-    if inside is not None:
-        assert inside[0] <= at < inside[1], f'{tag}: the call of {name}() left its block'
+def guarded_call_on_path(tokens, flat, name, expected_args, func_body, required_range, tag):
+    """Verify the single call of name() is directly guarded by if (stop_log()), has expected_args,
+    lies inside required_range, and is reachable on the statement path of func_body."""
+    uses = helper_uses(tokens, flat, name)
+    assert len(uses) == 1, f'{tag}: {name}() has {len(uses)} call sites, expected one'
+    at = uses[0]
+    assert func_body[0] <= at < func_body[1], f'{tag}: the call of {name}() is not in its expected function'
+    assert required_range[0] <= at < required_range[1], f'{tag}: the call of {name}() left its block'
+    assert tokens[at + 1:at + 2] == ['('], f'{tag}: {name} is not called directly'
+    close = skip_parens(tokens, at + 1)
+    got_args = split_args(tokens, at + 2, close - 1)
+    assert got_args == expected_args and tokens[close:close + 1] == [';'], (
+        f'{tag}: {name}() arguments {got_args} != {expected_args}')
+    if tokens[at - len(GUARD):at] == GUARD:
+        guard_start = at - len(GUARD)
+    elif tokens[at - len(GUARD) - 1:at] == GUARD + ['{'] and tokens[close + 1:close + 2] == ['}']:
+        guard_start = at - len(GUARD) - 1
+    else:
+        raise AssertionError(f'{tag}: {name}() does not run only when stop_log() is on')
+    assert_stmt_on_path(tokens, func_body, guard_start, tag, f'guarded {name}() call')
     return at
 
 
@@ -1052,23 +1296,46 @@ def assert_stop_table(tokens, capacity):
         'stop-site-order: the sort does not put the largest count first')
 
 
+RAN_PARAM_SPECS = (
+    (['const', 'spu_context', '*'], 'ctx'),
+    (['const', 'MotorstormPvsState', '&'], 'state'),
+)
+
+
 def audit_pvs_stop_log(source):
     """Audit the MS_NATIVE_PVS_STOP_LOG switch and stop table in pvs_kernel_adapter.cpp.
 
     Returns the fixed stop-table capacity.
     """
-    tokens = code_tokens(source)
+    lexed = lex_cpp(source)
+    directives, pp_indices = scan_preprocessor(lexed)
+    assert_preprocessor(directives)
+    tokens, _ = code_tokens_from_lexed(lexed, pp_indices)
     flat = namespace_flat(tokens)
     assert_stop_log(tokens, flat)
 
-    report = block_of(tokens, ['void', 'report', '('])
-    # The stop branch of ran(): note_stop() must sit inside the branch on the stop exit, so an edit
-    # that moves the call out of the branch, or that drops the branch, fails here.
-    branch, _ = one_token(
-        tokens, ['if', '(', 'state', '.', 'exit_kind', '==', 'MOTORSTORM_PVS_EXIT_STOP', ')'],
-        tag='note-stop-guard')
-    guarded_call(tokens, 'note_stop', 'note-stop-guard', inside=(branch, statement_end(tokens, branch)))
-    guarded_call(tokens, 'print_stop_sites', 'print-stop-sites-guard', inside=report)
+    report_body, _ = one_free_definition(
+        tokens, flat, ['void'], 'report', [], 'print-stop-sites-guard', 'void report()')
+    ran_body, ran_names = one_free_definition(
+        tokens, flat, ['void'], 'ran', RAN_PARAM_SPECS, 'note-stop-guard',
+        'void ran(const spu_context*, const MotorstormPvsState&)')
+    assert ran_names.get('ctx') and ran_names.get('state'), (
+        'note-stop-guard: ran() does not bind its context and state parameters')
+    assert_no_stop_log_shadowing(tokens, ran_body, 'ran')
+    assert_no_stop_log_shadowing(tokens, report_body, 'report')
+
+    # The stop branch of ran(): note_stop() must sit on the execution path inside the stop branch.
+    branch_pat = ['if', '(', ran_names['state'], '.', 'exit_kind', '==', 'MOTORSTORM_PVS_EXIT_STOP', ')']
+    branch_hits = find_tokens(tokens, branch_pat, start=ran_body[0], stop=ran_body[1])
+    assert len(branch_hits) == 1, 'note-stop-guard: ran() does not have one stop exit branch'
+    branch = branch_hits[0][0]
+    assert_stmt_on_path(tokens, ran_body, branch, 'note-stop-guard', 'the stop branch of ran()')
+    branch_then = (branch + len(branch_pat), statement_end(tokens, branch + len(branch_pat)))
+    guarded_call_on_path(
+        tokens, flat, 'note_stop', [['*', ran_names['ctx']], [ran_names['state']]],
+        ran_body, branch_then, 'note-stop-guard')
+    guarded_call_on_path(
+        tokens, flat, 'print_stop_sites', [], report_body, report_body, 'print-stop-sites-guard')
 
     caps = [env['cap'] for _, env in find_tokens(
         tokens, ['StopSite', 'g_stop_sites', '[', ('num', 'cap'), ']', '=', '{', '}'])]
