@@ -75,374 +75,8 @@ STOP_LOG_ASSERTIONS = (
     'stop-site-print',
     'stop-site-order',
 )
-# Mutants of src/motorstorm/pvs_kernel_adapter.cpp: (assertion name, current anchor, mutant text).
-PVS_STOP_LOG_MUTANTS = {
-    'stop-log-wrong-env': (
-        'stop-log-env',
-        'const char* text = std::getenv("MS_NATIVE_PVS_STOP_LOG");',
-        'const char* text = std::getenv("MS_NATIVE_PVS_LOG");',
-    ),
-    'stop-log-default-on': (
-        'stop-log-exact-1',
-        'return text && !std::strcmp(text, "1") ? 1u : 0u;',
-        'return !text || !std::strcmp(text, "1") ? 1u : 0u;',
-    ),
-    'stop-log-any-nonempty': (
-        'stop-log-exact-1',
-        'return text && !std::strcmp(text, "1") ? 1u : 0u;',
-        'return text && *text ? 1u : 0u;',
-    ),
-    'note-stop-unguarded': (
-        'note-stop-guard',
-        'if (stop_log()) note_stop(*ctx, state);',
-        'note_stop(*ctx, state);',
-    ),
-    'note-stop-outside-stop': (
-        'note-stop-guard',
-        '        if (stop_log()) note_stop(*ctx, state);\n    }\n}',
-        '    }\n    if (stop_log()) note_stop(*ctx, state);\n}',
-    ),
-    'print-stop-sites-unguarded': (
-        'print-stop-sites-guard',
-        'if (stop_log()) print_stop_sites();',
-        'print_stop_sites();',
-    ),
-    'print-stop-sites-extra-call': (
-        'print-stop-sites-guard',
-        '        if (stop_log()) print_stop_sites();\n    }\n}',
-        '        if (stop_log()) print_stop_sites();\n    }\n    print_stop_sites();\n}',
-    ),
-    'stop-table-unbounded': (
-        'stop-table-capacity',
-        'StopSite g_stop_sites[64] = {};',
-        'std::vector<StopSite> g_stop_sites;',
-    ),
-    'stop-table-capacity-mismatch': (
-        'stop-table-capacity',
-        'if (free < 64) g_stop_sites[free]',
-        'if (free < 128) g_stop_sites[free]',
-    ),
-    'stop-overflow-dropped': (
-        'stop-table-overflow',
-        'else ++g_stop_other;',
-        'else {}',
-    ),
-    'stop-summary-no-other': (
-        'stop-table-overflow',
-        'fprintf(stderr, "[native-pvs] stop sites=%u other=%llu\\n", n, static_cast<unsigned long long>(other));',
-        'fprintf(stderr, "[native-pvs] stop sites=%u\\n", n);',
-    ),
-    'wrong-record-field-order': (
-        'stop-table-record',
-        'StopSite{state.bail_pc, state.stop_reason, events, 1}',
-        'StopSite{state.stop_reason, state.bail_pc, events, 1}',
-    ),
-    'missing-record-update': (
-        'stop-table-record',
-        '++g_stop_sites[i].count;',
-        '(void)0;',
-    ),
-    'removed-site-print': (
-        'stop-site-print',
-        '        fprintf(stderr, "[native-pvs] stop site=%05X reason=%s events=%03X count=%llu\\n", site.address,\n'
-        '                stop_name(site.reason), site.events, static_cast<unsigned long long>(site.count));\n',
-        '',
-    ),
-    'wrong-print-field-order': (
-        'stop-site-print',
-        'site.address,\n                stop_name(site.reason), site.events,',
-        'site.events,\n                stop_name(site.reason), site.address,',
-    ),
-    'reversed-sort-comparison': (
-        'stop-site-order',
-        'while (b > 0 && copy[order[b - 1]].count < copy[key].count) {',
-        'while (b > 0 && copy[order[b - 1]].count > copy[key].count) {',
-    ),
-    'early-return-disables-log': (
-        'stop-log-reach',
-        'uint32_t stop_log() {\n    static const uint32_t on = [] {',
-        'uint32_t stop_log() {\n    return 0;\n    // Keep the original body after this return.\n'
-        '    static const uint32_t on = [] {',
-    ),
-    'disabled-stop-collection': (
-        'note-stop-guard',
-        'if (stop_log()) note_stop(*ctx, state);',
-        'if (false) { if (stop_log()) note_stop(*ctx, state); }',
-    ),
-    'disabled-stop-printing': (
-        'print-stop-sites-guard',
-        'if (stop_log()) print_stop_sites();',
-        'if (false) { if (stop_log()) print_stop_sites(); }',
-    ),
-    'continued-comment-hides-note': (
-        'note-stop-guard',
-        'if (stop_log()) note_stop(*ctx, state);',
-        '// removed call \\\n        if (stop_log()) note_stop(*ctx, state);',
-    ),
-    'return-inside-initializer': (
-        'stop-log-reach',
-        'const char* text = std::getenv("MS_NATIVE_PVS_STOP_LOG");',
-        'return 0u;\n        const char* text = std::getenv("MS_NATIVE_PVS_STOP_LOG");',
-    ),
-    'uninvoked-env-lambda': (
-        'stop-log-reach',
-        'static const uint32_t on = [] {\n'
-        '        const char* text = std::getenv("MS_NATIVE_PVS_STOP_LOG");\n'
-        '        return text && !std::strcmp(text, "1") ? 1u : 0u;\n'
-        '    }();',
-        'static const uint32_t on = [] {\n'
-        '        auto unused = [] {\n'
-        '            const char* text = std::getenv("MS_NATIVE_PVS_STOP_LOG");\n'
-        '            return text && !std::strcmp(text, "1") ? 1u : 0u;\n'
-        '        };\n'
-        '        return 0u;\n'
-        '    }();',
-    ),
-    'unused-env-local-class': (
-        'stop-log-reach',
-        'static const uint32_t on = [] {\n'
-        '        const char* text = std::getenv("MS_NATIVE_PVS_STOP_LOG");\n'
-        '        return text && !std::strcmp(text, "1") ? 1u : 0u;\n'
-        '    }();',
-        'static const uint32_t on = [] {\n'
-        '        struct Unused { static uint32_t read() {\n'
-        '            const char* text = std::getenv("MS_NATIVE_PVS_STOP_LOG");\n'
-        '            return text && !std::strcmp(text, "1") ? 1u : 0u;\n'
-        '        }};\n'
-        '        return 0u;\n'
-        '    }();',
-    ),
-    'wrong-stop-log-function': (
-        'stop-log-reach',
-        'uint32_t stop_log() {\n'
-        '    static const uint32_t on = [] {\n'
-        '        const char* text = std::getenv("MS_NATIVE_PVS_STOP_LOG");\n'
-        '        return text && !std::strcmp(text, "1") ? 1u : 0u;\n'
-        '    }();\n'
-        '    return on;\n'
-        '}',
-        'unsigned stop_log() { return 0; }\n'
-        'struct UnusedSwitch {\n'
-        '    uint32_t stop_log() {\n'
-        '        static const uint32_t on = [] {\n'
-        '            const char* text = std::getenv("MS_NATIVE_PVS_STOP_LOG");\n'
-        '            return text && !std::strcmp(text, "1") ? 1u : 0u;\n'
-        '        }();\n'
-        '        return on;\n'
-        '    }\n'
-        '};',
-    ),
-    'inverted-switch-values': (
-        'stop-log-exact-1',
-        'return text && !std::strcmp(text, "1") ? 1u : 0u;',
-        'return text && !std::strcmp(text, "1") ? 0u : 1u;',
-    ),
-    'switch-trailing-or-true': (
-        'stop-log-exact-1',
-        'return text && !std::strcmp(text, "1") ? 1u : 0u;',
-        'return text && !std::strcmp(text, "1") || true ? 1u : 0u;',
-    ),
-    'return-before-print': (
-        'print-stop-sites-guard',
-        'void report() {',
-        'void report() {\n    return;',
-    ),
-    'return-before-note': (
-        'note-stop-guard',
-        'void ran(const spu_context* ctx, const MotorstormPvsState& state) {',
-        'void ran(const spu_context* ctx, const MotorstormPvsState& state) {\n    return;',
-    ),
-    'uninvoked-print-lambda': (
-        'print-stop-sites-guard',
-        'if (stop_log()) print_stop_sites();',
-        'auto unused = [] { if (stop_log()) print_stop_sites(); };',
-    ),
-    'unused-print-local-class': (
-        'print-stop-sites-guard',
-        'if (stop_log()) print_stop_sites();',
-        'struct Unused { static void emit() { if (stop_log()) print_stop_sites(); } };',
-    ),
-    'uninvoked-note-lambda': (
-        'note-stop-guard',
-        'if (stop_log()) note_stop(*ctx, state);',
-        'auto unused = [&] { if (stop_log()) note_stop(*ctx, state); };',
-    ),
-    'note-branch-in-other-function': (
-        'note-stop-guard',
-        'void ran(const spu_context* ctx, const MotorstormPvsState& state) {',
-        'void ran(const spu_context*, const MotorstormPvsState&) {}\n'
-        'void unused_ran(const spu_context* ctx, const MotorstormPvsState& state) {',
-    ),
-    'constant-guard-macro': (
-        'stop-log-binding',
-        'void print_stop_sites();',
-        '#define stop_log() 0\nvoid print_stop_sites();',
-    ),
-    'constant-guard-local': (
-        'stop-log-binding',
-        'if (stop_log()) print_stop_sites();',
-        'const auto stop_log = [] { return true; };\n        if (stop_log()) print_stop_sites();',
-    ),
-    'preprocessor-disables-note': (
-        'stop-log-binding',
-        'if (stop_log()) note_stop(*ctx, state);',
-        '\n#if 0\n        if (stop_log()) note_stop(*ctx, state);\n#endif',
-    ),
-    'while-false-hides-note': (
-        'note-stop-guard',
-        'if (stop_log()) note_stop(*ctx, state);',
-        'while (false) { if (stop_log()) note_stop(*ctx, state); }',
-    ),
-    'constexpr-false-hides-note': (
-        'note-stop-guard',
-        'if (stop_log()) note_stop(*ctx, state);',
-        'if constexpr (false) { if (stop_log()) note_stop(*ctx, state); }',
-    ),
-    'parenthesized-false-hides-note': (
-        'note-stop-guard',
-        'if (stop_log()) note_stop(*ctx, state);',
-        'if ((false)) { if (stop_log()) note_stop(*ctx, state); }',
-    ),
-    'extra-parenthesized-note-call': (
-        'note-stop-guard',
-        'if (stop_log()) note_stop(*ctx, state);',
-        'if (stop_log()) note_stop(*ctx, state);\n        (note_stop)(*ctx, state);',
-    ),
-    'wrong-note-arguments': (
-        'note-stop-guard',
-        'if (stop_log()) note_stop(*ctx, state);',
-        'if (stop_log()) note_stop(*ctx, MotorstormPvsState{});',
-    ),
-    'repeat-key-wrong': (
-        'stop-table-record',
-        'site.address == state.bail_pc',
-        'site.address != state.bail_pc',
-    ),
-    'repeat-updates-wrong-slot': (
-        'stop-table-record',
-        '++g_stop_sites[i].count;',
-        '++g_stop_sites[0].count;',
-    ),
-    'free-slot-never-selected': (
-        'stop-table-record',
-        'if (i < free) free = i;',
-        '(void)0;',
-    ),
-    'copy-erases-table': (
-        'stop-table-record',
-        'copy[i] = g_stop_sites[i];',
-        'copy[i] = {};',
-    ),
-    'record-count-narrowed': (
-        'stop-table-record',
-        'uint64_t count;',
-        'uint32_t count;',
-    ),
-    'row-uses-first-site': (
-        'stop-site-print',
-        'const StopSite& site = copy[order[i]];',
-        'const StopSite& site = copy[0];',
-    ),
-    'row-never-runs': (
-        'stop-site-print',
-        'for (unsigned i = 0; i < n; ++i) {',
-        'for (unsigned i = 0; false; ++i) {',
-    ),
-    'sort-reverses-operands': (
-        'stop-site-order',
-        'copy[order[b - 1]].count < copy[key].count',
-        'copy[key].count < copy[order[b - 1]].count',
-    ),
-    'sort-drops-move': (
-        'stop-site-order',
-        'order[b] = order[b - 1];',
-        '(void)0;',
-    ),
-    'overflow-else-not-insert-else': (
-        'stop-table-overflow',
-        'else ++g_stop_other;',
-        'if (true) {} else ++g_stop_other;',
-    ),
-    'summary-other-is-zero': (
-        'stop-table-overflow',
-        'static_cast<unsigned long long>(other)',
-        'static_cast<unsigned long long>(0)',
-    ),
-}
-# Harmless edits of the adapter: renames of local names, whitespace, comments and literals that
-# mention a helper. Each must still pass the stop-log audit. One entry is a list of
-# (current anchor, edited text) pairs. Each anchor must appear once in the source.
-PVS_STOP_LOG_POSITIVE = {
-    'raw-line-comment-in-literal': [(
-        'const char* text = std::getenv("MS_NATIVE_PVS_STOP_LOG");',
-        'const char* raw = R"tag(raw " // literal\nend)tag";\n'
-        '    const char* text = std::getenv("MS_NATIVE_PVS_STOP_LOG");')],
-    'raw-block-comment-in-literal': [(
-        'const char* text = std::getenv("MS_NATIVE_PVS_STOP_LOG");',
-        'const char* raw = R"tag(raw " /* literal */ end)tag";\n'
-        '    const char* text = std::getenv("MS_NATIVE_PVS_STOP_LOG");')],
-    'raw-brace-in-stop-log': [(
-        'uint32_t stop_log() {\n    static const uint32_t on = [] {',
-        'uint32_t stop_log() {\n    const char* unused = R"tag(raw " } )tag";\n'
-        '    static const uint32_t on = [] {')],
-    'rename-env-local': [(
-        'const char* text = std::getenv("MS_NATIVE_PVS_STOP_LOG");\n'
-        '        return text && !std::strcmp(text, "1") ? 1u : 0u;',
-        'const char* env_value = std::getenv("MS_NATIVE_PVS_STOP_LOG");\n'
-        '        return env_value && !std::strcmp(env_value, "1") ? 1u : 0u;')],
-    'rename-free-local': [
-        ('unsigned free = 64;', 'unsigned free_slot = 64;'),
-        ('if (i < free) free = i;', 'if (i < free_slot) free_slot = i;'),
-        ('if (free < 64) g_stop_sites[free] =', 'if (free_slot < 64) g_stop_sites[free_slot] ='),
-    ],
-    'comment-in-env-declaration': [(
-        'const char* text = std::getenv("MS_NATIVE_PVS_STOP_LOG");',
-        'const char* /* name */ text = std::getenv("MS_NATIVE_PVS_STOP_LOG");')],
-    'split-note-stop-guard': [(
-        'if (stop_log()) note_stop(*ctx, state);',
-        'if (stop_log())\n\n            note_stop(*ctx, state);')],
-    'literal-mentions-helper': [(
-        'void print_stop_sites();',
-        'void print_stop_sites();\n'
-        '[[maybe_unused]] const char* diagnostic = "note_stop("; // keeps a } and a // inside text')],
-    'blank-line-before-env-declaration': [(
-        'const char* text = std::getenv("MS_NATIVE_PVS_STOP_LOG");',
-        '\n        const char* text = std::getenv("MS_NATIVE_PVS_STOP_LOG");')],
-    'valid-line-splice': [(
-        'const char* text = std::getenv("MS_NATIVE_PVS_STOP_LOG");',
-        'const char* text = std::get\\\nenv("MS_NATIVE_PVS_STOP_LOG");')],
-    'valid-digraph-braces': [(
-        'uint32_t stop_log() {\n'
-        '    static const uint32_t on = [] {\n'
-        '        const char* text = std::getenv("MS_NATIVE_PVS_STOP_LOG");\n'
-        '        return text && !std::strcmp(text, "1") ? 1u : 0u;\n'
-        '    }();\n'
-        '    return on;\n'
-        '}',
-        'uint32_t stop_log() <%\n'
-        '    static const uint32_t on = [] <%\n'
-        '        const char* text = std::getenv("MS_NATIVE_PVS_STOP_LOG");\n'
-        '        return text && !std::strcmp(text, "1") ? 1u : 0u;\n'
-        '    %>();\n'
-        '    return on;\n'
-        '%>')],
-    'harmless-stop-log-overload': [(
-        'void print_stop_sites();',
-        'uint32_t stop_log(int) { return 0; }\nvoid print_stop_sites();')],
-    'renamed-scan-local': [(
-        'for (unsigned i = 0; i < 64; ++i) {\n'
-        '        const StopSite& site = g_stop_sites[i];\n'
-        '        if (site.count == 0) {\n'
-        '            if (i < free) free = i;\n'
-        '        } else if (site.address == state.bail_pc && site.reason == state.stop_reason && site.events == events) {\n'
-        '            ++g_stop_sites[i].count;',
-        'for (unsigned slot = 0; slot < 64; ++slot) {\n'
-        '        const StopSite& site = g_stop_sites[slot];\n'
-        '        if (site.count == 0) {\n'
-        '            if (slot < free) free = slot;\n'
-        '        } else if (site.address == state.bail_pc && site.reason == state.stop_reason && site.events == events) {\n'
-        '            ++g_stop_sites[slot].count;')],
-}
+# Negative and positive controls of src/motorstorm/pvs_kernel_adapter.cpp are built below from
+# audited token spans and bound local names (see PVS_STOP_LOG_MUTANTS and PVS_STOP_LOG_POSITIVE).
 
 
 def pvs_block(source):
@@ -578,7 +212,7 @@ def lex_cpp(source):
                 pos = j
                 continue
         if kind == 'ident':
-            logical = LINE_SPLICE.sub('', raw)
+            logical = LINE_SPLICE.sub('', raw) if '\\' in raw else raw
             if logical in ('R', 'u8R', 'uR', 'UR', 'LR') and RAW_OPEN.match(source, pos):
                 raise AssertionError(f'unterminated raw string at offset {pos}')
             if logical in ('u8', 'u', 'U', 'L') and end < n and source[end] in '"\'':
@@ -587,7 +221,7 @@ def lex_cpp(source):
             pos = end
             continue
         if kind in ('literal', 'number'):
-            out.append((kind, LINE_SPLICE.sub('', raw), pos, end))
+            out.append((kind, LINE_SPLICE.sub('', raw) if '\\' in raw else raw, pos, end))
             pos = end
             continue
         if kind == 'punct' and raw == '<:' and source[pos:pos + 3] == '<::' and source[pos + 3:pos + 4] not in (':', '>'):
@@ -751,7 +385,10 @@ def find_tokens(tokens, pattern, bound=None, start=0, stop=None):
     """Every match of pattern in tokens[start:stop] as (index, bindings) pairs."""
     hits = []
     limit = len(tokens) if stop is None else stop
+    first = pattern[0] if pattern and isinstance(pattern[0], str) else None
     for s in range(start, limit - len(pattern) + 1):
+        if first is not None and tokens[s] != first:
+            continue
         env = match_at(tokens, pattern, s, bound)
         if env is not None:
             hits.append((s, env))
@@ -934,7 +571,8 @@ def free_definitions(tokens, flat, return_type, name, param_specs):
         if return_type is not None and head != list(return_type):
             continue
         names = {bind: got_name for (_, bind), (_, got_name) in zip(param_specs, parsed) if bind}
-        found.append(((k + 1, match_brace(tokens, k) - 1), names))
+        fn_end = match_brace(tokens, k)
+        found.append(((k + 1, fn_end - 1), names, (j + 1, fn_end), i))
     return found
 
 
@@ -1084,26 +722,89 @@ def block_of(tokens, header):
     return open_index + 1, match_brace(tokens, open_index) - 1
 
 
-def edited_source(source, edits, label):
-    """The PVS adapter source with one list of (anchor, replacement) edits applied in order.
+class StopLogAudit:
+    """Bound local names and token ranges collected while auditing pvs_kernel_adapter.cpp."""
 
-    An anchor must match once. An exact match wins. Without one, the anchor may still match the
-    source with other whitespace between its words, so a mutant or a positive control does not
-    depend on the indentation of the line it edits.
-    """
-    for old, new in edits:
-        span = None
-        count = source.count(old)
-        if count == 1:
-            span = (source.index(old), source.index(old) + len(old))
-        else:
-            assert count == 0, f'stop-log anchor not unique: {label}: {old[:40]}'
-            flexible = re.compile(r'\s+'.join(re.escape(word) for word in old.split()))
-            hits = list(flexible.finditer(source))
-            assert len(hits) == 1, f'stop-log anchor not found: {label}: {old[:40]}'
-            span = hits[0].span()
-        source = source[:span[0]] + new + source[span[1]:]
-    return source
+    def __init__(self, source, tokens, spans, flat):
+        self.source = source
+        self.tokens = tokens
+        self.spans = spans
+        self.flat = flat
+        self.capacity = 0
+        self.names = {}
+        self.ranges = {}
+
+    def span(self, key):
+        lo, hi = self.ranges[key]
+        assert lo < hi, f'empty token range: {key}'
+        return self.spans[lo][0], self.spans[hi - 1][1]
+
+    def text(self, key):
+        s, e = self.span(key)
+        return self.source[s:e]
+
+    def sub(self, key, new_text):
+        s, e = self.span(key)
+        return (s, e, new_text)
+
+    def before(self, key, new_text):
+        s, _ = self.span(key)
+        return (s, s, new_text)
+
+    def after(self, key, new_text):
+        _, e = self.span(key)
+        return (e, e, new_text)
+
+    def rename_in(self, key, old_name, new_name):
+        lo, hi = self.ranges[key]
+        edits = []
+        for idx in range(lo, hi):
+            if self.tokens[idx] != old_name:
+                continue
+            if idx > 0 and self.tokens[idx - 1] in ('.', '->', '::'):
+                continue
+            s, e = self.spans[idx]
+            edits.append((s, e, new_name))
+        assert edits, f'no token {old_name!r} in {key}'
+        return edits
+
+    def replace_tokens_in(self, key, mapping):
+        lo, hi = self.ranges[key]
+        edits = []
+        for idx in range(lo, hi):
+            tok = self.tokens[idx]
+            if tok in mapping:
+                s, e = self.spans[idx]
+                edits.append((s, e, mapping[tok]))
+        assert edits, f'no tokens matching {sorted(mapping)} in {key}'
+        return edits
+
+
+def apply_edits(source, edits):
+    """Apply non-overlapping (start, end, replacement) char edits to source."""
+    ordered = sorted(edits, key=lambda item: (item[0], item[1]))
+    for prev, curr in zip(ordered, ordered[1:]):
+        assert prev[1] <= curr[0], f'overlapping source edits: {prev} and {curr}'
+    out = source
+    for s, e, text in reversed(ordered):
+        out = out[:s] + text + out[e:]
+    return out
+
+
+def fresh_name(current, preferred):
+    """Return preferred unless current already equals preferred, in which case append _alt."""
+    return preferred if current != preferred else f'{preferred}_alt'
+
+
+def unused_ident(ctx, base):
+    """Return an identifier derived from base that does not appear in ctx.tokens."""
+    used = set(ctx.tokens)
+    name = base
+    suffix = 2
+    while name in used:
+        name = f'{base}_{suffix}'
+        suffix += 1
+    return name
 
 
 # The documented row of the stop-site table: the label of each field in the format, then the field
@@ -1262,13 +963,14 @@ def guarded_call_on_path(tokens, flat, name, expected_args, func_body, required_
     else:
         raise AssertionError(f'{tag}: {name}() does not run only when stop_log() is on')
     assert_stmt_on_path(tokens, func_body, guard_start, tag, f'guarded {name}() call')
-    return at
+    return (guard_start, statement_end(tokens, guard_start)), (at, close + 1)
 
 
-def assert_stop_log(tokens, flat):
+def assert_stop_log(ctx):
     """The free uint32_t stop_log() switch: invoked cache initializer, exact env read and return."""
+    tokens, flat = ctx.tokens, ctx.flat
     all_zero = free_definitions(tokens, flat, None, 'stop_log', [])
-    (lo, hi), _ = one_free_definition(
+    (lo, hi), _, fn_span, _ = one_free_definition(
         tokens, flat, ['uint32_t'], 'stop_log', [], 'stop-log-reach', 'uint32_t stop_log()')
     assert len(all_zero) == 1, 'stop-log-reach: ambiguous free 0-arg stop_log() definitions'
     stmts = statements(tokens, lo, hi)
@@ -1286,23 +988,34 @@ def assert_stop_log(tokens, flat):
         brace = s + len(cache_head) - 1
         close = match_brace(tokens, brace)
         if tokens[close:close + 3] == ['(', ')', ';'] and close + 3 == e:
-            caches.append((brace + 1, close - 1))
+            caches.append(((s, e), (brace + 1, close - 1)))
     assert len(caches) == 1, 'stop-log-reach: stop_log() does not initialize the cache with one invoked lambda'
-    inner = statements(tokens, caches[0][0], caches[0][1])
+    cache_stmt, (init_lo, init_hi) = caches[0]
+    inner = statements(tokens, init_lo, init_hi)
     assert len(inner) >= 2, 'stop-log-reach: the stop_log() initializer does not read and return the switch'
     for s, _ in inner[:-1]:
         assert tokens[s] not in JUMPS, 'stop-log-reach: the stop_log() initializer exits before reading the environment'
     env_pat = ['const', 'char', '*', ('v', 'guard'), '=', 'std', '::', 'getenv', '(', ('lit', 'env'), ')', ';']
-    reads = [m for s, e in inner[:-1] if (m := match_statement(tokens, s, e, env_pat))]
+    reads = [((s, e), m) for s, e in inner[:-1] if (m := match_statement(tokens, s, e, env_pat))]
     assert len(reads) == 1, (
         'stop-log-reach: the environment read is not a direct statement of the invoked stop_log() initializer')
-    env = reads[0]
+    (env_s, env_e), env = reads[0]
     assert env['env'] == '"MS_NATIVE_PVS_STOP_LOG"', (
         f'stop-log-env: stop_log() reads {env["env"]}, not "MS_NATIVE_PVS_STOP_LOG"')
     switch_ret = ['return', ('v', 'guard'), '&&', '!', 'std', '::', 'strcmp', '(',
                   ('v', 'guard'), ',', '"1"', ')', '?', '1u', ':', '0u', ';']
     assert match_statement(tokens, inner[-1][0], inner[-1][1], switch_ret, env), (
         'stop-log-exact-1: stop_log() does not return 1u only for exact "1" and 0u otherwise')
+    ctx.names['on'] = ret_env['on']
+    ctx.names['text'] = env['guard']
+    ctx.ranges['stop_log_fn'] = fn_span
+    ctx.ranges['stop_log_open'] = (lo - 1, lo)
+    ctx.ranges['stop_log_cache'] = cache_stmt
+    ctx.ranges['stop_log_env_decl'] = (env_s, env_e)
+    ctx.ranges['stop_log_env_var'] = (env_s + 3, env_s + 4)
+    ctx.ranges['stop_log_getenv'] = (env_s + 7, env_s + 8)
+    ctx.ranges['stop_log_env_lit'] = (env_s + 9, env_s + 10)
+    ctx.ranges['stop_log_return'] = inner[-1]
 
 
 def body_statements(tokens, start):
@@ -1312,22 +1025,24 @@ def body_statements(tokens, start):
     return [(start, statement_end(tokens, start))]
 
 
-def assert_stop_table(tokens, flat, capacity):
+def assert_stop_table(ctx, capacity):
     """The fixed capacity of the stop table, the record it writes, and the row and order it prints."""
-    _, decl = one_token(tokens, ['StopSite', 'g_stop_sites', '[', ('num', 'cap'), ']', '=', '{', '}'],
-                        tag='stop-table-capacity')
+    tokens, flat = ctx.tokens, ctx.flat
+    sites_at, decl = one_token(
+        tokens, ['StopSite', 'g_stop_sites', '[', ('num', 'cap'), ']', '=', '{', '}', ';'],
+        tag='stop-table-capacity')
     assert decl['cap'] == str(capacity), f'stop-table-capacity: g_stop_sites declares {decl["cap"]}'
-    note_range, note_params = one_free_definition(
+    note_range, note_params, note_fn, _ = one_free_definition(
         tokens, flat, ['void'], 'note_stop', NOTE_PARAM_SPECS, 'stop-table-record',
         'void note_stop(const spu_context&, const MotorstormPvsState&)')
     assert note_params.get('ctx') and note_params.get('state'), (
         'stop-table-record: note_stop() does not bind its context and state parameters')
-    prnt_range, _ = one_free_definition(
+    prnt_range, _, prnt_fn, _ = one_free_definition(
         tokens, flat, ['void'], 'print_stop_sites', [], 'stop-site-print', 'void print_stop_sites()')
 
-    struct = body_of(tokens, ['struct', 'StopSite'])
-    struct_stmts = statements(struct, 0, len(struct))
-    fields = tuple((struct[s], struct[s + 1]) for s, e in struct_stmts if e - s == 3 and struct[s + 2] == ';')
+    struct_lo, struct_hi = block_of(tokens, ['struct', 'StopSite'])
+    struct_stmts = statements(tokens, struct_lo, struct_hi)
+    fields = tuple((tokens[s], tokens[s + 1]) for s, e in struct_stmts if e - s == 3 and tokens[s + 2] == ';')
     assert len(struct_stmts) == len(STOP_SITE_DECL) and fields == STOP_SITE_DECL, (
         f'stop-table-record: StopSite fields {fields} != {STOP_SITE_DECL}')
 
@@ -1348,7 +1063,7 @@ def assert_stop_table(tokens, flat, capacity):
     scan_pat = ['for', '(', 'unsigned', ('v', 'i'), '=', '0', ';', ('v', 'i'), '<', ('num', 'cap'), ';', '++', ('v', 'i'), ')']
     note_loops = [(s, e) for s, e in note_stmts if tokens[s] == 'for']
     assert len(note_loops) == 1, f'stop-table-capacity: note_stop() does not scan the {capacity} slots once'
-    scan_start, _ = note_loops[0]
+    scan_start, scan_end = note_loops[0]
     scan_env = match_at(tokens, scan_pat, scan_start, {**free_decl, **events})
     assert scan_env and free_at < scan_start, (
         f'stop-table-capacity: note_stop() does not scan the {capacity} slots once after free initialization')
@@ -1464,9 +1179,10 @@ def assert_stop_table(tokens, flat, capacity):
     other_env = other_hits[0]
     summary_pat = ['fprintf', '(', 'stderr', ',', STOP_SUMMARY_FORMAT, ',', ('v', 'n'), ',', 'static_cast',
                    '<', 'unsigned', 'long', 'long', '>', '(', ('v', 'other'), ')', ')', ';']
-    summary_hits = [m for s, e in prnt_stmts if (m := match_statement(tokens, s, e, summary_pat, other_env))]
+    summary_hits = [(s, e) for s, e in prnt_stmts if match_statement(tokens, s, e, summary_pat, other_env)]
     assert len(summary_hits) == 1, (
         'stop-table-overflow: summary line does not print the bound snapshot of g_stop_other')
+    sum_s, sum_e = summary_hits[0]
 
     # The row loop: cover all n selected sites, bind copy[order[i]], and print the four fields in order.
     row_head = ['for', '(', 'unsigned', ('v', 'i'), '=', '0', ';', ('v', 'i'), '<', ('v', 'n'), ';', '++', ('v', 'i'), ')']
@@ -1487,6 +1203,38 @@ def assert_stop_table(tokens, flat, capacity):
     assert match_statement(tokens, row_stmts[1][0], row_stmts[1][1], row_print, row_site), (
         f'stop-site-print: the row does not print {STOP_ROW_LABELS} of {STOP_SITE_FIELDS} in order')
 
+    ctx.names.update({
+        'note_ctx': ctx_name, 'note_state': state_name, 'events': events['events'],
+        'free': free_decl['free'], 'scan_i': scan_env['i'], 'scan_site': site_env['site'],
+        'copy': prnt_env['copy'], 'order': prnt_env['order'], 'n': prnt_env['n'],
+        'other': other_env['other'], 'copy_i': copy_env['i'], 'sort_a': sort_env['a'],
+        'sort_key': key_env['key'], 'sort_b': b_env['b'], 'row_i': row_env['i'],
+        'row_site': row_site['site'],
+    })
+    ctx.ranges.update({
+        'stop_sites_decl': (sites_at, sites_at + 9),
+        'stop_site_count_type': (struct_stmts[3][0], struct_stmts[3][0] + 1),
+        'note_stop_fn': note_fn,
+        'note_scan_loop': (scan_start, scan_end),
+        'note_free_if': then_stmts[0],
+        'note_key_eq_addr': (else_at + 6, else_at + 7),
+        'note_repeat_inc': hit_stmts[0],
+        'note_insert_cap': (ins_start + 4, ins_start + 5),
+        'note_insert_record': (ins_start + 11, else_pos - 1),
+        'note_insert_else': (else_pos, ins_end),
+        'print_stop_fn': prnt_fn,
+        'print_copy_stmt': copy_body[0],
+        'print_sort_cmp': (sort_stmts[2][0] + 6, sort_stmts[2][0] + len(while_head) - 1),
+        'print_sort_op': (sort_stmts[2][0] + 18, sort_stmts[2][0] + 19),
+        'print_sort_shift': shift_stmts[0],
+        'print_summary_stmt': (sum_s, sum_e),
+        'print_summary_other': (sum_s + 15, sum_s + 16),
+        'print_row_loop': prnt_loops[3],
+        'print_row_head': (prnt_loops[3][0], prnt_loops[3][0] + len(row_head)),
+        'print_row_site_decl': row_stmts[0],
+        'print_row_print_stmt': row_stmts[1],
+    })
+
 
 RAN_PARAM_SPECS = (
     (['const', 'spu_context', '*'], 'ctx'),
@@ -1494,21 +1242,19 @@ RAN_PARAM_SPECS = (
 )
 
 
-def audit_pvs_stop_log(source):
-    """Audit the MS_NATIVE_PVS_STOP_LOG switch and stop table in pvs_kernel_adapter.cpp.
-
-    Returns the fixed stop-table capacity.
-    """
+def inspect_pvs_stop_log(source):
+    """Audit pvs_kernel_adapter.cpp and return (capacity, StopLogAudit) with bound names and spans."""
     lexed = lex_cpp(source)
     directives, pp_indices = scan_preprocessor(lexed)
     assert_preprocessor(directives)
-    tokens, _ = code_tokens_from_lexed(lexed, pp_indices)
+    tokens, spans = code_tokens_from_lexed(lexed, pp_indices)
     flat = namespace_flat(tokens)
-    assert_stop_log(tokens, flat)
+    ctx = StopLogAudit(source, tokens, spans, flat)
+    assert_stop_log(ctx)
 
-    report_body, _ = one_free_definition(
+    report_body, _, report_fn, _ = one_free_definition(
         tokens, flat, ['void'], 'report', [], 'print-stop-sites-guard', 'void report()')
-    ran_body, ran_names = one_free_definition(
+    ran_body, ran_names, ran_fn, ran_name_idx = one_free_definition(
         tokens, flat, ['void'], 'ran', RAN_PARAM_SPECS, 'note-stop-guard',
         'void ran(const spu_context*, const MotorstormPvsState&)')
     assert ran_names.get('ctx') and ran_names.get('state'), (
@@ -1522,11 +1268,12 @@ def audit_pvs_stop_log(source):
     assert len(branch_hits) == 1, 'note-stop-guard: ran() does not have one stop exit branch'
     branch = branch_hits[0][0]
     assert_stmt_on_path(tokens, ran_body, branch, 'note-stop-guard', 'the stop branch of ran()')
-    branch_then = (branch + len(branch_pat), statement_end(tokens, branch + len(branch_pat)))
-    guarded_call_on_path(
+    branch_end = statement_end(tokens, branch + len(branch_pat))
+    branch_then = (branch + len(branch_pat), branch_end)
+    note_stmt, note_call = guarded_call_on_path(
         tokens, flat, 'note_stop', [['*', ran_names['ctx']], [ran_names['state']]],
         ran_body, branch_then, 'note-stop-guard')
-    guarded_call_on_path(
+    print_stmt, print_call = guarded_call_on_path(
         tokens, flat, 'print_stop_sites', [], report_body, report_body, 'print-stop-sites-guard')
 
     caps = [env['cap'] for _, env in find_tokens(
@@ -1534,31 +1281,238 @@ def audit_pvs_stop_log(source):
     assert len(caps) == 1 and caps[0].isdigit() and int(caps[0]) > 0, (
         'stop-table-capacity: g_stop_sites does not declare a fixed positive capacity')
     capacity = int(caps[0])
-    assert_stop_table(tokens, flat, capacity)
+    ctx.capacity = capacity
+    assert_stop_table(ctx, capacity)
+
+    ctx.names.update({'ran_ctx': ran_names['ctx'], 'ran_state': ran_names['state']})
+    ctx.ranges.update({
+        'ran_fn': ran_fn,
+        'ran_name': (ran_name_idx, ran_name_idx + 1),
+        'ran_open': (ran_body[0] - 1, ran_body[0]),
+        'ran_stop_branch': (branch, branch_end),
+        'ran_note_stmt': note_stmt,
+        'ran_note_call': note_call,
+        'report_open': (report_body[0] - 1, report_body[0]),
+        'report_close': (report_fn[1] - 1, report_fn[1]),
+        'report_print_stmt': print_stmt,
+        'report_print_call': print_call,
+    })
+    return capacity, ctx
+
+
+def audit_pvs_stop_log(source):
+    """Audit the MS_NATIVE_PVS_STOP_LOG switch and stop table in pvs_kernel_adapter.cpp.
+
+    Returns the fixed stop-table capacity.
+    """
+    capacity, _ = inspect_pvs_stop_log(source)
     return capacity
 
 
+# Negative controls: each entry is (expected_tag, edit_builder(ctx)) built from audited token spans
+# and bound local names, so every control works even after harmless local renames or comments.
+PVS_STOP_LOG_MUTANTS = {
+    'stop-log-wrong-env': ('stop-log-env', lambda c: [c.sub('stop_log_env_lit', '"MS_NATIVE_PVS_LOG"')]),
+    'stop-log-default-on': ('stop-log-exact-1', lambda c: [
+        c.sub('stop_log_return', f'return !{c.names["text"]} || !std::strcmp({c.names["text"]}, "1") ? 1u : 0u;')]),
+    'stop-log-any-nonempty': ('stop-log-exact-1', lambda c: [
+        c.sub('stop_log_return', f'return {c.names["text"]} && *{c.names["text"]} ? 1u : 0u;')]),
+    'inverted-switch-values': ('stop-log-exact-1', lambda c: [
+        c.sub('stop_log_return', f'return {c.names["text"]} && !std::strcmp({c.names["text"]}, "1") ? 0u : 1u;')]),
+    'switch-trailing-or-true': ('stop-log-exact-1', lambda c: [
+        c.sub('stop_log_return', f'return {c.names["text"]} && !std::strcmp({c.names["text"]}, "1") || true ? 1u : 0u;')]),
+    'early-return-disables-log': ('stop-log-reach', lambda c: [
+        c.after('stop_log_open', '\n    return 0;\n    // Keep the original body after this return.')]),
+    'return-inside-initializer': ('stop-log-reach', lambda c: [
+        c.before('stop_log_env_decl', 'return 0u;\n        ')]),
+    'uninvoked-env-lambda': ('stop-log-reach', lambda c: [
+        c.sub('stop_log_cache',
+              f'static const uint32_t {c.names["on"]} = [] {{\n'
+              f'        auto unused = [] {{\n'
+              f'            {c.text("stop_log_env_decl")}\n'
+              f'            {c.text("stop_log_return")}\n'
+              f'        }};\n        return 0u;\n    }}();')]),
+    'unused-env-local-class': ('stop-log-reach', lambda c: [
+        c.sub('stop_log_cache',
+              f'static const uint32_t {c.names["on"]} = [] {{\n'
+              f'        struct Unused {{ static uint32_t read() {{\n'
+              f'            {c.text("stop_log_env_decl")}\n'
+              f'            {c.text("stop_log_return")}\n'
+              f'        }}}};\n        return 0u;\n    }}();')]),
+    'wrong-stop-log-function': ('stop-log-reach', lambda c: [
+        c.sub('stop_log_fn',
+              f'unsigned stop_log() {{ return 0; }}\nstruct UnusedSwitch {{\n    {c.text("stop_log_fn")}\n}};')]),
+    'note-stop-unguarded': ('note-stop-guard', lambda c: [c.sub('ran_note_stmt', c.text('ran_note_call'))]),
+    'note-stop-outside-stop': ('note-stop-guard', lambda c: [
+        c.sub('ran_note_stmt', ''),
+        c.after('ran_stop_branch', f'\n    {c.text("ran_note_stmt")}'),
+    ]),
+    'disabled-stop-collection': ('note-stop-guard', lambda c: [
+        c.sub('ran_note_stmt', f'if (false) {{ {c.text("ran_note_stmt")} }}')]),
+    'continued-comment-hides-note': ('note-stop-guard', lambda c: [
+        c.sub('ran_note_stmt',
+              f'// removed call \\\n        if (stop_log()) note_stop(*{c.names["ran_ctx"]}, {c.names["ran_state"]});')]),
+    'return-before-note': ('note-stop-guard', lambda c: [c.after('ran_open', '\n    return;')]),
+    'uninvoked-note-lambda': ('note-stop-guard', lambda c: [
+        c.sub('ran_note_stmt', f'auto unused = [&] {{ {c.text("ran_note_stmt")} }};')]),
+    'note-branch-in-other-function': ('note-stop-guard', lambda c: [
+        c.before('ran_fn', 'void ran(const spu_context*, const MotorstormPvsState&) {}\n'),
+        c.sub('ran_name', 'unused_ran'),
+    ]),
+    'while-false-hides-note': ('note-stop-guard', lambda c: [
+        c.sub('ran_note_stmt', f'while (false) {{ {c.text("ran_note_stmt")} }}')]),
+    'constexpr-false-hides-note': ('note-stop-guard', lambda c: [
+        c.sub('ran_note_stmt', f'if constexpr (false) {{ {c.text("ran_note_stmt")} }}')]),
+    'parenthesized-false-hides-note': ('note-stop-guard', lambda c: [
+        c.sub('ran_note_stmt', f'if ((false)) {{ {c.text("ran_note_stmt")} }}')]),
+    'extra-parenthesized-note-call': ('note-stop-guard', lambda c: [
+        c.after('ran_note_stmt', f'\n        (note_stop)(*{c.names["ran_ctx"]}, {c.names["ran_state"]});')]),
+    'wrong-note-arguments': ('note-stop-guard', lambda c: [
+        c.sub('ran_note_call', f'note_stop(*{c.names["ran_ctx"]}, MotorstormPvsState{{}});')]),
+    'print-stop-sites-unguarded': ('print-stop-sites-guard', lambda c: [
+        c.sub('report_print_stmt', c.text('report_print_call'))]),
+    'print-stop-sites-extra-call': ('print-stop-sites-guard', lambda c: [
+        c.before('report_close', '\n    print_stop_sites();\n')]),
+    'disabled-stop-printing': ('print-stop-sites-guard', lambda c: [
+        c.sub('report_print_stmt', f'if (false) {{ {c.text("report_print_stmt")} }}')]),
+    'return-before-print': ('print-stop-sites-guard', lambda c: [c.after('report_open', '\n    return;')]),
+    'uninvoked-print-lambda': ('print-stop-sites-guard', lambda c: [
+        c.sub('report_print_stmt', f'auto unused = [] {{ {c.text("report_print_stmt")} }};')]),
+    'unused-print-local-class': ('print-stop-sites-guard', lambda c: [
+        c.sub('report_print_stmt', f'struct Unused {{ static void emit() {{ {c.text("report_print_stmt")} }} }};')]),
+    'constant-guard-macro': ('stop-log-binding', lambda c: [c.after('stop_log_fn', '\n#define stop_log() 0\n')]),
+    'constant-guard-local': ('stop-log-binding', lambda c: [
+        c.before('report_print_stmt', 'const auto stop_log = [] { return true; };\n        ')]),
+    'preprocessor-disables-note': ('stop-log-binding', lambda c: [
+        c.sub('ran_note_stmt', f'\n#if 0\n        {c.text("ran_note_stmt")}\n#endif\n')]),
+    'stop-table-unbounded': ('stop-table-capacity', lambda c: [
+        c.sub('stop_sites_decl', 'std::vector<StopSite> g_stop_sites;')]),
+    'stop-table-capacity-mismatch': ('stop-table-capacity', lambda c: [
+        c.sub('note_insert_cap', str(c.capacity * 2))]),
+    'stop-overflow-dropped': ('stop-table-overflow', lambda c: [c.sub('note_insert_else', 'else {}')]),
+    'overflow-else-not-insert-else': ('stop-table-overflow', lambda c: [
+        c.sub('note_insert_else', 'if (true) {} else ++g_stop_other;')]),
+    'stop-summary-no-other': ('stop-table-overflow', lambda c: [
+        c.sub('print_summary_stmt', f'fprintf(stderr, "[native-pvs] stop sites=%u\\n", {c.names["n"]});')]),
+    'summary-other-is-zero': ('stop-table-overflow', lambda c: [c.sub('print_summary_other', '0')]),
+    'wrong-record-field-order': ('stop-table-record', lambda c: [
+        c.sub('note_insert_record',
+              f'StopSite{{{c.names["note_state"]}.stop_reason, {c.names["note_state"]}.bail_pc, '
+              f'{c.names["events"]}, 1}}')]),
+    'missing-record-update': ('stop-table-record', lambda c: [c.sub('note_repeat_inc', '(void)0;')]),
+    'repeat-key-wrong': ('stop-table-record', lambda c: [c.sub('note_key_eq_addr', '!=')]),
+    'repeat-updates-wrong-slot': ('stop-table-record', lambda c: [
+        c.sub('note_repeat_inc', '++g_stop_sites[0].count;')]),
+    'free-slot-never-selected': ('stop-table-record', lambda c: [c.sub('note_free_if', '(void)0;')]),
+    'copy-erases-table': ('stop-table-record', lambda c: [
+        c.sub('print_copy_stmt', f'{c.names["copy"]}[{c.names["copy_i"]}] = {{}};')]),
+    'record-count-narrowed': ('stop-table-record', lambda c: [c.sub('stop_site_count_type', 'uint32_t')]),
+    'removed-site-print': ('stop-site-print', lambda c: [c.sub('print_row_print_stmt', '')]),
+    'wrong-print-field-order': ('stop-site-print', lambda c: [
+        c.sub('print_row_print_stmt',
+              f'fprintf(stderr, {STOP_ROW_FORMAT}, {c.names["row_site"]}.events, '
+              f'stop_name({c.names["row_site"]}.reason), {c.names["row_site"]}.address, '
+              f'static_cast<unsigned long long>({c.names["row_site"]}.count));')]),
+    'row-uses-first-site': ('stop-site-print', lambda c: [
+        c.sub('print_row_site_decl', f'const StopSite& {c.names["row_site"]} = {c.names["copy"]}[0];')]),
+    'row-never-runs': ('stop-site-print', lambda c: [
+        c.sub('print_row_head', f'for (unsigned {c.names["row_i"]} = 0; false; ++{c.names["row_i"]})')]),
+    'reversed-sort-comparison': ('stop-site-order', lambda c: [c.sub('print_sort_op', '>')]),
+    'sort-reverses-operands': ('stop-site-order', lambda c: [
+        c.sub('print_sort_cmp',
+              f'{c.names["copy"]}[{c.names["sort_key"]}].count < '
+              f'{c.names["copy"]}[{c.names["order"]}[{c.names["sort_b"]} - 1]].count')]),
+    'sort-drops-move': ('stop-site-order', lambda c: [c.sub('print_sort_shift', '(void)0;')]),
+}
+
+
+def overload_snippet(ctx):
+    """Return a harmless stop_log overload signature not already declared in ctx."""
+    if free_definitions(ctx.tokens, ctx.flat, ['uint32_t'], 'stop_log', [(['int'], None)]):
+        return '\nuint32_t stop_log(int, int) { return 0; }\n'
+    return '\nuint32_t stop_log(int) { return 0; }\n'
+
+
+# Harmless edits of the adapter: local renames, whitespace, comments, digraphs, line splices,
+# overloads, and literals. Each runs through both the direct audit and all negative controls.
+PVS_STOP_LOG_POSITIVE = {
+    'raw-line-comment-in-literal': lambda c: [
+        c.before('stop_log_env_decl',
+                 f'const char* {unused_ident(c, "raw_line")} = R"tag(raw " // literal\nend)tag";\n        ')],
+    'raw-block-comment-in-literal': lambda c: [
+        c.before('stop_log_env_decl',
+                 f'const char* {unused_ident(c, "raw_block")} = R"tag(raw " /* literal */ end)tag";\n        ')],
+    'raw-brace-in-stop-log': lambda c: [
+        c.after('stop_log_open',
+                f'\n    const char* {unused_ident(c, "raw_brace")} = R"tag(raw " }} )tag";')],
+    'rename-env-local': lambda c: c.rename_in(
+        'stop_log_fn', c.names['text'], fresh_name(c.names['text'], 'env_value')),
+    'rename-free-local': lambda c: c.rename_in(
+        'note_stop_fn', c.names['free'], fresh_name(c.names['free'], 'free_slot')),
+    'comment-in-env-declaration': lambda c: [c.before('stop_log_env_var', '/* name */ ')],
+    'split-note-stop-guard': lambda c: [
+        c.sub('ran_note_stmt',
+              f'if (stop_log())\n\n            note_stop(*{c.names["ran_ctx"]}, {c.names["ran_state"]});')],
+    'braced-note-stop-guard': lambda c: [
+        c.sub('ran_note_stmt',
+              f'if (stop_log()) {{\n            note_stop(*{c.names["ran_ctx"]}, {c.names["ran_state"]});\n        }}')],
+    'literal-mentions-helper': lambda c: [
+        c.after('stop_log_fn',
+                f'\n[[maybe_unused]] const char* {unused_ident(c, "diagnostic")} = '
+                f'"note_stop("; // keeps a }} and a // inside text\n')],
+    'blank-line-before-env-declaration': lambda c: [c.before('stop_log_env_decl', '\n\n        ')],
+    'valid-line-splice': lambda c: [c.sub('stop_log_getenv', 'get\\\nenv')],
+    'valid-digraph-braces': lambda c: c.replace_tokens_in('stop_log_fn', {'{': '<%', '}': '%>'}),
+    'harmless-stop-log-overload': lambda c: [c.after('stop_log_fn', overload_snippet(c))],
+    'renamed-scan-local': lambda c: c.rename_in(
+        'note_scan_loop', c.names['scan_i'], fresh_name(c.names['scan_i'], 'slot')),
+    'renamed-site-reference': lambda c: c.rename_in(
+        'print_row_loop', c.names['row_site'], fresh_name(c.names['row_site'], 'row')),
+    'renamed-events-local': lambda c: c.rename_in(
+        'note_stop_fn', c.names['events'], fresh_name(c.names['events'], 'pending')),
+    'renamed-other-local': lambda c: c.rename_in(
+        'print_stop_fn', c.names['other'], fresh_name(c.names['other'], 'overflow_count')),
+    'multi-line-row-arguments': lambda c: [
+        c.sub('print_row_print_stmt',
+              f'fprintf(stderr, {STOP_ROW_FORMAT},\n'
+              f'                {c.names["row_site"]}.address,\n'
+              f'                stop_name({c.names["row_site"]}.reason),\n'
+              f'                {c.names["row_site"]}.events,\n'
+              f'                static_cast<unsigned long long>({c.names["row_site"]}.count));')],
+}
+
+
+def check_stop_log_mutants(source, ctx, verbose=True):
+    """Verify every negative control built from ctx fails with its expected assertion tag."""
+    for name in sorted(PVS_STOP_LOG_MUTANTS):
+        expected, build_edits = PVS_STOP_LOG_MUTANTS[name]
+        mutated = apply_edits(source, build_edits(ctx))
+        try:
+            audit_pvs_stop_log(mutated)
+        except AssertionError as error:
+            message = str(error)
+            assert message.startswith(f'{expected}:'), (
+                f'mutant {name} failed wrong assertion: expected {expected}, got {message}')
+            if verbose:
+                print('PVS_STOP_LOG_MUTANT_REJECTED', name, message)
+        else:
+            raise AssertionError(f'mutant survived: {name}')
+
+
 def audit_stop_log():
-    """The adapter of the tree passes the stop-log audit, and each mutant fails its assertion."""
+    """The adapter of the tree passes the stop-log audit, and each control behaves as expected."""
     covered = {spec[0] for spec in PVS_STOP_LOG_MUTANTS.values()}
     assert covered == set(STOP_LOG_ASSERTIONS), (
         f'uncovered stop-log assertions: {set(STOP_LOG_ASSERTIONS) ^ covered}')
     assert_lexer()
     source = ADAPTER.read_text(encoding='utf-8')
-    capacity = audit_pvs_stop_log(source)
-    for name in sorted(PVS_STOP_LOG_MUTANTS):
-        expected = PVS_STOP_LOG_MUTANTS[name][0]
-        try:
-            audit_pvs_stop_log(edited_source(source, [PVS_STOP_LOG_MUTANTS[name][1:]], name))
-        except AssertionError as error:
-            message = str(error)
-            assert message.startswith(f'{expected}:'), (
-                f'mutant {name} failed wrong assertion: expected {expected}, got {message}')
-            print('PVS_STOP_LOG_MUTANT_REJECTED', name, message)
-        else:
-            raise AssertionError(f'mutant survived: {name}')
+    capacity, ctx = inspect_pvs_stop_log(source)
+    check_stop_log_mutants(source, ctx, verbose=True)
     for name in sorted(PVS_STOP_LOG_POSITIVE):
-        audit_pvs_stop_log(edited_source(source, PVS_STOP_LOG_POSITIVE[name], name))
+        edited = apply_edits(source, PVS_STOP_LOG_POSITIVE[name](ctx))
+        pos_cap, pos_ctx = inspect_pvs_stop_log(edited)
+        assert pos_cap == capacity, f'positive {name}: capacity {pos_cap} != {capacity}'
+        check_stop_log_mutants(edited, pos_ctx, verbose=False)
         print('PVS_STOP_LOG_POSITIVE_PASS', name)
     return capacity
 
