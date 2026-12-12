@@ -42,6 +42,13 @@ multiple of 4.167 ms, so the game gets the console unit at each frame rate
 above 30 FPS. A frame of the current build in a ride (p10 17.42 ms, p50
 20.08 ms, p90 28.81 ms) has 4 to 7 steps there.
 
+The step of T1 on a grid holds the time rate of TimeMode A. The wrapper
+writes `float(rate) x float(n x step)`, truncated to microseconds, to
+`TimeMode + 0x00`: the form of `TimeMode::updateValues` (`0x672CC8`). Before
+2026-12-11 a grid wrote the step without the rate, so the death cam (time
+rate 0.2) ran at full speed on a grid. Now the death cam is in slow motion on
+a grid, and `MS_DEATH_CAM_SLOWMO=0` turns the slow motion off there.
+
 Measured unit of the current build (measured step, run
 `20261210T125135.301447Z`): mean 1.9014 ms, minimum 1.6710 ms, maximum
 2.0868 ms. 5.9 % of the frames are within 1 % of the console unit.
