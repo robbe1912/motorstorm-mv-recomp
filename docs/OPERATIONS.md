@@ -593,18 +593,27 @@ verified linker TOC-switch stubs `std r2, 0x28(r1); addis; addi; b dst` outside
 all function spans and `.opd` entries whose only entries are caller-TOC-matched
 `bl` calls followed by `ld r2, 0x28(r1)` with no fallthrough except verified
 noreturn C++ unwind epilogues, ELFv1 ABI `ld r2, 0x28(r1)` restores that follow
-`bctrl` (with `std r2, 0x28(r1)` in the function), a verified stub `bl`, or a
-`.sceStub.text` `bl` with no direct branch into the restore and no non-`r2`
-store to `[r1+0x28, r1+0x30)` in the function, ELFv1 indirect-call
+`bctrl`, a verified stub `bl`, or a `.sceStub.text` `bl` with no direct branch
+into the restore and no non-`r2` store to `[r1+0x28, r1+0x30)` in the function,
+the three save-slot rules of a per-function dataflow (each restore loads the
+TOC of the function entry: a `std r2, 0x28(r1)` of that TOC dominates the
+restore on every path and `r1` did not change since; each D/DS/`stmw` or X-form
+store through `r1` that can overlap `[r1+0x28, r1+0x30)` lies in a frame of the
+function where `r1` stays strictly below its entry value so the store ends at
+or below `entry+0x28`, except in the glues of the verified stubs and in
+`.sceStub.text`; each `bl` to a TOC-switch glue runs with `r1 <= entry-8`),
+ELFv1 indirect-call
 `lwz r2, 4(rX)` descriptor loads that reach `bctrl; ld r2, 0x28(r1)` (or
 `bctr` in `.sceStub.text`) without a branch or `r2` use in between, and `ld r2`
-in `.longjmp`/`._Unwind_*`), rejects conflicting `.opd` descriptors, unsized
-`.opd` entries whose TOC disagrees with or falls outside their owner region,
-direct `r2` accesses or roots past the owner function extent, cross-TOC direct
-branches, and cross-TOC function fallthroughs outside verified stubs (the word
-before a function of the other TOC decides, in the sized span of the previous
-function or in the gap after it), and rejects paired or reserved forms and
-update forms on `r2`.
+in `.longjmp`/`._Unwind_*`), rejects falling instructions at the end of a
+`SHF_EXECINSTR` section, conflicting `.opd` descriptors, `.opd` entries inside
+`.sceStub.text`, unsized `.opd` entries whose TOC disagrees with or falls
+outside their owner region (while seeding valid unsized `.opd` entries into the
+save-slot dataflows), direct `r2` accesses or roots past the owner function
+extent, cross-TOC direct branches, and cross-TOC function fallthroughs outside
+verified stubs (the word before a function of the other TOC decides, in the
+sized span of the previous function or in the gap after it), and rejects paired
+or reserved forms and update forms on `r2`.
 For every function that creates a
 non-`r2` TOC-relative root (`addi`, `addic`, `addic.`, `addis`, `mr`, or `mr.`),
 it runs a forward CFG dataflow pass across the whole function with no distance
@@ -623,6 +632,21 @@ into non-`SHF_EXECINSTR` sections or across unmodeled TOC values, C++ exception
 unwinder edges (`.gcc_except_table` landing pads and noreturn unwind calls
 `._Unwind_Resume`, `.__cxa_rethrow`, `.__cxa_call_unexpected`), runtime code
 patching, and opcode-4 vector instructions.
+Three limits belong to the save-slot rules. First, the dataflow does not
+resolve the targets of an indirect branch (`bctr`, `bclr`): for the restore
+rule and constant-index pass, a landing at an instruction that a direct path
+reaches is not modeled; for the store and call rules, each instruction behind
+the frame push takes the state of each indirect branch. Second, stores through
+`r1` outside `[r1+0x28, r1+0x30)` (including dynamic-index X-form stores in
+framed functions without `ld r2, 0x28(r1)`) are not bounded against the caller
+frame above. Third, a dynamic stack allocation with a 64-bit size keeps the
+unknown offset of `r1`: `stdux rS, r1, rX` with the size from a function
+argument or from the result of a call, then `mr r1, rX` from the saved frame
+pointer. This holds for 24 stores and calls in 6 functions:
+`EvoLabelTag::DrawText`, `SendDListRequest_`, `UpdateDList_`,
+`sendException`, `sendResult`, and `FlushField_`. `DYNAMIC_STACK_LIMIT` of the
+script lists the sites. The command fails when the sites of the ELF and the
+table differ. The command prints the count with `LIMIT:`.
 
 The death cam sets the time rate of TimeMode A to 0.2 for its slow motion
 (`GagActionDeathCam::Update`, store 0x19A75C). The destructor of the action sets

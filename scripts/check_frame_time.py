@@ -267,11 +267,37 @@ CALL_ESCAPE_REGS = VOLATILE_REGS | {1, 13}
 NOP_WORD = 0x60000000  # ori r0, r0, 0
 LI_R2_0 = 0x38400000  # li r2, 0 (initial TOC setup in _start)
 STD_R2_SAVE = 0xF8410028  # std r2, 0x28(r1) (ELFv1 ABI TOC save in linker cross-TOC stub)
+# The state of the r1 dataflow of a function: the change of r1 since the entry of each path that
+# reaches an instruction, or None when no modeled path reaches it. R1_OFFSET_UNKNOWN is the
+# offset of a path with a write of r1 whose value the scan does not model.
+# R1_OFFSET_ALLOCA is the offset of r1 after a dynamic stack allocation: at or below a
+# framed offset of the same path.
+R1_OFFSET_UNKNOWN = "r1"
+R1_OFFSET_ALLOCA = "alloca"
+# Tag for bounded-below open offsets `(R1_OFFSET_BELOW, cap)` with `cap < 0`, stating
+# `r1 <= entry + cap`. A non-positive constant change of r1 keeps the bound, so a loop with
+# a constant or dynamic stack allocation stays below `entry + cap`.
+R1_OFFSET_BELOW = "below"
+SLOT_ENTRY = frozenset({0})
+SLOT_TOP = frozenset()  # no modeled path reaches the instruction
+SLOT_BOTTOM = frozenset({0, R1_OFFSET_UNKNOWN})  # the iteration did not end
+SLOT_OFFSET_LIMIT = 32
 LD_R2_SAVE = 0xE8410028  # ld r2, 0x28(r1) (ELFv1 ABI TOC restore after call)
 LWZ_R2_4_R2 = 0x80420004  # lwz r2, 4(r2) (_start descriptor TOC load)
 BCTR = 0x4E800420  # bctr (indirect tail branch in .sceStub.text)
 BCTRL = 0x4E800421  # bctrl (ELFv1 indirect call through function descriptor)
 R1_STORE_WIDTH = {36: 4, 37: 4, 38: 1, 39: 1, 44: 2, 45: 2, 52: 4, 53: 4, 54: 8, 55: 8}
+# Opcode-31 X-form stores: XO -> (byte_width, alignment_mask) or None for variable/cache-line
+# stores (`stswx`, `stswi`, `dcbz`). Alignment mask accounts for EA masking on vector stores.
+X_STORE_INFO = {
+    135: (1, 0), 167: (2, 1), 199: (4, 3), 231: (16, 15), 487: (16, 15),  # stve*x, stvx, stvxl
+    215: (1, 0), 247: (1, 0),                                              # stbx, stbux
+    407: (2, 0), 439: (2, 0), 918: (2, 0),                                 # sthx, sthux, sthbrx
+    150: (4, 0), 151: (4, 0), 183: (4, 0), 662: (4, 0),                    # stwcx., stwx, stwux, stwbrx
+    663: (4, 0), 695: (4, 0), 983: (4, 0),                                 # stfsx, stfsux, stfiwx
+    149: (8, 0), 181: (8, 0), 214: (8, 0), 727: (8, 0), 759: (8, 0),       # stdx, stdux, stdcx., stfdx, stfdux
+    661: None, 725: None, 1014: None,                                      # stswx, stswi, dcbz
+}
 NORETURN_UNWIND = frozenset({"._Unwind_Resume", ".__cxa_rethrow", ".__cxa_call_unexpected"})
 OPERANDS = {}
 STATS = {"visits": 0}
@@ -625,14 +651,14 @@ def track(decoder, function, words, displacement):
     return sorted(hits), sorted(unresolved)
 
 
-def is_non_r2_slot_store(word):
-    """True when `word` is a D/DS/stmw store through r1 overlapping [r1+0x28, r1+0x30) other
-    than `std r2, 0x28(r1)`."""
-    if word == STD_R2_SAVE:
-        return False
+def slot_store_end(word):
+    """Exclusive upper offset relative to r1 when `word` is a D/DS/stmw store through r1
+    overlapping [r1+0x28, r1+0x30) (including `std r2, 0x28(r1)` -> 0x30), else None."""
+    if word is None:
+        return None
     op, rt, ra, _ = fields(word)
     if ra != 1:
-        return False
+        return None
     if op in R1_STORE_WIDTH:
         lo = sign16(word & 0xFFFF)
         hi = lo + R1_STORE_WIDTH[op]
@@ -643,8 +669,14 @@ def is_non_r2_slot_store(word):
         lo = sign16(word & 0xFFFC)
         hi = lo + 8
     else:
-        return False
-    return lo < 0x30 and hi > 0x28
+        return None
+    return hi if lo < 0x30 and hi > 0x28 else None
+
+
+def is_non_r2_slot_store(word):
+    """True when `word` is a D/DS/stmw store through r1 overlapping [r1+0x28, r1+0x30) other
+    than `std r2, 0x28(r1)`."""
+    return word != STD_R2_SAVE and slot_store_end(word) is not None
 
 
 def touches_r2(word):
@@ -687,10 +719,702 @@ def touches_r2(word):
     return False
 
 
+# Opcode 31 forms by the GPR that they write. The destination of the arithmetic, move and
+# load forms is the register of the RT field (bits 6 to 10). The destination of the logical
+# and shift forms is the register of the RA field (bits 11 to 15).
+GPR_RT_31 = frozenset({8, 9, 10, 11,                       # subfc, mulhdu, addc, mulhwu
+                       19, 20, 21, 23, 26,                 # mfcr, lwarx, ldx, lwzx, cntlzw
+                       40, 53, 55, 58,                     # subf, ldux, lwzux, cntlzd
+                       73, 75, 84, 87, 104, 119, 122, 136,  # mulhd, mulhw, ldarx, lbzx, neg, lbzux,
+                       138,                                # popcntb, subfe, adde
+                       200, 202, 232, 233, 234, 235,       # subfze, addze, subfme, mulld, addme, mullw
+                       265, 266, 267, 279,                 # modud, add, moduw, lhzx
+                       311, 339, 341, 371, 373, 375, 378,  # lhzux, mfspr, lwax, mftb, lwaux, lhaux, popcntw
+                       457, 459, 489, 491, 498, 506,       # divdu, divwu, divd, divw, prtyd, popcntd
+                       508, 530, 534,                      # cmpb, prtyw, lwbrx
+                       777, 779, 922, 954, 986})           # modsd, modsw, extsh, extsb, extsw
+GPR_RA_31 = frozenset({24, 27, 28, 60, 124, 284, 316,     # slw, sld, and, andc, nor, eqv, xor
+                       412, 444, 476, 536, 539,            # orc, or, nand, srw, srd
+                       792, 794, 824, 826, 827, 890})      # sraw, srad, srawi, sradi, sraq
+# X-form loads and stores with update: they add the index register to the base register (bits
+# 11 to 15).
+RA_UPDATE_31 = frozenset({53, 55, 119, 181, 183, 247, 311, 373, 375, 439})
+# X-form floating-point loads and stores: bit 31 = 1 adds the index register to the base.
+FP_UPDATE_31 = frozenset({503, 535, 567, 599, 631, 663, 695, 727, 759, 855})
+# Opcode 31 forms that write no GPR: compares, traps, stores without update, cache and move
+# instructions to the SPR, CR, MSR and SR, and the vector forms (their destination is a VSR).
+NO_GPR_31 = frozenset({0, 4, 6, 32, 38, 54, 68, 71,        # cmp, tw, lvsl, cmpl, lvsr, dcbst, td, lvewx
+                       86, 103, 135, 144, 146, 149,        # dcbf, lvx, stvebx, mtcrf, mtmsr, stdx
+                       150, 151, 167, 178, 199, 210,       # stwcx., stwx, stvehx, mtmsrd, stvewx, mtsr
+                       214, 215, 231, 242, 246,            # stdcx., stbx, stvx, mtsrin, dcbtst
+                       274, 278, 306, 359, 402, 407,       # tlbiel, dcbt, tlbie, lvxl, slbmte, sthx
+                       434, 438, 462, 467, 487, 566,       # slbie, ecowx, mtpmr, mtspr, stvxl, tlbsync
+                       598, 660, 661, 662, 725,            # sync, stdbrx, stswx, stwbrx, stswi
+                       854, 918, 982, 1014})               # eieio, sthbrx, icbi, dcbz
+
+
+RT_DEST = (7, 8, 12, 13, 14, 15, 32, 33, 34, 35, 40, 41, 42, 43, 58)
+RA_DEST = (20, 21, 23, 24, 25, 26, 27, 28, 29, 30)
+
+
+def gpr_writes(word):
+    """The GPRs that `word` writes. A form outside the tables counts as a write of the registers
+    of the RT and RA fields. A system call changes no register of the scan."""
+    opcode, rt, ra, rb = fields(word)
+    if opcode == 58:  # ld/lwa write rT; ldu (bits 30..31 == 1) also writes rA
+        return frozenset({rt} | ({ra} if (word & 3) == 1 else set()))
+    if opcode in RT_DEST:
+        return frozenset({rt} | ({ra} if opcode in UPDATE_D else set()))
+    if opcode in RA_DEST or opcode in UPDATE_D:
+        return frozenset({ra})
+    if opcode == 46 or opcode == 56 and rt <= 1:  # lmw and lq load rT and the registers after it
+        return frozenset(range(rt, 32))
+    if opcode == 62:  # stdu rS, ds(rA) writes rA
+        return frozenset({ra}) if word & 3 == 1 else frozenset()
+    if opcode in (56, 57, 60, 61):  # psq_l and psq_st with update write rA
+        return frozenset({ra})
+    if opcode != 31:
+        return frozenset()
+    xo = (word >> 1) & 0x3FF
+    if xo == 597:  # lswi loads NB bytes to rT and the registers after it
+        return frozenset(string_regs(rt, rb))
+    if xo == 533:  # lswx loads a number of bytes that the scan does not know
+        return frozenset(range(rt, 32))
+    if xo in GPR_RT_31:
+        return frozenset({rt} | ({ra} if xo in RA_UPDATE_31 else set()))
+    if xo in GPR_RA_31 or xo in RA_UPDATE_31:
+        return frozenset({ra})
+    if xo in FP_UPDATE_31:
+        return frozenset({ra}) if word & 1 else frozenset()
+    if xo in NO_GPR_31:
+        return frozenset()
+    return frozenset({rt, ra})
+
+
+def writes_r1(word):
+    """True when `word` writes r1."""
+    return 1 in gpr_writes(word)
+
+
+def r1_delta(word):
+    """The change of r1 that `word` makes: an int for `addi r1, r1, d` (also addic and addis)
+    and for `stdu rS, d(r1)`; R1_OFFSET_UNKNOWN for another write of r1; None when `word` does
+    not write r1."""
+    opcode, rt, ra, _ = fields(word)
+    if ra == 1:
+        if opcode in (12, 13, 14) and rt == 1:
+            return sign16(word & 0xFFFF)
+        if opcode == 15 and rt == 1:
+            return sign16(word & 0xFFFF) << 16
+        if opcode == 62 and (word & 3) == 1:
+            return sign16(word & 0xFFFC)
+    return R1_OFFSET_UNKNOWN if writes_r1(word) else None
+
+
+M64 = (1 << 64) - 1
+
+
+def sign64(value):
+    """`value` as a signed 64-bit integer."""
+    return value - (1 << 64) if value >> 63 else value
+
+
+def rotate(value, shift, bits=64):
+    """The rotate left of the low `bits` of `value` by `shift`."""
+    limit = (1 << bits) - 1
+    value &= limit
+    return (value << shift | value >> (bits - shift)) & limit if shift else value
+
+
+def rotate_mask(word):
+    """(source, dest, shift, mask) of the rotate left with a constant mask (rldicl, rldicr,
+    rldic, opcode 30). `mask` is an integer mask (bit 0 is the least significant bit). rldicl
+    keeps the 64 - MB least significant bits, rldicr the ME + 1 most significant bits, and
+    rldic the bits 63 - ME to 63 - SH. None for another instruction."""
+    if (word >> 26) != 30:
+        return None
+    kind = (word >> 2) & 7
+    shift = ((word >> 11) & 0x1F) | ((word >> 1) & 1) << 5
+    bound = ((word >> 6) & 0x1F) | ((word >> 5) & 1) << 5
+    high = M64 ^ ((1 << (63 - bound)) - 1)  # the ME + 1 most significant bits
+    if kind == 0:  # rldicl keeps the IBM bits MB to 63
+        mask = (1 << (64 - bound)) - 1
+    elif kind == 1:  # rldicr keeps the IBM bits 0 to ME
+        mask = high
+    elif kind == 2 and bound >= shift:  # rldic keeps the IBM bits SH to ME
+        mask = high & ((1 << (64 - shift)) - 1)
+    else:
+        return None
+    return (word >> 21) & 0x1F, (word >> 16) & 0x1F, shift, mask
+
+
+def rotate_mask_32(word):
+    """(source, dest, shift, mask) of rlwinm (opcode 21). `mask` is an integer mask of the 32
+    least significant bits and keeps the IBM bits MB to ME, or both ends when MB is above ME.
+    None for another instruction."""
+    if (word >> 26) != 21:
+        return None
+    mb, me = (word >> 6) & 0x1F, (word >> 1) & 0x1F
+    if mb <= me:
+        mask = ((1 << (me - mb + 1)) - 1) << (31 - me)
+    else:
+        mask = ((1 << (32 - mb)) - 1) | (((1 << (me + 1)) - 1) << (31 - me))
+    return (word >> 21) & 0x1F, (word >> 16) & 0x1F, (word >> 11) & 0x1F, mask
+
+
+NO_VALUE = (None, 0)  # no constant and no bit that is zero on each value
+
+
+def value_at(reg, words, address, has_pred, depth=0):
+    """(constant, bits that are zero) of GPR `reg` before the instruction at `address`, from the
+    straight-line block of that instruction: (c, M64 ^ c) for an exact constant c, (None, z)
+    when the bits z are zero on each value that the block makes. NO_VALUE when the block does
+    not show the value. The block starts at the first instruction that another instruction
+    enters by a branch (`has_pred`), ends at a branch, and holds at most 12 instructions. A
+    path that enters at `address` itself does not come through the block: NO_VALUE."""
+    if has_pred(address):
+        return NO_VALUE
+    walk = address - 4
+    for _ in range(12):
+        word = words.get(walk)
+        if word is None or branch_target(word, walk) is not None or not falls_through(word):
+            break
+        first = has_pred(walk)
+        if reg in gpr_writes(word):
+            if depth < 4:
+                return value_after(word, words, walk, has_pred, depth)
+            break
+        if first:
+            break
+        walk -= 4
+    return NO_VALUE
+
+
+def value_after(word, words, address, has_pred, depth):
+    """value_at of the destination of `word`. `lwz`, a copy, `addi`, `addis`, `ori` with the
+    register as its source, `rlwinm` and the rotate left with a constant mask give a constant
+    or bits that are zero. The other forms give NO_VALUE."""
+    opcode, rt, ra, rb = fields(word)
+
+    def operand(reg):
+        return value_at(reg, words, address, has_pred, depth + 1)
+
+    def exact(value):
+        value &= M64
+        return value, M64 ^ value
+
+    if opcode == 32:  # lwz loads 32 bits into a 64-bit register
+        return None, M64 ^ 0xFFFFFFFF
+    if opcode in (14, 15):  # addi and addis
+        known = exact(0) if ra == 0 else operand(ra)
+        step = sign16(word & 0xFFFF) << (16 if opcode == 15 else 0)
+        if known[0] is not None:
+            return exact(known[0] + step)
+        return known if step == 0 else NO_VALUE
+    if opcode == 24 and ra == rt:  # ori rA, rA, UI
+        known = operand(ra)
+        immediate = word & 0xFFFF
+        if known[0] is not None:
+            return exact(known[0] | immediate)
+        return None, known[1] & (M64 ^ immediate)
+    source = copy_source(word)
+    if source is not None:
+        return operand(source)
+    if opcode == 31 and (word >> 1) & 0x3FF == 316 and rt == rb:  # xor rA, rS, rS -> 0
+        return exact(0)
+    if opcode == 31 and (word >> 1) & 0x3FF == 104:  # neg rT, rA preserves trailing zero bits
+        known = operand(ra)
+        if known[0] is not None:
+            return exact(-known[0])
+        return None, known[1] & ~(known[1] + 1) & M64
+    if opcode == 21:  # rlwinm makes a 32-bit value in a 64-bit register
+        known = operand(rt)
+        _, _, shift, mask = rotate_mask_32(word)
+        if known[0] is not None:
+            return exact(rotate(known[0], shift, 32) & mask)
+        return None, rotate(known[1], shift, 32) | 0xFFFFFFFF ^ mask | M64 ^ 0xFFFFFFFF
+    turn = rotate_mask(word)
+    if turn is not None:
+        source, _, shift, mask = turn
+        known = operand(source)
+        if known[0] is not None:
+            return exact(rotate(known[0], shift) & mask)
+        return None, rotate(known[1], shift) | M64 ^ mask
+    return NO_VALUE
+
+
+def negated_source(reg, words, address, has_pred):
+    """(address, source register) when the last instruction that wrote GPR `reg` in the
+    straight-line block before `address` is `neg reg, source`. None otherwise."""
+    if has_pred(address):
+        return None
+    walk = address - 4
+    for _ in range(12):
+        word = words.get(walk)
+        if word is None or branch_target(word, walk) is not None or not falls_through(word):
+            return None
+        first = has_pred(walk)
+        if reg in gpr_writes(word):
+            if (not first and (word >> 26) == 31 and (word >> 1) & 0x3FF == 104
+                    and (word >> 21) & 0x1F == reg):
+                return walk, (word >> 16) & 0x1F
+            return None
+        if first:
+            return None
+        walk -= 4
+    return None
+
+
+def alloca_delta(words, address, has_pred):
+    """The change of r1 by the instruction at `address`: r1_delta, except for `stdux rS, r1,
+    rX` when the block shows the value of rX. When the block shows `neg rX, rY` and bit 63 of
+    rY is zero, rX is not positive: r1 does not rise, and the store writes below the entry
+    value of r1 (the idiom of a dynamic stack allocation). R1_OFFSET_ALLOCA then, or the exact
+    change for an exact constant. R1_OFFSET_UNKNOWN when the block does not show the value."""
+    word = words[address]
+    change = r1_delta(word)
+    if change is not R1_OFFSET_UNKNOWN:
+        return change
+    opcode, _, ra, x = fields(word)
+    if ra != 1 or opcode != 31 or (word >> 1) & 0x3FF != 181 or x == 1:
+        return change
+    negated = negated_source(x, words, address, has_pred)
+    if negated is not None:
+        known = value_at(negated[1], words, negated[0], has_pred)
+        if known[1] >> 63 & 1:
+            return R1_OFFSET_ALLOCA if known[0] is None else -known[0]
+    known = value_at(x, words, address, has_pred)
+    if known[0] is not None:
+        return sign64(known[0])
+    return change
+
+
+def is_below(offset):
+    """True when `offset` is a bounded-below tuple `(R1_OFFSET_BELOW, cap)`."""
+    return isinstance(offset, tuple) and offset[0] == R1_OFFSET_BELOW
+
+
+def below_bound(offset):
+    """The negative upper bound of a `below(offset)` element (int or `(R1_OFFSET_BELOW, cap)`)."""
+    return offset[1] if is_below(offset) else offset
+
+
+def below(offset):
+    """True when `offset` states that r1 is strictly below its entry value."""
+    return is_below(offset) or type(offset) is int and offset < 0
+
+
+def slot_limit(offsets):
+    """Collapse `offsets` when it holds R1_OFFSET_UNKNOWN, a bounded-below offset, or more
+    than SLOT_OFFSET_LIMIT entries. When every entry is strictly below 0, collapse to one
+    bounded-below offset `(R1_OFFSET_BELOW, max_bound)` keeping the tightest upper bound;
+    otherwise collapse to `{R1_OFFSET_UNKNOWN}`."""
+    if R1_OFFSET_UNKNOWN in offsets:
+        return frozenset({R1_OFFSET_UNKNOWN})
+    if len(offsets) > SLOT_OFFSET_LIMIT or any(is_below(offset) for offset in offsets):
+        if offsets and all(below(offset) for offset in offsets):
+            return frozenset({(R1_OFFSET_BELOW, max(below_bound(offset) for offset in offsets))})
+        return frozenset({R1_OFFSET_UNKNOWN})
+    return offsets
+
+
+def slot_meet(left, right):
+    """The offsets of both paths: None when neither path reaches."""
+    if left is None:
+        return right
+    if right is None:
+        return left
+    return slot_limit(left | right)
+
+
+def slot_step(delta, offsets):
+    """The offsets after an instruction with the change of r1 `delta` (see r1_delta)."""
+    if offsets is None or delta is None:
+        return offsets
+    if delta is R1_OFFSET_UNKNOWN:
+        return frozenset({R1_OFFSET_UNKNOWN})
+    if delta is R1_OFFSET_ALLOCA:
+        if not offsets:
+            return offsets
+        if all(below(offset) for offset in offsets):
+            return frozenset({(R1_OFFSET_BELOW, max(below_bound(offset) for offset in offsets))})
+        return frozenset({R1_OFFSET_UNKNOWN})
+    return slot_limit(frozenset(slot_shift(o, delta) for o in offsets))
+
+
+def slot_shift(offset, delta):
+    """The offset after a constant change `delta` of r1 (a number): a bounded-below offset
+    keeps its upper bound on a non-positive shift and widens to R1_OFFSET_UNKNOWN otherwise."""
+    if type(offset) is int:
+        return offset + delta
+    if is_below(offset) and delta <= 0:
+        return offset
+    return R1_OFFSET_UNKNOWN
+
+
+def framed(offsets, hi=0x30):
+    """True when on every modeled path r1 is strictly below its entry value and a store ending
+    at `r1 + hi` lies at or below `entry + 0x28` (disjoint from `[entry+0x28, entry+0x30)`)."""
+    return all(below(offset) and below_bound(offset) + hi <= 0x28 for offset in offsets)
+
+
+def function_graph(function, end, word_at, in_non_exec):
+    """The instructions of the function at `function` over [function, end) that lie in an
+    executable section, and the `successors` of each, inside the function: the next
+    instruction by fallthrough (not after an unconditional branch or return) and the target
+    of a direct branch. An indirect branch has no target here."""
+    words = {}
+    for address in range(function, end, 4):
+        if not in_non_exec(address):
+            word = word_at(address)
+            if word is not None:
+                words[address] = word
+    successors = {}
+    for address, word in words.items():
+        following = address + 4 if address + 4 in words else None
+        opcode = word >> 26
+        if opcode in (16, 18):
+            target = branch_target(word, address)
+            targets = [following] if falls_through(word) else []
+            if opcode == 18 and not word & 1:
+                targets = [target]
+            elif opcode == 16 and target != following:
+                targets.append(target)
+        elif opcode == 19 and (word >> 1) & 0x3FF in (16, 528):
+            targets = [following] if falls_through(word) else []  # bclr and bcctr
+        else:
+            targets = [following]
+        successors[address] = [t for t in targets if t in words]
+    return words, successors
+
+
+def predecessors_of(successors):
+    """The direct predecessors inside the function, by instruction: the instruction before an
+    instruction that follows by fallthrough, and the source of a direct branch."""
+    predecessors = defaultdict(list)
+    for address, targets in successors.items():
+        for target in targets:
+            predecessors[target].append(address)
+    return predecessors
+
+
+def flow_shape(words, successors, entries):
+    """(order, preds, jumps, inner) of a function for a forward dataflow. `order` sorts the
+    instructions. `preds` holds the direct predecessors inside the function. `jumps` holds the
+    indirect branches that are not unconditional returns (`bctr`, and a conditional `bclr`).
+    `inner` holds the instructions that no path from an entry reaches with r1 at its entry
+    value: an indirect branch with a frame lands only there."""
+    order = sorted(words)
+    preds = predecessors_of(successors)
+    jumps = []
+    outer = set()
+    pending = list(entries)
+    while pending:
+        address = pending.pop()
+        if address in outer or address not in words:
+            continue
+        outer.add(address)
+        if r1_delta(words[address]) is None:
+            pending.extend(successors[address])
+    for address in order:
+        word = words[address]
+        extended, bo = (word >> 1) & 0x3FF, (word >> 21) & 0x1F
+        if ((word >> 26) == 19 and not word & 1 and extended in (16, 528)
+                and not (extended == 16 and (bo & 0x14) == 0x14)):
+            jumps.append(address)
+    return order, preds, jumps, frozenset(order) - outer
+
+
+def function_entries(function, words, incoming, opd_entries=()):
+    """The entries of the function at `function`: its first instruction, each unsized `.opd`
+    entry inside its extent, and each instruction that a direct branch of another function
+    reaches."""
+    return ({function}
+            | {entry for entry in opd_entries if entry in words}
+            | {target for source, target, *_ in incoming if target in words and source not in words})
+
+
+def landing_pads(order, successors, preds, entries):
+    """Instructions that may serve as indirect-branch landing pads: rootless instructions
+    (no direct predecessor and not a function entry) plus one seed per isolated cycle that no
+    entry or rootless instruction reaches."""
+    pads = {address for address in order if not preds[address] and address not in entries}
+    reached = set(entries) | pads
+    work = list(reached)
+    while work:
+        cur = work.pop()
+        for nxt in successors.get(cur, ()):
+            if nxt not in reached:
+                reached.add(nxt)
+                work.append(nxt)
+    for address in order:
+        if address not in reached:
+            pads.add(address)
+            reached.add(address)
+            work = [address]
+            while work:
+                cur = work.pop()
+                for nxt in successors.get(cur, ()):
+                    if nxt not in reached:
+                        reached.add(nxt)
+                        work.append(nxt)
+    return pads
+
+
+def _spr_number(word):
+    raw = (word >> 11) & 0x3FF
+    return ((raw & 0x1F) << 5) | (raw >> 5)
+
+
+def _is_mtspr(word, spr):
+    return (word >> 26) == 31 and ((word >> 1) & 0x3FF) == 467 and _spr_number(word) == spr
+
+
+def _is_mfspr(word, spr):
+    return (word >> 26) == 31 and ((word >> 1) & 0x3FF) == 339 and _spr_number(word) == spr
+
+
+def _const_meet(left, right):
+    if left is None:
+        return right
+    if right is None:
+        return left
+    if left is True or right is True:
+        return True
+    merged = left | right
+    return True if len(merged) > SLOT_OFFSET_LIMIT else merged
+
+
+def reaching_constants(words, successors, entries, reg, block_start):
+    """Forward dataflow of constant values of GPR `reg` (also tracking LR/CTR when `reg` reads
+    them via `mflr`/`mfctr`). Returns `{address: None | True | frozenset[int]}` (None =
+    unreached, True = unknown), or None if iteration does not converge."""
+    order, preds, jumps, _ = flow_shape(words, successors, entries)
+    pads = landing_pads(order, successors, preds, entries)
+    uses_lr = any(_is_mfspr(w, 8) and ((w >> 21) & 31) == reg for w in words.values())
+    uses_ctr = any(_is_mfspr(w, 9) and ((w >> 21) & 31) == reg for w in words.values())
+
+    def eval_reg(src, address):
+        val = value_at(src, words, address, block_start)
+        return frozenset({val[0]}) if val[0] is not None else True
+
+    def step(address, word, state):
+        rv, lv, cv = state
+        opcode, rt, ra, rb = fields(word)
+        is_call = (opcode == 18 and (word & 1)) or word == BCTRL
+        nlv, ncv = lv, cv
+        if uses_lr:
+            if is_call or (opcode in (16, 19) and (word & 1)):
+                nlv = True
+            elif _is_mtspr(word, 8):
+                nlv = rv if rt == reg else eval_reg(rt, address)
+        if uses_ctr:
+            if is_call or (opcode == 16 and not (rt & 4)):
+                ncv = True
+            elif _is_mtspr(word, 9):
+                ncv = rv if rt == reg else eval_reg(rt, address)
+        if is_call and reg in VOLATILE_REGS:
+            nrv = True
+        elif uses_lr and _is_mfspr(word, 8) and rt == reg:
+            nrv = lv
+        elif uses_ctr and _is_mfspr(word, 9) and rt == reg:
+            nrv = cv
+        elif reg not in gpr_writes(word):
+            nrv = rv
+        elif opcode == 14 and ra == 0 and rt == reg:
+            nrv = frozenset({sign16(word & 0xFFFF) & M64})
+        elif opcode == 15 and ra == 0 and rt == reg:
+            nrv = frozenset({(sign16(word & 0xFFFF) << 16) & M64})
+        elif opcode == 31 and ((word >> 1) & 0x3FF) == 316 and rt == rb and ra == reg:
+            nrv = frozenset({0})
+        elif opcode in (24, 25) and ra == rt == reg and rv is not True and rv is not None:
+            add = (word & 0xFFFF) << (16 if opcode == 25 else 0)
+            nrv = frozenset((v | add) & M64 for v in rv)
+        elif opcode in (12, 14) and ra == reg and rt == reg and rv is not True and rv is not None:
+            delta = sign16(word & 0xFFFF)
+            nrv = frozenset((v + delta) & M64 for v in rv)
+            if len(nrv) > SLOT_OFFSET_LIMIT:
+                nrv = True
+        else:
+            nrv = True
+        return nrv, nlv, ncv
+
+    init_entry = (True, True, True)
+    before = {}
+    after = {}
+    for _ in range(4096):
+        changed = False
+        hub = None
+        for site in jumps:
+            s = after.get(site)
+            if s is None:
+                continue
+            hub = s if hub is None else (
+                _const_meet(hub[0], s[0]), _const_meet(hub[1], s[1]), _const_meet(hub[2], s[2]))
+        for address in order:
+            st = init_entry if address in entries else None
+            for predecessor in preds[address]:
+                s = after.get(predecessor)
+                if s is None:
+                    continue
+                st = s if st is None else (
+                    _const_meet(st[0], s[0]), _const_meet(st[1], s[1]), _const_meet(st[2], s[2]))
+            if address in pads and hub is not None:
+                st = hub if st is None else (
+                    _const_meet(st[0], hub[0]), _const_meet(st[1], hub[1]), _const_meet(st[2], hub[2]))
+            if before.get(address, False) != st:
+                before[address] = st
+                changed = True
+            after[address] = None if st is None else step(address, words[address], st)
+        if not changed:
+            return {address: (None if st is None else st[0]) for address, st in before.items()}
+    return None
+
+
+def restore_flow(function, words, successors, incoming, in_edges, decoder,
+                 opd_entries=(), extra_slot_stores=()):
+    """Forward dataflow of the TOC save slot in the function at `function`. Returns the state
+    before each instruction: None when no modeled path reaches it, else the set of (stored,
+    loads) pairs of the paths that reach it. Returns None when the iteration does not end.
+
+    `stored` is True when a path passed a `std r2, 0x28(r1)` that stored the TOC of the entry,
+    and no write of r1, no other store into the slot and no other write of r2 lies after it.
+    `loads` is the number of ABI descriptor TOC loads on the path after the last restore
+    `ld r2, 0x28(r1)`, up to 2. A `std r2, 0x28(r1)` stores the TOC of the entry only when
+    `loads` is 0: a descriptor load without its restore switched r2 before. A call changes
+    nothing: it preserves r1, the slot of the frame (rules R2 and R3) and the TOC (the rule of
+    the descriptor loads). The paths are the direct branches inside the function and the
+    fallthroughs. Each entry starts with (False, 0). The targets of an indirect branch are not
+    known: the state of the indirect branches reaches the indirect landing pads (instructions
+    with no direct predecessor and isolated cycles). Limit: a landing at an instruction that
+    a direct path reaches is not modeled."""
+    entries = function_entries(function, words, incoming, opd_entries)
+    order, preds, jumps, _ = flow_shape(words, successors, entries)
+    pads = landing_pads(order, successors, preds, entries)
+    extra_kills = frozenset(extra_slot_stores)
+    effects = {}
+    for address in order:
+        word = words[address]
+        if word == STD_R2_SAVE or is_abi_opd_toc_load(word) or word == LD_R2_SAVE:
+            effects[address] = None
+        elif address in extra_kills or is_non_r2_slot_store(word) or r1_delta(word) is not None:
+            effects[address] = False  # the slot does not hold the word of the store; r2 keeps
+        else:
+            effects[address] = True if unmodeled_r2_write(decoder, word, address) is not None else None
+    before = dict.fromkeys(order)
+    after = {}
+    for _ in range(4096):
+        changed = False
+        hub = frozenset()
+        for site in jumps:
+            hub |= after.get(site, frozenset())
+        for address in order:
+            state = {(False, 0)} if address in entries else set()
+            for predecessor in preds[address]:
+                state |= after.get(predecessor, frozenset())
+            if address in pads and hub:
+                state |= hub
+            state = frozenset(state)
+            if state != before[address]:
+                before[address] = state
+                changed = True
+            if not state:
+                after[address] = state
+                continue
+            word, effect = words[address], effects[address]
+            if word == STD_R2_SAVE:
+                state = frozenset((loads == 0, loads) for _, loads in state)
+            elif effect is None:
+                if is_abi_opd_toc_load(word):
+                    state = frozenset((stored, min(loads + 1, 2)) for stored, loads in state)
+                elif word == LD_R2_SAVE:
+                    state = frozenset((stored, 0) for stored, _ in state)
+            elif effect:
+                state = frozenset((False, 2) for _ in state)
+            else:
+                state = frozenset((False, loads) for _, loads in state)
+            after[address] = state
+        if not changed:
+            return before
+    return None
+
+
+def sce_stub_issue(stub, word_at, in_non_exec):
+    """True when the `.sceStub.text` stub at `stub` does not store r2 at 0x28(r1) before its
+    last instruction with the r1 of its caller: the restore after `bl stub` loads that word."""
+    walk = stub
+    for _ in range(16):
+        word = word_at(walk)
+        if word is None or in_non_exec(walk):
+            return True
+        if word == STD_R2_SAVE:
+            return False
+        if (r1_delta(word) is not None or branch_target(word, walk) is not None
+                or not falls_through(word)):
+            return True
+        walk += 4
+    return True
+
+
+def slot_flow(function, words, successors, incoming, opd_entries=()):
+    """Forward dataflow of the change of r1 in the function at `function`, over its instructions
+    `words` (function_graph) with the direct `successors` of each instruction.
+    Returns the offsets before each instruction (None when no modeled path reaches it) and the
+    offsets of an instruction that no path reaches: {0} when an indirect branch of the function
+    runs at the entry value of r1, else SLOT_TOP. Returns (None, None) when the iteration does
+    not end.
+
+    Model. The paths are the direct branches inside the function and the fallthroughs. An
+    indirect branch that is not an unconditional return (`bctr`, or a conditional `bclr`) that
+    runs with a frame (r1 not at its entry value) lands inside the function. Its targets have
+    r1 at that offset, so they are the instructions that a path from an entry reaches after a
+    write of r1: the offsets of those branches reach each of them. An indirect branch at the
+    entry value of r1 leaves the function (a return or a tail call), or lands at an instruction
+    that no path reaches: such an instruction has the offsets {0}. A direct branch of another
+    function into the function or an unsized `.opd` entry opens a second entry: its state starts
+    at offset 0, because that entry runs with the r1 of its caller. A call changes no offsets."""
+    if function not in words:
+        return {}, SLOT_TOP
+    entries = function_entries(function, words, incoming, opd_entries)
+    order, preds, jumps, inner = flow_shape(words, successors, entries)
+
+    def block_start(address):
+        """True when `address` is a function entry or a direct branch target."""
+        return address in entries or any(predecessor != address - 4 for predecessor in preds[address])
+
+    deltas = {address: alloca_delta(words, address, block_start) for address in order}
+    before = dict.fromkeys(order)
+    after = {}
+    for _ in range(4096):
+        changed = False
+        hub = zero = None
+        for site in jumps:
+            offsets = after.get(site)
+            if offsets is None:
+                continue
+            if 0 in offsets or R1_OFFSET_UNKNOWN in offsets:
+                zero = slot_meet(zero, SLOT_ENTRY)
+            hub = slot_meet(hub, offsets - {0} or None)
+        for address in order:
+            offsets = SLOT_ENTRY if address in entries else None
+            for predecessor in preds[address]:
+                offsets = slot_meet(offsets, after.get(predecessor))
+            if hub is not None and address in inner:
+                offsets = slot_meet(offsets, hub)
+            if offsets != before[address]:
+                before[address] = offsets
+                changed = True
+            after[address] = slot_step(deltas[address], offsets)
+        if not changed:
+            return before, zero if zero is not None else SLOT_TOP
+    return None, None
+
+
 def verify_toc_flow(start_entry, start_init_verified, verified_stubs, direct_edges, in_edges,
                     starts, names, spans, tocs, exec_starts, sce_range,
                     word_at, in_non_exec, owner,
-                    fn_end=None, ld_r2_sites=(), opd_toc_loads=(), slot_stores=(), std_r2_fns=()):
+                    fn_end=None, ld_r2_sites=(), opd_toc_loads=(), slot_stores=(),
+                    std_r2_sites=(), decoder=None, x_r1_stores=(), exec_ranges=()):
     """Verify complete direct-branch and fallthrough entry flow for _start TOC initialization,
     every accepted linker TOC-switch stub, unsized .opd entries, ABI TOC restores, descriptor
     TOC loads, and all direct branches across executable sections.
@@ -763,10 +1487,28 @@ def verify_toc_flow(start_entry, start_init_verified, verified_stubs, direct_edg
         if last_word is not None and falls_through(last_word):
             issues.append((nxt - 4, "cross-TOC function fallthrough"))
 
-    # G2: every .opd entry outside the sized function symbols must lie inside an executable
-    # function region whose owner holds the same TOC.
+    # Section fallthrough: the last word of any SHF_EXECINSTR section whose following bytes do
+    # not lie in a SHF_EXECINSTR section must not fall through.
+    exec_set = [(s, e) for s, e in exec_ranges if e > s]
+    for sec_start, sec_end in sorted(exec_set):
+        if any(s <= sec_end < e for s, e in exec_set):
+            continue
+        last_addr = sec_end - 4
+        if last_addr < sec_start or in_non_exec(last_addr):
+            continue
+        last_word = word_at(last_addr)
+        if last_word is not None and falls_through(last_word):
+            issues.append((last_addr, "fallthrough past end of executable section"))
+
+    # G2: no .opd entry may lie inside .sceStub.text, and every .opd entry outside the sized
+    # function symbols must lie inside an executable function region whose owner holds the same
+    # TOC (and is seeded as a function entry for the save-slot dataflows).
     start_set = set(starts)
+    opd_by_owner = defaultdict(list)
     for entry, toc in sorted(tocs.items()):
+        if sce_start <= entry < sce_end:
+            issues.append((entry, ".opd entry inside .sceStub.text"))
+            continue
         if entry in start_set:
             continue
         own = owner(entry)
@@ -776,11 +1518,12 @@ def verify_toc_flow(start_entry, start_init_verified, verified_stubs, direct_edg
             issues.append((entry, "unsized .opd entry past owner function extent"))
         elif tocs.get(own) != toc:
             issues.append((entry, "unsized .opd entry TOC disagrees with owner region"))
+        else:
+            opd_by_owner[own].append(entry)
 
     # Every `ld r2, 0x28(r1)` must follow `bctrl`, `bl <verified stub>`, or `bl <.sceStub.text>`
     # with no direct branch landing on it, and its function must not clobber [r1+0x28, r1+0x30).
     ld_owners = set()
-    std_r2_set = set(std_r2_fns)
     for addr in ld_r2_sites:
         own = owner(addr)
         if own is not None:
@@ -792,8 +1535,6 @@ def verify_toc_flow(start_entry, start_init_verified, verified_stubs, direct_edg
             continue
         prev = word_at(addr - 4)
         if prev == BCTRL:
-            if own not in std_r2_set:
-                issues.append((addr, "bctrl ld r2, 0x28(r1) without std r2, 0x28(r1)"))
             continue
         ok_bl = False
         if prev is not None and (prev >> 26) == 18 and (prev & 1):
@@ -805,6 +1546,169 @@ def verify_toc_flow(start_entry, start_init_verified, verified_stubs, direct_edg
     for addr in slot_stores:
         if owner(addr) in ld_owners:
             issues.append((addr, "non-r2 store to TOC save slot in function with ld r2, 0x28(r1)"))
+
+    # The save-slot rules. The word at 0x28(r1) is the TOC save slot of the frame of the
+    # function that makes a call: the glues of the TOC stubs store r2 there, and a function
+    # stores the TOC of its entry there before a call through a descriptor and loads it after.
+    # R1: each restore loads the TOC of the function entry. After `bl` to a glue of a verified
+    #     stub or to a `.sceStub.text` stub, the glue stored r2 there, and r2 is the TOC of the
+    #     entry at the call: a descriptor TOC load changes r2 only inside its window to its own
+    #     restore (the rule below). After `bctrl`, restore_flow proves that each path to the
+    #     call passes the store of the function.
+    #     Limit: an indirect branch that lands inside the block of a store and its restore is
+    #     not modeled.
+    # R2: each store through r1 into [r1+0x28, r1+0x30) lies in a frame of the function: r1
+    #     changed since the entry on every path. The glues of the verified stubs are exempt.
+    # R3: each `bl` to a TOC-switch glue runs with a frame: r1 changed since the entry on every
+    #     path, so the glue stores into the frame of the caller and not into the frame above.
+    # A store or a call that no path reaches is dead code when no indirect branch of the
+    # function has a state.
+    glue_stds = frozenset(pc - 4 for pc in verified_stubs)
+
+    def is_switching(target):
+        return (target + 4) in verified_stubs or sce_start <= target < sce_end
+
+    incoming = defaultdict(list)
+    for edge in direct_edges:
+        incoming[owner(edge[1])].append(edge)
+    graphs, flows, restores, consts, shapes = {}, {}, {}, {}, {}
+
+    def graph(function):
+        """The instructions and the successors of `function` (function_graph)."""
+        if function not in graphs:
+            graphs[function] = function_graph(function, fn_end(function), word_at, in_non_exec)
+        return graphs[function]
+
+    def fn_shape(function):
+        if function not in shapes:
+            words, successors = graph(function)
+            entries = function_entries(function, words, incoming.get(function, ()),
+                                       opd_by_owner.get(function, ()))
+            _, preds, _, _ = flow_shape(words, successors, entries)
+            block_start = lambda a, _p=preds, _e=entries: a in _e or any(p != a - 4 for p in _p[a])
+            shapes[function] = (words, successors, entries, block_start)
+        return shapes[function]
+
+    def slot_state(function, address):
+        """The offsets of r1 before `address` of `function`. SLOT_TOP when the scan has no
+        function extent for the dataflow."""
+        if fn_end is None:
+            return SLOT_TOP
+        if function not in flows:
+            flows[function] = slot_flow(function, *graph(function), incoming.get(function, ()),
+                                        opd_by_owner.get(function, ()))
+        before, fallback = flows[function]
+        if before is None:
+            return SLOT_BOTTOM
+        offsets = before.get(address)
+        return fallback if offsets is None else offsets
+
+    def in_function(addr):
+        """(in a function that the rules cover, that function)."""
+        own = owner(addr)
+        return (fn_end is not None and own is not None and not sce_start <= addr < sce_end
+                and addr < fn_end(own)), own
+
+    # X-form stores through r1: prove non-overlap with [r1+0x28, r1+0x30) for any site in a
+    # function with `ld r2, 0x28(r1)` or outside a frame; unproven sites count as slot stores.
+    x_slot_stores = []
+    x_slot_by_owner = defaultdict(list)
+
+    def x_store_safe(function, addr, word):
+        _, _, ra, rb = fields(word)
+        xo = (word >> 1) & 0x3FF
+        info = X_STORE_INFO.get(xo)
+        if info is None:
+            return False
+        w_bytes, align = info
+        if ra == 0 and rb == 1:
+            return w_bytes <= 0x28
+        if ra == 1 and rb == 1:
+            return False
+        words, successors, entries, block_start = fn_shape(function)
+        if addr not in words:
+            return False
+        idx_reg = rb if ra == 1 else ra
+        if xo == 181 and ra == 1:
+            delta = alloca_delta(words, addr, block_start)
+            if delta is R1_OFFSET_ALLOCA or (type(delta) is int and delta + w_bytes <= 0x28):
+                return True
+        val = value_at(idx_reg, words, addr, block_start)
+        if val[0] is not None:
+            v = sign64(val[0])
+            if v + w_bytes <= 0x28 or v - align >= 0x30:
+                return True
+        elif align == 0 and w_bytes <= 8 and (val[1] & 0xF) == 0xF:
+            return True
+        key = (function, idx_reg)
+        if key not in consts:
+            consts[key] = reaching_constants(words, successors, entries, idx_reg, block_start)
+        before = consts[key]
+        if before is None:
+            return False
+        cset = before.get(addr)
+        if cset is None:
+            return True
+        if cset is True:
+            return False
+        return all(sign64(v) + w_bytes <= 0x28 or sign64(v) - align >= 0x30 for v in cset)
+
+    for addr in x_r1_stores:
+        ok, own = in_function(addr)
+        if not ok:
+            if not (sce_start <= addr < sce_end):
+                issues.append((addr, "X-form store through r1 outside function extent"))
+            continue
+        if own not in ld_owners and framed(slot_state(own, addr)):
+            continue
+        word = word_at(addr)
+        if word is None or not x_store_safe(own, addr, word):
+            x_slot_stores.append(addr)
+            x_slot_by_owner[own].append(addr)
+            if own in ld_owners:
+                issues.append((addr, "non-r2 store to TOC save slot in function with ld r2, 0x28(r1)"))
+
+    def restore_state(function):
+        """The TOC save slot state before each instruction of `function` (restore_flow), or
+        False when the iteration does not end."""
+        if function not in restores:
+            states = restore_flow(function, *graph(function), incoming.get(function, ()),
+                                  in_edges, decoder, opd_by_owner.get(function, ()),
+                                  x_slot_by_owner.get(function, ()))
+            restores[function] = states if states is not None else False
+        return restores[function]
+
+    # R1: each path to the `bctrl` before a restore passes the store of the TOC of the entry,
+    # and the restore after `bl` to a `.sceStub.text` stub has the store inside the stub.
+    for addr in ld_r2_sites:
+        ok, own = in_function(addr)
+        if not ok:
+            continue
+        prev = word_at(addr - 4)
+        if prev == BCTRL:
+            states = restore_state(own)
+            state = None if states is False else states.get(addr - 4)
+            if states is False or state and not all(stored for stored, _ in state):
+                issues.append((addr, "ld r2, 0x28(r1) without the entry TOC in the save slot"))
+        elif prev is not None and (prev >> 26) == 18 and prev & 1:
+            target = branch_target(prev, addr - 4)
+            if (sce_start <= target < sce_end and (target + 4) not in verified_stubs
+                    and sce_stub_issue(target, word_at, in_non_exec)):
+                issues.append((addr, "ld r2, 0x28(r1) without the entry TOC in the save slot"))
+    # R2 and R3: every path to a store into the slot, or to a call that lets a glue store into
+    # it, runs inside a frame of the function (r1 strictly below entry so the store ends at or
+    # below entry + 0x28).
+    for addr in sorted(set(std_r2_sites) | set(slot_stores) | set(x_slot_stores)):
+        ok, own = in_function(addr)
+        if ok and addr not in glue_stds:
+            hi = slot_store_end(word_at(addr)) or 0x30
+            if not framed(slot_state(own, addr), hi):
+                issues.append((addr, "store to TOC save slot outside the function frame"))
+    for src, tgt, op, lk, next_word in direct_edges:
+        if op == 18 and lk and is_switching(tgt):
+            ok, own = in_function(src)
+            if ok and not framed(slot_state(own, src)):
+                issues.append((src, "call to TOC stub outside the function frame"))
 
     # Every `lwz r2, 4(rX)` descriptor TOC load must reach `bctrl; ld r2, 0x28(r1)` (directly or
     # via one unconditional `b` in the same function), or `bctr` inside `.sceStub.text`, with no
@@ -845,6 +1749,40 @@ def verify_toc_flow(start_entry, start_init_verified, verified_stubs, direct_edg
         if not ok_load:
             issues.append((addr, "lwz r2, 4(rX) does not reach bctrl; ld r2, 0x28(r1)"))
     return issues
+
+
+# Stated limit of the save-slot rules R2 and R3 (docs/OPERATIONS.md). A function with a
+# dynamic stack allocation whose size the straight-line block does not give keeps the unknown
+# offset of r1: `stdux rS, r1, rX` with a 64-bit size (a function argument or the result of a
+# call), or the copy of the saved frame pointer back into r1 (`mr r1, r26`). Owner function:
+# the stores into the slot and the calls to a TOC switch of the debug ELF. check_sites fails
+# when the issues of an ELF and this table differ.
+DYNAMIC_STACK_LIMIT = {
+    0x3BCA84: (0x3BCC80, 0x3BCD14, 0x3BCD44),  # evo::EvoLabelTag::DrawText
+    0xB52150: (0xB52208, 0xB52224, 0xB52264),  # SendDListRequest_
+    0xB52718: (0xB5283C, 0xB52854, 0xB528AC, 0xB52904, 0xB52930, 0xB52964, 0xB5298C,
+               0xB529E4, 0xB52A38, 0xB52B98, 0xB52C38),  # UpdateDList_
+    0xB54858: (0xB54928, 0xB54944),  # sendException
+    0xB54998: (0xB54A54, 0xB54A70),  # sendResult
+    0xB5A948: (0xB5AA14, 0xB5AA44, 0xB5AABC),  # FlushField_
+}
+FRAME_ISSUES = frozenset({"store to TOC save slot outside the function frame",
+                          "call to TOC stub outside the function frame"})
+
+
+def dynamic_stack_limit(unknown, owner):
+    """Split the issues of the TOC flow (`unknown`, (address, reason)) into the issues outside
+    DYNAMIC_STACK_LIMIT and the listed sites with a frame reason. Fails when a listed site of
+    `unknown` has another reason, or when the ELF has no issue at a listed site."""
+    limited = []
+    for address, reason in unknown:
+        function = owner(address)
+        if reason in FRAME_ISSUES and address in DYNAMIC_STACK_LIMIT.get(function, ()):
+            limited.append((address, reason))
+    listed = {address for sites in DYNAMIC_STACK_LIMIT.values() for address in sites}
+    stale = sorted(f"0x{address:06X}" for address in listed - {address for address, _ in limited})
+    assert not stale, f"DYNAMIC_STACK_LIMIT sites without a frame issue: {stale[:8]}"
+    return [issue for issue in unknown if issue not in limited], limited
 
 
 def check_sites(path):
@@ -943,7 +1881,7 @@ def check_sites(path):
     hits, unknown, targets, roots = [], [], set(), defaultdict(set)
     direct_edges, in_edges = [], defaultdict(list)
     verified_stubs, start_init_verified = {}, False
-    ld_r2_sites, opd_toc_loads, slot_stores, std_r2_sites = [], [], [], []
+    ld_r2_sites, opd_toc_loads, slot_stores, std_r2_sites, x_r1_stores = [], [], [], [], []
     for segment in elf.loads:
         if not segment[1] & 1:  # PF_X
             continue
@@ -969,6 +1907,8 @@ def check_sites(path):
                 std_r2_sites.append(address)
             elif is_non_r2_slot_store(word):
                 slot_stores.append(address)
+            elif opcode == 31 and ((word >> 1) & 0x3FF) in X_STORE_INFO and (ra == 1 or rb == 1):
+                x_r1_stores.append(address)
             if index in verified_start_init:
                 continue
             # Verify _start's 4-instruction initial descriptor TOC load strictly at e_entry's
@@ -1097,7 +2037,9 @@ def check_sites(path):
                     elif mnemonic.rstrip(".") not in SAFE_31 and 2 in gprs:
                         unknown.append((address, mnemonic))
     toc_stubs = len(verified_stubs)
-    exec_starts = {header[3] for header in elf.headers if header[5] > 0 and (header[2] & 0x4) and header[3]}
+    exec_ranges = [(header[3], header[3] + header[5])
+                   for header in elf.headers if header[5] > 0 and (header[2] & 0x4) and header[3]]
+    exec_starts = {start for start, _ in exec_ranges}
     sce_sec = elf.section(".sceStub.text")
     sce_range = (sce_sec[3], sce_sec[3] + sce_sec[5])
 
@@ -1107,20 +2049,20 @@ def check_sites(path):
         except AssertionError:
             return None
 
-    std_r2_fns = {
-        owner(addr) for addr in std_r2_sites
-        if (addr + 4) not in verified_stubs
-        and owner(addr) is not None and addr < function_end(owner(addr))
-    }
     flow_issues = verify_toc_flow(
         start_entry, start_init_verified, verified_stubs, direct_edges, in_edges,
         starts, names, spans, tocs, exec_starts, sce_range,
         safe_word, in_non_exec_section, owner,
         fn_end=function_end, ld_r2_sites=ld_r2_sites,
-        opd_toc_loads=opd_toc_loads, slot_stores=slot_stores, std_r2_fns=std_r2_fns)
+        opd_toc_loads=opd_toc_loads, slot_stores=slot_stores, std_r2_sites=std_r2_sites,
+        decoder=decode, x_r1_stores=x_r1_stores, exec_ranges=exec_ranges)
     unknown.extend(flow_issues)
+    unknown, limited = dynamic_stack_limit(unknown, owner)
     assert not unknown, ("unresolved direct r2 use or TOC switch: "
                          f"{[f'0x{a:06X} {m}' for a, m in unknown[:24]]}")
+    if limited:
+        print(f"LIMIT: {len(limited)} stores and calls in {len(DYNAMIC_STACK_LIMIT)} functions with a "
+              "dynamic stack allocation keep the unknown offset of r1 (DYNAMIC_STACK_LIMIT)")
 
     # 2a. The sections without SHF_EXECINSTR that lie in an executable segment: no function
     # symbol starts in them and no direct branch ends in them. An indirect branch into them
@@ -1426,7 +2368,8 @@ def track_self_test():
     tf_ends = {0x10240: 0x20000, 0x20000: 0x30000, 0x30000: 0x30100}
 
     def tf_check(edges, words_map=tf_words, start_ok=True, tocs=tf_tocs, non_exec=lambda _: False,
-                 fn_end=None, ld_r2_sites=(), opd_toc_loads=(), slot_stores=(), std_r2_fns=()):
+                 fn_end=None, ld_r2_sites=(), opd_toc_loads=(), slot_stores=(),
+                 std_r2_sites=()):
         iedges = defaultdict(list)
         for edge in edges:
             iedges[edge[1]].append(edge)
@@ -1435,7 +2378,7 @@ def track_self_test():
             {0x10240}, (0x40000, 0x40100), lambda a: words_map.get(a), non_exec, tf_owner,
             fn_end=fn_end or (lambda fn: tf_ends.get(fn, 0x50000)),
             ld_r2_sites=ld_r2_sites, opd_toc_loads=opd_toc_loads,
-            slot_stores=slot_stores, std_r2_fns=std_r2_fns)
+            slot_stores=slot_stores, std_r2_sites=std_r2_sites)
 
     good_bl = (0x20008, 0x20020, 18, 1, LD_R2_SAVE)
     good_tail = (0x2002C, 0x30000, 18, 0, None)
@@ -1501,17 +2444,357 @@ def track_self_test():
                     words_map={**tf_words, 0x20008: NOP_WORD, 0x2000C: LD_R2_SAVE},
                     ld_r2_sites=[0x2000C]) == [
         (0x2000C, "ld r2, 0x28(r1) not after TOC call or bctrl")]
-    assert tf_check([good_bl, good_tail],
-                    words_map={**tf_words, 0x20008: BCTRL, 0x2000C: LD_R2_SAVE},
-                    ld_r2_sites=[0x2000C]) == [
-        (0x2000C, "bctrl ld r2, 0x28(r1) without std r2, 0x28(r1)")]
-    assert tf_check([good_bl, good_tail],
-                    words_map={**tf_words, 0x20008: BCTRL, 0x2000C: LD_R2_SAVE},
-                    ld_r2_sites=[0x2000C], std_r2_fns={0x20000}) == []
-    assert tf_check([good_bl, good_tail],
-                    words_map={**tf_words, 0x20008: BCTRL, 0x2000C: LD_R2_SAVE},
-                    ld_r2_sites=[0x2000C], std_r2_fns={0x20000}, slot_stores=[0x20004]) == [
-        (0x20004, "non-r2 store to TOC save slot in function with ld r2, 0x28(r1)")]
+    # The save-slot rules R1 to R3 on straight-line code: a frame (stdu), the save of the entry
+    # TOC, the call, the restore.
+    stdu_40 = (62 << 26) | (1 << 21) | (1 << 16) | 0xFFC0 | 1  # stdu r1, -0x40(r1)
+    addi_r1 = (14 << 26) | (1 << 21) | (1 << 16) | 0xFFE0  # addi r1, r1, -0x20
+    lwz_r2_r10 = (32 << 26) | (2 << 21) | (10 << 16) | 4  # lwz r2, 4(r10): descriptor TOC
+    # The stub of the harness needs a `bl` caller: each case keeps the call at 0x20040.
+    bl_at = lambda at: (18 << 26) | (((0x20020 - at) & 0x3FFFFFC)) | 1  # bl 0x20020
+    stub_call = {0x20040: stdu_40, 0x20044: STD_R2_SAVE, 0x20048: bl_at(0x20048), 0x2004C: LD_R2_SAVE}
+    frame = {**stub_call, 0x20000: stdu_40, 0x20004: STD_R2_SAVE, 0x20008: BCTRL,
+             0x2000C: LD_R2_SAVE}
+    stub_edge = (0x20048, 0x20020, 18, 1, LD_R2_SAVE)
+    frame_issue = (0x2000C, "ld r2, 0x28(r1) without the entry TOC in the save slot")
+    assert tf_check([stub_edge, good_tail], words_map=frame, ld_r2_sites=[0x2000C]) == []
+    # R1: a frame and a restore, but no save of the TOC
+    assert tf_check([stub_edge, good_tail], words_map={**frame, 0x20004: NOP_WORD},
+                    ld_r2_sites=[0x2000C]) == [frame_issue]
+    # R1: the save is on one path only (a conditional branch skips it to the call)
+    bc_skip = (16 << 26) | (4 << 21) | (2 << 2)  # bt: branch or fallthrough, to 0x2000C
+    assert tf_check([stub_edge, good_tail],
+                    words_map={**frame, 0x20004: bc_skip, 0x20008: STD_R2_SAVE, 0x2000C: BCTRL,
+                               0x20010: LD_R2_SAVE},
+                    ld_r2_sites=[0x20010]) == [
+        (0x20010, "ld r2, 0x28(r1) without the entry TOC in the save slot")]
+    # R1: r1 changes after the save, so the restore reads another word
+    assert tf_check([stub_edge, good_tail],
+                    words_map={**frame, 0x20008: addi_r1, 0x2000C: BCTRL, 0x20010: LD_R2_SAVE},
+                    ld_r2_sites=[0x20010]) == [
+        (0x20010, "ld r2, 0x28(r1) without the entry TOC in the save slot")]
+    # R1: the save stores a switched TOC (a descriptor load came first)
+    assert tf_check([stub_edge, good_tail],
+                    words_map={**frame, 0x20000: stdu_40, 0x20004: lwz_r2_r10,
+                               0x20008: STD_R2_SAVE, 0x2000C: BCTRL, 0x20010: LD_R2_SAVE},
+                    ld_r2_sites=[0x20010]) == [
+        (0x20010, "ld r2, 0x28(r1) without the entry TOC in the save slot")]
+    # R1: a restore makes r2 the entry TOC again, so a second descriptor call is safe
+    twice = {**stub_call, 0x20000: stdu_40, 0x20004: STD_R2_SAVE, 0x20008: BCTRL,
+             0x2000C: LD_R2_SAVE, 0x20010: lwz_r2_r10, 0x20014: BCTRL, 0x20018: LD_R2_SAVE,
+             0x2001C: 0x4E800020}
+    assert tf_check([stub_edge, good_tail], words_map=twice,
+                    ld_r2_sites=[0x2000C, 0x20018]) == []
+    # R1 on paths: the store lies before a conditional branch, and each path to the call
+    # passed it
+    to_14 = (16 << 26) | (4 << 21) | (2 << 16) | 0x0C  # bt 0x20008 -> 0x20014
+    assert tf_check([stub_edge, good_tail, (0x20008, 0x20014, 16, 0, NOP_WORD)],
+                    words_map={**frame, 0x20008: to_14, 0x20014: BCTRL, 0x20018: LD_R2_SAVE},
+                    ld_r2_sites=[0x20018]) == []
+    # R1: the call lies in a loop and the store lies before the loop
+    back = (18 << 26) | ((0x20008 - 0x20010) & 0x3FFFFFC)  # b 0x20008
+    assert tf_check([stub_edge, good_tail, (0x20010, 0x20008, 18, 0, None)],
+                    words_map={**frame, 0x20010: back}, ld_r2_sites=[0x2000C]) == []
+    # R1: a write of r2 or another store into the slot lies between the store and the call
+    r2_issue = (0x20010, "ld r2, 0x28(r1) without the entry TOC in the save slot")
+    assert tf_check([stub_edge, good_tail],
+                    words_map={**frame, 0x20008: (14 << 26) | (2 << 21) | (3 << 16),  # addi r2, r3, 0
+                               0x2000C: BCTRL, 0x20010: LD_R2_SAVE},
+                    ld_r2_sites=[0x20010]) == [r2_issue]
+    assert tf_check([stub_edge, good_tail],
+                    words_map={**frame, 0x20008: (36 << 26) | (3 << 21) | (1 << 16) | 0x2C,
+                               0x2000C: BCTRL, 0x20010: LD_R2_SAVE},
+                    ld_r2_sites=[0x20010], slot_stores=[0x20008])[-1:] == [r2_issue]
+    # An unconditional return has no fallthrough: the restore of the frame does not flow
+    # into code after the return (the loop back to the call does not lift the frame)
+    addi_up = (14 << 26) | (1 << 21) | (1 << 16) | 0x40  # addi r1, r1, 0x40
+    returned = {**stub_call, 0x20000: stdu_40, 0x20004: STD_R2_SAVE, 0x20008: BCTRL,
+                0x2000C: LD_R2_SAVE, 0x20010: addi_up, 0x20014: 0x4E800020,  # blr
+                0x20050: (18 << 26) | ((0x20008 - 0x20050) & 0x3FFFFFC)}
+    assert tf_check([stub_edge, good_tail, (0x20050, 0x20008, 18, 0, None)],
+                    words_map=returned) == []
+    # R2: a store to the slot in a function without a frame writes the slot of the caller
+    slot_issue = (0x20000, "store to TOC save slot outside the function frame")
+    assert tf_check([stub_edge, good_tail],
+                    words_map={**stub_call, 0x20000: STD_R2_SAVE, 0x20004: 0x4E800020},
+                    std_r2_sites=[0x20000]) == [slot_issue]
+    std_r6_slot = (62 << 26) | (6 << 21) | (1 << 16) | 0x28  # std r6, 0x28(r1)
+    assert tf_check([stub_edge, good_tail], words_map={**stub_call, 0x20000: std_r6_slot},
+                    slot_stores=[0x20000]) == [slot_issue]
+    assert tf_check([stub_edge, good_tail],
+                    words_map={**frame, 0x20000: stdu_40, 0x20004: STD_R2_SAVE},
+                    std_r2_sites=[0x20004]) == []
+    # R2: the callee of a verified stub without a frame stores into the slot of its caller
+    # (the caller restores the TOC from that slot)
+    assert tf_check([(0x20004, 0x20020, 18, 1, LD_R2_SAVE), good_tail],
+                    words_map={**stub_call, 0x20000: stdu_40, 0x20004: bl_at(0x20004),
+                               0x20008: LD_R2_SAVE, 0x30000: STD_R2_SAVE, 0x30004: 0x4E800020},
+                    ld_r2_sites=[0x20008], std_r2_sites=[0x30000]) == [(0x30000, slot_issue[1])]
+    # The stated limit of the dynamic stack allocation: only a listed site of its function with
+    # a frame reason is a limit. A listed site without its issue fails.
+    owners = {address: function for function, sites in DYNAMIC_STACK_LIMIT.items() for address in sites}
+    owners[0x2000C] = 0x20000
+    listed_issues = [(address, slot_issue[1]) for address in owners if address != 0x2000C]
+    limited_site = listed_issues[0][0]
+    other_issue = (0x2000C, slot_issue[1])
+
+    def fails(call):
+        try:
+            call()
+        except AssertionError:
+            return True
+        return False
+
+    assert dynamic_stack_limit(listed_issues + [other_issue], owners.get) == ([other_issue], listed_issues)
+    assert fails(lambda: dynamic_stack_limit([other_issue], owners.get))  # no issue at a listed site
+    assert fails(lambda: dynamic_stack_limit([(limited_site, "lwz into r2")] + listed_issues[1:]
+                                             + [other_issue], owners.get))
+    assert fails(lambda: dynamic_stack_limit(listed_issues, {**owners, limited_site: 0x20000}.get))
+    # The bounded-below lattice: many negative offsets keep the tightest negative upper bound,
+    # positive or mixed offsets widen to unknown, and framed() checks `bound + hi <= 0x28`.
+    below_64 = (R1_OFFSET_BELOW, -64)
+    below_4 = (R1_OFFSET_BELOW, -4)
+    assert slot_limit(frozenset({-64 - 256 * k for k in range(33)})) == frozenset({below_64})
+    assert slot_limit(frozenset({64, 128} | set(range(1, 40)))) == frozenset({R1_OFFSET_UNKNOWN})
+    assert slot_limit(frozenset(set(range(-40, 0)) | {1})) == frozenset({R1_OFFSET_UNKNOWN})
+    assert slot_step(-0x100, frozenset({below_64})) == frozenset({below_64})
+    assert slot_step(0x40, frozenset({below_64})) == frozenset({R1_OFFSET_UNKNOWN})
+    assert slot_step(R1_OFFSET_ALLOCA, frozenset({-64})) == frozenset({below_64})
+    assert slot_step(R1_OFFSET_ALLOCA, frozenset({-4})) == frozenset({below_4})
+    assert slot_step(R1_OFFSET_ALLOCA, frozenset({0})) == frozenset({R1_OFFSET_UNKNOWN})
+    assert slot_step(R1_OFFSET_ALLOCA, frozenset({64})) == frozenset({R1_OFFSET_UNKNOWN})
+    assert framed(frozenset({-64, below_64}))
+    assert not framed(frozenset({-4})) and not framed(frozenset({below_4}))
+    assert not framed(frozenset({0x40}))  # positive r1 offset enters the caller frame
+    assert not framed(frozenset({-8}), 0x38) and framed(frozenset({-16}), 0x38)
+    # R2 rejects positive r1 offsets and partial -4 overlap
+    addi_pos = (14 << 26) | (1 << 21) | (1 << 16) | 0x40  # addi r1, r1, +0x40
+    stdu_m4 = (62 << 26) | (1 << 21) | (1 << 16) | ((-4) & 0xFFFC) | 1  # stdu r1, -4(r1)
+    assert tf_check([stub_edge, good_tail],
+                    words_map={**stub_call, 0x20000: addi_pos, 0x20004: STD_R2_SAVE},
+                    std_r2_sites=[0x20004]) == [(0x20004, slot_issue[1])]
+    assert tf_check([stub_edge, good_tail],
+                    words_map={**stub_call, 0x20000: stdu_m4, 0x20004: STD_R2_SAVE},
+                    std_r2_sites=[0x20004]) == [(0x20004, slot_issue[1])]
+    # X-form stores through r1: safe constant index passes; colliding/unknown index fails R1/R2;
+    # mtctr/mfctr index passes; rb==1 store fails unframed/ld-r2 and passes framed non-ld-r2;
+    # dcbz fails; stdux with 16-byte aligned neg passes.
+    li_r9_40 = (14 << 26) | (9 << 21) | 0x40
+    li_r9_28 = (14 << 26) | (9 << 21) | 0x28
+    stvx_r1_r9 = (31 << 26) | (0 << 21) | (1 << 16) | (9 << 11) | (231 << 1)
+    mtctr_r9 = (31 << 26) | (9 << 21) | (9 << 16) | (467 << 1)
+    mfctr_r10 = (31 << 26) | (10 << 21) | (9 << 16) | (339 << 1)
+    stvx_r1_r10 = (31 << 26) | (0 << 21) | (1 << 16) | (10 << 11) | (231 << 1)
+    stwx_r10_r1 = (31 << 26) | (0 << 21) | (10 << 16) | (1 << 11) | (151 << 1)
+    dcbz_r1_r9 = (31 << 26) | (0 << 21) | (1 << 16) | (9 << 11) | (1014 << 1)
+    assert verify_toc_flow(
+        0x10000, True, {0x20024: (TOC, OTHER_TOC, 0x30000)}, [stub_edge, good_tail],
+        {0x20020: [stub_edge], 0x30000: [good_tail]}, [0x10000, 0x20000, 0x30000],
+        {0x10000: "._start"}, {0x10000: 0x10200, 0x20000: 0x20020, 0x30000: 0x30100},
+        {0x10000: TOC, 0x20000: TOC, 0x30000: OTHER_TOC}, {0x10000}, (0x40000, 0x40100),
+        {**stub_call, 0x20000: li_r9_40, 0x20004: stvx_r1_r9}.get, lambda a: False,
+        lambda a: 0x10000 if a < 0x20000 else (0x20000 if a < 0x30000 else 0x30000),
+        fn_end=lambda fn: {0x10000: 0x10200, 0x20000: 0x20020, 0x30000: 0x30100}[fn],
+        x_r1_stores=[0x20004]) == []
+    assert verify_toc_flow(
+        0x10000, True, {0x20024: (TOC, OTHER_TOC, 0x30000)}, [stub_edge, good_tail],
+        {0x20020: [stub_edge], 0x30000: [good_tail]}, [0x10000, 0x20000, 0x30000],
+        {0x10000: "._start"}, {0x10000: 0x10200, 0x20000: 0x20020, 0x30000: 0x30100},
+        {0x10000: TOC, 0x20000: TOC, 0x30000: OTHER_TOC}, {0x10000}, (0x40000, 0x40100),
+        {**stub_call, 0x20000: li_r9_40, 0x20004: mtctr_r9, 0x20008: mfctr_r10,
+         0x2000C: stvx_r1_r10}.get, lambda a: False,
+        lambda a: 0x10000 if a < 0x20000 else (0x20000 if a < 0x30000 else 0x30000),
+        fn_end=lambda fn: {0x10000: 0x10200, 0x20000: 0x20020, 0x30000: 0x30100}[fn],
+        x_r1_stores=[0x2000C]) == []
+    assert verify_toc_flow(
+        0x10000, True, {0x20024: (TOC, OTHER_TOC, 0x30000)}, [stub_edge, good_tail],
+        {0x20020: [stub_edge], 0x30000: [good_tail]}, [0x10000, 0x20000, 0x30000],
+        {0x10000: "._start"}, {0x10000: 0x10200, 0x20000: 0x20020, 0x30000: 0x30100},
+        {0x10000: TOC, 0x20000: TOC, 0x30000: OTHER_TOC}, {0x10000}, (0x40000, 0x40100),
+        {**stub_call, 0x20000: li_r9_28, 0x20004: stvx_r1_r9}.get, lambda a: False,
+        lambda a: 0x10000 if a < 0x20000 else (0x20000 if a < 0x30000 else 0x30000),
+        fn_end=lambda fn: {0x10000: 0x10200, 0x20000: 0x20020, 0x30000: 0x30100}[fn],
+        x_r1_stores=[0x20004]) == [(0x20004, slot_issue[1])]
+    assert verify_toc_flow(
+        0x10000, True, {0x20024: (TOC, OTHER_TOC, 0x30000)}, [stub_edge, good_tail],
+        {0x20020: [stub_edge], 0x30000: [good_tail]}, [0x10000, 0x20000, 0x30000],
+        {0x10000: "._start"}, {0x10000: 0x10200, 0x20000: 0x20020, 0x30000: 0x30100},
+        {0x10000: TOC, 0x20000: TOC, 0x30000: OTHER_TOC}, {0x10000}, (0x40000, 0x40100),
+        {**stub_call, 0x20000: stdu_40, 0x20004: STD_R2_SAVE, 0x20008: stwx_r10_r1,
+         0x2000C: BCTRL, 0x20010: LD_R2_SAVE}.get, lambda a: False,
+        lambda a: 0x10000 if a < 0x20000 else (0x20000 if a < 0x30000 else 0x30000),
+        fn_end=lambda fn: {0x10000: 0x10200, 0x20000: 0x20020, 0x30000: 0x30100}[fn],
+        ld_r2_sites=[0x20010], std_r2_sites=[0x20004], x_r1_stores=[0x20008]) == [
+        (0x20008, "non-r2 store to TOC save slot in function with ld r2, 0x28(r1)"),
+        (0x20010, "ld r2, 0x28(r1) without the entry TOC in the save slot")]
+    assert verify_toc_flow(
+        0x10000, True, {0x20024: (TOC, OTHER_TOC, 0x30000)}, [stub_edge, good_tail],
+        {0x20020: [stub_edge], 0x30000: [good_tail]}, [0x10000, 0x20000, 0x30000],
+        {0x10000: "._start"}, {0x10000: 0x10200, 0x20000: 0x20020, 0x30000: 0x30100},
+        {0x10000: TOC, 0x20000: TOC, 0x30000: OTHER_TOC}, {0x10000}, (0x40000, 0x40100),
+        {**stub_call, 0x20000: stdu_40, 0x20004: stwx_r10_r1}.get, lambda a: False,
+        lambda a: 0x10000 if a < 0x20000 else (0x20000 if a < 0x30000 else 0x30000),
+        fn_end=lambda fn: {0x10000: 0x10200, 0x20000: 0x20020, 0x30000: 0x30100}[fn],
+        x_r1_stores=[0x20004]) == []
+    assert verify_toc_flow(
+        0x10000, True, {0x20024: (TOC, OTHER_TOC, 0x30000)}, [stub_edge, good_tail],
+        {0x20020: [stub_edge], 0x30000: [good_tail]}, [0x10000, 0x20000, 0x30000],
+        {0x10000: "._start"}, {0x10000: 0x10200, 0x20000: 0x20020, 0x30000: 0x30100},
+        {0x10000: TOC, 0x20000: TOC, 0x30000: OTHER_TOC}, {0x10000}, (0x40000, 0x40100),
+        {**stub_call, 0x20000: dcbz_r1_r9}.get, lambda a: False,
+        lambda a: 0x10000 if a < 0x20000 else (0x20000 if a < 0x30000 else 0x30000),
+        fn_end=lambda fn: {0x10000: 0x10200, 0x20000: 0x20020, 0x30000: 0x30100}[fn],
+        x_r1_stores=[0x20000]) == [(0x20000, slot_issue[1])]
+    # Section fallthrough, .opd inside .sceStub.text, and unsized .opd seeding into entries
+    assert verify_toc_flow(
+        0x10000, True, {0x20024: (TOC, OTHER_TOC, 0x30000)}, [stub_edge, good_tail],
+        {0x20020: [stub_edge], 0x30000: [good_tail]}, [0x10000, 0x20000, 0x30000],
+        {0x10000: "._start"}, {0x10000: 0x10200, 0x20000: 0x20020, 0x30000: 0x30100},
+        {0x10000: TOC, 0x20000: TOC, 0x30000: OTHER_TOC}, {0x10000}, (0x40000, 0x40100),
+        {**stub_call, 0x300FC: NOP_WORD}.get, lambda a: False,
+        lambda a: 0x10000 if a < 0x20000 else (0x20000 if a < 0x30000 else 0x30000),
+        fn_end=lambda fn: {0x10000: 0x10200, 0x20000: 0x20020, 0x30000: 0x30100}[fn],
+        exec_ranges=[(0x30000, 0x30100)]) == [(0x300FC, "fallthrough past end of executable section")]
+    assert verify_toc_flow(
+        0x10000, True, {0x20024: (TOC, OTHER_TOC, 0x30000)}, [stub_edge, good_tail],
+        {0x20020: [stub_edge], 0x30000: [good_tail]}, [0x10000, 0x20000, 0x30000],
+        {0x10000: "._start"}, {0x10000: 0x10200, 0x20000: 0x20020, 0x30000: 0x30100},
+        {0x10000: TOC, 0x20000: TOC, 0x30000: OTHER_TOC, 0x40010: TOC}, {0x10000}, (0x40000, 0x40100),
+        stub_call.get, lambda a: False,
+        lambda a: 0x10000 if a < 0x20000 else (0x20000 if a < 0x30000 else 0x30000),
+        fn_end=lambda fn: {0x10000: 0x10200, 0x20000: 0x20020, 0x30000: 0x30100}[fn]) == [
+        (0x40010, ".opd entry inside .sceStub.text")]
+    assert verify_toc_flow(
+        0x10000, True, {0x20024: (TOC, OTHER_TOC, 0x30000)}, [stub_edge, good_tail],
+        {0x20020: [stub_edge], 0x30000: [good_tail]}, [0x10000, 0x20000, 0x30000],
+        {0x10000: "._start"}, {0x10000: 0x10200, 0x20000: 0x20020, 0x30000: 0x30100},
+        {0x10000: TOC, 0x20000: TOC, 0x20008: TOC, 0x30000: OTHER_TOC}, {0x10000}, (0x40000, 0x40100),
+        {**stub_call, 0x20000: stdu_40, 0x20004: 0x4E800020, 0x20008: STD_R2_SAVE}.get, lambda a: False,
+        lambda a: 0x10000 if a < 0x20000 else (0x20000 if a < 0x30000 else 0x30000),
+        fn_end=lambda fn: {0x10000: 0x10200, 0x20000: 0x20020, 0x30000: 0x30100}[fn],
+        std_r2_sites=[0x20008]) == [(0x20008, slot_issue[1])]
+    # stdux with 16-byte aligned neg (rldicr ..., 0x3b; neg) cannot hit [r1+0x28, r1+0x30)
+    rldicr_r0_16 = (30 << 26) | (0 << 21) | (0 << 16) | (0 << 11) | (27 << 6) | (1 << 5) | (1 << 2)
+    neg_r0 = (31 << 26) | (0 << 21) | (0 << 16) | (104 << 1)
+    stdux_r9_r1_r0 = (31 << 26) | (9 << 21) | (1 << 16) | (0 << 11) | (181 << 1)
+    assert verify_toc_flow(
+        0x10000, True, {0x20024: (TOC, OTHER_TOC, 0x30000)}, [stub_edge, good_tail],
+        {0x20020: [stub_edge], 0x30000: [good_tail]}, [0x10000, 0x20000, 0x30000],
+        {0x10000: "._start"}, {0x10000: 0x10200, 0x20000: 0x20020, 0x30000: 0x30100},
+        {0x10000: TOC, 0x20000: TOC, 0x30000: OTHER_TOC}, {0x10000}, (0x40000, 0x40100),
+        {**stub_call, 0x20000: stdu_40, 0x20004: rldicr_r0_16, 0x20008: neg_r0,
+         0x2000C: stdux_r9_r1_r0, 0x20010: STD_R2_SAVE, 0x20014: BCTRL,
+         0x20018: LD_R2_SAVE}.get, lambda a: False,
+        lambda a: 0x10000 if a < 0x20000 else (0x20000 if a < 0x30000 else 0x30000),
+        fn_end=lambda fn: {0x10000: 0x10200, 0x20000: 0x20020, 0x30000: 0x30100}[fn],
+        ld_r2_sites=[0x20018], std_r2_sites=[0x20010], x_r1_stores=[0x2000C]) == [
+        (0x20010, slot_issue[1])]
+    # restore_flow landing-pad check: a back-edge-only block after a saved path is not
+    # poisoned by an unsaved bctr hub on pass 1
+    bc_to_18 = (16 << 26) | (12 << 21) | ((0x20018 - 0x20004) & 0xFFFC)
+    b_to_0c = (18 << 26) | ((0x2000C - 0x2001C) & 0x3FFFFFC)
+    assert verify_toc_flow(
+        0x10000, True, {0x20024: (TOC, OTHER_TOC, 0x30000)}, [stub_edge, good_tail],
+        {0x20020: [stub_edge], 0x30000: [good_tail]}, [0x10000, 0x20000, 0x30000],
+        {0x10000: "._start"}, {0x10000: 0x10200, 0x20000: 0x20020, 0x30000: 0x30100},
+        {0x10000: TOC, 0x20000: TOC, 0x30000: OTHER_TOC}, {0x10000}, (0x40000, 0x40100),
+        {**stub_call, 0x20000: stdu_40, 0x20004: bc_to_18, 0x20008: BCTR,
+         0x2000C: BCTRL, 0x20010: LD_R2_SAVE, 0x20014: 0x4E800020,
+         0x20018: STD_R2_SAVE, 0x2001C: b_to_0c}.get, lambda a: False,
+        lambda a: 0x10000 if a < 0x20000 else (0x20000 if a < 0x30000 else 0x30000),
+        fn_end=lambda fn: {0x10000: 0x10200, 0x20000: 0x20020, 0x30000: 0x30100}[fn],
+        ld_r2_sites=[0x20010], std_r2_sites=[0x20018]) == []
+    # R3: a loop with a constant stack allocation in each pass keeps r1 inside the frame.
+    alloca_loop = {**tf_words, 0x20000: stdu_40, 0x20004: STD_R2_SAVE,
+                   0x20008: (62 << 26) | (1 << 16) | ((-0x100) & 0xFFFC) | 1,  # stdu r0, -0x100(r1)
+                   0x2000C: (16 << 26) | (16 << 21) | (0xFFFF << 2),  # bdnz 0x20008
+                   0x20010: bl_at(0x20010), 0x20014: LD_R2_SAVE, 0x20018: 0x4E800020}
+    assert branch_target(alloca_loop[0x2000C], 0x2000C) == 0x20008 and falls_through(alloca_loop[0x2000C])
+    assert r1_delta(alloca_loop[0x20008]) == -0x100
+    assert tf_check([(0x20010, 0x20020, 18, 1, LD_R2_SAVE), good_tail], words_map=alloca_loop,
+                    ld_r2_sites=[0x20014], std_r2_sites=[0x20004]) == []
+    # R2: a second entry that another function opens into the function has the r1 of its caller
+    second_entry = (0x10248, 0x20010, 18, 0, None)
+    assert tf_check([stub_edge, good_tail, second_entry],
+                    words_map={**frame, 0x20010: STD_R2_SAVE}, std_r2_sites=[0x20010]) == [
+        (0x20010, "store to TOC save slot outside the function frame")]
+    assert tf_check([stub_edge, good_tail, second_entry],
+                    words_map={**frame, 0x20010: stdu_40, 0x20014: STD_R2_SAVE},
+                    std_r2_sites=[0x20014]) == []
+    # R3: a call to a TOC stub glue without a frame lets the glue store into the slot above
+    frameless_bl = {0x20000: NOP_WORD, 0x20004: bl_at(0x20004), 0x20008: LD_R2_SAVE}
+    assert tf_check([(0x20004, 0x20020, 18, 1, LD_R2_SAVE), good_tail],
+                    words_map=frameless_bl, ld_r2_sites=[0x20008]) == [
+        (0x20004, "call to TOC stub outside the function frame")]
+    assert tf_check([(0x20004, 0x20020, 18, 1, LD_R2_SAVE), good_tail],
+                    words_map={**stub_call, 0x20000: stdu_40, 0x20004: NOP_WORD,
+                               0x20008: bl_at(0x20008), 0x2000C: LD_R2_SAVE},
+                    ld_r2_sites=[0x2000C]) == []
+    # An indirect branch with a frame lands at the instructions behind the push: the state of
+    # the dispatch site reaches the call and the restore behind it (unsaved here: a violation;
+    # saved: safe). The states with a frame do not reach the push itself.
+    jump = {**stub_call, 0x20000: stdu_40, 0x20004: NOP_WORD, 0x20008: BCTR, 0x2000C: BCTRL,
+            0x20010: LD_R2_SAVE}
+    jump_issue = (0x20010, "ld r2, 0x28(r1) without the entry TOC in the save slot")
+    assert tf_check([stub_edge, good_tail], words_map=jump, ld_r2_sites=[0x20010]) == [jump_issue]
+    assert tf_check([stub_edge, good_tail], words_map={**jump, 0x20004: STD_R2_SAVE},
+                    ld_r2_sites=[0x20010]) == []
+    # A loop through the dispatch site ends: the state of the site does not grow per round
+    loop = {**jump, 0x20004: STD_R2_SAVE, 0x20014: (18 << 26) | ((0x20008 - 0x20014) & 0x3FFFFFC)}
+    assert tf_check([stub_edge, good_tail, (0x20014, 0x20008, 18, 0, BCTR)], words_map=loop,
+                    ld_r2_sites=[0x20010]) == []
+    # An indirect branch at the entry value of r1 is a return or a tail call: the states with a
+    # frame do not pass it. An instruction that no path reaches behind it has the state at the
+    # entry value of r1: a restore there is not saved, a store there writes the slot of the
+    # caller, and a call to a stub there has no frame
+    tail = {**stub_call, 0x20000: BCTR, 0x20004: BCTRL, 0x20008: LD_R2_SAVE}
+    tail_issue = (0x20008, "ld r2, 0x28(r1) without the entry TOC in the save slot")
+    call_issue = (0x20048, "call to TOC stub outside the function frame")
+    assert tf_check([stub_edge, good_tail], words_map=tail, ld_r2_sites=[0x20008]) == [
+        tail_issue, call_issue]
+    assert tf_check([stub_edge, good_tail], words_map={**tail, 0x20004: STD_R2_SAVE},
+                    std_r2_sites=[0x20004]) == [
+        (0x20004, "store to TOC save slot outside the function frame"), call_issue]
+    # An instruction that no path reaches is dead code when no indirect branch of the function
+    # has a state: it is not executed, with or without an indirect branch in the dead block
+    assert tf_check([stub_edge, good_tail], words_map={**frame, 0x20010: 0x4E800020,
+                                                       0x20014: STD_R2_SAVE},
+                    std_r2_sites=[0x20014]) == []
+    assert tf_check([stub_edge, good_tail], words_map={**frame, 0x20010: 0x4E800020,
+                                                       0x20014: BCTR, 0x20018: STD_R2_SAVE},
+                    std_r2_sites=[0x20018]) == []
+    assert not writes_r1(NOP_WORD) and not writes_r1(STD_R2_SAVE) and not writes_r1(BCTRL)
+    assert writes_r1(stdu_40) and writes_r1(addi_r1) and writes_r1((58 << 26) | (1 << 21))
+    assert writes_r1((31 << 26) | (1 << 21) | (8 << 11) | (33 << 1))  # mfspr r1, 8
+    assert writes_r1((31 << 26) | (1 << 21) | (1 << 16) | (1 << 11) | (444 << 1))  # or r1, ...
+    assert writes_r1((31 << 26) | (3 << 21) | (1 << 16) | (4 << 11) | (53 << 1))   # ldux r3, r1, r4
+    assert writes_r1((31 << 26) | (3 << 21) | (1 << 16) | (4 << 11) | (373 << 1))  # lwaux r3, r1, r4
+    assert writes_r1((31 << 26) | (3 << 21) | (1 << 16) | (4 << 11) | (375 << 1))  # lhaux r3, r1, r4
+    assert writes_r1((31 << 26) | (3 << 21) | (1 << 16) | (4 << 11) | (181 << 1))  # stdux r3, r1, r4
+    assert gpr_writes((33 << 26) | (3 << 21) | (1 << 16) | 4) == frozenset({3, 1})  # lwzu r3, 4(r1)
+    assert gpr_writes((37 << 26) | (3 << 21) | (1 << 16) | 4) == frozenset({1})     # stwu r3, 4(r1)
+    assert gpr_writes((55 << 26) | (3 << 21) | (1 << 16) | 8) == frozenset({1})     # stfdu f3, 8(r1)
+    assert gpr_writes((58 << 26) | (3 << 21) | (1 << 16) | 9) == frozenset({3, 1})  # ldu r3, 8(r1)
+    assert writes_r1((31 << 26) | (1 << 21) | (26 << 1))  # cntlzw r1, r3: RT field, not a named set
+    assert writes_r1((31 << 26) | (0 << 21) | (3 << 16) | (5 << 11) | (533 << 1))  # lswx r0, r3, r5
+    assert not writes_r1((31 << 26) | (4 << 21) | (3 << 16) | (5 << 11) | (533 << 1))  # lswx r4, r3, r5
+    assert writes_r1((31 << 26) | (0 << 21) | (3 << 16) | (8 << 11) | (597 << 1))  # lswi r0, r3, 8
+    assert not writes_r1((31 << 26) | (0 << 21) | (3 << 16) | (4 << 11) | (597 << 1))  # lswi r0, r3, 4
+    stdu_r3 = (62 << 26) | (3 << 21) | (1 << 16) | 0x40 | 1  # stdu r3, 0x40(r1)
+    assert writes_r1(stdu_r3) and r1_delta(stdu_r3) == 0x40 and r1_delta(stdu_40) == -0x40
+    # DS-form bits 16..29 are already byte-aligned (word & 0xFFFC): stdu r1, -0x130(r1) is 0xF821FED1.
+    assert r1_delta(0xF821FED1) == -0x130
+    assert r1_delta(stdu_40) + r1_delta((14 << 26) | (1 << 21) | (1 << 16) | 0x40) == 0
+    assert r1_delta(addi_r1) == -0x20
+    assert r1_delta((14 << 26) | (1 << 21) | (3 << 16) | 0x10) == R1_OFFSET_UNKNOWN  # addi r1, r3, 0x10
+    assert r1_delta((58 << 26) | (1 << 21) | (1 << 16)) == R1_OFFSET_UNKNOWN  # ld r1, 0(r1)
+    assert r1_delta(NOP_WORD) is None and r1_delta(STD_R2_SAVE) is None
+    assert not writes_r1((31 << 26) | (1 << 21) | (151 << 1))  # stwx r1, ...
+    assert not writes_r1((31 << 26) | (1 << 21))  # cmpw cr0, r0, r1
+    assert not writes_r1((11 << 26) | (1 << 21))  # cmpwi r1, 0
+    assert r1_delta(stdu_40) == -0x40 and r1_delta(addi_r1) == -0x20
+    assert r1_delta((14 << 26) | (1 << 21) | (1 << 16)) == 0
+    assert r1_delta((58 << 26) | (1 << 21) | (1 << 16)) is R1_OFFSET_UNKNOWN
+    assert r1_delta(BCTRL) is None
     assert not is_non_r2_slot_store(STD_R2_SAVE)
     assert is_non_r2_slot_store((62 << 26) | (6 << 21) | (1 << 16) | 0x28)  # std r6, 0x28(r1)
     assert is_non_r2_slot_store((36 << 26) | (3 << 21) | (1 << 16) | 0x2C)  # stw r3, 0x2C(r1)
@@ -1593,12 +2876,99 @@ def track_self_test():
           "and Capstone X-form operands")
 
 
+def value_self_test():
+    """Verify the block value evaluator (rotate masks, value_at, alloca_delta) against a model
+    that works on IBM bit strings, and on the idioms of the ELF."""
+    def model(value, word):
+        """The rotate and mask of one rlwinm or rldic* `word` on `value`. The string index is
+        the IBM bit number."""
+        opcode = word >> 26
+        if opcode == 21:
+            size, shift = 32, (word >> 11) & 0x1F
+            low, high = (word >> 6) & 0x1F, (word >> 1) & 0x1F
+        else:
+            size = 64
+            shift = ((word >> 11) & 0x1F) | ((word >> 1) & 1) << 5
+            bound = ((word >> 6) & 0x1F) | ((word >> 5) & 1) << 5
+            kind = (word >> 2) & 7
+            low, high = ((bound, 63) if kind == 0 else (0, bound) if kind == 1
+                         else (shift, bound))
+        text = format(value & ((1 << size) - 1), f"0{size}b")
+        turned = text[shift:] + text[:shift]
+        if opcode == 21 and low > high:  # the mask keeps both ends
+            keep = [bit >= low or bit <= high for bit in range(size)]
+        else:
+            keep = [low <= bit <= high for bit in range(size)]
+        return int("".join(bit if ok else "0" for bit, ok in zip(turned, keep)), 2)
+
+    # Words of the ELF: Archive::Read 0x36B80C to 0x36B818, UpdateDList_ 0xB527A0, and
+    # two rlwinm words
+    rldic_r9_20_59 = (30 << 26) | (9 << 21) | (9 << 16) | (20 << 11) | (27 << 6) | (1 << 5) | (2 << 2)
+    turns = [(0x79290020, "clrldi r9, r9, 0x20"), (0x7929F824, "sldi r9, r9, 0x1f"),
+             (0x79290EE6, "rldicr r9, r9, 0x21, 0x3b"), (0x786306E4, "rldicr r3, r3, 0, 0x3b"),
+             (rldic_r9_20_59, "rldic r9, r9, 20, 59"), (0x54690DFC, "rlwinm r9, r3, 1, 0x17, 0x1e"),
+             (0x5789103A, "slwi r9, r28, 2"),
+             ((21 << 26) | (3 << 21) | (9 << 16) | (5 << 11) | (27 << 6) | (5 << 1),
+              "rlwinm r9, r3, 5, 27, 5"),
+             ((21 << 26) | (3 << 21) | (9 << 16) | (7 << 11) | (31 << 1), "rlwinm r9, r3, 7, 0, 31")]
+    values = [0, 1, 0xF, 0x123456789ABCDEF0, 0xFFFFFFFFFFFFFFFF, 0x8000000000000000,
+              0x07FFFFFFFFFFFFFFF, 0x12345678, 0x80000000, 0xFEDCBA9876543210]
+    for word, *_ in turns:
+        source, dest, shift, mask = rotate_mask_32(word) or rotate_mask(word)
+        size = 32 if word >> 26 == 21 else 64
+        assert source == (word >> 21) & 0x1F and dest == (word >> 16) & 0x1F
+        for value in values:
+            assert rotate(value, shift, size) & mask == model(value, word), (hex(word), hex(value))
+    assert rotate_mask_32(0x79290020) is None and rotate_mask(0x54690DFC) is None
+    straight = lambda address: False  # noqa: E731  (no branch target in the block)
+    # A copy (`mr`) takes the value of the register in the RT and RB fields
+    li_r3_5 = (14 << 26) | (3 << 21) | 5  # addi r3, r0, 5
+    mr_r9_r3 = (31 << 26) | (3 << 21) | (9 << 16) | (3 << 11) | (444 << 1)
+    or_r9_r3_r9 = (31 << 26) | (3 << 21) | (9 << 16) | (9 << 11) | (444 << 1)
+    assert value_at(9, {0x1000: li_r3_5, 0x1004: mr_r9_r3}, 0x1008, straight) == (5, M64 ^ 5)
+    assert value_at(9, {0x1000: li_r3_5, 0x1004: or_r9_r3_r9}, 0x1008, straight) == NO_VALUE
+    assert value_at(9, {0x1004: mr_r9_r3}, 0x1008, straight) == NO_VALUE
+    # A 32-bit load and an in-place rotate give the bits that are zero
+    lwz_r9_r3 = (32 << 26) | (9 << 21) | (3 << 16)
+    assert value_after(lwz_r9_r3, {0x1000: lwz_r9_r3}, 0x1000, straight, 0) == (None, M64 ^ 0xFFFFFFFF)
+    clrrwi_r3_4 = (21 << 26) | (3 << 21) | (3 << 16) | (0 << 11) | (0 << 6) | (27 << 1)
+    assert value_after(clrrwi_r3_4, {0x1000: clrrwi_r3_4}, 0x1000, straight, 0) == (
+        None, M64 ^ 0xFFFFFFF0 | 0xF)
+    assert value_after(0x54690DFC, {0x1000: 0x54690DFC}, 0x1000, straight, 0) == (
+        None, M64 ^ 0x1FE)
+    # The idiom of a dynamic stack allocation (Archive::Read 0x36B80C): a 32-bit size plus
+    # 30, aligned to 16, is not negative, so its negation is not positive
+    stdux_r0_r1_r9 = (31 << 26) | (0 << 21) | (1 << 16) | (9 << 11) | (181 << 1)
+    alloc = {0x36B80C: 0x79290020, 0x36B810: 0x3929001E, 0x36B814: 0x7929F824,
+             0x36B818: 0x79290EE6, 0x36B81C: 0x7D2900D0, 0x36B820: stdux_r0_r1_r9}
+    assert value_at(9, alloc, 0x36B81C, straight)[1] >> 63 & 1 == 1
+    assert alloca_delta(alloc, 0x36B820, straight) == R1_OFFSET_ALLOCA
+    assert alloca_delta(alloc, 0x36B820, lambda address: address == 0x36B814) == R1_OFFSET_ALLOCA
+    assert alloca_delta(alloc, 0x36B820, lambda address: address == 0x36B81C) == R1_OFFSET_UNKNOWN
+    assert alloca_delta(alloc, 0x36B820, lambda address: address == 0x36B820) == R1_OFFSET_UNKNOWN
+    # neg preserves trailing zero bits (16-byte aligned alloca); xor rA, rS, rS gives 0
+    neg_r0 = (31 << 26) | (0 << 21) | (0 << 16) | (104 << 1)
+    rldicr_16 = (30 << 26) | (0 << 21) | (0 << 16) | (0 << 11) | (27 << 6) | (1 << 5) | (1 << 2)  # ME=59
+    xor_r7 = (31 << 26) | (7 << 21) | (7 << 16) | (7 << 11) | (316 << 1)
+    assert (value_at(0, {0x2000: rldicr_16, 0x2004: neg_r0}, 0x2008, straight)[1] & 0xF) == 0xF
+    assert value_at(7, {0x2000: xor_r7}, 0x2004, straight) == (0, M64)
+    # An exact index gives the exact change (PatchManager::CopyFile 0x9380FC)
+    copy_file = {0x1000: (15 << 26) | 0xFFFF,  # lis r0, -1
+                 0x1004: (31 << 26) | (1 << 21) | (12 << 16) | (12 << 11) | (444 << 1),  # mr r12, r1
+                 0x1008: (24 << 26) | 0x7F10,  # ori r0, r0, 0x7f10
+                 0x100C: (31 << 26) | (1 << 21) | (1 << 16) | (181 << 1)}  # stdux r1, r1, r0
+    assert alloca_delta(copy_file, 0x100C, straight) == -33008
+    print(f"PASS: the block value evaluator agrees with the bit string model on {len(turns)} "
+          "rotate forms and proves the allocation idioms")
+
+
 def main():
     parser = argparse.ArgumentParser(description="Check the frame-time natives and their eight time words.")
     parser.add_argument("--elf", type=Path,
                         help="Also decode the twelve sites of this ELF and prove the readers of the eight words")
     args = parser.parse_args()
     track_self_test()
+    value_self_test()
     words = list(TICKER_WORDS)
     if args.elf is not None:
         words = check_sites(args.elf)
