@@ -585,21 +585,25 @@ with forced frame times at both baselines, the base arm, the T1 log, the
 fixed step with its frame pacing and the vehicle sub-step word with its log
 line. Mutants of each rule must fail. The command
 with `--elf <debug ELF>` also decodes the twelve sites of the 1/30 s and 1/60 s
-constants and proves that each of the eight words, GOT `0xE915B8` and GOT
-`0xE915B0` has its site as the only reader. It proves this for each load or
-store with the TOC as base register. It also proves it for each access through
-a register that holds an address made from the TOC by `addi`, `addis` or `mr`:
-the pass follows each function with such a root less than 32 KiB from the word.
-The pass reports each instruction that reads such an address and that it does
-not follow: an indexed or paired access, a load or a store, or an arithmetic
-instruction. The gate fails when the pass reports one. It also proves that
-`0xE915B8` lies in a section with `SHF_WRITE`. Limits of the pass: a pointer
-loaded from memory, a root 32 KiB or more from the word, an indexed access
-through a TOC address 4 KiB or more from the word, a second `addi` step from a
-value that is far from the word, a TOC switch inside a function, and an
-instruction of opcode 4 (vector arithmetic). The pass follows no definition of
-a register. It can report an access that runs with another value in the
-register. It does not miss one with a kept value.
+constants and runs a bounded TOC-relative reader scan for the eight words, GOT
+`0xE915B8`, and GOT `0xE915B0`. The scan checks direct D/DS accesses through
+`r2`, rejects unresolved `r2` uses, paired or reserved forms, and update forms
+on `r2`, and verifies each linker TOC-switch stub pair against its `.opd`
+destination TOC. For every function that creates a non-`r2` TOC-relative root
+(`addi`, `addic`, `addic.`, `addis`, `mr`, or `mr.`), it runs a forward CFG
+dataflow pass across the whole function with no distance window, propagating
+arithmetic and update-form base updates and killing a register only on an
+unconditional GPR overwrite whose inputs hold no kept address. The gate fails
+for any target word (including `0xE915B8` and `0xE915B0`) if the pass reports
+an unfollowed use, a store/call/return/tail-branch/`bctr` escape, value-set
+overflow, or budget exhaustion. It also verifies `SHF_WRITE` on `0xE915B8`,
+`0xE915B0`, and `0xE915B4`, and verifies that no function symbol and no direct
+branch enters the non-`SHF_EXECINSTR` sections inside executable `PT_LOAD`
+segments. Stated limits (not an unconditional sole-reader proof): pointers
+loaded from memory or built from absolute constants, indirect calls or branches
+into non-`SHF_EXECINSTR` sections or across unmodeled TOC values, C++ exception
+unwinder edges (`.gcc_except_table` landing pads), runtime code patching, and
+opcode-4 vector instructions.
 
 The death cam sets the time rate of TimeMode A to 0.2 for its slow motion
 (`GagActionDeathCam::Update`, store 0x19A75C). The destructor of the action sets

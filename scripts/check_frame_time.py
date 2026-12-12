@@ -22,7 +22,7 @@ The game ELF is a private input, so CI runs without --elf.
 import argparse
 import array
 import bisect
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
 import hashlib
 import json
 import os
@@ -111,6 +111,16 @@ class Elf:
                 return header
         raise AssertionError(f"{name} is not a section of the ELF")
 
+    def name(self, header):
+        """The name of a section header."""
+        start = header[0]
+        return self.names[start:self.names.index(b"\0", start)].decode()
+
+    def executable(self, address):
+        """Does an executable PT_LOAD segment hold the address?"""
+        return any(segment[1] & 1 and segment[3] <= address < segment[3] + segment[5]
+                   for segment in self.loads)
+
     def read(self, address, size):
         for segment in self.loads:
             start = segment[3]
@@ -132,13 +142,15 @@ class Elf:
         return self.words_range(header[3], header[5])
 
     def functions(self):
-        """The starts of the function symbols with a size, and their names."""
+        """The starts of the function symbols with a size that lie in an executable segment,
+        and their names. A function of the ELFv1 ABI has a second symbol with size 8 at its
+        descriptor in .opd: that symbol is not code, so it is not in the table."""
         table = self.section(".symtab")
         strings = self.headers[table[6]]
         text = self.data[strings[4]:strings[4] + strings[5]]
         starts, names = [], {}
         for name, info, _, index, value, size in struct.iter_unpack(">IBBHQQ", self.data[table[4]:table[4] + table[5]]):
-            if index and info & 0xF == 2 and size:
+            if index and info & 0xF == 2 and size and self.executable(value):
                 starts.append(value)
                 names[value] = text[name:text.index(b"\0", name)].decode("latin-1")
         return sorted(set(starts)), names
@@ -153,16 +165,44 @@ def sign16(value):
     return value - 0x10000 if value >= 0x8000 else value
 
 
+SCALAR_WIDTH = {34: 1, 35: 1, 38: 1, 39: 1, 40: 2, 41: 2, 42: 2, 43: 2, 44: 2, 45: 2}
+UPDATE_D = {33, 35, 37, 39, 41, 43, 45, 49, 51, 53, 55}  # they write their address to the base
+
+
+def d_width(opcode, rt):
+    """The width in bytes of a D-form load or store."""
+    if opcode in MULTIPLE:
+        return (32 - rt) * 4
+    if opcode in DOUBLE:
+        return 8
+    return SCALAR_WIDTH.get(opcode, 4)
+
+
 def decode_ds(word):
-    """Return (mnemonic, signed_displacement, width) for a DS-form word."""
-    opcode = word >> 26
-    xo = word & 0x3
+    """Return (mnemonic, signed displacement, width) for a DS-form word. The width of a
+    reserved form is 0."""
+    opcode, selector = word >> 26, word & 3
     disp = sign16(word & 0xFFFC)
     if opcode == 58:
-        if xo == 2:
-            return ("lwa", disp, 4)
-        return ("ldu" if xo == 1 else "ld", disp, 8)
-    return ("stdu" if xo == 1 else "std", disp, 8)
+        if selector == 3:
+            return "reserved", disp, 0
+        return ("lwa" if selector == 2 else "ldu" if selector else "ld"), disp, 4 if selector == 2 else 8
+    return ("stdu" if selector == 1 else "std"), disp, 8 if selector < 2 else 0
+
+
+def branch_target(word, address):
+    """The target of a direct branch, b or bc with or without LK. None for another
+    instruction. The AA bit selects the absolute form; BD is a 16-bit byte displacement
+    (bits 16..29 << 2) and LI is a 26-bit byte displacement (bits 6..29 << 2)."""
+    opcode = word >> 26
+    if opcode == 18:
+        field, bits = word & 0x3FFFFFC, 26
+    elif opcode == 16:
+        field, bits = word & 0xFFFC, 16
+    else:
+        return None
+    displacement = field - (1 << bits) if field >= 1 << bits - 1 else field
+    return (displacement & 0xFFFFFFFFFFFFFFFF) if word & 2 else address + displacement
 
 
 def touches_word(start, width, displacement):
@@ -176,48 +216,81 @@ def reaches(hit, displacement):
     return touches_word(field, width, displacement)
 
 
-ONE_STEP = 0x8000  # one addi step bridges at most this distance
-WINDOW = 0x1000  # the tracking keeps an address within this distance of the word
-# D-form instructions that make a new value in a register from rA and a 16-bit field. Each
-# can move a TOC address, so the pass reports one that reads a kept address.
-OTHER_ARITHMETIC = {7: "mulli", 8: "subfic", 24: "ori", 25: "oris", 26: "xori", 27: "xoris",
-                    28: "andi.", 29: "andis."}
-# X-form instructions that read a register and make no new value in a register: the result
-# is a CR field, or none. Every other X-form instruction that reads a kept address makes a
-# new value from it, or accesses memory through it, so the pass reports it.
+BUDGET = 4_000_000  # instruction visits of one pass: a function that needs more is reported
+MAX_VALUES = 64  # distinct TOC offsets tracked per register at one instruction before failing
+# Forms that make a new value in a register from a GPR and that the pass does not follow. The
+# value can be a TOC address, so the pass reports one that reads a register with a kept
+# address: mulli, subfic, rotate/mask (M and MD/MDS forms: rlwimi, rlwinm, rlwnm=23, rldic*=30),
+# ori, oris, xori, xoris, andi. and andis.
+OTHER_ARITHMETIC = {7: "mulli", 8: "subfic", 20: "rlwimi", 21: "rlwinm", 23: "rlwnm", 30: "rldic",
+                    24: "ori", 25: "oris", 26: "xori", 27: "xoris", 28: "andi.", 29: "andis."}
+# D-form GPR loads (excluding FP loads 48..51 and stores) that unconditionally overwrite rT
+# (or rT..r31 for lmw). Update forms do not kill rA when rT == rA (invalid ISA form).
+D_GPR_LOADS = {32, 33, 34, 35, 40, 41, 42, 43, 46}
+D_GPR_STORES = {36, 37, 38, 39, 44, 45, 62}  # store rS (field RT) to memory
+# Opcodes that read no GPR as an address in an instruction that the pass reaches with them:
+# tdi, twi, cmpli and cmpi (rA goes to a trap or a CR field), vector opcode 4 (AltiVec vector
+# registers only on Cell PPU), branches and XL-form 19, system call 17, and FP forms 59, 63.
+NO_GPR = {2, 3, 4, 10, 11, 16, 17, 18, 19, 59, 63}
+# X-form instructions that read GPRs and write no GPR (result is a CR field or none).
 SAFE_31 = {"cmpw", "cmpd", "cmplw", "cmpld", "tw", "td",
            "mtcrf", "mtocrf", "mtcr", "mtmsr", "mtmsrd", "mtsr", "mtsrin"}
-MNEMONICS = {}
+# X-form moves from SPR/CR/MSR/TB that read no GPR and unconditionally overwrite rT.
+MF_SPR_CR = {"mflr", "mfctr", "mfxer", "mfspr", "mftb", "mfcr", "mfocrf", "mfmsr"}
+VOLATILE_REGS = {0} | set(range(3, 13))
+NOP_WORD = 0x60000000  # ori r0, r0, 0
+LI_R2_0 = 0x38400000  # li r2, 0 (initial TOC setup in _start)
 OPERANDS = {}
+STATS = {"visits": 0}
 
 
-def near_values(kept, register, displacement):
-    """The kept addresses of a register within WINDOW of the word."""
-    return {value for value in kept.get(register, ()) if abs(value - displacement) <= WINDOW}
+def fields(word):
+    """The opcode, the RT field (also rS), the RA field and the RB field of an instruction."""
+    return word >> 26, word >> 21 & 0x1F, word >> 16 & 0x1F, word >> 11 & 0x1F
+
+
+def copy_source(word):
+    """The source register of a copy (or rA, rS, rS, with or without Rc: mr and mr.), else
+    None. The destination is in the RA field."""
+    opcode, rs, _, rb = fields(word)
+    if opcode == 31 and (word >> 1 & 0x3FF) == 444 and rs == rb:
+        return rs
+    return None
 
 
 def root_offset(word):
     """The register and the offset from the TOC that an instruction gives, when it makes an
-    address from r2: addi, addic, addic., addis, and mr (or rA, r2, r2). None otherwise."""
-    opcode, rt, ra, rb = word >> 26, word >> 21 & 0x1F, word >> 16 & 0x1F, word >> 11 & 0x1F
+    address from r2: addi, addic, addic., addis, and a copy of r2. None otherwise."""
+    opcode, rt, ra, _ = fields(word)
     if opcode in (12, 13, 14) and ra == 2:
         return rt, sign16(word & 0xFFFF)
     if opcode == 15 and ra == 2:
         return rt, sign16(word & 0xFFFF) << 16
-    if opcode == 31 and (word >> 1 & 0x3FF) == 444 and not word & 1 and rt == 2 and rb == 2:
+    if copy_source(word) == 2:
         return ra, 0  # or rA, r2, r2: rA is in the RA field, r2 in the RT and RB fields
     return None
 
 
-def mnemonic_of(decoder, word, address):
-    """The mnemonic of one instruction, or None when the decoder is absent or does not know
-    the instruction. Such an instruction can be a load or a store: the caller keeps it.
-    The decode of a word does not depend on its address, so each word decodes once."""
-    if word not in MNEMONICS:
-        instruction = (next(decoder.disasm(word.to_bytes(4, "big"), address), None)
-                       if decoder else None)
-        MNEMONICS[word] = instruction.mnemonic if instruction else None
-    return MNEMONICS[word]
+def other_arith_io(word):
+    """Return (source_registers, kill_register_or_None) for an OTHER_ARITHMETIC instruction."""
+    opcode, rt, ra, rb = fields(word)
+    if opcode == 20:  # rlwimi rA, rS, ...: reads rS and rA, inserts into rA
+        return (rt, ra), None
+    if opcode == 30:  # MD/MDS rotate-doubleword forms
+        md, mds = (word >> 2) & 7, (word >> 1) & 0xF
+        if md == 3:  # rldimi rA, rS, ...
+            return (rt, ra), None
+        if md in (0, 1, 2):  # rldicl, rldicr, rldic
+            return (rt,), ra
+        if mds in (8, 9):  # rldcl, rldcr
+            return (rt, rb), ra
+        return (rt, ra, rb), None
+    if opcode in (7, 8):  # mulli, subfic: reads rA, writes rT
+        return (ra,), rt
+    if opcode == 23:  # rlwnm rA, rS, rB, ...: reads rS and rB, writes rA
+        return (rt, rb), ra
+    # rlwinm (21), ori/oris/xori/xoris/andi./andis. (24..29): reads rS, writes rA
+    return (rt,), ra
 
 
 def decode_operands(decoder, word, address):
@@ -243,66 +316,193 @@ def decode_operands(decoder, word, address):
 
 
 def track(decoder, function, words, displacement):
-    """One tracking pass along the address order of a function, for the word at `displacement`
-    from the TOC. A register keeps each address from the TOC that an addi, addic, addis or mr
-    gives it from r2 (a root, kept at any distance: one addi step from it can reach the word)
-    and each address that an addi, addic, addis or mr gives it from such a register within
-    WINDOW of the word. The sweeps stop when nothing changes (three at most), so a backward
-    branch sees the end of the function. A definition of a register by another instruction is
-    not a kill: the pass can report an access that runs with another value in the register,
-    never miss one with a kept value. Returns the D and DS form accesses that reach the word,
-    and the indexed or paired accesses through a register with a kept address within WINDOW
-    of the word (their index can reach any word)."""
-    kept, hits, unresolved, root_values = {2: {0}}, set(), set(), defaultdict(set)
-    for _ in range(3):
-        before = {reg: set(values) for reg, values in kept.items()}
-        for index, word in enumerate(words):
-            address, opcode, rt, ra, rb = (function + 4 * index, word >> 26, word >> 21 & 0x1F,
-                                           word >> 16 & 0x1F, word >> 11 & 0x1F)
-            # In a D-form instruction a base register of 0 is no base, and 2 is the TOC (scan 2).
-            near = near_values(kept, ra, displacement) if ra > 2 else set()
-            direct_form = opcode in D_FORM and opcode > 15
-            copy = opcode == 31 and rt == rb and (word >> 1 & 0x3FF) == 444  # mr rA, rS
-            if near and (direct_form or opcode in DS_FORM):
-                if direct_form:
-                    offset = sign16(word & 0xFFFF)
-                    width = (32 - rt) * 4 if opcode in MULTIPLE else (8 if opcode in DOUBLE else 4)
+    """Flow-sensitive forward dataflow pass over the intra-procedural CFG of `words` for the
+    word at `displacement` from the TOC. Seeds every instruction that computes a non-r2
+    TOC-relative root and propagates exact TOC offset sets along direct branch and fallthrough
+    edges with no distance window. Kills a register only on ISA-unconditional GPR overwrites
+    whose inputs hold no kept address (so transfer functions stay monotone). Reports any
+    kept-address use it cannot follow, any escape via store/call/return/tail-branch/bctr,
+    value-set overflow past MAX_VALUES, or non-convergence past BUDGET visits."""
+    n = len(words)
+    end = function + 4 * n
+    succ = [[] for _ in range(n)]
+    for i, word in enumerate(words):
+        pc = function + 4 * i
+        opcode = word >> 26
+        if opcode == 18:
+            target = branch_target(word, pc)
+            if function <= target < end:
+                succ[i].append((target - function) // 4)
+            if (word & 1) and i + 1 < n:
+                succ[i].append(i + 1)
+        elif opcode == 16:
+            target = branch_target(word, pc)
+            if function <= target < end:
+                succ[i].append((target - function) // 4)
+            if i + 1 < n:
+                succ[i].append(i + 1)
+        elif opcode == 19:
+            xo, bo, lk = (word >> 1) & 0x3FF, (word >> 21) & 0x1F, word & 1
+            unconditional = not lk and (bo & 0x14) == 0x14
+            if xo in (16, 528) and unconditional:
+                pass  # blr or bctr ends this intra-procedural path
+            elif i + 1 < n:
+                succ[i].append(i + 1)
+        elif i + 1 < n:
+            succ[i].append(i + 1)
+
+    in_state = [{} for _ in range(n)]
+    in_queue = [False] * n
+    queue = deque()
+    hits, unresolved = set(), set()
+
+    def enqueue(index, out_map):
+        if not out_map:
+            return
+        cur = in_state[index]
+        changed = False
+        for reg, vals in out_map.items():
+            prev = cur.get(reg)
+            if prev is None:
+                if len(vals) > MAX_VALUES:
+                    unresolved.add((function + 4 * index, f"more than {MAX_VALUES} kept offsets"))
+                    continue
+                cur[reg] = set(vals)
+                changed = True
+            elif not vals.issubset(prev):
+                merged = prev | vals
+                if len(merged) > MAX_VALUES:
+                    unresolved.add((function + 4 * index, f"more than {MAX_VALUES} kept offsets"))
+                    continue
+                cur[reg] = merged
+                changed = True
+        if changed and not in_queue[index]:
+            in_queue[index] = True
+            queue.append(index)
+
+    for i, word in enumerate(words):
+        root = root_offset(word)
+        if root is not None and root[0] != 2:
+            in_queue[i] = True
+            queue.append(i)
+
+    visits = 0
+    while queue:
+        i = queue.popleft()
+        in_queue[i] = False
+        visits += 1
+        if visits > BUDGET:
+            unresolved.add((function, f"the pass did not finish in {BUDGET} instruction visits"))
+            STATS["visits"] = max(STATS["visits"], visits)
+            return sorted(hits), sorted(unresolved)
+        word = words[i]
+        pc = function + 4 * i
+        opcode, rt, ra, rb = fields(word)
+        st = dict(in_state[i])
+        root = root_offset(word)
+        if root is not None and root[0] != 2:
+            st[root[0]] = {root[1]}
+        elif word == NOP_WORD:
+            pass
+        elif opcode in (12, 13, 14, 15):
+            # addi/addis with rA = 0 load an immediate (kill rT). addic/addic. read r0.
+            if rt != 2:
+                step = sign16(word & 0xFFFF) << (16 if opcode == 15 else 0)
+                if (ra != 0 or opcode in (12, 13)) and ra in st:
+                    st[rt] = {value + step for value in st[ra]}
                 else:
+                    st.pop(rt, None)
+        elif (source := copy_source(word)) is not None:
+            if ra != 2:
+                if source in st:
+                    st[ra] = set(st[source])
+                else:
+                    st.pop(ra, None)
+        elif (opcode in D_FORM and opcode > 15) or opcode in DS_FORM or opcode in PSQ:
+            # Check escape by storing a kept TOC address to memory.
+            if opcode in D_GPR_STORES and rt in st:
+                unresolved.add((pc, "store of kept address"))
+            elif opcode == 47 and any(reg in st for reg in range(rt, 32)):
+                unresolved.add((pc, "stmw of kept address"))
+            # Check memory access through a kept base register (r1 or r3..r31; r0 is zero-base).
+            if ra not in (0, 2) and ra in st:
+                if opcode in PSQ:
+                    unresolved.add((pc, "paired single"))
+                elif opcode in DS_FORM:
                     _, offset, width = decode_ds(word)
-                if any(touches_word(value + offset, width, displacement) for value in near):
-                    hits.add(address)
-            elif near and opcode in PSQ:
-                unresolved.add((address, "paired single"))
-            elif near and opcode in OTHER_ARITHMETIC:
-                unresolved.add((address, OTHER_ARITHMETIC[opcode]))
-            elif opcode == 31 and not copy and any(
-                    near_values(kept, register, displacement) for register in {rt, ra, rb} - {2}):
-                mnemonic, registers = decode_operands(decoder, word, address)
-                if mnemonic is None:
-                    unresolved.add((address, "undecoded"))
-                elif (mnemonic.rstrip(".") not in SAFE_31
-                      and any(near_values(kept, register, displacement) for register in registers)):
-                    unresolved.add((address, mnemonic))
-            root = root_offset(word)
-            if root is not None:
-                register, values = root[0], {root[1]}
-                root_values[register].add(root[1])
-            elif opcode in (12, 13, 14) and ra in kept:
-                register, values = rt, {value + sign16(word & 0xFFFF) for value in kept[ra]}
-            elif opcode == 15 and ra in kept:
-                register, values = rt, {value + (sign16(word & 0xFFFF) << 16) for value in kept[ra]}
-            elif copy and rt in kept:
-                register, values = ra, kept[rt] | root_values[rt]
-            else:
-                continue
-            # A root value stays whatever its distance: one addi step from it can reach the
-            # word. Any other value stays only within WINDOW of the word, so the sets stay
-            # small. The limit: a second step from a far value is not tracked.
-            kept.setdefault(register, set()).update(
-                value for value in values
-                if abs(value - displacement) <= WINDOW or value in root_values[register])
-        if kept == before:
-            break
+                    if not width:
+                        unresolved.add((pc, "reserved DS form"))
+                    else:
+                        effective = {value + offset for value in st[ra]}
+                        if any(touches_word(start, width, displacement) for start in effective):
+                            hits.add(pc)
+                        if word & 3 == 1:
+                            st[ra] = effective
+                else:
+                    offset, width = sign16(word & 0xFFFF), d_width(opcode, rt)
+                    effective = {value + offset for value in st[ra]}
+                    if any(touches_word(start, width, displacement) for start in effective):
+                        hits.add(pc)
+                    if opcode in UPDATE_D:
+                        st[ra] = effective
+            # Unconditional GPR load kills rT (never FP loads 48..51, never stores).
+            if opcode in D_GPR_LOADS:
+                if opcode == 46:  # lmw kills rT..r31 (excluding invalid r == rA)
+                    for reg in range(rt, 32):
+                        if reg != ra:
+                            st.pop(reg, None)
+                elif not (opcode in UPDATE_D and rt == ra):
+                    st.pop(rt, None)
+            elif opcode == 58 and (word & 3) != 3:  # ld, ldu, lwa
+                if not ((word & 3) == 1 and rt == ra):
+                    st.pop(rt, None)
+        elif opcode in OTHER_ARITHMETIC:
+            sources, dst = other_arith_io(word)
+            if any(reg in st for reg in sources):
+                unresolved.add((pc, OTHER_ARITHMETIC[opcode]))
+            elif dst is not None:
+                st.pop(dst, None)
+        elif opcode == 31:
+            if st:
+                name, registers = decode_operands(decoder, word, pc)
+                if name is None:
+                    if any(reg in st for reg in (rt, ra, rb)):
+                        unresolved.add((pc, "undecoded"))
+                elif name.rstrip(".") in SAFE_31:
+                    pass
+                elif name.rstrip(".") in MF_SPR_CR:
+                    st.pop(rt, None)
+                elif any(reg in st for reg in registers):
+                    unresolved.add((pc, name))
+        elif opcode not in NO_GPR:
+            if st:
+                unresolved.add((pc, f"opcode {opcode}"))
+
+        if st:
+            # Check register escape across calls, returns, tail branches, and bctr.
+            if opcode == 18:
+                target = branch_target(word, pc)
+                if (word & 1) and any(reg in VOLATILE_REGS for reg in st):
+                    unresolved.add((pc, "call with volatile kept address"))
+                elif not (word & 1) and not (function <= target < end):
+                    unresolved.add((pc, "tail branch with kept address"))
+            elif opcode == 16:
+                target = branch_target(word, pc)
+                if (word & 1) and any(reg in VOLATILE_REGS for reg in st):
+                    unresolved.add((pc, "call with volatile kept address"))
+                elif not (word & 1) and not (function <= target < end):
+                    unresolved.add((pc, "tail branch with kept address"))
+            elif opcode == 19:
+                xo, lk = (word >> 1) & 0x3FF, word & 1
+                if xo == 16 and not lk:
+                    unresolved.add((pc, "return with kept address"))
+                elif xo in (16, 528) and lk and any(reg in VOLATILE_REGS for reg in st):
+                    unresolved.add((pc, "indirect call with volatile kept address"))
+                elif xo == 528 and not lk:
+                    unresolved.add((pc, "bctr with kept address"))
+            for next_i in succ[i]:
+                enqueue(next_i, st)
+    STATS["visits"] = max(STATS["visits"], visits)
     return sorted(hits), sorted(unresolved)
 
 
@@ -313,7 +513,8 @@ def check_sites(path):
     decode = capstone.Cs(capstone.CS_ARCH_PPC, capstone.CS_MODE_64 | capstone.CS_MODE_BIG_ENDIAN)
     decode.detail = True
     elf = Elf(path)
-    assert set(elf.descriptors().values()) == {TOC, OTHER_TOC}, "the descriptors hold other TOC values"
+    tocs = dict(elf.descriptors())
+    assert set(tocs.values()) == {TOC, OTHER_TOC}, "the descriptors hold other TOC values"
     starts, names = elf.functions()
 
     def owner(address):
@@ -345,81 +546,151 @@ def check_sites(path):
     print(f"PASS: 0x{ramp:06X} adds the word and stores it to +0x04")
 
     # 2. Each instruction of every executable PT_LOAD segment with r2 as a base register.
-    # Non-SHF_EXECINSTR sections that share a PF_X PT_LOAD page (.eh_frame,
-    # .gcc_except_table, .rodata.*) hold data, not instructions; unsectioned
-    # bytes inside PF_X PT_LOAD remain in scope.
+    # The sections without SHF_EXECINSTR that share a PF_X PT_LOAD (.eh_frame,
+    # .gcc_except_table, .rodata.*) hold data, not instructions; step 2a states what the
+    # scan proves about them. Unsectioned bytes inside PF_X PT_LOAD remain in scope.
     non_exec_sections = [
-        (header[3], header[3] + header[5])
+        (header[3], header[3] + header[5], elf.name(header))
         for header in elf.headers
-        if header[5] > 0 and header[3] > 0 and not (header[2] & 0x4)
+        if header[5] > 0 and header[3] > 0 and not (header[2] & 0x4) and elf.executable(header[3])
     ]
 
     def in_non_exec_section(va):
-        return any(start <= va < end for start, end in non_exec_sections)
+        return any(start <= va < end for start, end, _ in non_exec_sections)
 
-    hits, unknown, callers, roots = [], [], defaultdict(set), defaultdict(set)
+    toc_delta = OTHER_TOC - TOC  # +0xFA68 between the two .opd TOC values
+    hi_pos = ((toc_delta + 0x8000) >> 16) & 0xFFFF
+    lo_pos = (toc_delta - (sign16(hi_pos) << 16)) & 0xFFFF
+    hi_neg = ((-toc_delta + 0x8000) >> 16) & 0xFFFF
+    lo_neg = (-toc_delta - (sign16(hi_neg) << 16)) & 0xFFFF
+    stub_hi_pos = (15 << 26) | (2 << 21) | (2 << 16) | hi_pos  # addis r2, r2, +1
+    stub_lo_pos = (14 << 26) | (2 << 21) | (2 << 16) | lo_pos  # addi  r2, r2, -0x598
+    stub_hi_neg = (15 << 26) | (2 << 21) | (2 << 16) | hi_neg  # addis r2, r2, -1
+    stub_lo_neg = (14 << 26) | (2 << 21) | (2 << 16) | lo_neg  # addi  r2, r2, +0x598
+
+    hits, unknown, targets, roots, toc_stubs = [], [], set(), defaultdict(set), 0
     for segment in elf.loads:
         if not segment[1] & 1:  # PF_X
             continue
         seg_vaddr, seg_filesz = segment[3], segment[5]
-        for index, word in enumerate(elf.words_range(seg_vaddr, seg_filesz)):
-            address, opcode = seg_vaddr + 4 * index, word >> 26
+        seg_words = elf.words_range(seg_vaddr, seg_filesz)
+        seg_n = len(seg_words)
+        for index, word in enumerate(seg_words):
+            address = seg_vaddr + 4 * index
             if in_non_exec_section(address):
                 continue
-            base = word >> 16 & 0x1F  # RA: the base register of the D, DS and W forms
+            opcode, rt, ra, rb = fields(word)
             field = word & 0xFFFF
-            root = root_offset(word) if starts[0] <= address else None  # before it: no function
+            target = branch_target(word, address)
+            if target is not None:
+                targets.add(target)
+            # Check linker TOC-switch pairs switching strictly between TOC and OTHER_TOC,
+            # with the trailing branch targeting a descriptor entry of the destination TOC.
+            if word in (stub_hi_pos, stub_hi_neg):
+                expected_lo = stub_lo_pos if word == stub_hi_pos else stub_lo_neg
+                expected_toc = OTHER_TOC if word == stub_hi_pos else TOC
+                if (index + 2 < seg_n and seg_words[index + 1] == expected_lo
+                        and (seg_words[index + 2] >> 26) == 18 and not (seg_words[index + 2] & 1)
+                        and tocs.get(branch_target(seg_words[index + 2], address + 8)) == expected_toc):
+                    toc_stubs += 1
+                    continue
+                unknown.append((address, "unmatched addis r2"))
+                continue
+            if word in (stub_lo_pos, stub_lo_neg):
+                expected_hi = stub_hi_pos if word == stub_lo_pos else stub_hi_neg
+                if index > 0 and seg_words[index - 1] == expected_hi:
+                    continue
+                unknown.append((address, "unmatched addi r2"))
+                continue
+            # Check roots from r2: non-r2 destinations go to CFG tracking; any other arithmetic
+            # write to r2 is rejected.
+            root = root_offset(word)
             if root is not None:
-                roots[owner(address)].add(root)
-            if opcode in D_FORM and opcode > 15 and base == 2:
-                displacement = sign16(field)
-                rt = word >> 21 & 0x1F
-                width = (32 - rt) * 4 if opcode in MULTIPLE else (8 if opcode in DOUBLE else 4)
-                hits.append((address, D_FORM[opcode], displacement, width))
-            elif opcode in DS_FORM and base == 2:
+                if root[0] == 2:
+                    unknown.append((address, "unrecognized r2 arithmetic"))
+                else:
+                    fn = owner(address)
+                    if fn is None:
+                        unknown.append((address, "root outside any function"))
+                    else:
+                        roots[fn].add(root)
+                continue
+            if copy_source(word) is not None and ra == 2:
+                unknown.append((address, "mr into r2"))
+                continue
+            if opcode in D_FORM and opcode > 15 and ra == 2:
+                if opcode in UPDATE_D:
+                    unknown.append((address, f"update form {D_FORM[opcode]} on r2"))
+                else:
+                    displacement = sign16(field)
+                    width = d_width(opcode, rt)
+                    hits.append((address, D_FORM[opcode], displacement, width))
+            elif opcode in DS_FORM and ra == 2:
                 mnemonic, displacement, width = decode_ds(word)
-                hits.append((address, mnemonic, displacement, width))
-            elif opcode in PSQ and base == 2:
+                if not width:
+                    unknown.append((address, "reserved DS form"))
+                elif word & 3 == 1:
+                    unknown.append((address, f"update form {mnemonic} on r2"))
+                else:
+                    hits.append((address, mnemonic, displacement, width))
+            elif opcode in PSQ and ra == 2:
                 unknown.append((address, "paired single"))
-            elif opcode == 31 and (base == 2 or (word >> 11 & 0x1F == 2 and word >> 1 & 0x3FF not in NO_INDEX)):
-                mnemonic = mnemonic_of(decode, word, address)
-                if mnemonic is None or mnemonic.startswith(LOAD_STORE):
-                    unknown.append((address, mnemonic or "undecoded"))
-            elif opcode in (16, 18):
-                li = word & 0x3FFFFFC
-                callers[owner(address + (li - 0x4000000 if li >= 0x2000000 else li))].add(owner(address))
-    # An indexed access reaches any word: its address is not in the instruction.
-    assert not unknown, ("unresolved indexed or paired load/store uses r2: "
+            elif opcode in OTHER_ARITHMETIC and word != NOP_WORD:
+                sources, _ = other_arith_io(word)
+                if 2 in sources:
+                    # Allow only _start's `li r2, 0; oris r2, r2, hi; ori r2, r2, lo` constant load.
+                    prev1 = seg_words[index - 1] if index > 0 else 0
+                    prev2 = seg_words[index - 2] if index > 1 else 0
+                    is_init_oris = (opcode == 25 and rt == 2 and ra == 2 and prev1 == LI_R2_0)
+                    is_init_ori = (opcode == 24 and rt == 2 and ra == 2 and prev2 == LI_R2_0
+                                   and (prev1 >> 26) == 25 and (prev1 >> 21 & 0x1F) == 2
+                                   and (prev1 >> 16 & 0x1F) == 2)
+                    if not (is_init_oris or is_init_ori):
+                        unknown.append((address, OTHER_ARITHMETIC[opcode]))
+            elif opcode == 31 and 2 in (rt, ra, rb):
+                mnemonic, gprs = decode_operands(decode, word, address)
+                if mnemonic is None:
+                    unknown.append((address, "undecoded opcode-31"))
+                elif mnemonic.rstrip(".") not in SAFE_31 and 2 in gprs:
+                    unknown.append((address, mnemonic))
+    assert not unknown, ("unresolved direct r2 use or TOC switch: "
                          f"{[f'0x{a:06X} {m}' for a, m in unknown[:24]]}")
 
-    # 2b. A register that holds a TOC-relative address hides r2 from the access instruction:
-    # addi r3, r2, 0x6EF0; addi r3, r3, 4; then lfs f0, -4(r3). For each word, each function
-    # with a root less than 32 KiB from the word runs the tracking pass (see track): one
-    # addi step can bridge that distance. Limit: a root farther away needs two steps.
+    # 2a. The sections without SHF_EXECINSTR that lie in an executable segment: no function
+    # symbol starts in them and no direct branch ends in them. An indirect branch into them
+    # is a limit of the scan.
+    inside = sorted(f"0x{start:06X}" for start in starts if in_non_exec_section(start))
+    assert not inside, f"function symbols lie in a section without SHF_EXECINSTR: {inside[:8]}"
+    landed = sorted(f"0x{target:06X}" for target in targets if in_non_exec_section(target))
+    assert not landed, f"direct branches end in a section without SHF_EXECINSTR: {landed[:8]}"
+    skipped = sum(end - start for start, end, _ in non_exec_sections)
+    print(f"PASS: no function symbol and no direct branch ends in the {len(non_exec_sections)} sections without "
+          f"SHF_EXECINSTR of the executable segments ({skipped} bytes: "
+          f"{', '.join(name for _, _, name in non_exec_sections)}); an indirect branch into them is a limit")
+
+    # 2b. Track every function that creates a non-r2 TOC-relative address across its full
+    # intra-procedural CFG with no distance window.
+    exec_ends = [header[3] + header[5] for header in elf.headers if header[2] & 0x4 and header[3]]
+    exec_ends += [segment[3] + segment[5] for segment in elf.loads if segment[1] & 1]
+
     def function_end(function):
+        """The start of the next function symbol, or the end of the executable section or the
+        segment of the function: the last function does not run into the data that follows."""
         following = bisect.bisect_right(starts, function)
-        return starts[following] if following < len(starts) else next(
-            segment[3] + segment[5] for segment in elf.loads
-            if segment[3] <= function < segment[3] + segment[5])
+        end = min(end for end in exec_ends if function < end)
+        return min(starts[following], end) if following < len(starts) else end
 
     def function_words(function):
         return elf.words_range(function, function_end(function) - function)
 
-    # The TOC of a function is the TOC of its descriptor, else the TOC of its callers.
-    tocs = dict(elf.descriptors())
-    changed = True
-    while changed:
-        changed = False
-        for function, sources in callers.items():
-            known = {tocs.get(source) for source in sources}
-            if function not in tocs and len(known) == 1 and None not in known:
-                tocs[function] = known.pop()
-                changed = True
+    # The TOC of a function with an .opd descriptor is its descriptor TOC. A function without
+    # one (or an instruction before starts[0]) counts for both .opd TOC values.
+    STATS["visits"] = 0
 
-    def readers_of(word):
-        """The instructions that reach the word, for each TOC of the ELF. A function without a
-        TOC counts for both: the import stubs hold no such instruction."""
-        readers = []
+    def readers_of(word, proof=True):
+        """Bounded TOC-relative reader scan for `word` across both .opd TOCs. With `proof`,
+        fails on any unresolved kept-address use, escape, value-set overflow, or budget hit."""
+        readers, issues = [], []
         for base in (TOC, OTHER_TOC):
             displacement = word - base
             for hit in hits:
@@ -428,44 +699,40 @@ def check_sites(path):
                     continue
                 if reaches(hit, displacement):
                     readers.append(hit[0])
-            near = 0
-            for function, function_roots in roots.items():
+            tracked = 0
+            for function in sorted(roots):
                 if function in tocs and tocs[function] != base:
                     continue
-                if not any(abs(offset - displacement) < ONE_STEP for _, offset in function_roots):
-                    continue  # every root is more than one addi step from the word (limit)
-                near += 1
+                tracked += 1
                 found, rest = track(decode, function, function_words(function), displacement)
                 issues.extend(f"0x{word:06X} from TOC 0x{base:06X}, 0x{address:06X} {name}, "
                               f"function 0x{function:06X}" for address, name in rest)
                 readers.extend(found)
-            print(f"  0x{word:06X} from TOC 0x{base:06X}: {near} functions with a root less than "
-                  f"32 KiB from the word tracked, {len(roots)} functions hold a root")
+            print(f"  0x{word:06X} from TOC 0x{base:06X}: {tracked} of {len(roots)} non-r2 root "
+                  f"functions tracked (no distance window)")
+        assert not issues or not proof, (
+            f"0x{word:06X}: {len(issues)} unresolved TOC-derived uses or escapes: "
+            f"{dict(Counter(issue.split(', ')[1].split(' ', 1)[1] for issue in issues))}, {issues[:40]}")
         return sorted(set(readers))
 
-    # 3. Each word has the sites of the table as its only readers.
+    # 3. Each word has the sites of the table as its only readers found by the bounded scan.
     expected = defaultdict(list)
     for address, _, word, _ in SITES:
         expected[word].append(address)
     assert set(expected) == {site[2] for site in SITES}, "two sites share a word in the table"
-    issues = []
     for word, sites in expected.items():
         readers = readers_of(word)
         assert readers == sorted(sites), (
             f"0x{word:06X}: the readers are {[f'0x{a:06X}' for a in readers]}, "
             f"the sites are {[f'0x{a:06X}' for a in sorted(sites)]}")
-    assert not issues, (f"{len(issues)} instructions read a kept TOC address in a way that the pass "
-                        f"does not track: {dict(Counter(issue.split(', ')[1].rsplit(' ', 1)[1] for issue in issues))}, "
-                        f"{issues[:40]}")
-    print(f"PASS: each of the eight words has its sites as the only readers; {len(hits)} r2 instructions, "
-          f"{len(tocs)} functions with a TOC, {len(roots)} functions with a root of a TOC-relative "
-          f"address, each root less than 32 KiB from a word is tracked, and no instruction reads "
-          f"a kept address in a way that the pass does not track")
+    print(f"PASS: bounded TOC-relative scan finds only the table sites for the eight words: "
+          f"{len(hits)} direct r2 accesses, {toc_stubs} verified linker TOC-switch stubs, "
+          f"{len(tocs)} descriptor TOCs, {len(roots)} non-r2 root functions tracked over full "
+          f"CFG (max {STATS['visits']} visits), 0 unresolved uses or escapes; "
+          f"limits are in docs/OPERATIONS.md")
 
-    # 3b. The vehicle sub-step word GOT 0xE915B8: it lies in a section with
-    # SHF_WRITE, it holds 479.2f, and its only reader with the TOC as base
-    # register is the lfs at 0x8A36A4 of applyActionPreUpdate. So no other
-    # instruction of the ELF writes the word.
+    # 3b. The vehicle sub-step word GOT 0xE915B8: lies in SHF_WRITE, holds 479.2f, and the
+    # bounded TOC-relative scan finds only the lfs at 0x8A36A4 of applyActionPreUpdate.
     sections = [header for header in elf.headers
                 if header[1] != 8 and header[3] <= SUBSTEP_WORD
                 and SUBSTEP_WORD + 4 <= header[3] + header[5]]
@@ -481,14 +748,13 @@ def check_sites(path):
     assert (instruction.mnemonic, instruction.op_str[-len(f"{displacement:#x}(r2)"):]) == (
         "lfs", f"{displacement:#x}(r2)"), (
         f"0x{SUBSTEP_SITE:06X} is {instruction.mnemonic} {instruction.op_str}")
-    assert readers_of(SUBSTEP_WORD + 4) != [SUBSTEP_SITE], "a wrong word passed"
-    print(f"PASS: GOT 0x{SUBSTEP_WORD:06X} lies in SHF_WRITE, holds 0x{SUBSTEP_BITS:08X}, and its only reader "
-          f"is the lfs at 0x{SUBSTEP_SITE:06X} of applyActionPreUpdate")
+    assert readers_of(SUBSTEP_WORD + 4, proof=False) != [SUBSTEP_SITE], "a wrong word passed"
+    print(f"PASS: GOT 0x{SUBSTEP_WORD:06X} lies in SHF_WRITE, holds 0x{SUBSTEP_BITS:08X}, and the bounded "
+          f"TOC-relative scan finds only the lfs at 0x{SUBSTEP_SITE:06X} of applyActionPreUpdate")
 
-    # 3c. The vehicle sub-step cap word GOT 0xE915B0 and unit word 0xE915B4:
-    # both lie in SHF_WRITE, hold 0x3C88C2E2 (0.01669449f) and 0x3B08C2E2
-    # (0.00208681f), and the only reader of 0xE915B0 with r2 as base register
-    # is the lfs at 0x8A34E0 of applyActionPreUpdate.
+    # 3c. The vehicle sub-step cap word GOT 0xE915B0 and unit word 0xE915B4: both lie in
+    # SHF_WRITE, hold 0x3C88C2E2 (0.01669449f) and 0x3B08C2E2 (0.00208681f), and the bounded
+    # TOC-relative scan finds only the lfs at 0x8A34E0 of applyActionPreUpdate for 0xE915B0.
     for word_addr, word_bits in ((SUBSTEP_CAP_WORD, SUBSTEP_CAP_BITS), (SUBSTEP_UNIT_WORD, SUBSTEP_UNIT_BITS)):
         word_secs = [header for header in elf.headers
                      if header[1] != 8 and header[3] <= word_addr
@@ -506,8 +772,8 @@ def check_sites(path):
         "lfs", f"{cap_disp:#x}(r2)"), (
         f"0x{SUBSTEP_CAP_SITE:06X} is {cap_insn.mnemonic} {cap_insn.op_str}")
     print(f"PASS: GOT 0x{SUBSTEP_CAP_WORD:06X} (0x{SUBSTEP_CAP_BITS:08X}) and 0x{SUBSTEP_UNIT_WORD:06X} "
-          f"(0x{SUBSTEP_UNIT_BITS:08X}) lie in SHF_WRITE; only reader of 0x{SUBSTEP_CAP_WORD:06X} is "
-          f"lfs at 0x{SUBSTEP_CAP_SITE:06X} of applyActionPreUpdate")
+          f"(0x{SUBSTEP_UNIT_BITS:08X}) lie in SHF_WRITE; the bounded TOC-relative scan finds only "
+          f"lfs at 0x{SUBSTEP_CAP_SITE:06X} of applyActionPreUpdate for 0x{SUBSTEP_CAP_WORD:06X}")
 
     # 4. No patch table changes a site: each site stays on its lfs.
     site_addresses = {site[0] for site in SITES}
@@ -536,66 +802,173 @@ def check_sites(path):
 
 
 def track_self_test():
-    """The tracking pass on fifteen hand-made instructions: a root, a second addi step, a
-    negative displacement, a copy of the TOC, an indexed access, a far root with one addi
-    step, and a far root with two addi steps through far values (the limit)."""
+    """Verify the CFG tracking pass, direct branch decoder, kills, escapes, and X-form decoding
+    on hand-made sequences, including every counterexample from PR #522 reviews."""
     d_form, x_form, or_ = 48 << 26, 31 << 26, (31 << 26) | (444 << 1)
     words = [
         (14 << 26) | (3 << 21) | (2 << 16) | 0x6EF0,          # addi r3, r2, 0x6EF0
-        (14 << 26) | (3 << 21) | (3 << 16) | 4,               # addi r3, r3, 4
+        (14 << 26) | (3 << 21) | (3 << 16) | 4,               # addi r3, r3, 4 (now 0x6EF4)
         d_form | (3 << 16) | 0xFFFC,                          # lfs f0, -4(r3): reaches 0x6EF0
-        d_form | (1 << 21) | (3 << 16),                       # lfs f1, 0(r3): reaches 0x6EF0 and 0x6EF4
+        d_form | (1 << 21) | (3 << 16),                       # lfs f1, 0(r3): reaches 0x6EF4
         or_ | (2 << 21) | (4 << 16) | (2 << 11),              # mr r4, r2
         (14 << 26) | (4 << 21) | (4 << 16) | 0x6EF0,          # addi r4, r4, 0x6EF0
         (32 << 26) | (5 << 21) | (4 << 16),                   # lwz r5, 0(r4): reaches 0x6EF0
         x_form | (5 << 21) | (4 << 16) | (6 << 11) | (23 << 1),  # lwzx r5, r4, r6: unresolved
-        (14 << 26) | (7 << 21) | (2 << 16) | 0x100,           # addi r7, r2, 0x100: a far root
+        (14 << 26) | (7 << 21) | (2 << 16) | 0x100,           # addi r7, r2, 0x100: far root
         (14 << 26) | (7 << 21) | (7 << 16) | 0x6DF0,          # addi r7, r7, 0x6DF0: 0x6EF0
         d_form | (2 << 21) | (7 << 16),                       # lfs f2, 0(r7): reaches 0x6EF0
-        (14 << 26) | (8 << 21) | (2 << 16) | 0x200,           # addi r8, r2, 0x200: a far root
-        (14 << 26) | (8 << 21) | (8 << 16) | 0x3000,          # addi r8, r8, 0x3000: 0x3200, far
-        (14 << 26) | (8 << 21) | (8 << 16) | 0x3CF0,          # addi r8, r8, 0x3CF0: 0x6EF0 on the path
-        d_form | (3 << 21) | (8 << 16),                       # lfs f3, 0(r8): the limit, not a hit
+        (14 << 26) | (8 << 21) | (2 << 16) | 0x200,           # addi r8, r2, 0x200: far root
+        (14 << 26) | (8 << 21) | (8 << 16) | 0x3000,          # addi r8, r8, 0x3000: 0x3200
+        (14 << 26) | (8 << 21) | (8 << 16) | 0x3CF0,          # addi r8, r8, 0x3CF0: 0x6EF0
+        d_form | (3 << 21) | (8 << 16),                       # lfs f3, 0(r8): reaches 0x6EF0 too
     ]
     base = 0x1000
     assert root_offset(words[0]) == (3, 0x6EF0) and root_offset(words[4]) == (4, 0), "root offsets"
     assert root_offset(or_ | (2 << 21) | (4 << 16) | (5 << 11)) is None, "or r4, r2, r5 is not mr"
     hits, unresolved = track(None, base, words, 0x6EF0)
-    assert hits == [base + 8, base + 12, base + 24, base + 40], hits
+    assert hits == [base + 8, base + 24, base + 40, base + 56], hits
     assert unresolved == [(base + 28, "undecoded")], unresolved
-    # The second sweep also reports lfs f0, -4(r3) for 0x6EF4: r3 can hold 0x6EF8 there in
-    # the order of the addresses. The pass reports such an access and never misses one.
     hits, unresolved = track(None, base, words, 0x6EF4)
-    assert hits == [base + 8, base + 12] and unresolved == [(base + 28, "undecoded")], (hits, unresolved)
-    # With the decoder: the shift amount and the vector register of an instruction are not GPR
-    # operands, a load through a kept address stays unresolved, and a compare is safe.
+    assert hits == [base + 12] and unresolved == [(base + 28, "undecoded")], (hits, unresolved)
+
+    def mr(destination, source, record=False):  # or destination, source, source
+        return or_ | (source << 21) | (destination << 16) | (source << 11) | record
+
+    def d_form_word(opcode, rt, ra, value):  # one D-form instruction from its three fields
+        return (opcode << 26) | (rt << 21) | (ra << 16) | (value & 0xFFFF)
+
+    def addi(destination, source, value, opcode=14):
+        return d_form_word(opcode, destination, source, value)
+
+    def access(opcode, rt, base_reg, value):  # a D-form load or store
+        return d_form_word(opcode, rt, base_reg, value)
+
+    def b_rel(offset, lk=False):  # unconditional relative branch (I-form)
+        return (18 << 26) | (offset & 0x3FFFFFC) | int(lk)
+
+    # 1. A copy of the TOC as the base of an access with a large displacement reaches the word.
+    hits, unresolved = track(None, base, [mr(3, 2), access(48, 0, 3, 0x6EF0)], 0x6EF0)
+    assert hits == [base + 4] and not unresolved, (hits, unresolved)
+    # 2. r1 is a valid base register.
+    hits, unresolved = track(None, base, [addi(1, 2, 0x6EF0), access(48, 0, 1, 0)], 0x6EF0)
+    assert hits == [base + 4] and not unresolved, (hits, unresolved)
+    # 3. mr. copies too.
+    assert root_offset(mr(3, 2, True)) == (3, 0) and copy_source(mr(5, 3, True)) == 3
+    hits, unresolved = track(None, base, [mr(3, 2, True), addi(3, 3, 0x6EF0), access(48, 0, 3, 0)], 0x6EF0)
+    assert hits == [base + 8] and not unresolved, (hits, unresolved)
+    # 4. ori reads rS (RT field) and nop (ori r0, r0, 0) is safe even when r0 holds a kept value.
+    words4 = [addi(3, 2, 0x6EF0), d_form_word(24, 3, 4, 0), access(48, 0, 4, 0)]  # ori r4, r3, 0
+    hits, unresolved = track(None, base, words4, 0x6EF0)
+    assert not hits and unresolved == [(base + 4, "ori")], (hits, unresolved)
+    assert track(None, base, [mr(0, 2), NOP_WORD], 0x6EF0) == ([], [])
+    # 5. An update form propagates its effective address to its base (no false hit on itself).
+    words5 = [addi(3, 2, 0x6EE8), access(33, 4, 3, 4), access(48, 0, 3, 4)]
+    hits, unresolved = track(None, base, words5, 0x6EF0)
+    assert hits == [base + 8] and not unresolved, (hits, unresolved)
+    # 6. A reverse-order branch chain converges through the CFG; a tiny budget or a loop hitting
+    # MAX_VALUES fails rather than silently passing.
+    chain = [
+        access(48, 0, 6, 0), addi(6, 0, 0), b_rel(36),  # 0..2: hit, kill r6, jump to exit (index 11)
+        mr(6, 5), b_rel(-16),                           # 3..4 -> 0
+        mr(5, 4), b_rel(-12),                           # 5..6 -> 3
+        mr(4, 3), b_rel(-12),                           # 7..8 -> 5
+        addi(3, 2, 0x6EF0), b_rel(-12),                 # 9..10 -> 7
+        NOP_WORD,                                       # 11: exit
+    ]
+    hits, unresolved = track(None, base, chain, 0x6EF0)
+    assert hits == [base] and not unresolved, (hits, unresolved)
+    global BUDGET
+    saved, BUDGET = BUDGET, 4
+    try:
+        hits, unresolved = track(None, base, chain, 0x6EF0)
+    finally:
+        BUDGET = saved
+    assert not hits and unresolved == [(base, "the pass did not finish in 4 instruction visits")], (hits, unresolved)
+    loop = [addi(3, 2, 0x100), addi(3, 3, 4), b_rel(-4)]  # unbounded loop blows past MAX_VALUES
+    _, unresolved = track(None, base, loop, 0x6EF0)
+    assert unresolved == [(base + 4, f"more than {MAX_VALUES} kept offsets")], unresolved
+    # 7. An indexed access through a far root is reported at any distance.
+    lwzx = x_form | (5 << 21) | (3 << 16) | (6 << 11) | (23 << 1)
+    hits, unresolved = track(None, base, [addi(3, 2, 0x100), lwzx], 0x6EF0)
+    assert not hits and unresolved == [(base + 4, "undecoded")], (hits, unresolved)
+    # 8. addi with rA = 0 loads an immediate (kills rT); addic reads r0.
+    hits, unresolved = track(None, base, [mr(0, 2), addi(4, 0, 5), access(48, 0, 4, 5)], 0x6EF0)
+    assert not hits and not unresolved, (hits, unresolved)
+    hits, unresolved = track(None, base, [mr(0, 2), addi(4, 0, 0x6EF0, 12), access(48, 0, 4, 0)], 0x6EF0)
+    assert hits == [base + 8] and not unresolved, (hits, unresolved)
+    # 9. Rotate forms: rlwinm (21), rlwimi (20 reads rS and rA), rlwnm (23 reads rS and rB).
+    rotate = (21 << 26) | (3 << 21) | (4 << 16)  # rlwinm r4, r3, 0, 0, 31
+    hits, unresolved = track(None, base, [addi(3, 2, 0x6EF0), rotate, access(48, 0, 4, 0)], 0x6EF0)
+    assert not hits and unresolved == [(base + 4, "rlwinm")], (hits, unresolved)
+    rlwimi = (20 << 26) | (4 << 21) | (5 << 16)  # rlwimi r5, r4, ...: reads both r4 and r5
+    assert track(None, base, [addi(5, 2, 0x6EF0), rlwimi], 0x6EF0)[1] == [(base + 4, "rlwimi")]
+    rlwnm = (23 << 26) | (4 << 21) | (5 << 16) | (3 << 11)  # rlwnm r5, r4, r3: rS and rB
+    assert track(None, base, [rlwnm], 0x6EF0)[1] == []
+    assert track(None, base, [addi(3, 2, 0x6EF0), rlwnm], 0x6EF0)[1] == [(base + 4, "rlwnm")]
+    assert track(None, base, [addi(4, 2, 0x6EF0), rlwnm], 0x6EF0)[1] == [(base + 4, "rlwnm")]
+    assert track(None, base, [addi(5, 2, 0x6EF0), rlwnm], 0x6EF0)[1] == []  # rA is destination
+    # 10. Reserved DS form rejected; exact kills (GPR load kills, FP load does not).
+    reserved = (58 << 26) | (4 << 21) | (3 << 16) | 4 | 3
+    hits, unresolved = track(None, base, [addi(3, 2, 0x6EE8), reserved], 0x6EF0)
+    assert not hits and unresolved == [(base + 4, "reserved DS form")], (hits, unresolved)
+    assert decode_ds(reserved)[2] == 0 and decode_ds((58 << 26) | 2)[0] == "lwa"
+    assert track(None, base, [addi(3, 2, 0x6EF0), access(32, 3, 4, 0), lwzx], 0x6EF0) == ([], [])
+    assert track(None, base, [addi(3, 2, 0x6EF0), access(48, 3, 4, 0), lwzx], 0x6EF0)[1] == [
+        (base + 8, "undecoded")]
+    # 11. Escapes: storing a kept address, returning/tail-branching with one, or calling with
+    # a volatile kept register each report an unresolved entry.
+    assert track(None, base, [addi(3, 2, 0x6EF0), access(36, 3, 1, 0)], 0x6EF0)[1] == [
+        (base + 4, "store of kept address")]
+    blr = (19 << 26) | (20 << 21) | (16 << 1)
+    bctr = (19 << 26) | (20 << 21) | (528 << 1)
+    assert track(None, base, [addi(31, 2, 0x6EF0), blr], 0x6EF0)[1] == [(base + 4, "return with kept address")]
+    assert track(None, base, [addi(31, 2, 0x6EF0), bctr], 0x6EF0)[1] == [(base + 4, "bctr with kept address")]
+    assert track(None, base, [addi(31, 2, 0x6EF0), b_rel(0x100)], 0x6EF0)[1] == [
+        (base + 4, "tail branch with kept address")]
+    assert track(None, base, [addi(3, 2, 0x6EF0), b_rel(0x100, lk=True)], 0x6EF0)[1] == [
+        (base + 4, "call with volatile kept address")]
+    assert track(None, base, [addi(31, 2, 0x6EF0), b_rel(0x100, lk=True)], 0x6EF0) == ([], [])
+    # 12. Direct branch targets: BD is a signed 16-bit byte offset, LI is a signed 26-bit byte
+    # offset, and AA selects absolute addressing.
+    assert branch_target((18 << 26) | 8, 0x1000) == 0x1008
+    assert branch_target((18 << 26) | 0xFFC | 2, 0x1000) == 0xFFC
+    assert branch_target((16 << 26) | (12 << 21) | (2 << 16) | 0xFFF0, 0x1000) == 0xFF0
+    assert branch_target((16 << 26) | (12 << 21) | (2 << 16) | 0x0040 | 2, 0x1000) == 0x40
+    assert branch_target(0, 0x1000) is None
+    # With the decoder: shift amounts and vector registers are not GPR operands, a load through
+    # a kept address stays unresolved, a compare is safe, and mflr kills rT without reading it.
     try:
         import capstone
     except ModuleNotFoundError:
-        print("PASS: the tracking pass reaches a word through addi, a second addi step, mr and one "
-              "addi step from a far root, and reports an indexed access (decoder skipped: no capstone)")
+        print("PASS: the CFG tracking pass handles arithmetic chains, kills, escapes, and branch "
+              "decoding (decoder skipped: no capstone)")
         return
     decoder = capstone.Cs(capstone.CS_ARCH_PPC, capstone.CS_MODE_64 | capstone.CS_MODE_BIG_ENDIAN)
     decoder.detail = True
 
-    def x(*fields):  # one X-form word from its RT, RA and RB fields and its opcode
-        return x_form | (fields[0] << 21) | (fields[1] << 16) | (fields[2] << 11) | (fields[3] << 1)
+    def x(*xfields):  # one X-form word from its RT, RA and RB fields and its opcode
+        return x_form | (xfields[0] << 21) | (xfields[1] << 16) | (xfields[2] << 11) | (xfields[3] << 1)
 
     assert decode_operands(decoder, words[7], base) == ("lwzx", [5, 4, 6]), "lwzx operands"
     assert decode_operands(decoder, x(9, 4, 6, 824), base) == ("srawi", [4, 9]), \
         "the shift amount is not a register operand"
     assert decode_operands(decoder, x(2, 0, 11, 103), base) == ("lvx", [11]), \
         "a vector register is not a GPR operand"
+    # Verify our B-form branch decoder agrees with Capstone.
+    beq_back = (16 << 26) | (12 << 21) | (2 << 16) | 0xFFF0
+    cap_br = next(decoder.disasm(beq_back.to_bytes(4, "big"), 0x1000))
+    assert cap_br.operands[-1].imm == branch_target(beq_back, 0x1000) == 0xFF0
     hits, unresolved = track(decoder, base, words, 0x6EF0)
-    assert hits == [base + 8, base + 12, base + 24, base + 40] and unresolved == [(base + 28, "lwzx")], \
+    assert hits == [base + 8, base + 24, base + 40, base + 56] and unresolved == [(base + 28, "lwzx")], \
         (hits, unresolved)
-    # A compare and a vector load through a kept address: the compare is safe, the load is
-    # reported, also with a vector register in the RT field.
+    # Compare is safe, vector load through kept address is reported, mflr kills r0.
     root = (14 << 26) | (4 << 21) | (2 << 16) | 0x6EF0  # addi r4, r2, 0x6EF0
     hits, unresolved = track(decoder, base, [root, x(0, 4, 9, 0), x(2, 0, 4, 103)], 0x6EF0)
     assert not hits and unresolved == [(base + 8, "lvx")], (hits, unresolved)
-    print("PASS: the tracking pass reaches a word through addi, a second addi step, mr and one "
-          "addi step from a far root, and reports an indexed access")
+    mflr_r0 = (31 << 26) | (0 << 21) | (8 << 16) | (339 << 1)  # mflr r0
+    assert track(decoder, base, [mr(0, 2), mflr_r0, access(48, 0, 0, 0)], 0x6EF0) == ([], [])
+    print("PASS: the CFG tracking pass handles arithmetic chains, kills, escapes, branch decoding, "
+          "and Capstone X-form operands")
 
 
 def main():
