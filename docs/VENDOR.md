@@ -6566,3 +6566,35 @@ Measured result: measured together with PR #513 in chain `w6-sd` (base
 race scene 23.14 to 22.51 ms (-0.63 ms, t -0.54), ride without death cam 20.25
 to 19.71 ms (-0.54 ms, t -0.67); no regression. The microbenchmark gives host
 nanoseconds per call only.
+
+## cellVideoOutGetDeviceInfo SDK layout (#527)
+
+Fork branch `fix/video-device-info`, based on `combined` `a9585cf7` (fork commit
+[`af74a963`](https://github.com/robbe1912/ps3recomp/commit/af74a96344a556b01f21c5868dca6839a7b5fdef)).
+Vendor carry in `vendor/ps3recomp/libs/video/cellVideoOut.c` and
+`vendor/ps3recomp/libs/video/cellVideoOut.h`; the two vendored files are
+byte-equal to the fork blobs `69671e80` and `cf6f52fe`.
+
+Reason: `CellVideoOutDeviceInfo` omitted the 0x14-byte `CellVideoOutColorInfo`
+block between the header and the mode list, so `availableModes` sat at +0x0C
+instead of +0x20, and every `CellVideoOutDisplayMode` left `refreshRates`
+unwritten. A guest that reads the modes at the SDK offset saw shifted entries
+and no refresh-rate flags.
+
+1. Header `cellVideoOut.h`: add `CellVideoOutColorInfo`, put the `colorInfo`
+   field before `availableModes`, add the two
+   `CELL_VIDEO_OUT_REFRESH_RATE_*` flags, and pin the layout with 7
+   `_Static_assert` checks.
+2. Source `cellVideoOut.c`: store big-endian refresh rates for the 480p, 576p,
+   720p and 1080p modes with `ps3_bswap16`.
+
+Upstream `sp00nznet/ps3recomp` PR 876 is open.
+
+Checks:
+- `python scripts/check_video_out_device_info.py` (Windows `clang-cl`, Linux
+  Docker `mv-ci-linux:latest`): the production case reports `failures=0
+  modes=4`, and the 3 mutants fail as required (dropped colour-info block,
+  dropped refresh rates, host-order refresh rates).
+- `python scripts/check_docs.py` and `python scripts/check_repository.py`.
+
+Measured result: none. The change fixes the guest-visible struct layout only.

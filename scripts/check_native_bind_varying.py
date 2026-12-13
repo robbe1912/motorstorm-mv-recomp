@@ -274,7 +274,7 @@ BUILD_REQUEST = ("bind_varying = args.native_bind_varying and "
                  "hashlib.sha256(c['elf'].read_bytes()).hexdigest() == PRODUCTION.elf_sha256")
 BUILD_DEFINE = "f'-DPORT_NATIVE_BIND_VARYING={\"ON\" if bind_varying else \"OFF\"}',"
 BUILD_FLAG = "identity['bind_varying']=bind_varying"
-BUILD_RECORD = "or args.depth_observer or bind_varying or args.capture_jobs or memory_copy or frame_time:"
+BUILD_RECORD = "or bind_varying or args.depth_observer or bind_auto or args.capture_jobs or memory_copy or frame_time:"
 WORKFLOW_STEP = "        run: python scripts/check_native_bind_varying.py"
 
 
@@ -302,7 +302,7 @@ WIRING_MUTANTS = (
     ("build without define", "build", BUILD_DEFINE, ""),
     ("build without identity flag", "build", BUILD_FLAG, ""),
     ("build without record", "build", BUILD_RECORD,
-     "or args.depth_observer or args.capture_jobs or memory_copy or frame_time:"),
+     "or args.depth_observer or bind_auto or args.capture_jobs or memory_copy or frame_time:"),
     ("workflow without the check", "workflow", WORKFLOW_STEP + "\n", "", 2),
     ("workflow passes private lifted tree", "workflow", WORKFLOW_STEP, WORKFLOW_STEP + " --lifted build/generated/ppu", 2),
 )
