@@ -389,6 +389,16 @@ identity records the flag `vehicle_step_log`. See
 `python scripts/check_vehicle_step_log.py` checks the registration, the hook
 and the identity of the six lifted bodies.
 
+The register promotion of the lifted PPU units is off by default:
+`python scripts/project.py build --register-promotion`. The build sets
+`PORT_REGISTER_PROMOTION=ON`. The binding step promotes each lifted PPU unit
+into the prepared copy below the build directory. The generated tree does not
+change. The pass takes about 257 s in one process for the 10 units of the
+tree `ppu5-mainlift-20261204`. Build identity records the flag
+`register_promotion` and the binding manifest. The launcher has no option for
+the pass. See [Register promotion](OPERATIONS.md#register-promotion).
+`python scripts/check_ppu_register_promotion.py` checks the pass.
+
 `python scripts/check_death_cam.py` checks the switch that keeps the time rate
 of TimeMode A at 1.0 and the `[dc]` log of the death cam.
 

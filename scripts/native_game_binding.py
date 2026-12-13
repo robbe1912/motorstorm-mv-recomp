@@ -1,6 +1,8 @@
 """Prepare a private generated-input copy and bind a verified native game entry."""
 import argparse
+import concurrent.futures
 from dataclasses import dataclass, replace
+import functools
 import hashlib
 import itertools
 import json
@@ -8,7 +10,11 @@ from pathlib import Path
 import re
 import shutil
 
+import ppu_register_promotion
+
 IGNORED_CACHES = {'.neuronav', '__pycache__', '.cache', '.git'}
+# Worker processes for the register promotion pass. One unit takes about half a minute.
+PROMOTION_WORKERS = 4
 
 
 @dataclass(frozen=True)
@@ -179,6 +185,20 @@ VEHICLE_BATCH_WAIT = Contract(PRODUCTION.elf_sha256,
     'func_008A5F78', 'game_original_vehicle_batch_wait', 'motorstorm_vehicle_batch_wait')
 
 
+def production_contracts():
+    """Each binding that a build can select for the production ELF."""
+    return ((*VEHICLE_STEP_OBSERVERS, PRODUCTION, JOB_WAIT, VISIBILITY, VISIBILITY_BATCH, PCM_CUBIC, PARTICLE_RANDOM,
+             PARTICLE_RANDOM_INIT, PARTICLE_COLLISION, VEHICLE_UPDATE, PARTICLE_KERNEL, PVS_JOB, DEPTH_OBSERVER,
+             QUEUE_RESET, QUEUE_RESET_MULTI, QUEUE_INIT, QUEUE_ADD_JOB, FRAME_COUNTDOWN, FRAME_TIME,
+             MENU_VIDEO, MEMCPY, FW_MEMCPY, MENU_LANGUAGE, HAVOK_THREADS)
+            + (VEHICLE_BATCH_PROCESS, VEHICLE_BATCH_WAIT))
+
+
+def pinned_functions(contracts):
+    """The lifted PPU functions that the register promotion pass leaves alone. A binding replaces each body."""
+    return {entry.symbol for entry in contracts if entry.context == 'ppu_context'}
+
+
 def digest(path):
     hasher = hashlib.sha256()
     with Path(path).open('rb') as source:
@@ -288,8 +308,27 @@ def source_root(roots, relative):
     return holders[0]
 
 
+def _is_ppu_recomp_unit(relative):
+    return relative.parent == Path('ppu') and relative.name.startswith('ppu_recomp.cpp_') and relative.suffix == '.cpp'
+
+
+def plain_form(roots, relative, combination, elf):
+    """The bytes of one unit with one combination of binding recipes applied."""
+    base = (source_root(roots, relative)/relative).read_bytes()
+    for entry in combination:
+        if entry is not None:
+            base = transform(base, entry, read_windows(elf, entry))
+    return base
+
+
+def _promoted_form(roots, elf, keep, relative, combination):
+    """The identity and the bytes of the promoted form of one unit. This function runs in a worker process."""
+    form = ppu_register_promotion.promote_unit(plain_form(roots, relative, combination, elf), keep)
+    return hashlib.sha256(form).hexdigest(), form
+
+
 def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=None, known_contracts=None,
-            spu_generated=None):
+            spu_generated=None, register_promotion=False):
     generated, output, elf, manifest = map(lambda p: Path(p).resolve(), (generated, output, elf, manifest))
     spu_root = generated if spu_generated is None else Path(spu_generated).resolve()
     # The lifted SPU images of one build come from one tree: the second, where it is given.
@@ -299,15 +338,13 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
            for root in roots):
         raise ValueError('Binding outputs must be separate from original inputs')
     selected = tuple(contracts) if contracts is not None else (contract,)
-    if not selected or len({c.symbol for c in selected}) != len(selected):
+    if (not selected and not register_promotion) or len({c.symbol for c in selected}) != len(selected):
         raise ValueError('Expected nonempty unique native bindings')
     elf_sha = digest(elf)
     if any(elf_sha != c.elf_sha256 for c in selected):
         raise ValueError('Unsupported original ELF identity for native game binding')
     known = tuple(known_contracts) if known_contracts is not None else (
-        (*VEHICLE_STEP_OBSERVERS, PRODUCTION, JOB_WAIT, VISIBILITY, VISIBILITY_BATCH, PCM_CUBIC, PARTICLE_RANDOM, PARTICLE_RANDOM_INIT, PARTICLE_COLLISION, VEHICLE_UPDATE,
-         PARTICLE_KERNEL, PVS_JOB, DEPTH_OBSERVER, QUEUE_RESET, QUEUE_RESET_MULTI, QUEUE_INIT, QUEUE_ADD_JOB, FRAME_COUNTDOWN, FRAME_TIME, MENU_VIDEO, MEMCPY, FW_MEMCPY, MENU_LANGUAGE, HAVOK_THREADS)
-        + (VEHICLE_BATCH_PROCESS, VEHICLE_BATCH_WAIT) if elf_sha == PRODUCTION.elf_sha256 else selected)
+        production_contracts() if elf_sha == PRODUCTION.elf_sha256 else selected)
     # Older observer copies used the same verified body without byte tracing.
     # Admit only that exact legacy recipe when enabling/disabling this feature.
     known = tuple(dict.fromkeys((*known, *selected,
@@ -350,24 +387,61 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
                 raise
             continue
         grouped.setdefault(relative, {}).setdefault(entry.symbol, []).append(entry)
+    # A native binding replaces the body of a pinned function. The pass leaves these functions alone.
+    keep_ppu = pinned_functions(known)
     selected_symbols = {entry.symbol: entry for entry in selected}
-    for relative, symbols in grouped.items():
+    ppu_units = sorted(entry for entry in files if _is_ppu_recomp_unit(entry))
+
+    def combinations(relative):
+        """The binding combinations of one unit, and the selected combination."""
+        symbols = grouped.get(relative, {})
         if len(symbols) > 8:
             raise ValueError('Too many bindings in one translation unit')
-        source = (source_root(roots, relative)/relative).read_bytes()
         # Legacy and current recipes for the same symbol are alternatives.
         # Each combination applies at most one verified recipe per function.
-        choices = [(None, *recipes) for recipes in symbols.values()]
-        wanted = tuple(selected_symbols.get(symbol) for symbol in symbols)
+        return ([(None, *recipes) for recipes in symbols.values()],
+                tuple(selected_symbols.get(symbol) for symbol in symbols))
+
+    # Register promotion is the second form of each PPU unit. The pass is slow.
+    # With the option on, the worker processes promote the selected combination
+    # of each unit. The other promoted forms run only for a copy that needs
+    # them (see the stale check below).
+    eager = {}
+    if register_promotion:
+        selected_forms = [(relative, combinations(relative)[1]) for relative in ppu_units]
+        promote = functools.partial(_promoted_form, roots, elf, keep_ppu)
+        if len(selected_forms) > 1:
+            with concurrent.futures.ProcessPoolExecutor(min(len(selected_forms), PROMOTION_WORKERS)) as workers:
+                eager = dict(zip((form[0] for form in selected_forms),
+                                 workers.map(promote, *zip(*selected_forms), chunksize=1)))
+        else:
+            eager = {relative: promote(relative, wanted) for relative, wanted in selected_forms}
+    promoted = {}       # relative -> the plain forms with a known promoted form
+    promoted_units = []
+    for relative in sorted(set(grouped) | set(eager)):
+        choices, wanted = combinations(relative)
+        source = (source_root(roots, relative)/relative).read_bytes()
         for combination in itertools.product(*choices):
-            changed = source
+            form = source
             for entry in combination:
                 if entry is not None:
-                    changed = transform(changed, entry, read_windows(elf, entry))
-            sha = hashlib.sha256(changed).hexdigest()
+                    form = transform(form, entry, read_windows(elf, entry))
+            plain_sha = hashlib.sha256(form).hexdigest()
+            sha = plain_sha
             allowed.setdefault(relative, set()).add(sha)
-            if combination == wanted and any(wanted):
-                changes[relative] = changed
+            if relative in eager and combination == wanted:
+                sha, form = eager[relative]
+                promoted[relative] = {plain_sha}
+                allowed[relative].add(sha)
+            selected_form = relative in eager and sha != plain_sha
+            if combination == wanted and (any(wanted) or selected_form):
+                changes[relative] = form
+                if selected_form:
+                    promoted_units.append(dict(
+                        unit=relative.as_posix(),
+                        original_tu=(source_root(roots, relative)/relative).as_posix(),
+                        copied_tu=(output/relative).as_posix(),
+                        sha256=sha))
                 for entry in combination:
                     if entry is None:
                         continue
@@ -398,6 +472,18 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
         destination = output/entry
         expected = hashlib.sha256(changes[entry]).hexdigest() if entry in changes else sha
         actual = digest(destination)
+        if actual not in {expected, sha, *allowed.get(entry, ())} and _is_ppu_recomp_unit(entry):
+            # The copy holds the promoted form of a build with the option on, or
+            # of another binding selection. The pass runs only for that copy.
+            for combination in itertools.product(*combinations(entry)[0]):
+                plain = plain_form(roots, entry, combination, elf)
+                plain_sha = hashlib.sha256(plain).hexdigest()
+                if plain_sha not in promoted.setdefault(entry, set()):
+                    promoted[entry].add(plain_sha)
+                    allowed.setdefault(entry, set()).add(hashlib.sha256(
+                        ppu_register_promotion.promote_unit(plain, keep_ppu)).hexdigest())
+                    if actual in allowed[entry]:
+                        break
         if actual not in {expected, sha, *allowed.get(entry, ())}:
             raise ValueError(f'Prepared input copy changed or stale: {entry}. '
                              'The generated tree changed, or an edit touched the copy. '
@@ -413,7 +499,10 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
             destination.write_bytes(expected)
     if any(digest(source_root(roots, entry)/entry) != sha for entry, sha in files.items()):
         raise ValueError('Original inputs changed during preparation')
-    result = dict(bindings[0], elf_sha256=elf_sha, bindings=bindings,
+    base_result = dict(bindings[0]) if bindings else {}
+    result = dict(base_result, elf_sha256=elf_sha, bindings=bindings,
+                  register_promotion=bool(register_promotion),
+                  promoted_units=promoted_units,
                   input_files={str(p): sha for p, sha in files.items()})
     encoded = json.dumps(result, indent=2)+'\n'
     manifest.parent.mkdir(parents=True, exist_ok=True)
@@ -455,6 +544,8 @@ def main():
                         help='Bind the vehicle step rate observers of the [vstep] log')
     parser.add_argument('--spu-generated', type=Path,
                         help='Second generated tree that holds the lifted SPU images')
+    parser.add_argument('--register-promotion', action='store_true',
+                        help='Promote lifted PPU context fields into a local copy per function')
     args = parser.parse_args()
     selected = ([] if args.without_world_transforms else [PRODUCTION]) + ([JOB_WAIT] if args.job_wait else []) + ([VISIBILITY] if args.visibility else []) + ([PCM_CUBIC] if args.pcm_cubic else []) + ([VISIBILITY_BATCH] if args.visibility_batch else [])
     if args.menu_boot:
@@ -486,8 +577,10 @@ def main():
     if args.native_pvs:
         selected.append(PVS_JOB)
     result = prepare(args.generated, args.output, args.elf, args.manifest, contracts=selected,
-                     spu_generated=args.spu_generated)
+                     spu_generated=args.spu_generated, register_promotion=args.register_promotion)
     print('Verified native game bindings:', ', '.join(b['symbol'] for b in result['bindings']))
+    if args.register_promotion:
+        print('Register promotion:', ', '.join(unit['unit'] for unit in result['promoted_units']) or 'no unit changed')
 
 
 if __name__ == '__main__':

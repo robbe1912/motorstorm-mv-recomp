@@ -1356,6 +1356,15 @@ class ExecutionProfileTests(unittest.TestCase):
         self.assertFalse(record['memory_copy'])
         self.assertIn('-DPORT_NATIVE_MEMORY_COPY=OFF', commands[0])
 
+    def test_register_promotion_build_records_the_flag(self):
+        # The option is off by default. It does not depend on the ELF identity.
+        commands, record = self.build()
+        self.assertIs(record['register_promotion'], False)
+        self.assertIn('-DPORT_REGISTER_PROMOTION=OFF', commands[0])
+        commands, record = self.build(['--register-promotion'])
+        self.assertIs(record['register_promotion'], True)
+        self.assertIn('-DPORT_REGISTER_PROMOTION=ON', commands[0])
+
 
 HISTORICAL_URL = 'https://github.com/robbe1912/ps3recomp.git'
 HISTORICAL_COMMIT = '39a36296511c445707adabcd312f0b740cfbd694'
