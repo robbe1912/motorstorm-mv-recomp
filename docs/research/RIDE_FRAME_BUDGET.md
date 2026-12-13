@@ -712,9 +712,29 @@ Facts:
   three switches; see `docs/OPERATIONS.md`.
 - Arm `pr2` lacks three options of the full set: `--cpu-surface-stale
   02A30480`, `--rsx-switch RSX_NO_BATCH_RETIRE=1` and `--spu-inplace-merge
-  1`. Chain `w7lo` measures those three options. This section states no
-  result for them.
+  1`. Chain `w7lo` measures those three options below.
 - Limit: arm `pr2` has 2 runs; the other arms have 3 runs.
+
+Chain `w7lo` (2026-12-13, `ab_logs/chain_w7_args_lo_clean.log` in the
+private work log) removes each of the three omitted options from the full
+chain set. Method: exe `f9b3fdaa8e2c` of `build/w6-main`, commit
+`87823f20`, valid runs only, window last 1800 frames, `dt_ms` of
+`frames.csv`. Four runs with a perturbed window are
+excluded (`lo21`, `lo31`, `lo41`, `lo51`); `lo12` is replaced by `lo15`.
+One run of `lo4` did not observe the menu replay target and is excluded.
+
+| Arm | Without | n | p50 ms (sd) | p90 ms | mean ms (sd) | over 33 ms (sd) | p50 delta, t | mean delta, t |
+|---|---|---:|---|---:|---|---|---|---|
+| `lo1` | nothing (full set) | 4 | 18.88 (1.13) | 31.48 | 20.84 (0.22) | 7.69 % (3.04) | 0 | 0 |
+| `lo2` | `--cpu-surface-stale 02A30480` | 3 | 19.22 (0.32) | 24.98 | 20.18 (0.36) | 3.24 % (2.20) | +0.34, +0.58 | -0.66, -2.80 |
+| `lo3` | `--rsx-switch RSX_NO_BATCH_RETIRE=1` | 3 | 19.29 (0.63) | 24.53 | 20.32 (0.73) | 3.63 % (1.06) | +0.42, +0.62 | -0.52, -1.19 |
+| `lo4` | `--spu-inplace-merge 1` | 2 | 19.08 (0.54) | 25.34 | 20.02 (0.95) | 4.86 % (2.95) | +0.21, +0.31 | -0.82, -1.21 |
+| `lo5` | all three | 3 | 18.93 (0.41) | 25.21 | 20.10 (0.57) | 4.04 % (2.52) | +0.05, +0.08 | -0.75, -2.15 |
+
+None of the three options changes the frame time outside the noise: p50
+delta from +0.05 to +0.42 ms (Welch t from +0.08 to +0.62), mean delta
+from -0.52 to -0.82 ms (Welch t from -1.19 to -2.80). The preset does not
+need the three options for the frame time.
 
 ## 10. Frame limit
 

@@ -103,8 +103,8 @@ def resolve(args,defaults):
 
 def apply(args,given,identity,preset):
     """Set the preset values on `args`; an option in `given` keeps its value. Appends each switch
-    of `SWITCHES[preset]` whose key the command line does not give. Returns the names of the
-    preset options that stayed off: their build capability is absent, or their required option
+    of `SWITCHES.get(preset, ())` whose key the command line does not give. Returns the names of
+    the preset options that stayed off: their build capability is absent, or their required option
     stayed off. A switch never stays off."""
     stayed_off=[]
     for name,value in PRESETS[preset].items():
@@ -119,7 +119,8 @@ def apply(args,given,identity,preset):
             continue
         setattr(args,name,value)
     given_keys={switch.partition('=')[0] for switch in args.rsx_switch}
-    args.rsx_switch.extend(switch for switch in SWITCHES[preset] if switch.partition('=')[0] not in given_keys)
+    added=[switch for switch in SWITCHES.get(preset,()) if switch.partition('=')[0] not in given_keys]
+    args.rsx_switch=[*args.rsx_switch,*added]
     return stayed_off
 
 
