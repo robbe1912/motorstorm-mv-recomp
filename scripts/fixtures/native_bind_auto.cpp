@@ -992,8 +992,14 @@ void apply_case(const std::function<void()>& setup) {
 ppu_context make_entry() {
     ppu_context c{};
     for (int i = 0; i < 32; ++i) {
-        c.gpr[i] = (static_cast<std::uint64_t>(rnd()) << 32) | rnd();
-        const std::uint64_t bits = (static_cast<std::uint64_t>(rnd()) << 32) | rnd();
+        // One rnd() call per statement. C++ does not fix the order of two calls in one expression,
+        // and the digests must not depend on the compiler.
+        const std::uint32_t gpr_hi = rnd();
+        const std::uint32_t gpr_lo = rnd();
+        c.gpr[i] = (static_cast<std::uint64_t>(gpr_hi) << 32) | gpr_lo;
+        const std::uint32_t fpr_hi = rnd();
+        const std::uint32_t fpr_lo = rnd();
+        const std::uint64_t bits = (static_cast<std::uint64_t>(fpr_hi) << 32) | fpr_lo;
         std::memcpy(&c.fpr[i], &bits, 8);
         std::memcpy(&c.vr[i], &c.gpr[i], 8);
         std::memcpy(c.vr[i].b + 8, &c.fpr[i], 8);
@@ -1450,7 +1456,13 @@ void build_cases() {
             for (int i = 0; i < n; ++i) {
                 static const std::uint32_t kinds[16] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 0, 10, 13, 0xFFFFFFFFu, 1};
                 const std::uint32_t kind = kinds[rnd() % 16u];
-                add(kind, rnd() % 6u, rnd() % 5u, (rnd() % 4u == 0) ? 1u : 0u, rnd() % 8u, rnd());
+                // One rnd() call per statement: the order of the calls in one argument list is not fixed.
+                const std::uint32_t last = rnd();
+                const std::uint32_t index = rnd() % 8u;
+                const std::uint32_t stage = (rnd() % 4u == 0) ? 1u : 0u;
+                const std::uint32_t space = rnd() % 5u;
+                const std::uint32_t mode = rnd() % 6u;
+                add(kind, mode, space, stage, index, last);
             }
             for (int i = 0; i < 4; ++i) g_k.flags[i] = static_cast<std::uint8_t>(rnd() % 3u);
             g_k.time = static_cast<std::int32_t>(rnd());

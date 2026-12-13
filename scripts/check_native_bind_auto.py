@@ -5,8 +5,9 @@ Parts:
    module, the build wrapper, the adapter and the workflow. Mutants change one
    line. Also verifies companion-body pinning in native_game_binding.prepare.
 2. Authored fixture builds in the default build (PPU_FM4=1) and the legacy
-   build (PPU_FM4=0). Runs list, digest, counters, shadow_abort,
-   shadow_mismatch, shadow_policy, shadow_edges, shadow_refused,
+   build (PPU_FM4=0), each without floating-point contraction (/fp:strict or
+   -ffp-contract=off, as the build compiles the adapter). Runs list, digest,
+   counters, shadow_abort, shadow_mismatch, shadow_policy, shadow_edges, shadow_refused,
    native_refused, shadow_foreign and switch, then runs adapter mutants
    against the fixture. The native digests must equal the digests in
    scripts/fixtures/native_bind_auto_expected.json.
@@ -154,6 +155,19 @@ CMAKE_BINDING_OPTION = "        list(APPEND binding_options --native-bind-auto)"
 CMAKE_SOURCE = (
     '        list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/bind_auto.cpp")'
 )
+# The adapter multiplies and adds in two roundings, as the lifted VMX helpers
+# do. The build must compile bind_auto.cpp without floating-point contraction.
+# Each option line follows the baseline line that sets the same property,
+# because that line replaces the property.
+CMAKE_BASELINE_MSVC = 'set_source_files_properties(${baseline_sources} PROPERTIES COMPILE_OPTIONS "/O2;/Ob2;/EHsc")'
+CMAKE_BASELINE_GNU = 'set_source_files_properties(${baseline_sources} PROPERTIES COMPILE_OPTIONS "-O2;-fexceptions")'
+CMAKE_NO_CONTRACT_MSVC = (
+    'set_property(SOURCE "${MOTORSTORM_NATIVE_SOURCE_DIR}/bind_auto.cpp" APPEND PROPERTY COMPILE_OPTIONS "/clang:-ffp-contract=off")'
+)
+CMAKE_NO_CONTRACT_GNU = (
+    'set_property(SOURCE "${MOTORSTORM_NATIVE_SOURCE_DIR}/bind_auto.cpp" APPEND PROPERTY COMPILE_OPTIONS "-ffp-contract=off")'
+)
+CMAKE_NO_CONTRACT = ((CMAKE_BASELINE_MSVC, CMAKE_NO_CONTRACT_MSVC), (CMAKE_BASELINE_GNU, CMAKE_NO_CONTRACT_GNU))
 BUILD_OPTION = "b.add_argument('--native-bind-auto',action='store_true'"
 BUILD_REQUEST = (
     "bind_auto = args.native_bind_auto and "
@@ -191,6 +205,9 @@ def audit_registration(cmake, build, script, hook, workflow):
         assert cmake.count(chain) == 1, "cmake: each early-return chain must hold the option"
     assert cmake.count(CMAKE_BINDING_OPTION) == 1, "cmake: binding option"
     assert cmake.count(CMAKE_SOURCE) == 1, "cmake: source"
+    for baseline, option in CMAKE_NO_CONTRACT:
+        assert cmake.count(option) == 1, "cmake: no-contraction option of bind_auto.cpp"
+        assert cmake.index(baseline) < cmake.index(option), "cmake: a baseline option line follows the no-contraction option"
     assert build.count(BUILD_OPTION) == 1, "build: option"
     assert build.count(BUILD_REQUEST) == 1, "build: request"
     assert build.count(BUILD_DEFINE) == 1, "build: define"
@@ -216,6 +233,10 @@ REGISTRATION_MUTANTS = (
      CMAKE_CONFIGURE_CHAIN, CMAKE_CONFIGURE_CHAIN.replace(" AND NOT PORT_NATIVE_BIND_AUTO)", "")),
     ("cmake without binding option", "cmake", CMAKE_BINDING_OPTION, ""),
     ("cmake without source", "cmake", CMAKE_SOURCE, ""),
+    ("cmake lets a GNU compiler fuse the bind_auto products", "cmake", CMAKE_NO_CONTRACT_GNU, ""),
+    ("cmake lets clang-cl fuse the bind_auto products", "cmake", CMAKE_NO_CONTRACT_MSVC, ""),
+    ("cmake baseline options replace the no-contraction option", "cmake",
+     [(CMAKE_NO_CONTRACT_GNU + "\n", ""), (CMAKE_BASELINE_GNU, CMAKE_NO_CONTRACT_GNU + "\n" + CMAKE_BASELINE_GNU)]),
     ("build without option", "build", BUILD_OPTION, "b.add_argument('--bind-auto',action='store_true'"),
     ("build binds any ELF", "build", BUILD_REQUEST, "bind_auto = args.native_bind_auto"),
     ("build without define", "build", BUILD_DEFINE, ""),
@@ -248,9 +269,10 @@ def changed(text, replacements):
 
 def rejects(texts, audit, mutants):
     names = []
-    for name, key, before, after, *count in mutants:
+    for name, key, *spec in mutants:
         mutant = dict(texts)
-        mutant[key] = changed(texts[key], [(before, after, *count)])
+        # A mutant holds one (before, after[, count]) spec, or a list of specs.
+        mutant[key] = changed(texts[key], spec[0] if isinstance(spec[0], list) else [tuple(spec)])
         assert mutant[key] != texts[key], name
         try:
             audit(mutant)
@@ -942,12 +964,15 @@ def toolchain():
 
 def compile_obj(compiler, msvc, environment, obj, include, source, defines=(), warnings=False, opt="O2",
                 syntax_only=False):
+    # No floating-point contraction. The vector products and sums of the adapter
+    # keep two roundings, as in the build (CMAKE_NO_CONTRACT). GCC fuses them
+    # when its default target has FMA (Ubuntu 26.04).
     if msvc:
-        command = [compiler, "/nologo", "/std:c++17", f"/{opt}", "/EHsc", "/D_CRT_SECURE_NO_WARNINGS"]
+        command = [compiler, "/nologo", "/std:c++17", f"/{opt}", "/EHsc", "/fp:strict", "/D_CRT_SECURE_NO_WARNINGS"]
         command += ["/Zs"] if syntax_only else ["/c", f"/Fo{obj}"]
         command += ["/W4", "/WX"] if warnings else []
     else:
-        command = [compiler, "-std=c++17", f"-{opt}"]
+        command = [compiler, "-std=c++17", f"-{opt}", "-ffp-contract=off"]
         command += ["-fsyntax-only"] if syntax_only else ["-c", "-o", str(obj)]
         command += ["-Wall", "-Wextra", "-Werror"] if warnings else []
         if warnings and "PPU_FM4=0" in defines:

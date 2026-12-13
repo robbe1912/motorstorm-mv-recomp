@@ -1105,7 +1105,10 @@ refuse pages.
 Build: `python scripts/project.py build --native-bind-auto` sets
 `PORT_NATIVE_BIND_AUTO=ON` only for the verified production ELF. The build adds
 `src/motorstorm/bind_auto.cpp` and pins the body hashes of `func_007BC040` and
-all eight companion functions in `scripts/native_game_binding.py`. Build
+all eight companion functions in `scripts/native_game_binding.py`. The build
+compiles `bind_auto.cpp` without floating-point contraction
+(`-ffp-contract=off`, or `/clang:-ffp-contract=off` with clang-cl). A compiler
+with FMA then keeps the two roundings of each vector product and sum. Build
 identity records `native_bind_auto`. The launcher option is
 `--native-bind-auto {off,native,shadow}`; see
 [Native BindAutoParams](OPERATIONS.md#native-bindautoparams).
@@ -1113,8 +1116,9 @@ identity records `native_bind_auto`. The launcher option is
 Check: `python scripts/check_native_bind_auto.py`. It audits the launcher,
 CMake, build script, contract companion pinning, adapter, and workflow with
 mutants, then compiles and runs `scripts/fixtures/native_bind_auto.cpp` in
-both `PPU_FM4=1` and `PPU_FM4=0` builds with adapter mutants. Ordinary CI
-verifies the non-lifted native digests against
+both `PPU_FM4=1` and `PPU_FM4=0` builds with adapter mutants. Each build is
+without floating-point contraction (`/fp:strict` or `-ffp-contract=off`).
+Ordinary CI verifies the non-lifted native digests against
 `scripts/fixtures/native_bind_auto_expected.json` (generated from the verified
 lifted run with `--lifted <tree>/ppu --write-expected`) and checks that a
 changed or missing digest fails. With `--lifted <tree>/ppu`, it compiles the

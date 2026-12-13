@@ -316,6 +316,18 @@ function(motorstorm_configure_world_transforms target)
             set_source_files_properties("${math_source}" PROPERTIES COMPILE_OPTIONS "-O2;-fexceptions;-mavx2;-mfma;-ffp-contract=off;-frounding-math")
         endforeach()
     endif()
+    if(PORT_NATIVE_BIND_AUTO)
+        # The vector products and sums of bind_auto.cpp keep the two roundings of the lifted VMX
+        # helpers. A compiler with FMA must not fuse them into one instruction. These lines follow
+        # the baseline options, because those replace the same property.
+        if(MSVC)
+            if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+                set_property(SOURCE "${MOTORSTORM_NATIVE_SOURCE_DIR}/bind_auto.cpp" APPEND PROPERTY COMPILE_OPTIONS "/clang:-ffp-contract=off")
+            endif()
+        else()
+            set_property(SOURCE "${MOTORSTORM_NATIVE_SOURCE_DIR}/bind_auto.cpp" APPEND PROPERTY COMPILE_OPTIONS "-ffp-contract=off")
+        endif()
+    endif()
     if(PORT_NATIVE_PCM_CUBIC AND MSVC AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
         # clang-cl forwards /clang flags after driver /O flags. Override the
         # checked build's forwarded O1 for these two handwritten DSP units.
