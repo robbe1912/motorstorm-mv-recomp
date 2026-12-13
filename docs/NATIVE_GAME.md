@@ -904,40 +904,79 @@ proves equal to the lifted `memcpy`. The entry `motorstorm_fw_memcpy` does the
 same for `FwMemcpy`. Each other call goes to the renamed lifted function:
 `game_original_memcpy` or `game_original_fw_memcpy`.
 
+Lifted window behavior (production tree
+`build/generated/ppu5-mainlift-20261204/ppu`, read-only):
+
+- `func_00C1F8F8` (`memcpy`, `ppu_recomp.cpp_005.cpp` lines 556091 to 556634)
+  uses only scalar `vm_read8`, `vm_read64`, `vm_write8`, `vm_write16`,
+  `vm_write32` and `vm_write64`, which map to the fast memory accessors. Each
+  load and each store in the LV1 alias window `[0x45000000, 0x50000000)` reads
+  the page state `sysmem_spu_alias_page[(ea - 0x45000000) >> 12]`:
+  `PPU_FM_ALIAS_IDENTITY` accesses `vm_base + ea`, `PPU_FM_ALIAS_ALIAS`
+  accesses `vm_base + (ea - 0x05000000)` after a route test on that host page
+  under `PPU_FM4`, and `PPU_FM_ALIAS_MIXED` takes the out-of-line fixup.
+- `func_00C7C724` (`FwMemcpy`, `ppu_recomp.cpp_006.cpp` lines 65940 to 66063)
+  uses only lowered VMX loads and stores (`lvx`, `stvx`, `stvebx`), emitted as
+  direct `memcpy(..., vm_base + (uint32_t)ea, ...)`. It calls no `vm_read*`,
+  `vm_write*` or `ppu_fm_*` accessor and does not translate `PPU_FM_ALIAS_ALIAS`
+  pages.
+
 Admission rule. The count must fit in 32 bits. The source range and the
-destination range must not wrap the 32-bit space. Each page of the two ranges
-must be a plain page: no route bit in `ppu_fm_kind`, no diagnostic route
-(`ppu_fm_slow`, `ppu_fm_spin_det`), inside `ppu_vm_size`, and outside the
-alias window `0x45000000..0x50000000`. Before PPU_FM4 the destination must not
-hold a reserved line of the store: a set bit of `g_spu_coh_bitmap` while
-`g_spu_coh_armed` is set. A count of zero is always native. For `memcpy` the
-two ranges must also not overlap. The lifted function keeps each other call.
+destination range must not wrap the 32-bit space. The diagnostic route
+(`ppu_fm_slow`, `ppu_fm_spin_det`) must be off. Each range walks its pages
+into segments: one segment per run of pages with one host address offset. A
+range outside `[0x45000000, 0x50000000)` stays one segment and one `memmove`.
+Inside the window (when `PPU_FM3` is on):
 
-`memcpy`. The native copy calls `vm_cpu_read_sync` with the source and the
-count, copies the bytes and sets r3 to the destination with 32 bits. The
-lifted function returns the same value: a byte loop below 7 bytes, then loops
-in one of two directions. The admitted ranges do not overlap, so each
-direction gives the result of `memmove`.
+- `PPU_FM_ALIAS_IDENTITY` keeps `vm_base + ea` for both functions.
+- `PPU_FM_ALIAS_ALIAS` translates to `vm_base + (ea - 0x05000000)` for
+  `memcpy`. `FwMemcpy` refuses `PPU_FM_ALIAS_ALIAS` and calls
+  `game_original_fw_memcpy` before any write, matching the lifted VMX body.
+- `PPU_FM_ALIAS_MIXED` in either range sends the call to the lifted function
+  before any write and increments `alias_mixed`.
+- A `memcpy` store range must keep one page answer across its pages, because a
+  lifted multi-byte store uses the answer of its start address. A range with
+  more than 64 segments falls back to the lifted function.
+- Each segment's host range must end within `ppu_vm_size`.
+- Under `PPU_FM4`: no page (and no translated host page) may be marked in the
+  read-sync table (`vm_read_sync_any && vm_read_sync_page(page)`, counted in
+  `sync_page`) or hold a route bit in `ppu_fm_kind` (`PPU_FM_K_ALIAS` is
+  allowed on `ALIAS` pages). The native path does not call `vm_cpu_read_sync`.
+- Under `PPU_FM4=0`: non-window pages must have `ppu_fm_kind[page] == 0`, the
+  destination host segments must not hold a reserved store line
+  (`g_spu_coh_armed && spu_coh_bitmap_test`), and the native copy calls
+  `vm_cpu_read_sync` once per source host segment (keeping the legacy contract).
+- A count of zero is always native. For `memcpy`, no source host segment may
+  overlap a destination host segment.
 
-`FwMemcpy`. The native copy calls `vm_cpu_read_sync` with the source and the
-count, copies the bytes with `memmove` and sets r3 to the destination plus the
-count without its low 4 bits, with 32 bits. A count of zero writes no byte and
-keeps each bit of r3. Deviation: an overlap with the destination above the
-source is not bit-identical. There the result of the lifted function depends
-on the alignment of the destination and on the distance. With the destination
-below the source, the lifted function gives the bytes of `memmove`.
+`memcpy`. The native copy walks the source and destination segments, copies
+each chunk with `memmove` (one `memmove` outside the window), and sets r3 to
+the destination with 32 bits. The lifted function returns the same value: a
+byte loop below 7 bytes, then loops in one of two directions. The admitted
+host segments do not overlap, so each direction gives the result of `memmove`.
+
+`FwMemcpy`. The native copy copies the admitted identity segments with
+`memmove` and sets r3 to the destination plus the count without its low 4
+bits, with 32 bits. A count of zero writes no byte and keeps each bit of r3.
+Deviation: an overlap with the destination above the source is not
+bit-identical. There the result of the lifted function depends on the
+alignment of the destination and on the distance. With the destination below
+the source, the lifted function gives the bytes of `memmove`.
 
 Switches. The runtime mode is `MS_NATIVE_MEMORY_COPY`: unset or `1` uses the
 native copy, `0` keeps the lifted function. Each other value throws
 `MS_NATIVE_MEMORY_COPY must be 0 or 1`. `MS_NATIVE_MEMORY_COPY_PROFILE` is `0`
 or `1`. Each other value throws `MS_NATIVE_MEMORY_COPY_PROFILE must be 0 or 1`.
-With the profile on, the adapter counts the native copies and the calls of the
-lifted function. It writes `[native-memory-copy] enabled=<n> profile=<n>` to
-`native.err` at the first use, and `[native-memory-copy] native=<n>
-reference=<n>` at the first counted call, after each 4194304 counted calls of
-a counter, and at exit. A bounded run ends with a terminate and has no line
-at exit. Its last line of the count holds the counts. The counts stay at 0
-with the profile off.
+With the profile on, the adapter counts the native copies, the calls of the
+lifted function, the `alias_mixed` fallbacks and the `sync_page` fallbacks. It
+writes `[native-memory-copy] enabled=<n> profile=<n>` to `native.err` at the
+first use, and `[native-memory-copy] native=<n> reference=<n> alias_mixed=<n>
+sync_page=<n>` at the first counted call of each counter, after each 1048576
+counted calls of a counter, and at exit. A bounded run ends with a terminate
+and has no line at exit. Its last line of the count holds the counts. The
+counts stay at 0 with the profile off.
+
+No game run of the LV1 alias-window change exists yet.
 
 Build: `python scripts/project.py build --native-memory-copy` sets
 `PORT_NATIVE_MEMORY_COPY=ON` only for the verified production ELF. The build
