@@ -6566,3 +6566,78 @@ Measured result: measured together with PR #513 in chain `w6-sd` (base
 race scene 23.14 to 22.51 ms (-0.63 ms, t -0.54), ride without death cam 20.25
 to 19.71 ms (-0.54 ms, t -0.67); no regression. The microbenchmark gives host
 nanoseconds per call only.
+
+## SPURS pick snapshot: one set of guest reads for each pass
+
+Fork branch `perf/spurs-pick-snapshot` from `combined` `a9585cf7` (fork commit
+`9961755c`, no fork pull request). Game base `32e3cdd0` on `main`.
+
+Problem. `spurs_pick` in `vendor/ps3recomp/libs/spurs/cellSpurs.c` read the
+guest SPURS instance again for each pair of one lane and one workload. Six
+free lanes scanned the same bytes six times in one coordinator pass. Each
+scan also ran the 16-step indirect-call chain of
+`spurs_wait_priority_workload`.
+
+The game copy of `cellSpurs.c` has 52 hunks that `combined` does not have:
+the event-based coordinator wait, the lane count, the write-watch and the
+lane trace. None of them is inside `spurs_pick`. The change is on the
+`combined` file. The changed functions were ported by hand. The fork file
+was not copied over the game file.
+
+Changes in `vendor/ps3recomp/libs/spurs/cellSpurs.c`:
+
+1. `spurs_snapshot` reads the instance one time for a scan: one
+   `vm_read32` (`ENABLED`), one `vm_read16` (`SIGNAL1`), and five block
+   reads (`STATE1`, `READY1`, `MAXCONT`, `INFO1`). `struct SpursPickSnap`
+   holds the enabled bit, the state, the maximum contention, the ready
+   count, the signal bit and the lane eligibility bit of each workload.
+2. `spurs_scan_snapshot` scans the host arrays and reads no guest memory.
+   `spurs_consume` is the one consume point of the two scans and keeps the
+   lock-line section.
+3. The coordinator pass takes one snapshot and plans the six lanes without
+   `s_workload_registry_lock`. The lock protects the consume section only.
+   A worker self-pick takes one snapshot for its lane.
+4. `spurs_wait_priority_workload` caches the wanted workload per instance
+   and job list. `s_workload_registry_epoch` invalidates the cache.
+   `cellSpursAddWorkload`, `cellSpursRemoveWorkload` and
+   `spurs_scheduler_retire` advance the epoch. The scan of the job lists in
+   `spurs_wait_priority.h` has the name `spurs_wait_priority_workload_scan`.
+5. `SPURS_PICK_SNAPSHOT=0` runs the old scan (`spurs_pick_legacy`). The
+   default is `1`. `SPURS_PICK_STATS=1` prints one
+   `[SPURS_PICK] passes= snapshot_us= scan_us= picks= none=` line for each
+   512 passes.
+
+Contract: decision equality. For each state the picks of the snapshot scan
+equal the picks of the old scan, also the order for equal priorities. The
+`[SPURS_WAIT_PRIORITY] waits= boosted_jobs=` counters advance as before. One
+log line can print earlier. The snapshot resolves the policy module of each
+workload that is enabled and runnable. The old scan resolved it when a lane
+reached the workload.
+
+Checks:
+
+- `python scripts/check_spurs_pick_snapshot.py` (Windows `clang-cl`, Linux
+  Docker `mv-ci-linux:latest`): rejects 9 wiring mutants and 12 scan
+  mutants. The fixture `scripts/fixtures/spurs_pick_snapshot.c` compares
+  three production passes with a reference of the old scan on 33 table
+  states and on 100000 random states, with `SPURS_PICK_SNAPSHOT` unset, `1`
+  and `0`.
+- Fork `python3 tools/test_spurs_pick_snapshot.py` (Windows `clang-cl`,
+  Linux Docker): the same fixture, 12 mutants.
+- `--time` gives the median microseconds of one pass. Old scan against
+  snapshot scan. Windows: no pick with six free lanes 0.57 against 0.30,
+  one free lane 0.03 against 0.13, six lanes that each take a workload 0.11
+  against 0.21. Linux: 0.67 against 0.28, 0.03 against 0.13, 0.11 against
+  0.19. One snapshot costs about 0.1 microseconds. The snapshot scan is
+  faster when six free lanes find no workload, and slower on a short scan.
+  The self-pick of a worker is a short scan.
+- Existing checks on Windows `clang-cl`: `scripts/check_spurs_scheduler.py`,
+  `scripts/check_spurs_wait_priority.py`, `scripts/check_spurs_wakes.py`,
+  `scripts/check_spurs_notify_wait.py`, `scripts/check_spurs_guest_fields.py`,
+  `scripts/check_spurs_policy_counters.py`. On Linux Docker the same checks
+  pass, except `scripts/check_spurs_wait_priority.py`. That script needs
+  `MV_CLANG` and stops with `KeyError` on Linux, also without this change.
+- `python scripts/check_docs.py`, `python scripts/check_repository.py`,
+  `python scripts/list_switches.py --check`.
+
+Measured result: none. No game run.

@@ -16,8 +16,8 @@ name as one complete token, in repository path order. A mention only helps you
 navigate. It can belong to another command that uses the same flag name, and it does
 not establish that the page documents the switch, its default, or its effect.
 
-Scan result: 1091 switch names in 4 tables.
-389 rows have a complete mention. 702 rows have none.
+Scan result: 1093 switch names in 4 tables.
+391 rows have a complete mention. 702 rows have none.
 
 Exclusions of the scan:
 
@@ -680,9 +680,9 @@ read consumes. A row gives the earliest read of the name in its file.
 | `PS3_NET_ONLINE` | env | vendor/ps3recomp/libs/network/cellNetCtl.c:47 |  |  |
 | `PS3_NO_AUDIO` | env | vendor/ps3recomp/libs/audio/cellAudio.c:718 |  |  |
 | `PS3_NO_GUEST_PTR_TRAP` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp:138 |  |  |
-| `PS3_NO_JOBCHAIN` | env | vendor/ps3recomp/libs/spurs/cellSpurs.c:3257 |  |  |
+| `PS3_NO_JOBCHAIN` | env | vendor/ps3recomp/libs/spurs/cellSpurs.c:3600 |  |  |
 | `PS3_NO_SAIL` | env | vendor/ps3recomp/libs/codec/cellSail.c:507 |  |  |
-| `PS3_NO_SPURS_PM` | env | vendor/ps3recomp/libs/spurs/cellSpurs.c:2112 |  |  |
+| `PS3_NO_SPURS_PM` | env | vendor/ps3recomp/libs/spurs/cellSpurs.c:2425 |  |  |
 | `PS3_NO_THREAD_EXIT_UNWIND` | env | vendor/ps3recomp/runtime/syscalls/sys_ppu_thread.c:766 |  |  |
 | `PS3_NULL_CALL` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp:3353 |  |  |
 | `PS3_NULL_READ` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp:1807 |  |  |
@@ -869,32 +869,34 @@ read consumes. A row gives the earliest read of the name in its file.
 | `SEM_ERRDBG` | env | vendor/ps3recomp/runtime/syscalls/sys_semaphore.c:339 |  |  |
 | `SEM_WAITDBG` | env | vendor/ps3recomp/runtime/syscalls/sys_semaphore.c:347 |  | `docs/research/GRAPHICS_AUDIO.md` |
 | `SEQ_DBG` | env | vendor/ps3recomp/libs/video/rsx_commands.c:381 |  |  |
-| `SPURS_EF_FORCE` | env | vendor/ps3recomp/libs/spurs/cellSpurs.c:2539 |  |  |
-| `SPURS_EF_OBJ_DELIVER` | env | vendor/ps3recomp/libs/spurs/cellSpurs.c:444 |  |  |
+| `SPURS_EF_FORCE` | env | vendor/ps3recomp/libs/spurs/cellSpurs.c:2882 |  |  |
+| `SPURS_EF_OBJ_DELIVER` | env | vendor/ps3recomp/libs/spurs/cellSpurs.c:449 |  |  |
 | `SPURS_EF_SPU_REPLY` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:3278 |  |  |
-| `SPURS_EF_STATS` | env | vendor/ps3recomp/libs/spurs/cellSpurs.c:2491 |  |  |
-| `SPURS_EF_WAKE_PARKED` | env | vendor/ps3recomp/libs/spurs/cellSpurs.c:455 |  |  |
-| `SPURS_EVENT_D3` | env | vendor/ps3recomp/libs/spurs/cellSpurs.c:3108 |  |  |
-| `SPURS_JC_DELAY` | env | vendor/ps3recomp/libs/spurs/cellSpurs.c:3230 |  |  |
+| `SPURS_EF_STATS` | env | vendor/ps3recomp/libs/spurs/cellSpurs.c:2834 |  |  |
+| `SPURS_EF_WAKE_PARKED` | env | vendor/ps3recomp/libs/spurs/cellSpurs.c:460 |  |  |
+| `SPURS_EVENT_D3` | env | vendor/ps3recomp/libs/spurs/cellSpurs.c:3451 |  |  |
+| `SPURS_JC_DELAY` | env | vendor/ps3recomp/libs/spurs/cellSpurs.c:3573 |  |  |
 | `SPURS_JOB_DESCDUMP` | env | vendor/ps3recomp/runtime/spu/spurs_job.c:272 |  |  |
 | `SPURS_JOB_DUMP` | env | vendor/ps3recomp/runtime/spu/spurs_job.c:302 |  |  |
 | `SPURS_JOB_MBOX` | env | vendor/ps3recomp/runtime/spu/spurs_job.c:383 |  |  |
-| `SPURS_KERNEL_NOTIFY` | env | vendor/ps3recomp/libs/spurs/cellSpurs.c:653 |  | `docs/OPERATIONS.md` |
-| `SPURS_LANES` | env | vendor/ps3recomp/libs/spurs/cellSpurs.c:736 |  | `docs/OPERATIONS.md` |
+| `SPURS_KERNEL_NOTIFY` | env | vendor/ps3recomp/libs/spurs/cellSpurs.c:666 |  | `docs/OPERATIONS.md` |
+| `SPURS_LANES` | env | vendor/ps3recomp/libs/spurs/cellSpurs.c:749 |  | `docs/OPERATIONS.md` |
 | `SPURS_MARKER_WAKE` | env | src/motorstorm/job_wait_adapter.cpp:44 |  | `docs/OPERATIONS.md` |
+| `SPURS_PICK_SNAPSHOT` | env | vendor/ps3recomp/libs/spurs/cellSpurs.c:1980 |  | `docs/VENDOR.md` |
+| `SPURS_PICK_STATS` | env | vendor/ps3recomp/libs/spurs/cellSpurs.c:1997 |  | `docs/VENDOR.md` |
 | `SPURS_PM_CLAIMLOG` | env | vendor/ps3recomp/runtime/spu/spurs_policy.c:505 |  | `docs/VENDOR.md` |
 | `SPURS_PM_DIAG` | env | vendor/ps3recomp/runtime/spu/spurs_policy.c:528 |  | `docs/VENDOR.md` |
-| `SPURS_PM_DUMP` | env | vendor/ps3recomp/libs/spurs/cellSpurs.c:1734 |  |  |
+| `SPURS_PM_DUMP` | env | vendor/ps3recomp/libs/spurs/cellSpurs.c:1748 |  |  |
 | `SPURS_PM_FLOW` | env | vendor/ps3recomp/runtime/spu/spurs_policy.c:440 |  |  |
 | `SPURS_PM_FLOW_ALL` | env | vendor/ps3recomp/runtime/spu/spurs_policy.c:455 |  |  |
 | `SPURS_PM_FRESH` | env | vendor/ps3recomp/runtime/spu/spurs_policy.c:261 |  |  |
 | `SPURS_PM_PIPE` | env | vendor/ps3recomp/runtime/spu/spurs_policy.c:485 |  | `docs/VENDOR.md` |
 | `SPURS_PM_TRACE` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:4012 |  |  |
-| `SPURS_QUEUE_PUSH` | env | vendor/ps3recomp/libs/spurs/cellSpurs.c:3435 |  |  |
-| `SPURS_SELF_PICK` | env | vendor/ps3recomp/libs/spurs/cellSpurs.c:1928 |  | `docs/VENDOR.md` |
-| `SPURS_TASKATTR_DESC` | env | vendor/ps3recomp/libs/spurs/cellSpurs.c:1450 |  |  |
-| `SPURS_TASKATTR_LEGACY` | env | vendor/ps3recomp/libs/spurs/cellSpurs.c:1423 |  |  |
-| `SPURS_TASKSET_TRACE` | env | vendor/ps3recomp/libs/spurs/cellSpurs.c:52 |  | `docs/VENDOR.md` |
+| `SPURS_QUEUE_PUSH` | env | vendor/ps3recomp/libs/spurs/cellSpurs.c:3778 |  |  |
+| `SPURS_SELF_PICK` | env | vendor/ps3recomp/libs/spurs/cellSpurs.c:1943 |  | `docs/VENDOR.md` |
+| `SPURS_TASKATTR_DESC` | env | vendor/ps3recomp/libs/spurs/cellSpurs.c:1463 |  |  |
+| `SPURS_TASKATTR_LEGACY` | env | vendor/ps3recomp/libs/spurs/cellSpurs.c:1436 |  |  |
+| `SPURS_TASKSET_TRACE` | env | vendor/ps3recomp/libs/spurs/cellSpurs.c:57 |  | `docs/VENDOR.md` |
 | `SPURS_TRACE` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:288 |  |  |
 | `SPURS_WAIT_PRIORITY` | env | vendor/ps3recomp/libs/spurs/spurs_wait_priority.h:51 |  | `docs/OPERATIONS.md` |
 | `SPU_ARGS_DUMP` | env | vendor/ps3recomp/runtime/syscalls/lv2_register.c:798 |  |  |
