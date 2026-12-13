@@ -492,9 +492,14 @@ The A/B measurement is pending. This section states no gain. The lines
 measured countdown.
 
 `MS_FRAME_TIME_LOG=1` prints one line for each second on the thread of
-`ApplicationProcessing`: `[dt5] t1 wall_us=<W> t1_us=<S> frames=<N>`. `W` is the
-wall time of the second in microseconds. `S` is the sum of the steps of the main
-game timer T1 in the same time. `N` is the number of calls. The line gives the
+`ApplicationProcessing`:
+`[dt5] t1 wall_us=<W> t1_us=<S> frames=<N> steps=<K> dropped_us=<D> pace_us=<P> substep_k=<n> tid=<id>`.
+`W` is the wall time of the second in microseconds. `S` is the sum of the steps
+of the main game timer T1 in the same time. `N` is the number of calls. `K`,
+`D` and `P` belong to the fixed step. `n` is the multiplier of the vehicle
+sub-steps that the wrapper stores, or `-`. `id` is the last field: the
+identifier of the host thread. Windows gives the thread identifier of the
+system. The other systems give the hash of the thread. The line gives the
 rate of the game clock against the wall clock without the PPU write watch. The
 log also runs with `MS_FRAME_TIME=0`. It reads guest memory and writes none.
 
@@ -509,14 +514,15 @@ rate of T1. A stall above 4 steps drops the rest. A pause (`SetGamePause`
 0x38DD88, `Timer + 0x1C`) resets the accumulator. Frame pacing: a frame with
 one step waits at its end until the frame has lasted one step of wall time. A
 frame with two or more steps keeps a rest of less than half a step for the
-next frame and does not wait. The `[dt5] t1` log line appends
-`steps=<K> dropped_us=<D> pace_us=<P>`.
+next frame and does not wait. The `[dt5] t1` log line holds the count of the
+steps in `steps=<K>`, the dropped time in `dropped_us=<D>` and the wait time of
+the pacing in `pace_us=<P>`.
 
 `MS_FIXED_STEP` has these values:
 
 | Value | Grid | Step | Cap | Frame pacing |
 |---|---|---|---|---|
-| `0` or unset | None: the measured step | Measured frame time | None | No |
+| `0` or unset | None: the measured step. With `MS_DYNAMIC_FPS=1` and the value unset, the preset selects the 240 Hz grid. | Measured frame time | None | No |
 | `1` or `60` | 60 Hz | 16,667 us | 4 steps | Yes, on a 1-step frame |
 | `240` | 240 Hz | 4,167 us | 12 steps | No |
 
@@ -529,12 +535,13 @@ resets the accumulator. A switch becomes a default only after the visual check
 of the owner. `docs/research/FRAME_RATE.md` states the reason for the 240 Hz
 grid.
 
-`MS_VEHICLE_SUBSTEPS` sets the count of the vehicle sub-steps of the game to
-the count of the console. The default is off.
+The goal of `MS_VEHICLE_SUBSTEPS` is the count of the vehicle sub-steps of the
+console at each frame rate. The default is off. The mode is experimental (see
+`MS_DYNAMIC_FPS` below for the measured result).
 
 | Value | Result |
 |---|---|
-| `0` or unset | Off. The wrapper does not write the word. |
+| `0` or unset | Off. The wrapper does not write the word. With `MS_DYNAMIC_FPS=1` and the value unset, the preset turns mode `8` on. |
 | `8` | On. At each frame the wrapper stores one word at guest address `0xE915B8`. |
 
 Another value stops the run with `MS_VEHICLE_SUBSTEPS must be 0 or 8`. The
@@ -545,15 +552,17 @@ launcher flag is `--vehicle-substeps 8`. `launch.json` records the value in
 `count = ceil(half x 479.2)`, with `half` = the step of T1 / 2. The count is 8
 at the console step of 33.333 ms and 4 at a step of 16.667 ms. With the switch
 on and a step of T1 from 14 ms to 28 ms, the wrapper stores
-`7.5 / (0.5 x T1 step)`. The game then computes the count 8. Outside that
-window the wrapper stores the constant of the ELF (479.2). At a time rate
-below 1.0 (the death cam slow motion) the step of T1 is shorter than the
-frame time of the host.
+`7.5 / (0.5 x T1 step)`: the multiplier that gives the count 8 with that step.
+The count is 8 only when `applyActionPreUpdate` reads the step of T1 and the
+multiplier of the same frame. Outside that window the wrapper stores the
+constant of the ELF (479.2). At a time rate below 1.0 (the death cam slow
+motion) the step of T1 is shorter than the frame time of the host.
 
-With `MS_FRAME_TIME_LOG=1` the `[dt5] t1` line ends with `substep_k=<n>` when
-the wrapper stores the forced multiplier, for example `substep_k=900` at 60
-FPS. The line ends with `substep_k=-` when the switch is off or the wrapper
-stores the constant of the ELF.
+With `MS_FRAME_TIME_LOG=1` the `[dt5] t1` line holds `substep_k=<n>` when the
+wrapper stores the forced multiplier, for example `substep_k=900` at 60 FPS.
+The field is `substep_k=-` when the switch is off or the wrapper stores the
+constant of the ELF. The last field `tid=<id>` is the identifier of the host
+thread. It tells the line of the frame thread from the line of another thread.
 
 `MS_DYNAMIC_FPS` is a preset for dynamic-FPS vehicle sub-steps. The default is
 off (`0` or unset). With `MS_DYNAMIC_FPS=1` (launcher `--dynamic-fps 1`), the
@@ -561,13 +570,30 @@ wrapper selects the 240 Hz grid (`MS_FIXED_STEP=240`), vehicle sub-step mode
 `8` (`MS_VEHICLE_SUBSTEPS=8`) and vehicle sub-step uncap
 (`MS_VEHICLE_SUBSTEP_UNCAP=1`). An explicit `MS_FIXED_STEP`,
 `MS_VEHICLE_SUBSTEPS` or `MS_VEHICLE_SUBSTEP_UNCAP` (including an explicit `0`
-on the launcher) keeps priority over the preset. Because mode `8` is part of
-the preset, T1 steps in `(14 ms, 28 ms)` run 8 sub-steps per half-step
-(`unit = half / 8`), which doubles the iteration count of the vehicle step at
-60 FPS. `Wheel::calculateForce` then runs 840 times per second at 60 FPS against
-420 on the console. The 240 Hz grid caps each frame at 12 steps (50.004 ms) and loses wall
-time under a sustained frame time above 50 ms. Another value stops the run with
+on the launcher) keeps priority over the preset. The launcher has no flag for
+`MS_FIXED_STEP`. With `--dynamic-fps 1` it exits before the launch when the
+environment holds `MS_FIXED_STEP`. The message names the variable and the
+preset. Mode `8` is part of the preset and is experimental. On the 240 Hz grid,
+a frame of 4, 5 or 6 steps (16.668 ms, 20.835 ms and 25.002 ms) lies in the
+window of mode `8`. The measured step at the 60 FPS limit runs 5 to 8 iterations
+per half step, so the preset does not double the iteration count of the vehicle
+step. No run counts the calls of `Wheel::calculateForce`. The 240 Hz grid caps
+each frame at 12 steps (50.004 ms) and loses wall time under a sustained frame
+time above 50 ms. Another value stops the run with
 `MS_DYNAMIC_FPS must be 0 or 1`.
+
+Mode `8` is experimental: a run shows that the count is not fixed at 8 and that
+the frame time is higher. Runs `ph31` and `ph32` (preset, 60 FPS limit,
+2026-12-13) hold 34 to 56 FPS. In these runs 48.3 % and 51.7 % of the half steps
+with a step of T1 in the window run 8 iterations. The other half steps run 6 or
+10 iterations. The unit changes between 1.04 ms and 1.39 ms. The p50 of the last
+1800 frames of the preset arm is `+3.01 ms` and `+1.64 ms` higher than the p50
+of the measured arm at the same limit (two runs per arm). The wrapper writes the
+multiplier and the step of T1 of one frame together. `[INFERENCE]` The cause is
+that the thread of `HavokUpdate` is not the frame thread: `HavokUpdate` reads
+the step of T1 at its start and the multiplier later, so the two values come
+from two frames. The `tid` field of the `[dt5]` and `[vstep]` lines names the
+threads of a run. See `docs/research/FRAME_RATE.md`.
 
 `MS_VEHICLE_SUBSTEP_UNCAP` removes the 8-sub-step cap below 30 FPS. The default
 is off (`0` or unset, or `1` when `MS_DYNAMIC_FPS=1` and unset). With
@@ -576,8 +602,11 @@ wrapper stores `+inf` (`0x7F800000`) in GOT `0xE915B0` once on the first step
 of T1. The Havok clamp (`0.050847456 s`, bits `0x3D50456C`) stays unchanged and
 bounds the count at 13. Another value stops the run with
 `MS_VEHICLE_SUBSTEP_UNCAP must be 0 or 1`. `launch.json` records each exported
-switch in `environment`. No game run and no handling check validates either
-lever yet.
+switch in `environment`. Runs `ph11`, `ph12`, `ph31` and `ph32` use
+`--dynamic-fps 1` (2026-12-13). The fixture modes `dynamic-fps`,
+`dynamic-fps-fixed-60`, `substeps-off` and `substep-uncap-off` of
+`python scripts/check_frame_time.py` check the handling of the two levers. The
+240 Hz grid becomes a default only after the visual check of the owner.
 
 `python scripts/check_frame_time.py` checks the step mode of T1, the countdown,
 the five words, the three 1/30 s words, the accelerator ramp, the UI step rule
@@ -607,7 +636,8 @@ ELFv1 indirect-call
 `bctr` in `.sceStub.text`) without a branch or `r2` use in between, and `ld r2`
 in `.longjmp`/`._Unwind_*`), rejects falling instructions at the end of a
 `SHF_EXECINSTR` section, conflicting `.opd` descriptors, `.opd` entries inside
-`.sceStub.text`, unsized `.opd` entries whose TOC disagrees with or falls
+`.sceStub.text`, `.opd` entries inside the TOC init of `._start`, unsized
+`.opd` entries whose TOC disagrees with or falls
 outside their owner region (while seeding valid unsized `.opd` entries into the
 save-slot dataflows), direct `r2` accesses or roots past the owner function
 extent, cross-TOC direct branches, and cross-TOC function fallthroughs outside
@@ -647,6 +677,13 @@ pointer. This holds for 24 stores and calls in 6 functions:
 `sendException`, `sendResult`, and `FlushField_`. `DYNAMIC_STACK_LIMIT` of the
 script lists the sites. The command fails when the sites of the ELF and the
 table differ. The command prints the count with `LIMIT:`.
+Two rules of the dataflow keep a constant index sound. Each branch with the
+link bit of the opcodes 16, 18 and 19 is a call: the dataflow makes the
+volatile registers unknown after it. A branch that decrements CTR makes the CTR
+constant unknown. These branches are the forms of opcode 16 and `bclr` or
+`bcctr` of opcode 19 with `BO` bit 2 clear. An `.opd` entry in the three words
+after the entry of `._start` gets the issue `.opd entry inside _start TOC
+init`. Self-tests hold each rule with a rejected word sequence.
 
 The death cam sets the time rate of TimeMode A to 0.2 for its slow motion
 (`GagActionDeathCam::Update`, store 0x19A75C). The destructor of the action sets
@@ -747,27 +784,38 @@ process. An unset value or 0 prints nothing.
 The hook `src/motorstorm/vehicle_step_log.cpp` wraps six lifted functions:
 `HavokUpdate`, `HavokSystem::Update`, `applyActionPreUpdate`,
 `applyActionPostPostUpdate`, `applyCarAction` and `applyBikeAction`. It reads
-the float argument and one word of the action. It writes no guest memory. It
-prints one line to `native.err` for each second on the game thread:
+the float argument and two words of the action: the count at `+0x0C` and the
+unit at `+0x10`. It writes no guest memory. Its counters are safe for threads
+that call the wrapped functions at the same time. The hook prints one line to
+`native.err` for each second on each thread that calls `HavokUpdate`. A line
+holds the counts of all threads since the previous line of any thread:
 
-`[vstep] wall_us=<n> frames=<n> skip=<n> substeps=<a/b/c/d/e/f/g/h> pre=<n> fixed=<n> n=<a/b/c/d/e/f/g/h> vel=<n> chassis=<n> car=<n> bike=<n> chassis_max_frame=<n> pre_dt_ms=<mean>/<max>`
+`[vstep] wall_us=<n> frames=<n> skip=<n> substeps=<a/b/c/d/e/f/g/h> pre=<n> fixed=<n> n=<h0/h1/h2/h3/h4/h5/h6/h7/h8/h9/h10/h11/h12/h13> vel=<n> chassis=<n> car=<n> bike=<n> chassis_max_frame=<n> pre_dt_ms=<mean>/<max> unit_ms=<mean>/<max> tid=<id>`
 
 - `frames` is the count of `HavokUpdate` calls with one step or more. `skip`
   is the count of calls without a step.
 - `substeps` is the histogram of `HavokSystem::Update` calls per frame.
 - `pre` is the count of `applyActionPreUpdate` calls. `fixed` is the count of
   them with a half step above 16.694 ms.
-- `n` is the histogram of the iteration count of the PPU loop.
+- `n` is the histogram of the iteration count of the PPU loop. `h0` to `h13`
+  are its 14 buckets.
 - `vel` is the count of `applyActionPostPostUpdate` calls. `chassis` is the
   count of `applyCarAction` and `applyBikeAction` calls. `car` and `bike`
   are the two parts. `chassis_max_frame` is the largest count of one frame.
-- `pre_dt_ms` is the mean and the maximum half step in milliseconds.
-- Each histogram has 8 buckets. Buckets 0 to 6 hold exact counts. Bucket 7
-  holds 7 and more.
+- `pre_dt_ms` is the mean and the maximum half step in milliseconds. `unit_ms`
+  is the mean and the maximum sub-step unit in milliseconds.
+- `id` is the identifier of the host thread, as in the `[dt5]` line.
+- The `substeps` histogram has 8 buckets. Buckets 0 to 6 hold exact counts.
+  Bucket 7 holds 7 and more. The `n` histogram has 14 buckets. Buckets 0 to 12
+  hold exact counts. Bucket 13 holds 13 and more.
 
-The code predicts these values. At 30 FPS: `substeps` in bucket 1, `n` in
-bucket 8, and a `pre_dt_ms` maximum near 16.67. At 60 FPS: `n` in bucket 4
-and a maximum near 8.33. No run of this log exists yet.
+The runs of 2026-12-13 give these values. At 30 FPS with the measured step:
+`substeps` in bucket 1, `n` in bucket 8, and a `pre_dt_ms` maximum near 16.67.
+At the 60 FPS limit with the measured step the ride holds 38 to 60 FPS: `n` is
+in buckets 5 to 8. At 59 FPS `n` is in bucket 5 and the maximum is 9.786 ms.
+With the preset `MS_DYNAMIC_FPS=1` at the 60 FPS limit the ride holds 34 to 56
+FPS: `n` is 8 on most frames and 6 or 10 on some frames. The eight runs are in
+the measured table of `docs/research/FRAME_RATE.md`.
 `python scripts/check_vehicle_step_log.py` checks the launcher lines, the
 registration, the hook and the lifted bodies.
 

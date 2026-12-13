@@ -72,9 +72,11 @@ of T1 / 2 in float32. A shorter step gives a lower count. `unit` = `half / count
 | 16.667 ms | 60 | 4 | 2.0833 | 360 | 1.750 |
 
 The host switch `MS_VEHICLE_SUBSTEPS=8` stores `7.5 / (0.5 x T1 step)` in the
-word at each step of T1 from 14 ms to 28 ms, so the count is 8 at each of
-these step times. At a time rate below 1.0 the step of T1 is shorter than the
-frame of the host. The switch is off by default. Two limits:
+word at each step of T1 from 14 ms to 28 ms. The design gives the count 8 at
+each of these step times. At a time rate below 1.0 the step of T1 is shorter
+than the frame of the host. The switch is off by default and is experimental.
+A run shows that the count is not fixed at 8 and that the frame time is higher
+(see the measured result under "Dynamic FPS preset"). Two limits:
 
 - The per-call accumulators `upTorque` and `d` of `calculateForce` run at
   `2 x FPS` at each step time. At a 16.667 ms step they run at twice the
@@ -92,12 +94,22 @@ Two opt-in levers combine the 240 Hz grid, mode 8 and the sub-step uncap:
   (`MS_VEHICLE_SUBSTEP_UNCAP=1`). An explicit `MS_FIXED_STEP`,
   `MS_VEHICLE_SUBSTEPS` or `MS_VEHICLE_SUBSTEP_UNCAP` keeps priority over the
   preset.
-  - Mode 8 stays active in the preset for T1 steps in `(14 ms, 28 ms)` (about
-    35.7 to 71.4 FPS at time rate 1): it sets `count = 8` and `unit = half / 8`
-    (1.042 ms at 16.668 ms, not 2.083 ms). `Wheel::calculateForce` then runs at
-    `2 x FPS x 7` calls per second: 840 at 60 FPS against 420 on the console.
-    The iteration count of the vehicle step doubles at 60 FPS. No run measures
-    the cost. See the mode-8 note above.
+  - Mode 8 is part of the preset and is experimental. On the 240 Hz grid of the
+    preset, a frame of 4, 5 or 6 steps (16.668 ms, 20.835 ms and 25.002 ms: 60,
+    48 and 40 FPS at time rate 1) lies in the window of mode 8. A frame of 3
+    steps (12.501 ms) or of 7 steps (29.169 ms) lies outside. Runs `ph31` and
+    `ph32` (preset, 60 FPS limit) hold 34 to 56 FPS.
+  - Measured result of runs `ph31` and `ph32`: 48.3 % and 51.7 % of the half
+    steps in the window run 8 iterations. The other half steps run 6 or 10
+    iterations. The unit changes between 1.04 ms and 1.39 ms. The frame time is
+    higher than with the measured step at the same limit: the p50 of the last
+    1800 frames is +3.01 ms and +1.64 ms (two runs per arm). `[INFERENCE]` The
+    cause is that the thread of `HavokUpdate` is not the frame thread. The
+    wrapper writes the multiplier and the step of T1 of one frame together.
+    `HavokUpdate` reads the step of T1 at its start and the multiplier later,
+    so the two values come from two frames. The `tid` field of the `[dt5]` and
+    `[vstep]` lines names the threads of a run. No run counts the calls of
+    `Wheel::calculateForce`.
   - The 240 Hz grid caps each frame at 12 steps (50.004 ms). Under a sustained
     frame time above 50 ms, the grid drops the excess time and loses wall time.
 - `MS_VEHICLE_SUBSTEP_UNCAP=1` (launcher `--vehicle-substep-uncap 1`, default
@@ -109,7 +121,25 @@ Two opt-in levers combine the 240 Hz grid, mode 8 and the sub-step uncap:
   step clamp (`0.050847456 s`, bits `0x3D50456C`) stays unchanged and bounds
   the count at 13 (unit 1.956 ms) for a measured step above 50.85 ms.
 
-No game run and no handling check validates either lever yet.
+Measured on 2026-12-13 (two runs per arm, ride seconds at time rate 1.0, from
+the `[vstep]` lines of `MS_VEHICLE_STEP_LOG=1` and `frames.csv`):
+
+| Arm | Frames per second | Iterations per half step | Unit mean (ms) | p50 frame time (ms) |
+|---|---|---|---|---|
+| 30 FPS limit, measured step (`ph0`) | 30 | 8 | 2.087 | 33.66, 33.66 |
+| 30 FPS limit, preset (`ph1`) | 30 | 8; 9 and 10 on frames above 33.3 ms | 2.083 | 33.63, 33.66 |
+| 60 FPS limit, measured step (`ph2`) | 38 to 60 | 5 to 8 | 1.70 to 1.95 | 18.24, 17.19 |
+| 60 FPS limit, preset (`ph3`) | 34 to 56 | 8 on most frames; 6 and 10 on some | 1.14 to 1.37 | 21.25, 18.84 |
+
+The run directories are `ph01` `20261213T040431.884769Z`, `ph11`
+`20261213T041007.341249Z`, `ph21` `20261213T040733.114716Z`, `ph31`
+`20261213T041316.461751Z`, `ph02` `20261213T041554.332027Z`, `ph12`
+`20261213T042133.136661Z`, `ph22` `20261213T041852.781285Z` and `ph32`
+`20261213T042439.346495Z`. Runs `ph11`, `ph12`, `ph31` and `ph32` use
+`--dynamic-fps 1`. The fixture modes `dynamic-fps`, `dynamic-fps-fixed-60`,
+`substeps-off` and `substep-uncap-off` of `python scripts/check_frame_time.py`
+check the handling of the two levers. The visual check of the 240 Hz grid is
+open.
 
 
 ## Change set
@@ -117,6 +147,6 @@ No game run and no handling check validates either lever yet.
 | Change | Option | Default | Files |
 |---|---|---|---|
 | Fixed simulation step with accumulator (pause reset, frame pacing at the end of a frame with one step) for main timer T1 (`GlobalVars + 0x50`) and the five per-frame ticker words; two grids: 1/60 s (cap 4 steps) and 1/240 s (cap 12 steps, no pacing) | `MS_FIXED_STEP` (`0`, `1`, `60` or `240`) | `0` (off; measured step default) | `src/motorstorm/frame_time.cpp`, `scripts/fixtures/frame_time_fixture.cpp`, `scripts/check_frame_time.py` |
-| Vehicle sub-step count of the console at each step of T1 from 14 ms to 28 ms: the wrapper stores the multiplier in GOT `0xE915B8` | `MS_VEHICLE_SUBSTEPS` (`0` or `8`), launcher `--vehicle-substeps 8` | `0` (off) | `src/motorstorm/frame_time.cpp`, `scripts/fixtures/frame_time_fixture.cpp`, `scripts/check_frame_time.py`, `scripts/run.py` |
+| Vehicle sub-step count of the console at each step of T1 from 14 ms to 28 ms (experimental): the wrapper stores the multiplier in GOT `0xE915B8` | `MS_VEHICLE_SUBSTEPS` (`0` or `8`), launcher `--vehicle-substeps 8` | `0` (off) | `src/motorstorm/frame_time.cpp`, `scripts/fixtures/frame_time_fixture.cpp`, `scripts/check_frame_time.py`, `scripts/run.py` |
 | Dynamic FPS preset: selects the 240 Hz grid, vehicle sub-step mode 8 and vehicle sub-step uncap unless overridden | `MS_DYNAMIC_FPS` (`0` or `1`), launcher `--dynamic-fps 1` | `0` (off) | `src/motorstorm/frame_time.cpp`, `scripts/fixtures/frame_time_fixture.cpp`, `scripts/check_frame_time.py`, `scripts/run.py` |
 | Vehicle sub-step uncap below 30 FPS: stores `+inf` (`0x7F800000`) in GOT `0xE915B0` once | `MS_VEHICLE_SUBSTEP_UNCAP` (`0` or `1`), launcher `--vehicle-substep-uncap 1` | `0` (off) | `src/motorstorm/frame_time.cpp`, `scripts/fixtures/frame_time_fixture.cpp`, `scripts/check_frame_time.py`, `scripts/run.py` |
