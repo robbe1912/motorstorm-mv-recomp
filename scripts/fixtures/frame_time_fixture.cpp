@@ -89,6 +89,8 @@ static const std::uint64_t frameWords[] = {0xE8A248, 0xE8D144, 0xE8D13C, 0xE8801
 // The three 1/30 s words of the ELF. The wrapper writes the time of T1 in
 // seconds. The third word is the accelerator ramp of ApplyInputs (0x651ABC).
 static const std::uint64_t secondWords[] = {0xE87558, 0xE8F2B8, 0xE8E314};
+static const std::uint64_t substepCapWord = 0xE915B0;
+static const std::uint32_t substepCapUncapBits = 0x7F800000u; // +inf
 
 // The eight words that the frame-time wrapper stores.
 static std::set<std::uint64_t> timeWords() {
@@ -349,6 +351,13 @@ static std::string captureText(const char *path) {
     }
     // Windows writes each new line as two bytes.
     text.erase(std::remove(text.begin(), text.end(), '\r'), text.end());
+    // The identifier of the host thread changes with each run: the text holds N for it.
+    for (std::size_t at = text.find(" tid="); at != std::string::npos;
+         at = text.find(" tid=", at + 5)) {
+        const std::size_t end = text.find_first_not_of("0123456789", at + 5);
+        check(end > at + 5, "the line holds a number after tid=");
+        text.replace(at + 5, end - at - 5, "N");
+    }
     return text;
 }
 
@@ -369,7 +378,7 @@ static void checkT1Log(bool words, bool logged, const char *capture) {
     const bool fixedOn = words && fixedEnv && std::strcmp(fixedEnv, "1") == 0;
     const std::string line = "[dt5] t1 wall_us=" + std::to_string(60 * 16667) + " t1_us=" +
                              std::to_string(61 * 16667) + " frames=61 steps=" +
-                             std::to_string(fixedOn ? 61 : 0) + " dropped_us=0 pace_us=0 substep_k=-\n";
+                             std::to_string(fixedOn ? 61 : 0) + " dropped_us=0 pace_us=0 substep_k=- tid=N\n";
     for (unsigned n = 1; n <= 60; ++n)
         call();
     check(captureText(capture).empty(), "no line before the first full second");
@@ -410,7 +419,7 @@ static void checkT1PaceLog(const char *capture) {
     check(captureText(capture).empty(), "no line before the first full second");
     call();
     const std::string line = "[dt5] t1 wall_us=1000020 t1_us=1016687 frames=61 steps=61 dropped_us=0 "
-                             "pace_us=400020 substep_k=-\n";
+                             "pace_us=400020 substep_k=- tid=N\n";
     check(captureText(capture) == line, "the line counts the waits of 60 frames of 10 ms");
     check(appCalls == 61, "each call reaches the original");
 }
@@ -708,8 +717,14 @@ static void checkFixedStep() {
     callApplication();
     store<1>(mainTimerPaused, 1);
     fakeTime += std::chrono::microseconds(100000);
+    const unsigned writesBeforePause = writes;
     callApplication();
     check(load<8>(mainTimerStep) == 0, "fixed step: paused T1 steps by 0");
+    // The paused frame stores the eight words with the time of the host frame,
+    // stopped at the clamp of HavokUpdate.
+    check(writes == writesBeforePause + 8 && decode(secondWords[0]) == secondsWord(100000) &&
+              oneSecondWord(),
+          "fixed step: a paused frame stores the words with the time of the host frame");
     store<1>(mainTimerPaused, 0);
     fakeTime += std::chrono::microseconds(20000);
     callApplication();
@@ -916,7 +931,7 @@ static void checkGridLog(const char *capture) {
     // 100000 - 12 x 4167 = 49996 us.
     check(captureText(capture) ==
               "[dt5] t1 wall_us=1000000 t1_us=504207 frames=11 steps=121 dropped_us=499960 "
-              "pace_us=0 substep_k=-\n",
+              "pace_us=0 substep_k=- tid=N\n",
           "grid 240: the line counts the capped steps and the dropped time");
 }
 
@@ -949,11 +964,13 @@ static const std::uint32_t substepConstant = 0x43EF999Au;
 
 // MS_VEHICLE_SUBSTEPS=8, and the switch off. Measured frames on the fake
 // clock: 16,667 us and 20,833 us get the forced multiplier, 33,333 us and a
-// frame of 100 ms (above the clamp) get the constant of the ELF. Each word
-// gives the count 8. The constant of the ELF gives 4 and 5 on the first two.
-// The vehicle code reads the step of T1, so two rows with the time rate 0.5
-// use T1: a frame of 20 ms has T1 = 10 ms and gets the constant of the ELF,
-// a frame of 40 ms has T1 = 20 ms and gets the forced multiplier.
+// frame of 100 ms (above the clamp) get the constant of the ELF. The limits
+// of the window, 14,000 us and 28,000 us, get the constant of the ELF too.
+// The forced word gives the count 8. The constant of the ELF gives 4 and 5
+// on the first two frames. The vehicle code reads the step of T1, so two rows
+// with the time rate 0.5 use T1: a frame of 20 ms has T1 = 10 ms and gets the
+// constant of the ELF, a frame of 40 ms has T1 = 20 ms and gets the forced
+// multiplier.
 static void checkSubsteps(bool on) {
     resetFrame(16666);
     store<4>(modeStepMode, 1);
@@ -968,6 +985,7 @@ static void checkSubsteps(bool on) {
     static const Row rows[] = {
         {16667, 0x3F800000u, true},  {20833, 0x3F800000u, true},
         {33333, 0x3F800000u, false}, {100000, 0x3F800000u, false},
+        {14000, 0x3F800000u, false}, {28000, 0x3F800000u, false},
         {20000, 0x3F000000u, false}, {40000, 0x3F000000u, true},
     };
     for (const auto &row : rows) {
@@ -1014,15 +1032,142 @@ static void checkSubstepsLog(const char *capture) {
     for (unsigned n = 0; n < 60; ++n)
         call(16667);
     const std::string forced = "[dt5] t1 wall_us=1000020 t1_us=1016687 frames=61 steps=0 dropped_us=0 "
-                               "pace_us=0 substep_k=900\n";
+                               "pace_us=0 substep_k=900 tid=N\n";
     check(captureText(capture) == forced, "sub-step log: the line holds substep_k=900");
     // The first call of a period starts the clock, so 32 calls cover 31 frames.
     for (unsigned n = 0; n < 32; ++n)
         call(33333);
     const std::string constant = "[dt5] t1 wall_us=1033323 t1_us=1066656 frames=32 steps=0 "
-                                 "dropped_us=0 pace_us=0 substep_k=-\n";
+                                 "dropped_us=0 pace_us=0 substep_k=- tid=N\n";
     check(captureText(capture) == forced + constant,
           "sub-step log: the line holds - for the constant of the ELF");
+}
+
+// MS_VEHICLE_SUBSTEP_UNCAP=1 writes +inf (0x7F800000) to GOT 0xE915B0 once on
+// the first step of T1. When unset (or 0), the word is not written.
+static void checkSubstepUncap(bool on) {
+    resetFrame(16666);
+    store<4>(modeStepMode, 1);
+    stepMainTimer = true;
+    callApplication();
+    if (!on) {
+        check(!written.count(substepCapWord) && load<4>(substepCapWord) == 0,
+              "substep-uncap off: the wrapper does not write GOT 0xE915B0");
+        return;
+    }
+    check(written.count(substepCapWord) && load<4>(substepCapWord) == substepCapUncapBits,
+          "substep-uncap on: GOT 0xE915B0 is 0x7F800000 after the first step of T1");
+    // The write happens once; a second call does not write it again.
+    written.erase(substepCapWord);
+    fakeTime += std::chrono::microseconds(16667);
+    callApplication();
+    check(!written.count(substepCapWord),
+          "substep-uncap on: GOT 0xE915B0 is written once");
+}
+
+// MS_DYNAMIC_FPS=1 alone: grid 240 from [dt5] fields, sub-step mode on, cap
+// word written. Also checks the model of the guest code at 0x8A34BC for T1
+// steps from 4 ms to 60 ms.
+static void checkDynamicFps(const char *capture) {
+    resetFrame(16666);
+    store<4>(modeStepMode, 1);
+    stepMainTimer = true;
+    if (!std::freopen(capture, "w", stderr))
+        std::exit(3);
+    callApplication();
+    check(written.count(substepCapWord) && load<4>(substepCapWord) == substepCapUncapBits,
+          "dynamic-fps: GOT 0xE915B0 is 0x7F800000");
+    // 48 frames of 20,835 us = 1,000,080 us, each 5 steps of 4,167 us = 20,835 us.
+    for (unsigned n = 0; n < 48; ++n) {
+        fakeTime += std::chrono::microseconds(20835);
+        callApplication();
+        std::fflush(stderr);
+    }
+    check(written.count(substepWord) && load<4>(substepWord) != substepConstant,
+          "dynamic-fps: GOT 0xE915B8 holds the forced multiplier");
+    const std::string text = captureText(capture);
+    check(text.find("steps=241 dropped_us=0 pace_us=0 substep_k=720") != std::string::npos,
+          "dynamic-fps: [dt5] line shows 240 Hz grid and forced substep_k=720");
+
+    // Model of the guest code at 0x8A34BC (VehicleAction::applyActionPreUpdate)
+    // with the Havok clamp (0x3D50456C = 0.050847456 s) and the fixed cap unit
+    // word at GOT 0xE915B4 (0x3B08C2E2 = 0.00208681f s).
+    // When half > cap: count = 8, unit = 0.00208681f (fixed word at 0xE915B4).
+    // Else: count = ceil(half * k), unit = half / count.
+    // Mode 8 (MS_VEHICLE_SUBSTEPS=8) writes k = 7.5 / half for 14 ms < t1 < 28 ms
+    // (14,000 us < stepUs < 28,000 us), else restores elfK = 479.200012f.
+    const float havokClamp = bitsFloat(0x3D50456Cu);
+    const float elfCap = 0.01669449f;
+    const float elfCapUnit = bitsFloat(0x3B08C2E2u);
+    const float infCap = bitsFloat(substepCapUncapBits);
+    const float elfK = 479.200012f;
+    struct ModelRow {
+        const char *label;
+        double rawMs;
+        bool onGrid240;
+        bool mode8;
+        bool uncap;
+        int expectedCount;
+        double expectedUnitMs;
+    };
+    const ModelRow rows[] = {
+        // Base (measured, mode 0, cap on): above cap -> count 8, fixed unit 2.0868 ms.
+        {"base 16.668 ms", 16.668, false, false, false, 4, 2.0835},
+        {"base 33.336 ms", 33.336, false, false, false, 8, 2.0835},
+        {"base 50.000 ms", 50.000, false, false, false, 8, 2.0868},
+        {"base 66.667 ms (clamped)", 66.667, false, false, false, 8, 2.0868},
+        // Uncap only (measured, mode 0, uncap on): Havok clamp caps count at 13.
+        {"uncap 16.668 ms", 16.668, false, false, true, 4, 2.0835},
+        {"uncap 50.000 ms", 50.000, false, false, true, 12, 2.0833},
+        {"uncap 66.667 ms (clamped)", 66.667, false, false, true, 13, 1.9557},
+        // Preset (240 Hz grid, mode 8, uncap on):
+        // - 16.668 ms and 20.835 ms are in (14 ms, 28 ms) -> mode 8 gives count 8, unit = half / 8.
+        // - 50.004 ms (cap 12 steps) -> count 12, unit 2.0835 ms.
+        // - 66.667 ms on 240 Hz grid caps at 12 steps (50.004 ms) -> count 12, unit 2.0835 ms.
+        {"preset 8.334 ms", 8.334, true, true, true, 2, 2.0835},
+        {"preset 16.668 ms (mode 8)", 16.668, true, true, true, 8, 1.0418},
+        {"preset 20.835 ms (mode 8)", 20.835, true, true, true, 8, 1.3022},
+        {"preset 33.336 ms", 33.336, true, true, true, 8, 2.0835},
+        {"preset 50.004 ms", 50.004, true, true, true, 12, 2.0835},
+        {"preset 66.667 ms (grid cap)", 66.667, true, true, true, 12, 2.0835},
+        // Preset with explicit MS_VEHICLE_SUBSTEPS=0 (240 Hz grid, mode 0, uncap on).
+        {"preset-no-mode8 16.668 ms", 16.668, true, false, true, 4, 2.0835},
+        // Preset with explicit MS_VEHICLE_SUBSTEP_UNCAP=0 (240 Hz grid, mode 8, cap on).
+        {"preset-capped 50.004 ms", 50.004, true, true, false, 8, 2.0868},
+    };
+    for (const ModelRow &row : rows) {
+        double stepMs = row.rawMs;
+        if (row.onGrid240) {
+            const long long steps = std::llround(stepMs * 1000.0 / 4167.0);
+            const long long clampedSteps = steps > 12 ? 12 : (steps < 1 ? 1 : steps);
+            stepMs = static_cast<double>(clampedSteps * 4167) * 1e-3;
+        }
+        float t1 = static_cast<float>(stepMs * 1e-3);
+        if (t1 > havokClamp)
+            t1 = havokClamp;
+        const float half = 0.5f * t1;
+        const float cap = row.uncap ? infCap : elfCap;
+        const bool inMode8 = row.mode8 && (stepMs > 14.0 && stepMs < 28.0);
+        const float k = inMode8 ? (7.5f / half) : elfK;
+        const int count = (half > cap) ? 8 : static_cast<int>(std::ceil(half * k));
+        const double unitMs =
+            ((half > cap) ? static_cast<double>(elfCapUnit) : static_cast<double>(half / static_cast<float>(count))) *
+            1000.0;
+        check(count == row.expectedCount, row.label);
+        check(std::fabs(unitMs - row.expectedUnitMs) < 0.001, row.label);
+    }
+}
+
+// MS_FIXED_STEP=1 with MS_DYNAMIC_FPS=1: the 60 Hz grid wins.
+static void checkDynamicFpsFixed60() {
+    resetFrame(16666);
+    store<4>(modeStepMode, 1);
+    stepMainTimer = true;
+    callApplication();
+    fakeTime += std::chrono::microseconds(16667);
+    callApplication();
+    check(load<8>(mainTimerStep) == 16667,
+          "dynamic-fps + MS_FIXED_STEP=1: 60 Hz grid wins (16667 us step)");
 }
 
 static int runFixture(int argc, char **argv) {
@@ -1030,8 +1175,11 @@ static int runFixture(int argc, char **argv) {
     const bool t1 = !std::strcmp(argv[1], "t1-log") || !std::strcmp(argv[1], "t1-log-original") ||
                     !std::strcmp(argv[1], "t1-no-log") || !std::strcmp(argv[1], "t1-pace-log");
     const bool grid = !std::strcmp(argv[1], "grid-60") || !std::strcmp(argv[1], "grid-240") ||
-                      !std::strcmp(argv[1], "grid-240-log") || !std::strcmp(argv[1], "grid-invalid");
-    check(argc == (t1 || grid || !std::strcmp(argv[1], "substeps-log") ? 3 : scale ? 10 : 2),
+                      !std::strcmp(argv[1], "grid-240-log") || !std::strcmp(argv[1], "grid-invalid") ||
+                      !std::strcmp(argv[1], "grid-invalid-preset");
+    const bool needCapture = t1 || grid || !std::strcmp(argv[1], "substeps-log") ||
+                             !std::strcmp(argv[1], "dynamic-fps");
+    check(argc == (needCapture ? 3 : scale ? 10 : 2),
           "fixture arguments");
     if (!std::strcmp(argv[1], "countdown"))
         checkCountdown();
@@ -1063,7 +1211,7 @@ static int runFixture(int argc, char **argv) {
         checkGrid(240, argv[2]);
     else if (!std::strcmp(argv[1], "grid-240-log"))
         checkGridLog(argv[2]);
-    else if (!std::strcmp(argv[1], "grid-invalid"))
+    else if (!std::strcmp(argv[1], "grid-invalid") || !std::strcmp(argv[1], "grid-invalid-preset"))
         checkGridInvalid(argv[2]);
     else if (!std::strcmp(argv[1], "substeps"))
         checkSubsteps(true);
@@ -1071,6 +1219,14 @@ static int runFixture(int argc, char **argv) {
         checkSubsteps(false);
     else if (!std::strcmp(argv[1], "substeps-log"))
         checkSubstepsLog(argv[2]);
+    else if (!std::strcmp(argv[1], "substep-uncap"))
+        checkSubstepUncap(true);
+    else if (!std::strcmp(argv[1], "substep-uncap-off"))
+        checkSubstepUncap(false);
+    else if (!std::strcmp(argv[1], "dynamic-fps"))
+        checkDynamicFps(argv[2]);
+    else if (!std::strcmp(argv[1], "dynamic-fps-fixed-60"))
+        checkDynamicFpsFixed60();
     else
         check(false, "fixture mode");
     std::puts("PASS native frame time");
