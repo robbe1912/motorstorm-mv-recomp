@@ -1201,15 +1201,21 @@ def reaching_constants(words, successors, entries, reg, block_start):
     def step(address, word, state):
         rv, lv, cv = state
         opcode, rt, ra, rb = fields(word)
-        is_call = (opcode == 18 and (word & 1)) or word == BCTRL
+        # A call is each branch with the link bit: `bl`, a `bc` with LK (`bcl`), and a `bclr`
+        # or `bcctr` with LK (`bclrl`, `bcctrl`). The callee can change LR, CTR and the
+        # volatile registers.
+        is_call = ((opcode in (16, 18, 19) and (word & 1)) or word == BCTRL)
+        # A `bc`, `bclr` or `bcctr` with BO bit 2 clear decrements CTR.
+        decrements_ctr = ((opcode == 16 or (opcode == 19 and ((word >> 1) & 0x3FF) in (16, 528)))
+                          and not (rt & 4))
         nlv, ncv = lv, cv
         if uses_lr:
-            if is_call or (opcode in (16, 19) and (word & 1)):
+            if is_call:
                 nlv = True
             elif _is_mtspr(word, 8):
                 nlv = rv if rt == reg else eval_reg(rt, address)
         if uses_ctr:
-            if is_call or (opcode == 16 and not (rt & 4)):
+            if is_call or decrements_ctr:
                 ncv = True
             elif _is_mtspr(word, 9):
                 ncv = rv if rt == reg else eval_reg(rt, address)
@@ -1500,16 +1506,23 @@ def verify_toc_flow(start_entry, start_init_verified, verified_stubs, direct_edg
         if last_word is not None and falls_through(last_word):
             issues.append((last_addr, "fallthrough past end of executable section"))
 
-    # G2: no .opd entry may lie inside .sceStub.text, and every .opd entry outside the sized
-    # function symbols must lie inside an executable function region whose owner holds the same
-    # TOC (and is seeded as a function entry for the save-slot dataflows).
+    # G2: no .opd entry may lie inside .sceStub.text or inside the TOC init of _start, and
+    # every .opd entry outside the sized function symbols must lie inside an executable
+    # function region whose owner holds the same TOC (and is seeded as a function entry for the
+    # save-slot dataflows).
     start_set = set(starts)
+    # The three instructions after the entry of _start set the TOC. A descriptor that points
+    # into them opens the TOC init to an indirect call.
+    start_init = {start_entry + offset for offset in (4, 8, 12)}
     opd_by_owner = defaultdict(list)
     for entry, toc in sorted(tocs.items()):
         if sce_start <= entry < sce_end:
             issues.append((entry, ".opd entry inside .sceStub.text"))
             continue
         if entry in start_set:
+            continue
+        if entry in start_init:
+            issues.append((entry, ".opd entry inside _start TOC init"))
             continue
         own = owner(entry)
         if (entry & 3) or in_non_exec(entry) or word_at(entry) is None or own is None:
@@ -2644,6 +2657,62 @@ def track_self_test():
         lambda a: 0x10000 if a < 0x20000 else (0x20000 if a < 0x30000 else 0x30000),
         fn_end=lambda fn: {0x10000: 0x10200, 0x20000: 0x20020, 0x30000: 0x30100}[fn],
         x_r1_stores=[0x20000]) == [(0x20000, slot_issue[1])]
+    # The same call for one more X-form store through r1 in .caller (0x20000).
+    def x_store_issues(extra, stores):
+        return verify_toc_flow(
+            0x10000, True, {0x20024: (TOC, OTHER_TOC, 0x30000)}, [stub_edge, good_tail],
+            {0x20020: [stub_edge], 0x30000: [good_tail]}, [0x10000, 0x20000, 0x30000],
+            {0x10000: "._start"}, {0x10000: 0x10200, 0x20000: 0x20020, 0x30000: 0x30100},
+            {0x10000: TOC, 0x20000: TOC, 0x30000: OTHER_TOC}, {0x10000}, (0x40000, 0x40100),
+            {**stub_call, **extra}.get, lambda a: False,
+            lambda a: 0x10000 if a < 0x20000 else (0x20000 if a < 0x30000 else 0x30000),
+            fn_end=lambda fn: {0x10000: 0x10200, 0x20000: 0x20020, 0x30000: 0x30100}[fn],
+            x_r1_stores=stores)
+
+    slot_hit = [(0x20010, slot_issue[1])]
+    li_r10_40 = (14 << 26) | (10 << 21) | 0x40
+    li_r9_30 = (14 << 26) | (9 << 21) | 0x30
+    stdx_r3_r1_r10 = (31 << 26) | (3 << 21) | (1 << 16) | (10 << 11) | (149 << 1)
+    stdx_r3_r1_r9 = (31 << 26) | (3 << 21) | (1 << 16) | (9 << 11) | (149 << 1)
+    stwx_r3_r1_r9 = (31 << 26) | (3 << 21) | (1 << 16) | (9 << 11) | (151 << 1)
+    # BD and LI hold the byte displacement.
+    bt_plus4 = (16 << 26) | (12 << 21) | 4  # no link bit: CTR stays
+    btl_plus4 = bt_plus4 | 1  # conditional call to the next word
+    bl_plus4 = (18 << 26) | 4 | 1  # call to the next word
+    # A conditional call changes CTR: the index from mfctr after `btl` is unknown (E11). The
+    # same words with `bt` pass.
+    ctr_call = {0x20000: li_r9_40, 0x20004: mtctr_r9, 0x20008: btl_plus4,
+                0x2000C: mfctr_r10, 0x20010: stdx_r3_r1_r10}
+    assert x_store_issues(ctr_call, [0x20010]) == slot_hit
+    assert x_store_issues({**ctr_call, 0x20008: bt_plus4}, [0x20010]) == []
+    # A call makes a volatile index register unknown: after `btl` (E12) and after `bl` (E13).
+    volatile_call = {0x20000: li_r10_40, 0x20004: NOP_WORD, 0x20008: btl_plus4,
+                     0x2000C: NOP_WORD, 0x20010: stdx_r3_r1_r10}
+    assert x_store_issues(volatile_call, [0x20010]) == slot_hit
+    assert x_store_issues({**volatile_call, 0x20008: bl_plus4}, [0x20010]) == slot_hit
+    assert x_store_issues({0x20000: li_r10_40, 0x20004: stdx_r3_r1_r10}, [0x20004]) == []
+    # A branch that decrements CTR changes it: `bdnz` (opcode 16) and `bdzlr` (opcode 19).
+    ctr_decrement = {0x20000: li_r9_40, 0x20004: mtctr_r9, 0x20008: (16 << 26) | (16 << 21) | 4,
+                     0x2000C: mfctr_r10, 0x20010: stdx_r3_r1_r10}
+    assert x_store_issues(ctr_decrement, [0x20010]) == slot_hit
+    assert x_store_issues({**ctr_decrement, 0x20000: li_r9_30, 0x20008: (19 << 26) | (18 << 21) | (16 << 1)},
+                          [0x20010]) == slot_hit
+    # The alignment rule needs the four low bits of the index at zero: a multiple of 8 that is
+    # not a multiple of 16 can hit the slot (E08). Four low bits at zero pass (E07).
+    assert x_store_issues({0x20000: (21 << 26) | (3 << 21) | (9 << 16) | (3 << 11) | (28 << 1),
+                           0x20004: stdx_r3_r1_r9}, [0x20004]) == [(0x20004, slot_issue[1])]
+    assert x_store_issues({0x20000: (21 << 26) | (3 << 21) | (9 << 16) | (4 << 11) | (27 << 1),
+                           0x20004: stdx_r3_r1_r9}, [0x20004]) == []
+    # The exact index ends before the slot: a store of 4 bytes at 0x28 hits it (E18). The store
+    # at 0x30 is the next slot.
+    assert x_store_issues({0x20000: li_r9_28, 0x20004: stwx_r3_r1_r9}, [0x20004]) == [
+        (0x20004, slot_issue[1])]
+    assert x_store_issues({0x20000: li_r9_30, 0x20004: stwx_r3_r1_r9}, [0x20004]) == []
+    # A store that only an indirect branch reaches has the state of that branch: the index
+    # register is unknown there after a call.
+    assert x_store_issues({0x20000: (18 << 26) | 8, 0x20004: stdx_r3_r1_r10,
+                           0x20008: li_r10_40, 0x2000C: bl_plus4, 0x20010: BCTR},
+                          [0x20004]) == [(0x20004, slot_issue[1])]
     # Section fallthrough, .opd inside .sceStub.text, and unsized .opd seeding into entries
     assert verify_toc_flow(
         0x10000, True, {0x20024: (TOC, OTHER_TOC, 0x30000)}, [stub_edge, good_tail],
@@ -2663,6 +2732,12 @@ def track_self_test():
         lambda a: 0x10000 if a < 0x20000 else (0x20000 if a < 0x30000 else 0x30000),
         fn_end=lambda fn: {0x10000: 0x10200, 0x20000: 0x20020, 0x30000: 0x30100}[fn]) == [
         (0x40010, ".opd entry inside .sceStub.text")]
+    # G2: an .opd entry inside the TOC init of _start is rejected at each of its three
+    # instructions (E22). The entry of _start itself is a sized start and passes.
+    for entry in (0x10244, 0x10248, 0x1024C):
+        assert tf_check([good_bl, good_tail], tocs={**tf_tocs, entry: TOC}) == [
+            (entry, ".opd entry inside _start TOC init")]
+    assert tf_check([good_bl, good_tail]) == []
     assert verify_toc_flow(
         0x10000, True, {0x20024: (TOC, OTHER_TOC, 0x30000)}, [stub_edge, good_tail],
         {0x20020: [stub_edge], 0x30000: [good_tail]}, [0x10000, 0x20000, 0x30000],
@@ -2974,7 +3049,8 @@ def main():
         words = check_sites(args.elf)
     else:
         print("ELF sites: not compared. Pass --elf ELF for the twelve sites and the readers of the words.")
-    out = ROOT / "build/self-tests/frame-time"
+    # The self-tests and a run with --elf can run at the same time: each has its own directory.
+    out = ROOT / "build/self-tests" / ("frame-time-elf" if args.elf is not None else "frame-time")
     out.mkdir(parents=True, exist_ok=True)
     (out / "ppu_recomp.h").write_text(
         "#pragma once\n#include <cstdint>\n"
@@ -3066,6 +3142,9 @@ def main():
                 ("grid-240", dict(on, MS_FIXED_STEP="240")),
                 ("grid-240-log", dict(on, MS_FIXED_STEP="240", MS_FRAME_TIME_LOG="1")),
                 ("grid-invalid", dict(on, MS_FIXED_STEP="61")),
+                # An invalid value turns the fixed step off, also with the
+                # preset: the explicit value keeps its priority.
+                ("grid-invalid-preset", dict(on, MS_FIXED_STEP="61", MS_DYNAMIC_FPS="1")),
                 ("t1-log", dict(fixed_on, MS_FRAME_TIME_LOG="1")),
                 ("t1-log-original", dict(base, MS_FRAME_TIME_LOG="1")),
                 ("t1-no-log", measured),
@@ -3598,6 +3677,44 @@ def main():
             "fake-clock",
             "constexpr std::uint32_t kSubstepCapUncapBits = 0x7F800000u; // +inf",
             "constexpr std::uint32_t kSubstepCapUncapBits = 0x3F800000u; // 1.0f",
+        ),
+        # The limits of the window are open: 14 ms and 28 ms get the constant of the ELF.
+        "substep-window-includes-14-ms": (
+            "fake-clock",
+            "if (0.014f < t1 && t1 < 0.028f) {",
+            "if (0.014f <= t1 && t1 < 0.028f) {",
+        ),
+        "substep-window-includes-28-ms": (
+            "fake-clock",
+            "if (0.014f < t1 && t1 < 0.028f) {",
+            "if (0.014f < t1 && t1 <= 0.028f) {",
+        ),
+        # A paused frame steps T1 by 0 and stores the words with the time of
+        # the host frame. Without the store the words hold the frame before
+        # the pause.
+        "pause-skips-frame-words": (
+            "fake-clock",
+            "        accumulatorUs = 0;\n"
+            "        if (lastValid) {\n"
+            "            const auto frameUs =\n"
+            "                std::chrono::duration_cast<std::chrono::microseconds>(now - last).count();\n"
+            "            writeFrameWords(frameUs, mode, rate);\n"
+            "        }\n",
+            "        accumulatorUs = 0;\n"
+            "        if (lastValid) {\n"
+            "            const auto frameUs =\n"
+            "                std::chrono::duration_cast<std::chrono::microseconds>(now - last).count();\n"
+            "            (void)frameUs;\n"
+            "        }\n",
+        ),
+        # An invalid MS_FIXED_STEP turns the fixed step off. With the preset
+        # the measured step must stay: the explicit value keeps its priority.
+        "invalid-fixed-step-leaves-preset-grid": (
+            "fake-clock",
+            "                     mode);\n"
+            "        return static_cast<const FixedGrid*>(nullptr);",
+            "                     mode);\n"
+            "        return dynamicFps() ? &kFixedGrids[1] : static_cast<const FixedGrid*>(nullptr);",
         ),
     }
     rejected = []

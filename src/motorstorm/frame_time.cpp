@@ -17,6 +17,8 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#else
+#include <functional>
 #endif
 
 void game_original_game_flow_update(ppu_context*);
@@ -187,6 +189,16 @@ std::chrono::steady_clock::time_point hostTime() {
 #endif
 }
 
+// The identifier of the host thread that calls: the thread id of Windows, or
+// the hash of the thread on the other systems and in the fixture build.
+std::uint64_t hostThreadId() {
+#if defined(_WIN32) && !defined(MOTORSTORM_FRAME_TIME_FIXTURE)
+    return GetCurrentThreadId();
+#else
+    return std::hash<std::thread::id>{}(std::this_thread::get_id());
+#endif
+}
+
 // Microseconds that the frame pacing waited on this thread.
 thread_local std::int64_t pacedUs = 0;
 
@@ -254,8 +266,8 @@ constexpr std::uint32_t kTimerPaused = 0x1Cu;
 
 // One line for each second of the thread that calls the frame function: wall
 // microseconds, the sum of the T1 steps, the number of calls, the fixed-step
-// count, the dropped microseconds and the microseconds of the frame pacing.
-// The first line comes after the first full second.
+// count, the dropped microseconds, the microseconds of the frame pacing and
+// the identifier of the host thread. The first line comes after the first full second.
 void logMainTimer(std::int64_t frameSteps, std::int64_t frameDroppedUs) {
     static thread_local std::chrono::steady_clock::time_point lineStart{};
     static thread_local std::int64_t t1Us = 0;
@@ -286,10 +298,11 @@ void logMainTimer(std::int64_t frameSteps, std::int64_t frameDroppedUs) {
         std::snprintf(substepText, sizeof(substepText), "%d", static_cast<int>(forced + 0.5f));
     }
     std::fprintf(stderr,
-                 "[dt5] t1 wall_us=%lld t1_us=%lld frames=%lld steps=%lld dropped_us=%lld pace_us=%lld substep_k=%s\n",
+                 "[dt5] t1 wall_us=%lld t1_us=%lld frames=%lld steps=%lld dropped_us=%lld pace_us=%lld substep_k=%s tid=%llu\n",
                  static_cast<long long>(wall), static_cast<long long>(t1Us),
                  static_cast<long long>(calls), static_cast<long long>(steps),
-                 static_cast<long long>(droppedUs), static_cast<long long>(pacedTotal), substepText);
+                 static_cast<long long>(droppedUs), static_cast<long long>(pacedTotal), substepText,
+                 static_cast<unsigned long long>(hostThreadId()));
     lineStart = now;
     t1Us = 0;
     calls = 0;

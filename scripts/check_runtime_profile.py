@@ -875,6 +875,19 @@ class ExecutionProfileTests(unittest.TestCase):
         self.assertIsNone(env.get('MS_VEHICLE_SUBSTEP_UNCAP'))
         self.assertIsNone(record['environment'].get('MS_VEHICLE_SUBSTEP_UNCAP'))
 
+    def test_dynamic_fps_rejects_inherited_fixed_step(self):
+        # The preset selects the 240 Hz grid only when MS_FIXED_STEP is unset.
+        with patch.dict(os.environ, {'MS_FIXED_STEP': '0'}):
+            # The message names the preset and the inherited variable.
+            with self.assertRaisesRegex(SystemExit, 'MS_DYNAMIC_FPS=1 preset.*MS_FIXED_STEP'):
+                self.launch('--dynamic-fps', '1')
+        self.assertEqual(self.calls, [])
+        # The rejection is for the preset only: an explicit off launches.
+        with patch.dict(os.environ, {'MS_FIXED_STEP': '0'}):
+            record, env = self.launch('--dynamic-fps', '0')
+        self.assertEqual(env.get('MS_DYNAMIC_FPS'), '0')
+        self.assertEqual(record['environment'].get('MS_DYNAMIC_FPS'), '0')
+
     def check_spu_task_pool(self, mode):
         with patch.dict(os.environ, {'PS3RECOMP_SPU_TASK_POOL': '1'}):
             record, env = self.launch('--spu-task-pool', mode)

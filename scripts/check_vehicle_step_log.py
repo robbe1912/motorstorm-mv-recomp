@@ -301,11 +301,11 @@ OBSERVED = "calls=7/18/14/14/6/7 reads=28\n"
 # counts stay in the line.
 LINE = ("[vstep] wall_us=1200000 frames=3 skip=1 substeps=1/1/0/1/0/0/0/1 pre=6 fixed=3 "
         "n=0/0/0/0/1/2/0/0/0/2/0/0/1/0 vel=6 chassis=5 car=2 bike=3 chassis_max_frame=3 "
-        "pre_dt_ms=12.555/16.700 unit_ms=1.759/2.032\n")
+        "pre_dt_ms=12.555/16.700 unit_ms=1.759/2.032 tid=N\n")
 # Frames 5..7: A, A and B. The counters of the first line are reset.
 NEXT = ("[vstep] wall_us=1200000 frames=3 skip=0 substeps=0/2/0/1/0/0/0/0 pre=8 fixed=4 "
         "n=0/0/0/0/2/2/0/0/0/4/0/0/0/0 vel=8 chassis=8 car=4 bike=4 chassis_max_frame=3 "
-        "pre_dt_ms=12.520/16.700 unit_ms=1.863/2.032\n")
+        "pre_dt_ms=12.520/16.700 unit_ms=1.863/2.032 tid=N\n")
 REJECTED = f"message={MESSAGE}\n"
 CASES = {
     # name: (MS_VEHICLE_STEP_LOG or None, stdout, stderr)
@@ -323,19 +323,21 @@ HOOK_MUTANTS = {
     "line on stdout": [("std::fprintf(stderr,\n                 \"[vstep]",
                         "std::fprintf(stdout,\n                 \"[vstep]")],
     "steps not counted": [("if (logging()) ++frame.substeps;", "")],
-    "velocities not counted": [("if (logging()) ++counts.velocities;", "")],
+    "velocities not counted": [("if (logging()) counts.velocities.fetch_add(1, relaxed);", "")],
     "car calls off the chassis count": [("        ++frame.chassis;\n    }\n    game_original_apply_car_action",
                                         "    }\n    game_original_apply_car_action")],
     "frames not separated": [("frame = Frame{};", "")],
-    "counters not reset": [("counts = Counts{};", "")],
+    "counters not reset": [("    return counter.exchange(T(0), relaxed);",
+                            "    return counter.load(relaxed);")],
     "step without a step counted as frame": [("if (frame.substeps == 0)", "if (frame.chassis == 0)")],
-    "largest chassis count dropped": [("counts.chassis_max = frame.chassis;", "counts.chassis_max = 1;")],
+    "largest chassis count dropped": [("raiseMax(counts.chassis_max, frame.chassis);",
+                                       "counts.chassis_max.store(1, relaxed);")],
     "fixed limit moved": [("constexpr float fixed_limit = 0.01669449f;", "constexpr float fixed_limit = 0.0f;")],
     "another word read": [("vm_read32(action + count_offset)", "vm_read32(action + count_offset + 8)")],
     "action register read after the call": [("const std::uint64_t action = context->gpr[3];",
                                              "const std::uint64_t action = context->gpr[3] * 0;")],
     "last bucket closed": [(": size - 1]", ": 0]")],
-    "mean over another count": [("counts.dt_sum / static_cast<double>(counts.pre)", "counts.dt_sum / 4.0")],
+    "mean over another count": [("dtSum / static_cast<double>(pre)", "dtSum / 4.0")],
     "update observed when off": [(OFF_UPDATE, "")],
     "count read when off": [(OFF_PRE, "")],
 }
@@ -365,7 +367,8 @@ def compile_command(compiler, msvc, work, exe, include, sources, syntax_only):
 
 
 def failing_cases(exe, environment):
-    """Return the names of the cases that fail."""
+    """Return the names of the cases that fail. The identifier of the host
+    thread changes with each run: the comparison reads it as N."""
     failed = []
     for name, (value, out, err) in CASES.items():
         child = dict(environment)
@@ -373,7 +376,8 @@ def failing_cases(exe, environment):
         if value is not None:
             child[VARIABLE] = value
         run = subprocess.run([str(exe)], env=child, capture_output=True, text=True, timeout=30)
-        if (run.returncode, run.stdout, run.stderr) != (0, out, err):
+        error = re.sub(r" tid=\d+", " tid=N", run.stderr)
+        if (run.returncode, run.stdout, error) != (0, out, err):
             failed.append(name)
     return failed
 
