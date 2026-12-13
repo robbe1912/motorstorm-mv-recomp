@@ -3114,6 +3114,7 @@ def main():
     on.pop("MS_VEHICLE_SUBSTEPS", None)
     on.pop("MS_DYNAMIC_FPS", None)
     on.pop("MS_VEHICLE_SUBSTEP_UNCAP", None)
+    on.pop("MS_VEHICLE_SUBSTEP_ROUND", None)
     # The death cam switch and log of frame_time.cpp have their own check.
     for name in ("MS_DEATH_CAM_LOG", "MS_DEATH_CAM_SLOWMO"):
         on.pop(name, None)
@@ -3158,6 +3159,8 @@ def main():
                 ("dynamic-fps-fixed-60", dict(on, MS_DYNAMIC_FPS="1", MS_FIXED_STEP="1")),
                 ("substeps-off", dict(on, MS_DYNAMIC_FPS="1", MS_VEHICLE_SUBSTEPS="0")),
                 ("substep-uncap-off", dict(on, MS_DYNAMIC_FPS="1", MS_VEHICLE_SUBSTEP_UNCAP="0")),
+                ("substep-round", dict(on, MS_VEHICLE_SUBSTEP_ROUND="1")),
+                ("substep-round-forced", dict(on, MS_VEHICLE_SUBSTEPS="8", MS_VEHICLE_SUBSTEP_ROUND="1")),
                 ("scale", on),
             ),
         ),
@@ -3226,6 +3229,7 @@ def main():
         ("MS_VEHICLE_SUBSTEPS", "7", fake, "must be 0 or 8"),
         ("MS_DYNAMIC_FPS", "2", fake, "must be 0 or 1"),
         ("MS_VEHICLE_SUBSTEP_UNCAP", "2", fake, "must be 0 or 1"),
+        ("MS_VEHICLE_SUBSTEP_ROUND", "2", fake, "must be 0 or 1"),
     ):
         invalid = subprocess.run(
             arguments, env=dict(invalid_env, **{name: value}), capture_output=True
@@ -3661,12 +3665,12 @@ def main():
             "    }();\n"
             "    return value;\n"
             "}\n\n"
-            "// GOT 0xE915B0.",
+            "// MS_VEHICLE_SUBSTEP_ROUND=1",
             "        return mode && std::strcmp(mode, \"0\") != 0;\n"
             "    }();\n"
             "    return value;\n"
             "}\n\n"
-            "// GOT 0xE915B0.",
+            "// MS_VEHICLE_SUBSTEP_ROUND=1",
         ),
         "substep-uncap-on-by-default": (
             "fake-clock",
@@ -3716,6 +3720,31 @@ def main():
             "                     mode);\n"
             "        return dynamicFps() ? &kFixedGrids[1] : static_cast<const FixedGrid*>(nullptr);",
         ),
+        "round-removed": (
+            "fake-clock",
+            "    } else if (vehicleSubstepRound()) {\n",
+            "    } else if (false && vehicleSubstepRound()) {\n",
+        ),
+        "round-floor": (
+            "fake-clock",
+            "const int count = std::max(1, static_cast<int>(std::floor(half * 480.0f + 0.5f)));",
+            "const int count = std::max(1, static_cast<int>(std::floor(half * 480.0f)));",
+        ),
+        "round-plus-quarter": (
+            "fake-clock",
+            "const float k = (static_cast<float>(count) - 0.25f) / half;",
+            "const float k = (static_cast<float>(count) + 0.25f) / half;",
+        ),
+        "round-writes-on-zero-half": (
+            "fake-clock",
+            "if (std::isfinite(half) && half > 0.0f) {",
+            "if (std::isfinite(half) && half >= 0.0f) {",
+        ),
+        "round-overrides-forced": (
+            "fake-clock",
+            "    } else if (vehicleSubstepRound()) {\n",
+            "    }\n    if (vehicleSubstepRound()) {\n",
+        ),
     }
     rejected = []
     for name, (variant, before, after) in mutations.items():
@@ -3725,6 +3754,31 @@ def main():
         failures, _, _ = check(mutant, variant, name)
         assert any(failures), name
         rejected.append(name)
+    run_py = ROOT / "scripts" / "run.py"
+    run_text = run_py.read_text(encoding="utf-8")
+    opt_before = "ap.add_argument('--vehicle-substep-round',choices=('0','1'),default=None,"
+    opt_after = "ap.add_argument('--vehicle-substep-round',choices=('0','1'),required=True,"
+    assert run_text.count(opt_before) == 1, "round-option-required"
+    assert "default=None" in opt_before, "round-option-required"
+    mutated_run = out / "run_round_option_required.py"
+    mutated_run.write_text(run_text.replace(opt_before, opt_after), encoding="utf-8")
+    probe = subprocess.run(
+        [
+            __import__("sys").executable,
+            "-c",
+            "import importlib.util, sys; "
+            f"sys.path.insert(0, {str(ROOT / 'scripts')!r}); "
+            f"spec = importlib.util.spec_from_file_location('run_mut', {str(mutated_run)!r}); "
+            "mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod); "
+            "sys.argv = ['run.py']; mod.main()",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert probe.returncode != 0 and "--vehicle-substep-round" in (probe.stdout + probe.stderr), (
+        "round-option-required"
+    )
+    rejected.append("round-option-required")
     report = dict(
         commands=commands,
         cases=results,
@@ -3742,6 +3796,10 @@ def main():
     grid = next(case for case in results if case["mode"] == "grid-240")
     for line in grid["stdout"].splitlines():
         if line.startswith("grid 240: "):
+            print(line)
+    subround = next(case for case in results if case["mode"] == "substep-round")
+    for line in subround["stdout"].splitlines():
+        if line.startswith("round-table "):
             print(line)
     print(
         "PASS native frame time: step mode of T1, countdown, ticker words by the mode "

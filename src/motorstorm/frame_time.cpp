@@ -5,6 +5,7 @@
 #include "ppu_recomp.h"
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -117,6 +118,19 @@ bool vehicleSubstepUncap() {
         if (mode && std::strcmp(mode, "0") && std::strcmp(mode, "1"))
             throw std::runtime_error("MS_VEHICLE_SUBSTEP_UNCAP must be 0 or 1");
         return mode ? std::strcmp(mode, "0") != 0 : dynamicFps();
+    }();
+    return value;
+}
+
+// MS_VEHICLE_SUBSTEP_ROUND=1 writes k = (count - 0.25f) / half to GOT 0xE915B8
+// so applyActionPreUpdate picks the nearest integer count to half x 480.0f.
+// Not part of MS_DYNAMIC_FPS=1. Default 0 (off).
+bool vehicleSubstepRound() {
+    static const bool value = [] {
+        const char* mode = std::getenv("MS_VEHICLE_SUBSTEP_ROUND");
+        if (mode && std::strcmp(mode, "0") && std::strcmp(mode, "1"))
+            throw std::runtime_error("MS_VEHICLE_SUBSTEP_ROUND must be 0 or 1");
+        return mode && std::strcmp(mode, "0") != 0;
     }();
     return value;
 }
@@ -419,6 +433,15 @@ void writeFrameWords(std::int64_t frameUs, std::uint32_t mode, float rate) {
         }
         substepBits = substep;
         vm_write32(kSubstepWord, substep ? substep : kSubstepMultiplierBits);
+    } else if (vehicleSubstepRound()) {
+        const float half = 0.5f * t1;
+        if (std::isfinite(half) && half > 0.0f) {
+            const int count = std::max(1, static_cast<int>(std::floor(half * 480.0f + 0.5f)));
+            const float k = (static_cast<float>(count) - 0.25f) / half;
+            std::uint32_t roundBits = 0;
+            std::memcpy(&roundBits, &k, sizeof(roundBits));
+            vm_write32(kSubstepWord, roundBits);
+        }
     }
 }
 

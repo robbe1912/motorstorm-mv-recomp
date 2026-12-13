@@ -1158,6 +1158,90 @@ static void checkDynamicFps(const char *capture) {
     }
 }
 
+// MS_VEHICLE_SUBSTEP_ROUND=1 writes k = (count - 0.25f) / half for the nearest
+// integer count to half x 480.0f. Checks each FPS of the table, stock vs round
+// at 59 and 60 FPS, and no write when half <= 0.
+static void checkSubstepRound(bool forced) {
+    resetFrame(16666);
+    store<4>(modeStepMode, 1);
+    stepMainTimer = true;
+    callApplication();
+    auto guestStep = [](float half, float k) -> std::pair<int, float> {
+        const float p = half * k;
+        int c = static_cast<int>(p);
+        if (p - static_cast<float>(c) != 0.0f)
+            c += 1;
+        return {c, half / static_cast<float>(c)};
+    };
+    if (forced) {
+        fakeTime += std::chrono::microseconds(16667);
+        t1StepUs = 16667;
+        callApplication();
+        const std::uint32_t word = load<4>(substepWord);
+        const float half = 0.5f * static_cast<float>(16667 * 1e-6);
+        const auto [c, unit] = guestStep(half, bitsFloat(word));
+        (void)unit;
+        check(written.count(substepWord) && c == 8,
+              "substep-round + MS_VEHICLE_SUBSTEPS=8: forced multiplier keeps priority");
+        return;
+    }
+    struct Row {
+        int fps;
+        std::uint64_t frameUs;
+        int expectedCount;
+    };
+    static const Row rows[] = {
+        {30, 33333, 8},
+        {40, 25000, 6},
+        {45, 22222, 5},
+        {48, 20833, 5},
+        {50, 20000, 5},
+        {55, 18182, 4},
+        {59, 16949, 4},
+        {60, 16667, 4},
+        {80, 12500, 3},
+    };
+    const float u0 = 1.0f / 480.0f;
+    for (const auto &row : rows) {
+        written.erase(substepWord);
+        fakeTime += std::chrono::microseconds(row.frameUs);
+        t1StepUs = row.frameUs;
+        callApplication();
+        check(written.count(substepWord), "substep-round: writes GOT 0xE915B8");
+        const std::uint32_t word = load<4>(substepWord);
+        const float half = 0.5f * static_cast<float>(static_cast<double>(row.frameUs) * 1e-6);
+        const float k = bitsFloat(word);
+        const auto [c, unit] = guestStep(half, k);
+        check(c == row.expectedCount, "substep-round: guest count matches nearest unit");
+        const float expectedUnit = half / static_cast<float>(row.expectedCount);
+        check(std::fabs(unit - expectedUnit) < 1e-7f, "substep-round: guest unit matches half / count");
+        const double errPct = (static_cast<double>(unit) - static_cast<double>(u0)) / static_cast<double>(u0) * 100.0;
+        const int callsPerSec = 2 * c * row.fps;
+        std::printf("round-table fps=%d half_ms=%.4f count=%d unit_ms=%.4f err_pct=%+.2f calls_s=%d k_hex=0x%08X\n",
+                    row.fps, static_cast<double>(half) * 1000.0, c, static_cast<double>(unit) * 1000.0,
+                    errPct, callsPerSec, word);
+    }
+    // Stock 479.2f at 60 FPS gives 4; at 59 FPS stock gives 5 while round gives 4.
+    const float half60 = 0.5f * static_cast<float>(16667 * 1e-6);
+    const float half59 = 0.5f * static_cast<float>(16949 * 1e-6);
+    check(guestStep(half60, bitsFloat(substepConstant)).first == 4,
+          "substep-round: stock 479.2f at 60 FPS gives 4");
+    check(guestStep(half59, bitsFloat(substepConstant)).first == 5,
+          "substep-round: stock 479.2f at 59 FPS gives 5");
+    // half == 0: no write.
+    written.erase(substepWord);
+    t1StepUs = 0;
+    callApplication();
+    check(!written.count(substepWord), "substep-round: half == 0 writes no word");
+    // half < 0: no write.
+    written.erase(substepWord);
+    store<4>(mode + 0x14, 0xBF800000u); // rate = -1.0f
+    fakeTime += std::chrono::microseconds(16667);
+    t1StepUs = 16667;
+    callApplication();
+    check(!written.count(substepWord), "substep-round: half < 0 writes no word");
+}
+
 // MS_FIXED_STEP=1 with MS_DYNAMIC_FPS=1: the 60 Hz grid wins.
 static void checkDynamicFpsFixed60() {
     resetFrame(16666);
@@ -1227,6 +1311,10 @@ static int runFixture(int argc, char **argv) {
         checkDynamicFps(argv[2]);
     else if (!std::strcmp(argv[1], "dynamic-fps-fixed-60"))
         checkDynamicFpsFixed60();
+    else if (!std::strcmp(argv[1], "substep-round"))
+        checkSubstepRound(false);
+    else if (!std::strcmp(argv[1], "substep-round-forced"))
+        checkSubstepRound(true);
     else
         check(false, "fixture mode");
     std::puts("PASS native frame time");
