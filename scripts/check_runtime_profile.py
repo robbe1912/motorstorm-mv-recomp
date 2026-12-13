@@ -589,6 +589,28 @@ class ExecutionProfileTests(unittest.TestCase):
         self.assertIsNone(env.get('MS_VEHICLE_SUBSTEP_UNCAP'))
         self.assertIsNone(record['environment'].get('MS_VEHICLE_SUBSTEP_UNCAP'))
 
+    def check_vehicle_substep_round(self, value, expected):
+        with patch.dict(os.environ, {'MS_VEHICLE_SUBSTEP_ROUND': '1'}):
+            record, env = self.launch('--vehicle-substep-round', value)
+        self.assertEqual(env.get('MS_VEHICLE_SUBSTEP_ROUND'), expected)
+        self.assertEqual(record['environment'].get('MS_VEHICLE_SUBSTEP_ROUND'), expected)
+
+    def test_vehicle_substep_round_default_clears_inherited_switch(self):
+        with patch.dict(os.environ, {'MS_VEHICLE_SUBSTEP_ROUND': '1'}):
+            record, env = self.launch()
+        self.assertIsNone(env.get('MS_VEHICLE_SUBSTEP_ROUND'))
+        self.assertIsNone(record['environment'].get('MS_VEHICLE_SUBSTEP_ROUND'))
+
+    def test_vehicle_substep_round_zero_is_exported(self):
+        self.check_vehicle_substep_round('0', '0')
+
+    def test_vehicle_substep_round_one(self):
+        self.check_vehicle_substep_round('1', '1')
+
+    def test_vehicle_substep_round_rejects_two(self):
+        with self.assertRaises(SystemExit):
+            self.launch('--vehicle-substep-round', '2')
+
     def check_ppu_wait_profile(self, options):
         with patch.dict(os.environ, {'PPU_WAIT_PROFILE': '1'}):
             record, env = self.launch(*options)

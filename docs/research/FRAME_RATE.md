@@ -120,6 +120,28 @@ Two opt-in levers combine the 240 Hz grid, mode 8 and the sub-step uncap:
   taken, so `count = ceil(half x 479.2)` runs below 30 FPS too. The Havok
   step clamp (`0.050847456 s`, bits `0x3D50456C`) stays unchanged and bounds
   the count at 13 (unit 1.956 ms) for a measured step above 50.85 ms.
+- `MS_VEHICLE_SUBSTEP_ROUND=1` (launcher `--vehicle-substep-round 1`, default
+  `0`, not part of `MS_DYNAMIC_FPS=1`): writes `k = (count - 0.25f) / half` to
+  GOT `0xE915B8` on each frame, with
+  `count = max(1, (int)floorf(half x 480.0f + 0.5f))`. The guest computes
+  `ceil(half x k) = count` and `unit = half / count`. The switch applies only
+  while `MS_VEHICLE_SUBSTEPS=8` is off; the forced multiplier keeps priority.
+  When `half <= 0` or not finite, the wrapper writes nothing.
+
+Fixture table for `MS_VEHICLE_SUBSTEP_ROUND=1` (`u0 = 1 / 480 s = 2.0833 ms`,
+`calls/s = 2 x count x FPS`):
+
+| FPS | half (ms) | count | unit (ms) | unit error | calls/s | GOT `0xE915B8` |
+|---:|---:|---:|---:|---:|---:|---|
+| 30 | 16.6665 | 8 | 2.0833 | -0.00 % | 480 | `0x43E88098` |
+| 40 | 12.5000 | 6 | 2.0833 | +0.00 % | 480 | `0x43E60000` |
+| 45 | 11.1110 | 5 | 2.2222 | +6.67 % | 450 | `0x43D5C08D` |
+| 48 | 10.4165 | 5 | 2.0833 | -0.00 % | 480 | `0x43E400EF` |
+| 50 | 10.0000 | 5 | 2.0000 | -4.00 % | 500 | `0x43ED8000` |
+| 55 | 9.0910 | 4 | 2.2728 | +9.09 % | 440 | `0x43CE3F79` |
+| 59 | 8.4745 | 4 | 2.1186 | +1.69 % | 472 | `0x43DD4083` |
+| 60 | 8.3335 | 4 | 2.0834 | +0.00 % | 480 | `0x43E0FEDA` |
+| 80 | 6.2500 | 3 | 2.0833 | +0.00 % | 480 | `0x43DC0000` |
 
 Measured on 2026-12-13 (two runs per arm, ride seconds at time rate 1.0, from
 the `[vstep]` lines of `MS_VEHICLE_STEP_LOG=1` and `frames.csv`):
@@ -150,3 +172,4 @@ open.
 | Vehicle sub-step count of the console at each step of T1 from 14 ms to 28 ms (experimental): the wrapper stores the multiplier in GOT `0xE915B8` | `MS_VEHICLE_SUBSTEPS` (`0` or `8`), launcher `--vehicle-substeps 8` | `0` (off) | `src/motorstorm/frame_time.cpp`, `scripts/fixtures/frame_time_fixture.cpp`, `scripts/check_frame_time.py`, `scripts/run.py` |
 | Dynamic FPS preset: selects the 240 Hz grid, vehicle sub-step mode 8 and vehicle sub-step uncap unless overridden | `MS_DYNAMIC_FPS` (`0` or `1`), launcher `--dynamic-fps 1` | `0` (off) | `src/motorstorm/frame_time.cpp`, `scripts/fixtures/frame_time_fixture.cpp`, `scripts/check_frame_time.py`, `scripts/run.py` |
 | Vehicle sub-step uncap below 30 FPS: stores `+inf` (`0x7F800000`) in GOT `0xE915B0` once | `MS_VEHICLE_SUBSTEP_UNCAP` (`0` or `1`), launcher `--vehicle-substep-uncap 1` | `0` (off) | `src/motorstorm/frame_time.cpp`, `scripts/fixtures/frame_time_fixture.cpp`, `scripts/check_frame_time.py`, `scripts/run.py` |
+| Vehicle sub-step count by nearest unit: stores `(count - 0.25f) / half` in GOT `0xE915B8` while `MS_VEHICLE_SUBSTEPS=8` is off | `MS_VEHICLE_SUBSTEP_ROUND` (`0` or `1`), launcher `--vehicle-substep-round 1` | `0` (off) | `src/motorstorm/frame_time.cpp`, `scripts/fixtures/frame_time_fixture.cpp`, `scripts/check_frame_time.py`, `scripts/run.py` |

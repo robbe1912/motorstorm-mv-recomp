@@ -608,6 +608,19 @@ switch in `environment`. Runs `ph11`, `ph12`, `ph31` and `ph32` use
 `python scripts/check_frame_time.py` check the handling of the two levers. The
 240 Hz grid becomes a default only after the visual check of the owner.
 
+`MS_VEHICLE_SUBSTEP_ROUND` selects the nearest integer sub-step count to
+`half x 480.0f` instead of the stock ceiling (`ceil(half x 479.2)`). The
+default is off (`0` or unset). It is not part of `MS_DYNAMIC_FPS=1`. With
+`MS_VEHICLE_SUBSTEP_ROUND=1` (launcher `--vehicle-substep-round 1`), the
+wrapper writes `k = (count - 0.25f) / half` to GOT `0xE915B8` on each frame,
+with `count = max(1, (int)floorf(half x 480.0f + 0.5f))`. The switch applies
+only while `MS_VEHICLE_SUBSTEPS=8` is off: the forced multiplier keeps
+priority. When `half` is less than or equal to 0 or not finite, the wrapper
+writes nothing. Another value stops the run with
+`MS_VEHICLE_SUBSTEP_ROUND must be 0 or 1`. `launch.json` records the exported
+value in `environment`. The `[vstep]` line of `MS_VEHICLE_STEP_LOG=1` shows
+the resulting `n` buckets and `unit_ms`.
+
 `python scripts/check_frame_time.py` checks the step mode of T1, the countdown,
 the five words, the three 1/30 s words, the accelerator ramp, the UI step rule
 with forced frame times at both baselines, the base arm, the T1 log, the
