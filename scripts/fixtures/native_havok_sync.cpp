@@ -34,6 +34,10 @@ void motorstorm_havok_mutex_spu_unlock(spu_context* ctx);
 
 namespace {
 
+#ifndef MS_HAVOK_SYNC_REPORT_INTERVAL_NS
+#define MS_HAVOK_SYNC_REPORT_INTERVAL_NS 10000000000LL
+#endif
+
 constexpr std::uint32_t kGuestMemSize = 0x00400000u;  // 4 MiB guest RAM fixture.
 constexpr std::uint32_t kCellOk = 0u;
 constexpr std::uint32_t kCellSyncErrorAlign = 0x80410110u;
@@ -1021,6 +1025,159 @@ void run_benchmark() {
         sem_median_us, mutex_median_us);
 }
 
+void wait_until_steady(std::chrono::steady_clock::time_point target) {
+    for (;;) {
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= target) break;
+        const auto remaining = target - now;
+        if (remaining > std::chrono::milliseconds(2)) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        } else {
+            std::this_thread::yield();
+        }
+    }
+}
+
+void test_zero_disabled_mode() {
+    MotorstormHavokSyncCounts c{};
+    motorstorm_havok_sync_counts(&c);
+    check(c.ppu_acq == 0u && c.ppu_park == 0u && c.ppu_rel == 0u &&
+          c.spu_acq == 0u && c.spu_park == 0u && c.spu_rel == 0u &&
+          c.spu_lock == 0u && c.spu_unlock == 0u && c.fallbacks == 0u,
+          "zero-disabled: all counts zero");
+}
+
+void test_periodic_reporting() {
+    reset_guest();
+
+    const std::uint32_t sem_obj = 0x00080000u;
+    const std::uint32_t sem_ea = 0x00080080u;
+    guest_write_be32(sem_obj + 4u, sem_ea);
+    guest_write_be32(sem_ea, 100u);
+
+    const std::int64_t interval_ns = static_cast<std::int64_t>(MS_HAVOK_SYNC_REPORT_INTERVAL_NS);
+    const auto step = std::chrono::nanoseconds(interval_ns) + std::chrono::milliseconds(5);
+
+    // Call 1 fires the n == 1 report and arms next_report_ns; call 2 passes 2 rapidly.
+    ppu_context ctx = make_ppu_ctx(sem_obj);
+    motorstorm_havok_sem_ppu_acquire(&ctx);
+    motorstorm_havok_sem_ppu_acquire(&ctx);
+
+    // Periodic call 1 at n == 3 (not a power of two), then rapid call at n == 4.
+    wait_until_steady(std::chrono::steady_clock::now() + step);
+    motorstorm_havok_sem_ppu_acquire(&ctx);
+    motorstorm_havok_sem_ppu_acquire(&ctx);
+
+    // Periodic calls 2..4 at n == 5, 6, 7 (none is a power of two).
+    for (int i = 0; i < 3; ++i) {
+        wait_until_steady(std::chrono::steady_clock::now() + step);
+        motorstorm_havok_sem_ppu_acquire(&ctx);
+    }
+
+    MotorstormHavokSyncCounts c{};
+    motorstorm_havok_sync_counts(&c);
+    check(c.ppu_acq == 7u, "periodic: expected 7 ppu_acq calls");
+    std::fprintf(stdout, "SUMMARY ppu_acq=%llu failed=%d\n",
+        static_cast<unsigned long long>(c.ppu_acq), g_failures);
+    std::fflush(stdout);
+    std::fflush(stderr);
+    // Exit without running atexit so the test verifies periodic reports alone.
+    std::_Exit(g_failures == 0 ? 0 : 1);
+}
+
+void test_periodic_contention() {
+    reset_guest();
+
+    const std::int64_t interval_ns = static_cast<std::int64_t>(MS_HAVOK_SYNC_REPORT_INTERVAL_NS);
+    const unsigned hw = std::thread::hardware_concurrency();
+    const unsigned num_threads = (hw >= 4u) ? (hw > 8u ? 8u : hw) : 4u;
+    constexpr int kRounds = 20;
+
+    // Prime state with one call (spu_lock == 1 fires n == 1 and arms next_report_ns).
+    SpuHarness prime;
+    prime.init(0x00014000u);
+    prime.ctx.gpr[3]._u32[0] = 0u;
+    prime.ctx.gpr[3]._u32[1] = 0u;
+    motorstorm_havok_mutex_spu_lock(&prime.ctx);
+
+    std::atomic<int> phase{0};
+    std::atomic<unsigned> arrived{0};
+    std::atomic<unsigned> done{0};
+
+    std::vector<std::thread> workers;
+    workers.reserve(num_threads);
+    for (unsigned t = 0; t < num_threads; ++t) {
+        workers.emplace_back([&]() {
+            SpuHarness spu;
+            spu.init(0x00014000u);
+            for (int r = 0; r < kRounds; ++r) {
+                const int gather = 2 * r + 1;
+                const int launch = 2 * r + 2;
+                while (phase.load(std::memory_order_acquire) < gather) {
+                    std::this_thread::yield();
+                }
+                arrived.fetch_add(1, std::memory_order_acq_rel);
+                unsigned spins = 0u;
+                while (phase.load(std::memory_order_acquire) < launch) {
+                    if (++spins >= 1024u) {
+                        std::this_thread::yield();
+                        spins = 0u;
+                    }
+                }
+                // Null EA returns through count_checkpoint without taking g_lockline_mutex,
+                // so all threads enter periodic_report_due in parallel.
+                spu.ctx.gpr[3]._u32[0] = 0u;
+                spu.ctx.gpr[3]._u32[1] = 0u;
+                motorstorm_havok_mutex_spu_lock(&spu.ctx);
+                done.fetch_add(1, std::memory_order_acq_rel);
+            }
+        });
+    }
+
+    std::int64_t max_allowed_periodic = 0;
+    auto prev_end = std::chrono::steady_clock::now();
+    for (int r = 0; r < kRounds; ++r) {
+        const int gather = 2 * r + 1;
+        const int launch = 2 * r + 2;
+        const auto due_at = prev_end + std::chrono::nanoseconds(interval_ns)
+                            + std::chrono::milliseconds(3);
+        wait_until_steady(due_at);
+        arrived.store(0u, std::memory_order_relaxed);
+        done.store(0u, std::memory_order_relaxed);
+        phase.store(gather, std::memory_order_release);
+        while (arrived.load(std::memory_order_acquire) < num_threads) {
+            std::this_thread::yield();
+        }
+        const auto t_before = std::chrono::steady_clock::now();
+        phase.store(launch, std::memory_order_release);
+        while (done.load(std::memory_order_acquire) < num_threads) {
+            std::this_thread::yield();
+        }
+        const auto t_after = std::chrono::steady_clock::now();
+        prev_end = t_after;
+        std::int64_t round_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+            t_after - t_before).count();
+        if (round_ns < 0) round_ns = 0;
+        max_allowed_periodic += 1 + (round_ns / interval_ns);
+    }
+
+    for (auto& w : workers) w.join();
+
+    MotorstormHavokSyncCounts c{};
+    motorstorm_havok_sync_counts(&c);
+    const std::uint64_t expected_locks = 1u + static_cast<std::uint64_t>(kRounds) * num_threads;
+    check(c.spu_lock == expected_locks, "periodic-contention: exact spu_lock count");
+    std::fprintf(stdout,
+        "CONTENTION rounds=%d threads=%u spu_lock=%llu max_periodic=%lld failed=%d\n",
+        kRounds, num_threads,
+        static_cast<unsigned long long>(c.spu_lock),
+        static_cast<long long>(max_allowed_periodic),
+        g_failures);
+    std::fflush(stdout);
+    std::fflush(stderr);
+    std::_Exit(g_failures == 0 ? 0 : 1);
+}
+
 }  // namespace
 
 // Runtime globals and hooks supplied by the fixture.
@@ -1143,6 +1300,19 @@ int main(int argc, char** argv) {
     if (std::strcmp(mode, "reference") == 0) {
         test_reference_mode();
         std::fprintf(stdout, "SUMMARY failed=%d\n", g_failures);
+        return g_failures == 0 ? 0 : 1;
+    }
+    if (std::strcmp(mode, "zero-disabled") == 0) {
+        test_zero_disabled_mode();
+        std::fprintf(stdout, "SUMMARY failed=%d\n", g_failures);
+        return g_failures == 0 ? 0 : 1;
+    }
+    if (std::strcmp(mode, "periodic") == 0) {
+        test_periodic_reporting();
+        return g_failures == 0 ? 0 : 1;
+    }
+    if (std::strcmp(mode, "periodic-contention") == 0) {
+        test_periodic_contention();
         return g_failures == 0 ? 0 : 1;
     }
     if (std::strcmp(mode, "switch") == 0) {

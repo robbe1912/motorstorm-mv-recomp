@@ -764,9 +764,12 @@ lifted functions. The launcher sets `MS_NATIVE_HAVOK_SYNC` and records it in
 `launch.json`. Mode `1` requires a build with `native_havok_sync`. Without
 that build, the launcher stops and starts no process.
 
-When active, the adapter prints counters to `native.err` at power-of-2
-checkpoints and at exit:
+When active, the adapter prints counters to `native.err` at the first
+checkpoint, at power-of-two checkpoints from `2^16`, every 10 s on a steady
+clock, and at normal exit:
 `[native-havok-sync] ppu_acq=A ppu_park=B ppu_rel=C spu_acq=D spu_park=E spu_rel=F spu_lock=G spu_unlock=H fallbacks=K`.
+The steady-clock interval ensures timed runs stopped with `TerminateProcess`
+still record counter progress.
 Details are in [Native Havok synchronization](NATIVE_GAME.md#native-havok-synchronization).
 
 `python scripts/check_native_havok_sync.py` checks the launcher lines, the

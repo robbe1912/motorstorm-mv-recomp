@@ -8,10 +8,16 @@
 #endif
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
+
+#ifndef MS_HAVOK_SYNC_REPORT_INTERVAL_NS
+#define MS_HAVOK_SYNC_REPORT_INTERVAL_NS 10000000000LL
+#endif
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -29,7 +35,6 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 #else
-#include <chrono>
 #include <sched.h>
 #include <thread>
 #endif
@@ -81,6 +86,11 @@ struct State {
     std::atomic<std::uint64_t> fallbacks{0};
 
     static constexpr std::uint64_t kReportMinCheckpoint = 1ull << 16;
+    static constexpr std::int64_t kReportIntervalNs =
+        static_cast<std::int64_t>(MS_HAVOK_SYNC_REPORT_INTERVAL_NS);
+    static constexpr std::int64_t kUnsetReportNs = std::numeric_limits<std::int64_t>::min();
+
+    alignas(64) std::atomic<std::int64_t> next_report_ns{kUnsetReportNs};
 
     State() {
         const char* mode = std::getenv("MS_NATIVE_HAVOK_SYNC");
@@ -120,6 +130,7 @@ struct State {
             static_cast<unsigned long long>(s.spu_lock.load(std::memory_order_relaxed)),
             static_cast<unsigned long long>(s.spu_unlock.load(std::memory_order_relaxed)),
             static_cast<unsigned long long>(s.fallbacks.load(std::memory_order_relaxed)));
+        std::fflush(stderr);
     }
 };
 
@@ -128,9 +139,40 @@ State& state() {
     return value;
 }
 
+inline std::int64_t steady_clock_ns() {
+    return static_cast<std::int64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+
+// Monotonic periodic schedule: lazily arm next_report_ns to now + interval on
+// the first checkpoint, then advance to now + interval via CAS when reached so
+// an idle pause produces one report on resume instead of a catch-up burst.
+inline bool periodic_report_due(State& current) {
+    if constexpr (State::kReportIntervalNs <= 0) return false;
+    std::int64_t next = current.next_report_ns.load(std::memory_order_relaxed);
+    const std::int64_t now = steady_clock_ns();
+    if (next == State::kUnsetReportNs) {
+        const std::int64_t first_due = now + State::kReportIntervalNs;
+        if (current.next_report_ns.compare_exchange_strong(
+                next, first_due, std::memory_order_acq_rel, std::memory_order_relaxed)) {
+            return false;
+        }
+    }
+    if (now < next) return false;
+    const std::int64_t updated = now + State::kReportIntervalNs;
+    return current.next_report_ns.compare_exchange_strong(
+        next, updated, std::memory_order_acq_rel, std::memory_order_relaxed);
+}
+
 inline void count_checkpoint(std::atomic<std::uint64_t>& counter) {
     const std::uint64_t n = counter.fetch_add(1, std::memory_order_relaxed) + 1u;
-    if ((n == 1u || (n >= State::kReportMinCheckpoint && (n & (n - 1u)) == 0u)) && state().enabled) {
+    State& current = state();
+    if (!current.enabled) return;
+    const bool count_due =
+        (n == 1u || (n >= State::kReportMinCheckpoint && (n & (n - 1u)) == 0u));
+    const bool time_due = periodic_report_due(current);
+    if (count_due || time_due) {
         State::report();
     }
 }

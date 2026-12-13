@@ -221,7 +221,7 @@ def rejects(texts, audit_fn, mutants):
     return rejected
 
 
-# 3. Adapter source mutants (10 mutants covering all 8 required classes + extras).
+# 3. Adapter source mutants (12 mutants covering all required classes + periodic reporting).
 ADAPTER_MUTANTS = {
     "dropped-lockline-lock": [
         ("    spu_lockline_lock();\n", ""),
@@ -261,7 +261,23 @@ ADAPTER_MUTANTS = {
         ("    ctx->gpr[3]._u32[1] = value;\n    ctx->gpr[3]._u32[2] = value;\n    ctx->gpr[3]._u32[3] = value;\n",
          "    ctx->gpr[3]._u32[1] = 0u;\n    ctx->gpr[3]._u32[2] = 0u;\n    ctx->gpr[3]._u32[3] = 0u;\n"),
     ],
+    "dropped-periodic-report": [
+        ("    const bool time_due = periodic_report_due(current);\n    if (count_due || time_due) {\n",
+         "    if (count_due) {\n"),
+    ],
+    "dropped-periodic-cas-guard": [
+        ("    return current.next_report_ns.compare_exchange_strong(\n"
+         "        next, updated, std::memory_order_acq_rel, std::memory_order_relaxed);\n",
+         "    current.next_report_ns.store(updated, std::memory_order_relaxed);\n"
+         "    return true;\n"),
+    ],
 }
+
+PERIODIC_MUTANTS = {
+    "dropped-periodic-report": "periodic:",
+    "dropped-periodic-cas-guard": "periodic-contention:",
+}
+PERIODIC_INTERVAL_NS = 20_000_000
 
 REPORT_LINE_RE = re.compile(
     r"^\[native-havok-sync\] ppu_acq=(\d+) ppu_park=(\d+) ppu_rel=(\d+) "
@@ -343,6 +359,18 @@ def run_fixture_suite(exe, environment):
     if res_u.returncode != 0 or "SUMMARY failed=0" not in res_u.stdout:
         failures.append(f"reference-unset: rc={res_u.returncode} stdout={res_u.stdout!r}")
 
+    # Case 3b: Disabled mode with zero counts prints nothing at exit
+    for label, env_zero in (("zero-disabled-0", env_off), ("zero-disabled-unset", env_unset)):
+        try:
+            res_z = subprocess.run([str(exe), "zero-disabled"], env=env_zero,
+                                   capture_output=True, text=True, timeout=30)
+        except subprocess.TimeoutExpired:
+            return [f"{label}: timed out"]
+        if res_z.returncode != 0 or "SUMMARY failed=0" not in res_z.stdout:
+            failures.append(f"{label}: rc={res_z.returncode} stdout={res_z.stdout!r}")
+        elif res_z.stderr.strip():
+            failures.append(f"{label}: unexpected stderr output {res_z.stderr!r}")
+
     # Case 4: Invalid env values must fail cleanly with explicit stderr message
     for bogus in ("2", "-1", "yes", ""):
         env_bad = dict(environment)
@@ -350,6 +378,64 @@ def run_fixture_suite(exe, environment):
         res_b = subprocess.run([str(exe), "switch"], env=env_bad, capture_output=True, text=True, timeout=15)
         if res_b.returncode == 0 or ERROR_LINE not in res_b.stderr:
             failures.append(f"bogus-{bogus or 'empty'}: rc={res_b.returncode} stderr={res_b.stderr!r}")
+
+    return failures
+
+
+def run_periodic_suite(exe, environment):
+    """Run short-interval periodic and multi-thread contention checks."""
+    failures = []
+    env_on = dict(environment)
+    env_on[VARIABLE] = "1"
+
+    # Case P1: Periodic reports fire >= 2 times below power-of-two checkpoints without atexit
+    try:
+        res_p = subprocess.run([str(exe), "periodic"], env=env_on,
+                               capture_output=True, text=True, timeout=30)
+    except subprocess.TimeoutExpired:
+        return ["periodic: timed out"]
+    if res_p.returncode != 0 or "FAIL " in res_p.stdout or "SUMMARY ppu_acq=7 failed=0" not in res_p.stdout:
+        failures.append(f"periodic: rc={res_p.returncode} stdout={res_p.stdout!r} stderr={res_p.stderr!r}")
+    else:
+        lines = [line for line in res_p.stderr.splitlines() if line.strip()]
+        parsed = [REPORT_LINE_RE.match(line) for line in lines]
+        if not lines or not all(parsed):
+            failures.append(f"periodic: missing or malformed report lines: {res_p.stderr!r}")
+        else:
+            ppu_acqs = [int(m.group(1)) for m in parsed]
+            periodic_acqs = [n for n in ppu_acqs if 1 < n < (1 << 16)]
+            if ppu_acqs[0] != 1 or len(periodic_acqs) < 4:
+                failures.append(f"periodic: expected initial plus >=4 periodic reports, got ppu_acq={ppu_acqs}")
+
+    # Case P2: Multi-thread boundary contention must not double-report past the CAS bound
+    try:
+        res_c = subprocess.run([str(exe), "periodic-contention"], env=env_on,
+                               capture_output=True, text=True, timeout=60)
+    except subprocess.TimeoutExpired:
+        return ["periodic-contention: timed out"]
+    m = re.search(
+        r"^CONTENTION rounds=(\d+) threads=(\d+) spu_lock=(\d+) max_periodic=(\d+) failed=(\d+)$",
+        res_c.stdout, re.M)
+    if res_c.returncode != 0 or "FAIL " in res_c.stdout or not m or int(m.group(5)) != 0:
+        failures.append(f"periodic-contention: rc={res_c.returncode} stdout={res_c.stdout!r} stderr={res_c.stderr[-200:]!r}")
+    else:
+        rounds = int(m.group(1))
+        spu_lock_total = int(m.group(3))
+        max_periodic = int(m.group(4))
+        lines = [line for line in res_c.stderr.splitlines() if line.strip()]
+        parsed = [REPORT_LINE_RE.match(line) for line in lines]
+        if not lines or not all(parsed):
+            failures.append(f"periodic-contention: malformed report lines: {res_c.stderr[-200:]!r}")
+        else:
+            first_lock = int(parsed[0].group(7))
+            periodic_count = len(parsed) - 1
+            if first_lock != 1 or spu_lock_total >= (1 << 16):
+                failures.append(f"periodic-contention: unexpected initial/total lock counts ({first_lock}, {spu_lock_total})")
+            elif periodic_count < rounds:
+                failures.append(f"periodic-contention: too few periodic reports ({periodic_count} < {rounds})")
+            elif periodic_count > max_periodic:
+                failures.append(
+                    f"periodic-contention: concurrent double-reporting ({periodic_count} > {max_periodic})")
 
     return failures
 
@@ -488,6 +574,12 @@ def main():
     includes = [FIXTURES, MOTORSTORM_SRC]
     defines = ("MOTORSTORM_HAVOK_SYNC_FIXTURE",)
 
+    periodic_exe = out / ("periodic_fixture" + (".exe" if os.name == "nt" else ""))
+    periodic_defines = (
+        "MOTORSTORM_HAVOK_SYNC_FIXTURE",
+        f"MS_HAVOK_SYNC_REPORT_INTERVAL_NS={PERIODIC_INTERVAL_NS}LL",
+    )
+
     build_cmd = compile_command(compiler, msvc, out, exe, includes, [HOOK, fixture], False, defines)
     built = subprocess.run(build_cmd, env=environment, capture_output=True, text=True)
     (out / "build.log").write_text(built.stdout + built.stderr, encoding="utf-8")
@@ -495,6 +587,15 @@ def main():
 
     failures = run_fixture_suite(exe, environment)
     assert failures == [], f"fixture failed: {failures}"
+
+    pbuild_cmd = compile_command(compiler, msvc, out, periodic_exe, includes,
+                                 [HOOK, fixture], False, periodic_defines)
+    pbuilt = subprocess.run(pbuild_cmd, env=environment, capture_output=True, text=True)
+    (out / "periodic_build.log").write_text(pbuilt.stdout + pbuilt.stderr, encoding="utf-8")
+    assert pbuilt.returncode == 0, pbuilt.stdout + pbuilt.stderr
+
+    pfailures = run_periodic_suite(periodic_exe, environment)
+    assert pfailures == [], f"periodic fixture failed: {pfailures}"
 
     bench_line = ""
     if args.time:
@@ -514,12 +615,22 @@ def main():
     for mutant_name, replacements in ADAPTER_MUTANTS.items():
         mutant_src = out / "mutant_havok_sync.cpp"
         mutant_src.write_text(changed(texts["hook"], replacements), encoding="utf-8")
-        mcmd = compile_command(compiler, msvc, out, mutant_exe, includes,
-                               [mutant_src, fixture], False, defines)
-        mbuild = subprocess.run(mcmd, env=environment, capture_output=True, text=True)
-        assert mbuild.returncode == 0, f"mutant {mutant_name} failed to compile:\n{mbuild.stdout}{mbuild.stderr}"
-        mfail = run_fixture_suite(mutant_exe, environment)
-        assert mfail, f"source mutant survived: {mutant_name}"
+        if mutant_name in PERIODIC_MUTANTS:
+            mcmd = compile_command(compiler, msvc, out, mutant_exe, includes,
+                                   [mutant_src, fixture], False, periodic_defines)
+            mbuild = subprocess.run(mcmd, env=environment, capture_output=True, text=True)
+            assert mbuild.returncode == 0, f"mutant {mutant_name} failed to compile:\n{mbuild.stdout}{mbuild.stderr}"
+            mfail = run_periodic_suite(mutant_exe, environment)
+            expected_prefix = PERIODIC_MUTANTS[mutant_name]
+            assert any(item.startswith(expected_prefix) for item in mfail), (
+                f"source mutant {mutant_name} did not fail {expected_prefix!r}: {mfail}")
+        else:
+            mcmd = compile_command(compiler, msvc, out, mutant_exe, includes,
+                                   [mutant_src, fixture], False, defines)
+            mbuild = subprocess.run(mcmd, env=environment, capture_output=True, text=True)
+            assert mbuild.returncode == 0, f"mutant {mutant_name} failed to compile:\n{mbuild.stdout}{mbuild.stderr}"
+            mfail = run_fixture_suite(mutant_exe, environment)
+            assert mfail, f"source mutant survived: {mutant_name}"
         rejected_mutants[mutant_name] = mfail
 
     # 4. Real lifted trees when present

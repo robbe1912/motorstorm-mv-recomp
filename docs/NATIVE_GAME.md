@@ -1051,7 +1051,13 @@ Switches and build. Build with
 `python scripts/run.py --native-havok-sync 1` (default `0`). The launcher sets
 `MS_NATIVE_HAVOK_SYNC` and rejects mode `1` on a build without
 `native_havok_sync`. Any value of `MS_NATIVE_HAVOK_SYNC` other than `0` or `1`
-prints an error to `stderr` and exits nonzero. Counter lines print as
+prints an error to `stderr` and exits nonzero. When active, counter lines print
+to `stderr` at the first checkpoint (`n == 1`), at power-of-two checkpoints
+from `2^16`, on a 10 s steady-clock interval (overridable at compile time with
+`MS_HAVOK_SYNC_REPORT_INTERVAL_NS`), and at normal process exit. The periodic
+deadline advances monotonically to `now + interval` through an atomic
+compare-and-swap, so one thread prints per interval and an idle pause emits one
+report on resume. Each line prints as
 `[native-havok-sync] ppu_acq=A ppu_park=B ppu_rel=C spu_acq=D spu_park=E spu_rel=F spu_lock=G spu_unlock=H fallbacks=K`.
 See [Native Havok sync](OPERATIONS.md#native-havok-sync).
 
