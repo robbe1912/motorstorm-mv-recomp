@@ -1013,3 +1013,78 @@ guest RAM.
 Build and check. Build with `python scripts/project.py build --native-vehicle-batch`
 and run with `python scripts/run.py --vehicle-batch verify`. Check with
 `python scripts/check_native_vehicle_batch.py`.
+
+## Native bind varying
+
+The lifted `Technique::BindVaryingParams` (`func_007B9A08`) binds the varying
+parameters of each stream of a technique. The opt-in binding
+`src/motorstorm/bind_varying.cpp` replaces the function body. The entry
+`native_bind_varying` reads the binding vector of each stream and writes the
+graphics commands for each element. It calls the lifted `func_00C7DFE0` for
+the format and pointer commands of each attribute through the guest call path
+with the same arguments. After each call, it reads each guest pointer again.
+The lifted `func_00C8C980` and `func_00C8C890` run inside `func_00C7DFE0`.
+The native epilogue sets `r0` and `lr` to the caller `LR`, matching the lifted
+epilogue. Fallback calls run the renamed lifted function
+`game_original_bind_varying`.
+
+Admission rule. In mode `1`, the native entry makes no range test before its
+body. Each access goes through `ppu_fm_read8`, `ppu_fm_read32`, or
+`ppu_fm_write32`. The lean gate of `ppu_fastmem.h` selects the path of each
+access: inline for a plain page, alias correction for an alias page, and the
+out-of-line route for a routed or coherent page. A call falls back to the
+lifted function when the mode is `0` or when `ppu_fm_slow` or
+`ppu_fm_spin_det` is set.
+
+Command buffer. Each inline `InvalidatePostTransformCache` command checks
+`pointer + 8 <= limit` in 64-bit arithmetic without wrap. When the command
+fits, the adapter executes the exact lifted store sequence for each command:
+payload `0` at `pointer + 4`, pointer advance at `commands + 8`, then opcode
+`0x00041714` at `pointer`. When the command does not fit, the adapter calls
+the lifted `func_00C8D710` through the guest call path.
+
+Shadow mode. `MS_NATIVE_BIND_VARYING=shadow` runs the lifted function once on
+live guest memory and keeps its result without rollback or live replay. Before
+the lifted call, the adapter checks that diagnostic routes are off, both
+command buffers stay within the 64 KB cap, the thread stack scratch is plain,
+and the shadow regions do not overlap or use alias pages. After the lifted
+call, it verifies that the context pointers, buffer limits, buffer pointer
+bounds, and binding vector metadata did not change, then captures all
+lifted-output snapshots before candidate execution. The native candidate runs
+into private host buffers and validated thread-private stack scratch, causing
+zero writes and zero coherent notifications on live shared memory. It compares
+`r0`, `r1`, `r2`, `r13` to `r31`, `lr`, `ctr`, `xer`, `cr`, `fpr[0..31]`,
+`vr[0..31]`, `fpscr`, `vscr`, `cia`, `thread_id`, and reservation state, plus
+the command buffers, write pointers, and stream records. Calls that fail
+pre-call admission, trigger reserve metadata replacement, or run out of room
+count as fallbacks and return the lifted result without comparison.
+
+Switches. `MS_NATIVE_BIND_VARYING` selects the mode: unset or `0` keeps the
+lifted function, `1` uses the native entry, and `shadow` runs the isolated
+comparison. Any other value throws
+`MS_NATIVE_BIND_VARYING must be 0, 1 or shadow`. The adapter reads the mode at
+its first call and writes `[native-bind-varying] enabled=<mode>` to
+`native.err`. It writes `[native-bind-varying] completed=<n> fallbacks=<n>
+shadow=<n> mismatch=<n>` at call 1, at powers of two, and at exit. A
+difference in `shadow` mode logs `[native-bind-varying] mismatch at call=<n> ...`.
+
+Build. `python scripts/project.py build --native-bind-varying` sets
+`PORT_NATIVE_BIND_VARYING=ON` only for the verified production ELF. The build
+adds `src/motorstorm/bind_varying.cpp` to the target. The binding script
+renames `func_007B9A08` to `game_original_bind_varying` and binds
+`native_bind_varying`. Build identity records `bind_varying`. The launcher
+option is `--native-bind-varying {0,1,shadow}`; see
+[Native bind varying](OPERATIONS.md#native-bind-varying).
+
+Check. `python scripts/check_native_bind_varying.py` tests launcher admission
+by running `scripts/run.py` with a mocked process boundary, verifies
+`native_game_binding.py` contract selection and transform behavior, audits
+CMake, build wrapper, and workflow wiring, and compiles the adapter with
+warnings as errors against an authored model fixture under both default and
+`PPU_FM4=0` builds. It runs modes `reference`, `native`, `shadow`, `cap`,
+`mismatch`, `switch`, and `report`, verifies zero live writes and zero
+coherent notifications during shadow replay, verifies per-command invalidate
+store order, and rejects adapter mutants. Optional `--lifted <tree>/ppu`
+compiles the real lifted closure from a local generated tree; CI omits
+`--lifted` because generated guest code is private. Optional `--time` runs the
+microbenchmark mode. No game ride has measured frame time yet.

@@ -93,6 +93,11 @@ FRAME_COUNTDOWN = Contract(PRODUCTION.elf_sha256,
 FRAME_TIME = Contract(PRODUCTION.elf_sha256,
     '566e49a0ddc80d11dc9b6e1517e456a8d4b2855a9535469a33aa61c2b57e0833',
     'func_00011238', 'game_original_application_processing', 'motorstorm_frame_time')
+# Slice S1 of the render path: Technique::BindVaryingParams 0x7B9A08. The lifted
+# callees stay lifted calls from the native entry.
+BIND_VARYING = Contract(PRODUCTION.elf_sha256,
+    '30c7468540743579aee52dedbb0b94d5f35def72077fb539c6051d3f19d81aec',
+    'func_007B9A08', 'game_original_bind_varying', 'native_bind_varying')
 # Direct lifted callers bypass registry-only observation.
 DEPTH_OBSERVER = Contract(PRODUCTION.elf_sha256,
     'c1569b155b7ff33025877349e330a5a8c8b9c2adc0f62b946d2bcbd5408f6064',
@@ -306,7 +311,7 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
         raise ValueError('Unsupported original ELF identity for native game binding')
     known = tuple(known_contracts) if known_contracts is not None else (
         (*VEHICLE_STEP_OBSERVERS, PRODUCTION, JOB_WAIT, VISIBILITY, VISIBILITY_BATCH, PCM_CUBIC, PARTICLE_RANDOM, PARTICLE_RANDOM_INIT, PARTICLE_COLLISION, VEHICLE_UPDATE,
-         PARTICLE_KERNEL, PVS_JOB, DEPTH_OBSERVER, QUEUE_RESET, QUEUE_RESET_MULTI, QUEUE_INIT, QUEUE_ADD_JOB, FRAME_COUNTDOWN, FRAME_TIME, MENU_VIDEO, MEMCPY, FW_MEMCPY, MENU_LANGUAGE, HAVOK_THREADS)
+         PARTICLE_KERNEL, PVS_JOB, DEPTH_OBSERVER, QUEUE_RESET, QUEUE_RESET_MULTI, QUEUE_INIT, QUEUE_ADD_JOB, FRAME_COUNTDOWN, FRAME_TIME, BIND_VARYING, MENU_VIDEO, MEMCPY, FW_MEMCPY, MENU_LANGUAGE, HAVOK_THREADS)
         + (VEHICLE_BATCH_PROCESS, VEHICLE_BATCH_WAIT) if elf_sha == PRODUCTION.elf_sha256 else selected)
     # Older observer copies used the same verified body without byte tracing.
     # Admit only that exact legacy recipe when enabling/disabling this feature.
@@ -437,6 +442,8 @@ def main():
                         help='Bind the measured game step, race countdown and UI step')
     parser.add_argument('--havok-threads', action='store_true')
     parser.add_argument('--native-memory-copy', action='store_true')
+    parser.add_argument('--native-bind-varying', action='store_true',
+                        help='Bind the native entry of Technique::BindVaryingParams')
     parser.add_argument('--queue-call-observation', action='store_true',
                         help='Observe verified queue reset/init/publication calls')
     parser.add_argument('--particle-random', action='store_true',
@@ -467,6 +474,8 @@ def main():
         selected.extend(VEHICLE_STEP_OBSERVERS)
     if args.native_memory_copy:
         selected.extend((MEMCPY, FW_MEMCPY))
+    if args.native_bind_varying:
+        selected.append(BIND_VARYING)
     if args.depth_observer:
         selected.append(DEPTH_OBSERVER)
     if args.queue_call_observation:
