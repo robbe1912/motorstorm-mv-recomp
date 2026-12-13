@@ -534,8 +534,8 @@ read consumes. A row gives the earliest read of the name in its file.
 | `MS_NATIVE_HIERARCHY` | env | src/motorstorm/scene_hierarchy.cpp:42 |  | `docs/NATIVE_GAME.md` |
 | `MS_NATIVE_JOB_WAIT` | env | src/motorstorm/job_wait_adapter.cpp:36 |  | `docs/NATIVE_GAME.md` |
 | `MS_NATIVE_JOB_WAIT_PROFILE` | env | src/motorstorm/job_wait_adapter.cpp:40 |  | `docs/NATIVE_GAME.md` |
-| `MS_NATIVE_MEMORY_COPY` | env | src/motorstorm/memory_copy.cpp:24 |  | `docs/BUILDING.md` |
-| `MS_NATIVE_MEMORY_COPY_PROFILE` | env | src/motorstorm/memory_copy.cpp:28 |  | `docs/NATIVE_GAME.md` |
+| `MS_NATIVE_MEMORY_COPY` | env | src/motorstorm/memory_copy.cpp:27 |  | `docs/BUILDING.md` |
+| `MS_NATIVE_MEMORY_COPY_PROFILE` | env | src/motorstorm/memory_copy.cpp:31 |  | `docs/NATIVE_GAME.md` |
 | `MS_NATIVE_PARTICLE_COLLISIONS` | env | src/motorstorm/particle_box_collision_adapter.cpp:23 |  | `docs/OPERATIONS.md` |
 | `MS_NATIVE_PARTICLE_KERNEL` | env | src/motorstorm/particle_kernel_adapter.cpp:93 |  | `docs/OPERATIONS.md` |
 | `MS_NATIVE_PARTICLE_RANDOM` | env | src/motorstorm/particle_random_adapter.cpp:22 |  | `docs/NATIVE_GAME.md` |

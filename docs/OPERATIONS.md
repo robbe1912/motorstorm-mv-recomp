@@ -834,17 +834,20 @@ the lifted function. The launcher sets `MS_NATIVE_MEMORY_COPY=1` and records
 it in `launch.json`. The value 1 needs a build with the identity flag
 `memory_copy`. Without that build, the launcher stops and starts no process.
 
-`--native-memory-copy-profile` counts the native copies and the calls of the
-lifted function. It needs `--native-memory-copy 1`. The launcher sets
+`--native-memory-copy-profile` counts the native copies, the calls of the
+lifted function, the `alias_mixed` fallbacks and the `sync_page` fallbacks. It
+needs `--native-memory-copy 1`. The launcher sets
 `MS_NATIVE_MEMORY_COPY_PROFILE=1` and records it in `launch.json`.
 
 The adapter writes `[native-memory-copy] enabled=<n> profile=<n>` to
 `native.err` at the first use. With the profile on,
-`[native-memory-copy] native=<n> reference=<n>` comes at the first counted
-call, after each 4194304 counted calls of a counter, and at exit. A bounded
-run ends with a terminate and has no line at exit. Its last line of the count
-holds the counts. The counts stay at 0 with the profile off. The admission
-rule is in [Native memory copy](NATIVE_GAME.md#native-memory-copy).
+`[native-memory-copy] native=<n> reference=<n> alias_mixed=<n> sync_page=<n>`
+comes at the first counted call of each counter, after each 1048576 counted
+calls of a counter, and at exit. A bounded run ends with a terminate and has
+no line at exit. Its last line of the count holds the counts. The counts stay
+at 0 with the profile off. The admission rule is in
+[Native memory copy](NATIVE_GAME.md#native-memory-copy). No game run of the
+LV1 alias-window change exists yet.
 
 `python scripts/check_native_memory_copy.py` checks the launcher lines, the
 registration, the adapter and the two lifted bodies.
