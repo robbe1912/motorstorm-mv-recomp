@@ -203,9 +203,53 @@ def digest(path):
     return hasher.hexdigest()
 
 
+_SPACE = frozenset(b' \t\n\r\f\v')   # bytes \s
+
+
+def _word_at(source, start, end):
+    """The bytes \\b on both sides of source[start:end]."""
+    before = source[start-1:start]
+    after = source[end:end+1]
+    return not (before.isalnum() or before == b'_') and not (after.isalnum() or after == b'_')
+
+
+def _has_word(source, word):
+    """re.search(rb'\\b' + word + rb'\\b', source) for an identifier, found by a
+    literal search: a regex that starts with \\b scans every byte of the source."""
+    index = source.find(word)
+    while index >= 0:
+        if _word_at(source, index, index+len(word)):
+            return True
+        index = source.find(word, index+1)
+    return False
+
+
+def _definitions(source, symbol, context):
+    """re.finditer(pattern, source) for the definition pattern of definition().
+
+    A definition is `void`, whitespace, then the symbol, so each match starts
+    at the `void` just before one occurrence of the symbol. A literal search
+    for the symbol finds the candidates; the full pattern then matches at
+    that start exactly as re.finditer would (\\b sees the real previous byte).
+    Matches end at their `{` and cannot overlap."""
+    pattern = re.compile(rb'\bvoid\s+(?P<symbol>' + re.escape(symbol.encode()) + rb')\s*\(\s*'
+                         + re.escape(context.encode()) + rb'\s*\*\s*ctx\s*\)\s*\{')
+    name, matches = symbol.encode(), []
+    index = source.find(name)
+    while index >= 0:
+        start = index
+        while start > 0 and source[start-1] in _SPACE:
+            start -= 1
+        if start < index and source[start-4:start] == b'void':
+            match = pattern.match(source, start-4)
+            if match and match.start('symbol') == index:
+                matches.append(match)
+        index = source.find(name, index+1)
+    return matches
+
+
 def definition(source, symbol, context='ppu_context'):
-    pattern = rb'\bvoid\s+(?P<symbol>' + re.escape(symbol.encode()) + rb')\s*\(\s*' + re.escape(context.encode()) + rb'\s*\*\s*ctx\s*\)\s*\{'
-    matches = list(re.finditer(pattern, source))
+    matches = _definitions(source, symbol, context)
     if len(matches) != 1:
         raise ValueError(f'Expected one definition of {symbol}, found {len(matches)}')
     match = matches[0]
@@ -243,7 +287,7 @@ def transform(source, contract, windows=()):
     body = source[match.start():end].replace(b'\r\n', b'\n')
     if hashlib.sha256(body).hexdigest() != contract.body_sha256:
         raise ValueError('Reference body identity changed; verify it before binding')
-    if re.search(rb'\b' + contract.original.encode() + rb'\b', source):
+    if _has_word(source, contract.original.encode()):
         raise ValueError('Reference symbol already present')
     renamed_body = source[match.start():match.start('symbol')] + contract.original.encode() + source[match.end('symbol'):end]
     if contract.byte_observer:
@@ -264,7 +308,7 @@ def transform(source, contract, windows=()):
     if contract.matcher:
         if not re.fullmatch(r'[A-Za-z_]\w*', contract.matcher) or contract.context != 'spu_context':
             raise ValueError('Invalid local-store matcher')
-        if re.search(rb'\b' + contract.matcher.encode() + rb'\b', source):
+        if _has_word(source, contract.matcher.encode()):
             raise ValueError('Matcher symbol already present')
         guard = ['\n#include <string.h>\n', f'int {contract.matcher}(const spu_context* ctx) {{\n']
         conditions = ['ctx', 'ctx->ls']
@@ -355,7 +399,7 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
         if relative.parent in directories and relative.suffix in {'.c', '.cpp'}:
             source = (source_root(roots, relative)/relative).read_bytes()
             for entry in known:
-                if relative.parent == Path(entry.directory) and re.search(rb'\bvoid\s+' + entry.symbol.encode() + rb'\s*\(\s*' + re.escape(entry.context.encode()) + rb'\s*\*\s*ctx\s*\)\s*\{', source):
+                if relative.parent == Path(entry.directory) and _definitions(source, entry.symbol, entry.context):
                     definitions.setdefault(entry, []).append((relative, source))
             for directory, context, symbol in companion_targets:
                 if relative.parent == directory and re.search(rb'\bvoid\s+' + symbol.encode() + rb'\s*\(\s*' + re.escape(context.encode()) + rb'\s*\*\s*ctx\s*\)\s*\{', source):
