@@ -16,8 +16,8 @@ name as one complete token, in repository path order. A mention only helps you
 navigate. It can belong to another command that uses the same flag name, and it does
 not establish that the page documents the switch, its default, or its effect.
 
-Scan result: 1095 switch names in 4 tables.
-393 rows have a complete mention. 702 rows have none.
+Scan result: 1101 switch names in 4 tables.
+399 rows have a complete mention. 702 rows have none.
 
 Exclusions of the scan:
 
@@ -61,7 +61,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--adapter` | flag | scripts/check_cpu_surface_prefetch_gpu.py:20 |  |  |
 | `--against` | flag | scripts/bench_spu_call_path.py:303 | `measure the worktree against this Git revision` | `docs/VENDOR.md` |
 | `--all` | flag | scripts/gen_hle_nids.py:65 | `Register EVERY PRX module compiled into the runtime (the canonical invocation -- can't silently drop a library the way a hand-typed list can).` |  |
-| `--allow-stale-lift` | flag | scripts/project.py:118 | `Allow a stale lift.json for a trial build; record its hashes. Missing manifests warn by default` | `docs/BUILDING.md` |
+| `--allow-stale-lift` | flag | scripts/project.py:119 | `Allow a stale lift.json for a trial build; record its hashes. Missing manifests warn by default` | `docs/BUILDING.md` |
 | `--apply` | flag | scripts/prune_latest_runs.py:156 |  | `docs/RUN_RETENTION.md` |
 | `--backend` | flag | scripts/check_rsx_vertex_continuation.py:113 |  |  |
 | `--backend-file` | flag | scripts/check_rsx_surface_layout.py:16 |  |  |
@@ -76,7 +76,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--capture-burst-frames` | flag | scripts/run.py:70 | `Opt-in once-only consecutive presented-frame burst, 1..120; arm via run-local capture-burst.arm` | `docs/OPERATIONS.md` |
 | `--capture-havok` | flag | scripts/run.py:55 | `Existing Havok plus graphics/audio diagnostic profile` | `docs/OPERATIONS.md` |
 | `--capture-havok-only` | flag | scripts/run.py:56 | `Enable only the existing Havok observer, without graphics/audio probes` | `docs/OPERATIONS.md` |
-| `--capture-jobs` | flag | scripts/project.py:117 | `Build bounded atomic, SPU execution, scheduler and verified queue-call capture` | `docs/NATIVE_REWRITE_PLAYBOOK.md` |
+| `--capture-jobs` | flag | scripts/project.py:118 | `Build bounded atomic, SPU execution, scheduler and verified queue-call capture` | `docs/NATIVE_REWRITE_PLAYBOOK.md` |
 | `--capture-menu` | flag | scripts/run.py:69 | `Internal menu frames for screen-gated PAD_FILE reproduction; no desktop capture` | `docs/OPERATIONS.md` |
 | `--capture-on-pad` | flag | scripts/run.py:71 | `Arm capture burst in native code when PAD_FILE consumes a matching button mask` | `docs/OPERATIONS.md` |
 | `--capture-textures` | flag | scripts/run.py:59 | `Bounded run-local compressed source snapshots; adds observer overhead` | `docs/OPERATIONS.md` |
@@ -98,7 +98,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--d3d12-debug` | flag | scripts/run.py:89 | `Explicit API validation selection; default preserves build policy and assertions stay enabled` | `docs/OPERATIONS.md` |
 | `--dat` | flag | scripts/analysis/audit_ms1_asset_names.py:18 |  | `docs/BUILDING.md` |
 | `--days` | flag | scripts/prune_runs.py:221 |  |  |
-| `--depth-observer` | flag | scripts/native_game_binding.py:478 |  | `docs/NATIVE_GAME.md` |
+| `--depth-observer` | flag | scripts/native_game_binding.py:529 |  | `docs/NATIVE_GAME.md` |
 | `--device` | flag | scripts/check_rsx_clip.py:41 | `Explicit test device; WARP supports CI, hardware has no fallback` | `docs/BUILDING.md` |
 | `--disc` | flag | scripts/project.py:68 |  | `docs/BUILDING.md` |
 | `--dma` | flag | scripts/spu_job_dump.py:200 | `list the DMA records of each job` | `docs/OPERATIONS.md` |
@@ -125,13 +125,13 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--fork` | flag | scripts/check_spu_float_fast.py:199 | `Checkout of the fork to check next to the vendor tree` |  |
 | `--format` | flag | scripts/analysis/cpu_surface_report.py:201 |  | `docs/CPU_SURFACE_REPORT.md` |
 | `--fps-limit` | flag | scripts/run.py:122 | `Limit to 1..240 guest frames a second: an early flip waits until 1/N s passed since the previous present (0 = off, the default)` | `docs/OPERATIONS.md` |
-| `--frame-time` | flag | scripts/native_game_binding.py:480 | `Bind the measured game step, race countdown and UI step` |  |
+| `--frame-time` | flag | scripts/native_game_binding.py:531 | `Bind the measured game step, race countdown and UI step` |  |
 | `--functions` | flag | scripts/check_ppu_jumptables.py:258 | `function list of the lift (named.functions.json); default: the header` |  |
 | `--generated` | flag | scripts/check_havok_threads.py:369 | `lifted tree, the directory that holds ppu_recomp.h` |  |
 | `--gpu` | flag | scripts/check_rsx_surface_fence.py:10 |  | `docs/NATIVE_GAME.md` |
 | `--hardware` | flag | scripts/check_rsx_headless.py:938 | `Use default hardware adapter instead of WARP.` |  |
 | `--harness` | flag | scripts/check_spurs_wait_priority.py:280 |  |  |
-| `--havok-threads` | flag | scripts/native_game_binding.py:482 |  | `docs/BUILDING.md` |
+| `--havok-threads` | flag | scripts/native_game_binding.py:533 |  | `docs/BUILDING.md` |
 | `--header` | flag | scripts/check_bike_observer.py:66 | `Observer header; use a private old copy to demonstrate the original failure` |  |
 | `--headless` | flag | scripts/run.py:91 | `Run D3D12 offscreen without a Win32 window or DXGI swap chain (RSX_HEADLESS=1)` | `docs/VENDOR.md` |
 | `--help` | flag | argparse (automatic option) | `show this help message and exit` | `docs/BUILDING.md` |
@@ -149,8 +149,8 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--iterations` | flag | scripts/check_spu_stage_probe.py:639 |  | `docs/VENDOR.md` |
 | `--job-capture-execution-pc` | flag | scripts/run.py:76 | `Retain execution events matching a raw source or target SPU PC; repeat up to 32 times` | `docs/OPERATIONS.md` |
 | `--job-capture-seconds` | flag | scripts/run.py:75 | `Open capture for 0.05..5 seconds after the independently observed replay target` | `docs/OPERATIONS.md` |
-| `--job-dump` | flag | scripts/run.py:149 | `Diagnostic: SPU_JOB_DUMP of the runtime, a dump of jobs that enter ENTRY of image IMAGE (at most MAX jobs, 64 by default; EVERY n-th job) into DIR inside this worktree temp directory; slows SPU threads, do not time that run` | `docs/OPERATIONS.md` |
-| `--job-wait` | flag | scripts/native_game_binding.py:474 |  |  |
+| `--job-dump` | flag | scripts/run.py:150 | `Diagnostic: SPU_JOB_DUMP of the runtime, a dump of jobs that enter ENTRY of image IMAGE (at most MAX jobs, 64 by default; EVERY n-th job) into DIR inside this worktree temp directory; slows SPU threads, do not time that run` | `docs/OPERATIONS.md` |
+| `--job-wait` | flag | scripts/native_game_binding.py:525 |  |  |
 | `--jobmod-dispatch-log` | flag | scripts/run.py:135 | `Diagnostic: log the first 16 and every 64th native job transfer a lift serves ([pm-jobmod] DISPATCH resolver=lift); slows SPU threads` | `docs/OPERATIONS.md` |
 | `--jobmod-header-fnv` | flag | scripts/run.py:138 | `Also identify staged job images by their declared C0DEC0DE span, ignoring load padding` | `docs/NATIVE_REWRITE_PLAYBOOK.md` |
 | `--jobmods` | flag | scripts/spu/lift_coverage.py:660 | `f'directory of jobmod_*.bin (default: {DEFAULT_JOBMODS})' (source expression)` | `docs/BUILDING.md` |
@@ -162,12 +162,14 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--launcher` | flag | scripts/check_ppu_fastmem_diet.py:715 |  |  |
 | `--legacy` | flag | scripts/analysis/loadtime_report.py:123 | `Explicit conversion of old malformed kind labels; results remain historical` | `docs/research/RUNTIME.md` |
 | `--level` | flag | scripts/bench_spu_call_path.py:307 |  |  |
+| `--lifted` | flag | scripts/check_native_bind_auto.py:1092 | `ppu directory of a generated tree (auto-detected if omitted with --lifted)` | `docs/NATIVE_GAME.md` |
+| `--lifted-only` | flag | scripts/check_native_bind_auto.py:1100 | `with --lifted: skip part 2 (the not lifted fixture builds and the adapter mutants)` | `docs/NATIVE_GAME.md` |
 | `--loadtime-trace` | flag | scripts/run.py:58 | `Record bounded load-stage events in the owned run` | `docs/research/RUNTIME.md` |
 | `--lto` | flag | scripts/project.py:80 | `ThinLTO: every unit of the game executable and its runtime library compiles as bitcode; --jobs also bounds the codegen jobs of the link step (measurement build; default off)` | `docs/BUILDING.md` |
 | `--main` | flag | scripts/check_no_dialogs.py:170 |  |  |
-| `--manifest` | flag | scripts/native_game_binding.py:472 |  |  |
+| `--manifest` | flag | scripts/native_game_binding.py:523 |  |  |
 | `--mask` | flag | scripts/native_pad.py:266 |  |  |
-| `--menu-boot` | flag | scripts/native_game_binding.py:479 |  |  |
+| `--menu-boot` | flag | scripts/native_game_binding.py:530 |  |  |
 | `--menu-replay` | flag | scripts/run.py:72 | `Private observed-screen profile; normal PAD_FILE input, not a scene jump` | `docs/OPERATIONS.md` |
 | `--meta` | flag | scripts/spu/extract_ms1_named.py:241 | `stable ids/names/identities (default: committed copy)` |  |
 | `--min-free-commit-gib` | flag | scripts/run.py:134 | `Host free-commit reserve, 1..12 GiB (default 12); records budget and preserves other guards` | `docs/OPERATIONS.md` |
@@ -178,26 +180,27 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--modules` | flag | scripts/spu/lift_ms1_debug_dsp.py:211 | `Comma-separated names of the modules that the dump holds (default: every module)` | `docs/BUILDING.md` |
 | `--mutant` | flag | scripts/check_spu_float_fast.py:202 | `Comma separated names: only these mutants, with no build of the forms` |  |
 | `--mutants` | flag | scripts/check_fp_snapshot.py:10 |  | `docs/OPERATIONS.md` |
+| `--native-bind-auto` | flag | scripts/native_game_binding.py:535 | `Bind the native renderer::Technique::BindAutoParams` | `docs/NATIVE_GAME.md` |
 | `--native-compressor-block` | flag | scripts/project.py:105 | `Build the native leaf of the mstream compressor block loop of SPU image 20 (default off)` | `docs/NATIVE_GAME.md` |
 | `--native-depth` | flag | scripts/run.py:88 | `Experimental native depth query; requires --depth-observer and a matching native-query build` | `docs/NATIVE_GAME.md` |
 | `--native-job-wait` | flag | scripts/project.py:87 | `Bind verified native cooperative dependency waits (default on)` |  |
-| `--native-memory-copy` | flag | scripts/native_game_binding.py:483 |  | `docs/BUILDING.md` |
+| `--native-memory-copy` | flag | scripts/native_game_binding.py:534 |  | `docs/BUILDING.md` |
 | `--native-memory-copy-profile` | flag | scripts/run.py:148 | `Count the native copies and the reference calls; the [native-memory-copy] line at exit reports both; requires --native-memory-copy 1` | `docs/OPERATIONS.md` |
 | `--native-owned-image` | flag | scripts/run.py:137 | `Restrict native-owned jobs to one resident SPU image ID` | `docs/OPERATIONS.md` |
 | `--native-owned-jobs` | flag | scripts/run.py:136 | `Opt in to fingerprint-owned native jobs while retaining policy interpretation` | `docs/NATIVE_REWRITE_PLAYBOOK.md` |
 | `--native-particle-collisions` | flag | scripts/project.py:95 | `Build the verified standalone particle-box collision batch (default off)` | `docs/NATIVE_GAME.md` |
-| `--native-particle-kernel` | flag | scripts/native_game_binding.py:494 | `Bind the verified native particle command kernel of SPU image 213` | `docs/OPERATIONS.md` |
+| `--native-particle-kernel` | flag | scripts/native_game_binding.py:547 | `Bind the verified native particle command kernel of SPU image 213` | `docs/OPERATIONS.md` |
 | `--native-particle-random` | flag | scripts/project.py:97 | `Build the native random generator of SPU job image 213 (default off)` | `docs/OPERATIONS.md` |
 | `--native-particle-thresholds` | flag | scripts/project.py:107 | `Bind the verified particle scan (default off; runtime reference/shadow/native policy remains explicit)` | `docs/NATIVE_GAME.md` |
 | `--native-pcm-cubic` | flag | scripts/project.py:93 | `Bind verified PCM cubic DSP (default off; explicit runtime reference/shadow/native mode)` | `docs/NATIVE_GAME.md` |
 | `--native-policy-pass` | flag | scripts/run.py:141 | `Run the SPURS policy module compiled outside its kernel-home window while its loaded text equals the lifted image (SPU_NATIVE_POLICY_PASS=1, default off); changes task dispatch timing; requires --native-owned-jobs` | `docs/OPERATIONS.md` |
-| `--native-pvs` | flag | scripts/native_game_binding.py:496 | `Bind the native kernel of the PVS job main of SPU image 210` | `docs/OPERATIONS.md` |
-| `--native-vehicle-batch` | flag | scripts/native_game_binding.py:492 | `Bind the PPU vehicle batch process/wait hooks and SPU vehicle template capture` | `docs/NATIVE_GAME.md` |
-| `--native-vehicle-update` | flag | scripts/native_game_binding.py:490 | `Bind the verified vehicle update of SPU image 219` | `docs/OPERATIONS.md` |
+| `--native-pvs` | flag | scripts/native_game_binding.py:549 | `Bind the native kernel of the PVS job main of SPU image 210` | `docs/OPERATIONS.md` |
+| `--native-vehicle-batch` | flag | scripts/native_game_binding.py:545 | `Bind the PPU vehicle batch process/wait hooks and SPU vehicle template capture` | `docs/NATIVE_GAME.md` |
+| `--native-vehicle-update` | flag | scripts/native_game_binding.py:543 | `Bind the verified vehicle update of SPU image 219` | `docs/OPERATIONS.md` |
 | `--native-visibility` | flag | scripts/project.py:89 | `Bind verified visibility prototype (default off; reference execution remains the runtime default)` | `docs/BUILDING.md` |
 | `--native-visibility-batch` | flag | scripts/project.py:91 | `Build the debug-US native visibility batch trial (default off)` | `docs/OPERATIONS.md` |
 | `--native-world-transforms` | flag | scripts/project.py:85 | `Bind verified native hierarchy work (default on; selected debug-US ELF only)` |  |
-| `--no-frame-time` | flag | scripts/project.py:116 | `Bind the measured game step, race countdown and UI step` | `docs/BUILDING.md` |
+| `--no-frame-time` | flag | scripts/project.py:117 | `Bind the measured game step, race countdown and UI step` | `docs/BUILDING.md` |
 | `--no-menu-boot` | flag | scripts/project.py:111 | `Boot supported original targets directly to PLAY` | `docs/OPERATIONS.md` |
 | `--no-mutants` | flag | scripts/check_no_dialogs.py:171 | `run the audit and the fixture only` |  |
 | `--no-native-compressor-block` | flag | scripts/project.py:105 | `Build the native leaf of the mstream compressor block loop of SPU image 20 (default off)` |  |
@@ -211,7 +214,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--no-native-vehicle-update` | flag | scripts/project.py:99 | `Build the verified native vehicle update kernel of SPU image 219 (default off)` |  |
 | `--no-native-visibility` | flag | scripts/project.py:89 | `Bind verified visibility prototype (default off; reference execution remains the runtime default)` | `docs/BUILDING.md` |
 | `--no-native-world-transforms` | flag | scripts/project.py:85 | `Bind verified native hierarchy work (default on; selected debug-US ELF only)` | `docs/BUILDING.md` |
-| `--no-patches` | flag | scripts/project.py:123 | `PPU stage: lift the ELF words as they are. Default: apply scripts/analysis/patches/<ELF stem>.json when that table exists` | `docs/BUILDING.md` |
+| `--no-patches` | flag | scripts/project.py:124 | `PPU stage: lift the ELF words as they are. Default: apply scripts/analysis/patches/<ELF stem>.json when that table exists` | `docs/BUILDING.md` |
 | `--no-scope` | flag | scripts/bench_spu_call_path.py:308 | `do not hold the SIMD scope around the timing loops` |  |
 | `--no-spu-float-fast` | flag | scripts/project.py:76 | `0 for the SPU_FLOAT_FAST build switch: the float helpers fa, fs, fm, fma, fms and fnms keep the path before the fast forms inside a float scope, for a comparison build (default: x86 fast forms)` | `docs/BUILDING.md` |
 | `--no-spu-simd` | flag | scripts/project.py:75 | `0 for the SPU_SIMD build switch: scalar bodies of rotqby, rotqbyi, cwd, cwx, fm, shufb and the local store quadword swap, for a comparison build (default: x86 SIMD forms)` | `docs/BUILDING.md` |
@@ -230,9 +233,9 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--packet` | flag | scripts/analyze_native_stacks.py:34 |  |  |
 | `--pads` | flag | scripts/bench_spu_call_path.py:304 | `comma-separated pad sizes in bytes before spu_drain_call; the two builds are measured at each pad` |  |
 | `--parallel` | flag | scripts/check_pvs_kernel.py:40 |  |  |
-| `--particle-collisions` | flag | scripts/native_game_binding.py:488 | `Bind the verified particle-box collision loop of SPU image 213` |  |
-| `--particle-random` | flag | scripts/native_game_binding.py:486 | `Bind the verified particle random generator of SPU image 213` |  |
-| `--pcm-cubic` | flag | scripts/native_game_binding.py:477 |  |  |
+| `--particle-collisions` | flag | scripts/native_game_binding.py:541 | `Bind the verified particle-box collision loop of SPU image 213` |  |
+| `--particle-random` | flag | scripts/native_game_binding.py:539 | `Bind the verified particle random generator of SPU image 213` |  |
+| `--pcm-cubic` | flag | scripts/native_game_binding.py:528 |  |  |
 | `--pdb-sha` | flag | scripts/analyze_native_stacks.py:37 |  |  |
 | `--pgo-generate` | flag | scripts/project.py:81 | `Profile-guided optimization, generate step: instrument the build; the run writes raw profiles into DIR (default off)` | `docs/BUILDING.md` |
 | `--pgo-use` | flag | scripts/project.py:82 | `Profile-guided optimization, use step: optimize with DIR/default.profdata, the llvm-profdata merge of the raw profiles of a --pgo-generate run (default off)` | `docs/BUILDING.md` |
@@ -254,7 +257,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--profile-textures` | flag | scripts/run.py:92 | `Existing aggregate DX12 texture phases and cache outcomes; adds timing overhead` | `docs/OPERATIONS.md` |
 | `--prompt-flip` | flag | scripts/run.py:120 | `Deliver the drained frame completion at take and wake its guest waiter at the original refresh limit` | `docs/OPERATIONS.md` |
 | `--ps3recomp-dir` | flag | scripts/project.py:84 | `Selected toolkit source (default: curated vendor runtime)` | `docs/BUILDING.md` |
-| `--queue-call-observation` | flag | scripts/native_game_binding.py:484 | `Observe verified queue reset/init/publication calls` |  |
+| `--queue-call-observation` | flag | scripts/native_game_binding.py:537 | `Observe verified queue reset/init/publication calls` |  |
 | `--quick` | flag | scripts/check_spu_csflt.py:16 | `main run: the four scales 0, 5, 155 and 255 at WIDTH in every environment, and fewer random inputs (WIDTH 32 is the complete sweep at each scale)` | `docs/VENDOR.md` |
 | `--ra-tool` | flag | scripts/analysis/audit_ms1_asset_names.py:15 |  | `docs/BUILDING.md` |
 | `--raw` | flag | scripts/spu/lift_coverage.py:675 | `no tree marks: only the disassembly` |  |
@@ -268,7 +271,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--replay-screen-stride` | flag | scripts/run.py:132 | `Renderer batches between screen observations during menu replay (default 120)` | `docs/OPERATIONS.md` |
 | `--repo` | flag | scripts/prune_latest_runs.py:154 |  | `docs/RUN_RETENTION.md` |
 | `--reps` | flag | scripts/bench_spu_call_path.py:306 | `'repetitions of each build (default %d)' % REPS (source expression)` |  |
-| `--require-lift-manifest` | flag | scripts/project.py:119 | `Stop if a PPU or SPU tree has no lift.json, even with --allow-stale-lift. Default: warn and continue` | `docs/BUILDING.md` |
+| `--require-lift-manifest` | flag | scripts/project.py:120 | `Stop if a PPU or SPU tree has no lift.json, even with --allow-stale-lift. Default: warn and continue` | `docs/BUILDING.md` |
 | `--require-simd-code` | flag | scripts/check_spu_shufb_dispatch.py:19 | `Require an SSSE3 host and actual pshufb emission` |  |
 | `--roi` | flag | scripts/native_pad.py:265 | `x,y,width,height of observed text` |  |
 | `--rounds` | flag | scripts/check_ppu_vmx_float.py:190 |  |  |
@@ -288,7 +291,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--source` | flag | scripts/check_rsx_clip.py:39 |  |  |
 | `--spu-dma-fast` | flag | scripts/run.py:143 | `Run plain SPU MFC PUT and GET transfers on the short host path mfc_submit_fast (SPU_DMA_FAST=1, default off)` | `docs/VENDOR.md` |
 | `--spu-fingerprint-cache` | flag | scripts/run.py:117 | `1: SPU_FINGERPRINT_CACHE=1 enables the per-thread exact-byte cache for SPU workload fingerprints; 0: default off` | `docs/OPERATIONS.md` |
-| `--spu-generated` | flag | scripts/native_game_binding.py:500 | `Second generated tree that holds the lifted SPU images` |  |
+| `--spu-generated` | flag | scripts/native_game_binding.py:553 | `Second generated tree that holds the lifted SPU images` |  |
 | `--spu-inplace-merge` | flag | scripts/run.py:116 | `Opt-in scheduling experiment for image 211: skip unchanged 16-byte chunks on learned write-backs (default 0). Allocation reuse and competing writes within a changed chunk remain unsafe.` | `docs/OPERATIONS.md` |
 | `--spu-interp-pc-hist` | flag | scripts/run.py:63 | `Histogram of the interpreted guest pcs per thread: [spu-pchist] lines; adds one count per interpreter step` | `docs/OPERATIONS.md` |
 | `--spu-interp-pc-hist-write` | flag | scripts/run.py:64 | `Seconds between two [spu-pchist] table writes during the run; needs --spu-interp-pc-hist` | `docs/OPERATIONS.md` |
@@ -300,21 +303,22 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--spurs-lanes` | flag | scripts/run.py:105 | `Lane count for each SPURS instance that requests more than one lane, in place of the count of the game; 0 keeps the count of the game (default 0)` | `docs/OPERATIONS.md` |
 | `--spurs-marker-wake` | flag | scripts/run.py:104 | `End a marker wait of the game when a job list commits, in place of its 100 us timer step: 1 at each commit of a line of the waited job list, 2 only when the commit completes the waited marker (default 0)` | `docs/OPERATIONS.md` |
 | `--spurs-wait-priority` | flag | scripts/run.py:103 | `Give a free SPU lane first to the workload of the job list that a marker wait of the game needs (default 0)` | `docs/OPERATIONS.md` |
-| `--stage` | flag | scripts/project.py:121 |  | `docs/BUILDING.md` |
-| `--stamp-existing` | flag | scripts/project.py:122 | `Lift into temp/ and compare with the existing tree; when every file is equal, write the lift.json of this lifter into the existing tree (a tree from before the manifest)` | `docs/BUILDING.md` |
+| `--stage` | flag | scripts/project.py:122 |  | `docs/BUILDING.md` |
+| `--stamp-existing` | flag | scripts/project.py:123 | `Lift into temp/ and compare with the existing tree; when every file is equal, write the lift.json of this lifter into the existing tree (a tree from before the manifest)` | `docs/BUILDING.md` |
 | `--steps` | flag | scripts/bench_spu_call_path.py:310 | `measure one variant for each step of the path` |  |
 | `--strict-nan` | flag | scripts/check_ppu_vmx_float.py:191 | `fail the -O1 SSE2 build on NaN-choice lanes too` | `docs/VENDOR.md` |
 | `--submit-draws` | flag | scripts/run.py:114 | `Submit the batch at the first draw boundary holding this many draws (0 = off, the default; otherwise 16 up to the build draw-record capacity)` | `docs/OPERATIONS.md` |
 | `--surface-prefetch` | flag | scripts/run.py:96 | `Copy the race feedback surfaces (deformation 01A80500, 1280x720 00A80500, exposure 02A30480) ahead of coherent CPU reads (default 0: copy on read)` | `docs/OPERATIONS.md` |
 | `--syntax` | flag | scripts/check_native_atomic_observer.py:17 | `Also compile the full production SPU translation unit` | `docs/VENDOR.md` |
-| `--target-cores` | flag | scripts/run.py:152 | `Physical cores with their SMT siblings for --target-profile deck (default 4)` | `docs/OPERATIONS.md` |
-| `--target-cpu-scale` | flag | scripts/run.py:154 | `How many game threads of the target make one host thread, for the job CPU cap of --target-profile deck (default 2.0)` | `docs/OPERATIONS.md` |
-| `--target-memory-gib` | flag | scripts/run.py:153 | `Commit limit of the game in GiB for --target-profile deck (default 8)` | `docs/OPERATIONS.md` |
-| `--target-profile` | flag | scripts/run.py:151 | `Run the game inside a hardware budget: deck = 4 cores with 8 threads at about half the host clock per thread and 8 GiB of memory; none (default) applies no limit` | `docs/OPERATIONS.md` |
+| `--target-cores` | flag | scripts/run.py:153 | `Physical cores with their SMT siblings for --target-profile deck (default 4)` | `docs/OPERATIONS.md` |
+| `--target-cpu-scale` | flag | scripts/run.py:155 | `How many game threads of the target make one host thread, for the job CPU cap of --target-profile deck (default 2.0)` | `docs/OPERATIONS.md` |
+| `--target-memory-gib` | flag | scripts/run.py:154 | `Commit limit of the game in GiB for --target-profile deck (default 8)` | `docs/OPERATIONS.md` |
+| `--target-profile` | flag | scripts/run.py:152 | `Run the game inside a hardware budget: deck = 4 cores with 8 threads at about half the host clock per thread and 8 GiB of memory; none (default) applies no limit` | `docs/OPERATIONS.md` |
 | `--texture-cache-mib` | flag | scripts/run.py:127 | `Default+upload allocation target, 0..4096 MiB; live batch pins may exceed it` | `docs/OPERATIONS.md` |
 | `--texture-mips` | flag | scripts/run.py:128 | `Upload the guest mip chain below level 0 for 2D/cube textures (default 0: level 0 only)` | `docs/OPERATIONS.md` |
 | `--texture-retention` | flag | scripts/run.py:124 | `Explicit reference or bounded persistent DX12 texture cache` | `docs/OPERATIONS.md` |
 | `--texture-watch` | flag | scripts/run.py:125 | `With --texture-retention 1: skip re-hashing held textures whose guest pages are unwritten since the last hash (guest write watch); verify also hashes every skip and reports misses, with strict OS-write checks (default 0: hash every held ...` | `docs/OPERATIONS.md` |
+| `--time` | flag | scripts/check_native_bind_auto.py:1099 | `also run the timing mode (implies --lifted)` | `docs/NATIVE_GAME.md` |
 | `--timeout` | flag | scripts/quiet_run.py:194 | `seconds until a blocked command ends (exit 124); 0 for no limit` | `docs/BUILDING.md` |
 | `--title` | flag | scripts/run.py:66 | `Base of the game window title: names the run and what it tests (default ps3recomp)` | `docs/OPERATIONS.md` |
 | `--toc` | flag | scripts/check_ppu_jumptables.py:260 | `TOC candidates in place of the ones collected from the ELF` |  |
@@ -325,21 +329,22 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--tree` | flag | scripts/check_ppu_jumptables.py:255 | `directory of the lifted PPU units (default: <generated>/ppu)` | `docs/BUILDING.md` |
 | `--trees` | flag | scripts/spu/lift_ms1_debug_dsp.py:210 | `Comma-separated target-specific output trees` | `docs/BUILDING.md` |
 | `--vehicle-batch` | flag | scripts/run.py:107 | `Vehicle batch shadow verification mode: 0 off (default), verify runs native vehicle kernel on host and compares 0x1E20-byte state after SPU wait; requires matching --native-vehicle-batch build` | `docs/NATIVE_GAME.md` |
-| `--vehicle-step-log` | flag | scripts/native_game_binding.py:498 | `Bind the vehicle step rate observers of the [vstep] log` | `docs/BUILDING.md` |
+| `--vehicle-step-log` | flag | scripts/native_game_binding.py:551 | `Bind the vehicle step rate observers of the [vstep] log` | `docs/BUILDING.md` |
 | `--vehicle-substep-uncap` | flag | scripts/run.py:109 | `1: MS_VEHICLE_SUBSTEP_UNCAP=1 stores +inf in GOT 0xE915B0 so vehicle sub-steps are not capped at 8 below 30 FPS; 0 keeps the cap (default unset)` | `docs/OPERATIONS.md` |
 | `--vehicle-substeps` | flag | scripts/run.py:106 | `8: MS_VEHICLE_SUBSTEPS=8 selects the count of the vehicle sub-steps of the console at each step time from 14 to 28 ms (experimental: a run shows 6, 8 or 10 iterations and a higher frame time); 0 keeps the count of the game (default unset)` | `docs/OPERATIONS.md` |
 | `--vendor` | flag | scripts/check_deform_cpu_buffer.py:578 | `folder of the runtime source` |  |
 | `--vertex-cache` | flag | scripts/run.py:126 | `Reuse converted indexed vertex uploads whose index and vertex guest pages are unwritten since conversion (guest write watch); verify also converts 1 in 512 hits again and reports differences (default 0: convert every draw)` | `docs/OPERATIONS.md` |
 | `--video-dir` | flag | scripts/check_rsx_surface_layout.py:17 |  |  |
-| `--visibility` | flag | scripts/native_game_binding.py:475 |  |  |
-| `--visibility-batch` | flag | scripts/native_game_binding.py:476 |  |  |
+| `--visibility` | flag | scripts/native_game_binding.py:526 |  |  |
+| `--visibility-batch` | flag | scripts/native_game_binding.py:527 |  |  |
 | `--vsync` | flag | scripts/run.py:90 | `Host D3D12 Present sync: 1 waits for vertical blank (default); 0 disables vsync and enables tearing when supported` | `docs/OPERATIONS.md` |
 | `--warp` | flag | scripts/check_rsx_headless.py:937 | `Use the D3D12 WARP software adapter (default on Windows).` | `docs/VENDOR.md` |
 | `--warp-only` | flag | scripts/check_rsx_depth_admission.py:13 |  |  |
 | `--width` | flag | scripts/check_spu_csflt.py:17 | `width of the exhaustive sweeps: every magnitude below 2^width (default 32, every int32 value; without --quick the complete sweep runs at the scales 155 and 255)` | `docs/VENDOR.md` |
 | `--window` | flag | scripts/analysis/cpu_surface_report.py:199 | `explicit half-open observation window in integer QPC ticks` | `docs/CPU_SURFACE_REPORT.md` |
 | `--window-state` | flag | scripts/run.py:67 | `Window state of the run: shown keeps the window visible and active (default); minimized minimizes the ready window without activation; the D3D12 backend still needs a window` | `docs/OPERATIONS.md` |
-| `--without-world-transforms` | flag | scripts/native_game_binding.py:473 |  |  |
+| `--without-world-transforms` | flag | scripts/native_game_binding.py:524 |  |  |
+| `--write-expected` | flag | scripts/check_native_bind_auto.py:1105 | `with --lifted: write the native digests of the lifted fixture to the expected file` | `docs/NATIVE_GAME.md` |
 
 ## Runtime environment switches
 
@@ -523,6 +528,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `MS_HAVOK_THREADS` | env | src/motorstorm/havok_threads.cpp:21 |  | `docs/BUILDING.md` |
 | `MS_JOB_CAPTURE_DIR` | env | src/motorstorm/job_capture_control.cpp:75 |  | `docs/OPERATIONS.md` |
 | `MS_JOB_CAPTURE_EXECUTION_PCS` | env | src/motorstorm/job_capture_control.cpp:86 |  | `docs/OPERATIONS.md` |
+| `MS_NATIVE_BIND_AUTO` | env | src/motorstorm/bind_auto.cpp:1436 |  | `docs/NATIVE_GAME.md` |
 | `MS_NATIVE_COMPRESSOR_BLOCK` | env | src/motorstorm/compressor_block_adapter.cpp:23 |  | `docs/NATIVE_GAME.md` |
 | `MS_NATIVE_DEPTH` | env | src/motorstorm/deformation_depth_observer.cpp:295 |  |  |
 | `MS_NATIVE_HIERARCHY` | env | src/motorstorm/scene_hierarchy.cpp:42 |  | `docs/NATIVE_GAME.md` |
