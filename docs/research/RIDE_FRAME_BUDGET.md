@@ -731,10 +731,9 @@ One run of `lo4` did not observe the menu replay target and is excluded.
 | `lo4` | `--spu-inplace-merge 1` | 2 | 19.08 (0.54) | 25.34 | 20.02 (0.95) | 4.86 % (2.95) | +0.21, +0.31 | -0.82, -1.21 |
 | `lo5` | all three | 3 | 18.93 (0.41) | 25.21 | 20.10 (0.57) | 4.04 % (2.52) | +0.05, +0.08 | -0.75, -2.15 |
 
-None of the three options changes the frame time outside the noise: p50
-delta from +0.05 to +0.42 ms (Welch t from +0.08 to +0.62), mean delta
-from -0.52 to -0.82 ms (Welch t from -1.19 to -2.80). The preset does not
-need the three options for the frame time.
+The p50 deltas are inside the noise: +0.05 to +0.42 ms, Welch t +0.08 to +0.62.
+The mean deltas favor the arm without the option: -0.52 to -0.82 ms, Welch t
+-1.19 to -2.80. The preset does not need the three options for the p50.
 
 ## 10. Frame limit
 

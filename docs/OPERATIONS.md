@@ -232,11 +232,10 @@ p50 delta +0.42 ms, Welch t +0.62, mean 20.32 ms, mean delta -0.52 ms, t -1.19);
 (without `--spu-inplace-merge 1`, 2 valid runs) gives p50 19.08 ms (sd 0.54, p50 delta +0.21 ms,
 Welch t +0.31, mean 20.02 ms, mean delta -0.82 ms, t -1.21); arm `lo5` (without all three,
 3 runs) gives p50 18.93 ms (sd 0.41, p50 delta +0.05 ms, Welch t +0.08, mean 20.10 ms, mean
-delta -0.75 ms, t -2.15). None of the three options changes the frame time outside the noise:
-p50 delta from +0.05 to +0.42 ms (Welch t from +0.08 to +0.62), mean delta from -0.52 to
--0.82 ms (Welch t from -1.19 to -2.80). The preset does not need the three options for the
-frame time. The table is in `docs/research/RIDE_FRAME_BUDGET.md`, section 9.5 "Launch preset
-against the measured set".
+delta -0.75 ms, t -2.15). The p50 deltas are inside the noise: +0.05 to +0.42 ms, Welch t
++0.08 to +0.62. The mean deltas favor the arm without the option: -0.52 to -0.82 ms, Welch t
+-1.19 to -2.80. The preset does not need the three options for the p50. The table is in
+`docs/research/RIDE_FRAME_BUDGET.md`, section 9.5 "Launch preset against the measured set".
 
 The measurement of each group is in `docs/research/RIDE_FRAME_BUDGET.md`, section "Launcher
 options". The preset is not the default. `scripts/check_launch_preset.py` checks the wiring and
