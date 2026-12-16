@@ -6499,6 +6499,130 @@ static void off_rt_snapshot_take(int slot)
                 (unsigned long long)st->made, (unsigned long long)st->copies);
 }
 
+/* RSX_RT_CUBE=1 (#537): a cube texture whose faces were rendered as six
+ * offscreen targets. MotorStorm keeps each vehicle's mud in a 32x32 A8R8G8B8
+ * cube map (six faces 0x1000 apart) that VehicleMud renders splats into; the
+ * vehicle and rider shaders sample it as a cube. off_rt_find matched face 0
+ * and bound it as a Texture2D to a TextureCube declaration -- an invalid view
+ * that reads nothing, so no mud ever showed. Here the six face targets are
+ * copied into the array slices of a cube resource before each draw that reads
+ * it (only faces written since the last copy), and the unit binds that. */
+static int rt_cube_on(void)
+{ static int v = -1; if (v < 0) { const char* e = getenv("RSX_RT_CUBE"); v = e && e[0] == '1' && !e[1]; } return v; }
+typedef struct {
+    u32 off, w, h, dxgi;
+    ID3D12Resource* res;
+    D3D12_RESOURCE_STATES st;
+    int face[6];
+    ID3D12Resource* face_res[6];
+    u64 gen[6];
+} RtCube;
+#define RT_CUBE_MAX 64
+static RtCube s_rt_cube[RT_CUBE_MAX];
+static int s_rt_cube_n;
+static u64 s_rt_cube_copies, s_rt_cube_made;
+static u32 rt_cube_stride(const OffRT* r)
+{
+    const u32 bpp = r->dxgi == (u32)DXGI_FORMAT_R16G16B16A16_FLOAT ? 8u :
+                    r->dxgi == (u32)DXGI_FORMAT_R32G32B32A32_FLOAT ? 16u : 4u;
+    return (r->w * r->h * bpp + 127u) & ~127u;
+}
+static int rt_cube_lookup(u32 off)
+{
+    for (int i = 0; i < s_rt_cube_n; i++) if (s_rt_cube[i].off == off && s_rt_cube[i].res) return i;
+    return -1;
+}
+/* Pre-pass: the cube for a unit whose face 0 is offscreen target rt0, or -1
+ * when the six faces are not all resident at one size and format. */
+static int rt_cube_get(u32 off, int rt0)
+{
+    const OffRT* r0 = &s_d3d.off_rt[rt0];
+    const u32 stride = rt_cube_stride(r0);
+    int face[6]; face[0] = rt0;
+    for (int f = 1; f < 6; f++) {
+        face[f] = off_rt_find(off + (u32)f * stride);
+        if (face[f] < 0) return -1;
+        const OffRT* r = &s_d3d.off_rt[face[f]];
+        if (r->w != r0->w || r->h != r0->h || r->dxgi != r0->dxgi) return -1;
+    }
+    int c = -1;
+    for (int i = 0; i < s_rt_cube_n; i++) if (s_rt_cube[i].off == off) { c = i; break; }
+    if (c < 0) {
+        if (s_rt_cube_n == RT_CUBE_MAX) return -1;
+        c = s_rt_cube_n++;
+        memset(&s_rt_cube[c], 0, sizeof s_rt_cube[c]);
+        s_rt_cube[c].off = off;
+    }
+    RtCube* e = &s_rt_cube[c];
+    if (e->res && (e->w != r0->w || e->h != r0->h || e->dxgi != r0->dxgi)) {
+        wait_for_gpu_required();
+        e->res->lpVtbl->Release(e->res); e->res = NULL;
+    }
+    if (!e->res) {
+        D3D12_HEAP_PROPERTIES hp = {0}; hp.Type = D3D12_HEAP_TYPE_DEFAULT;
+        D3D12_RESOURCE_DESC td = {0};
+        td.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        td.Width = r0->w; td.Height = r0->h; td.DepthOrArraySize = 6; td.MipLevels = 1;
+        td.Format = (DXGI_FORMAT)r0->dxgi; td.SampleDesc.Count = 1;
+        td.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+        if (FAILED(s_d3d.device->lpVtbl->CreateCommittedResource(
+                s_d3d.device, &hp, D3D12_HEAP_FLAG_NONE, &td, D3D12_RESOURCE_STATE_COPY_DEST,
+                NULL, &IID_ID3D12Resource, (void**)&e->res))) {
+            e->res = NULL;
+            { static int _f; if (_f++ < 4) fprintf(stderr, "[RTCUBE] creation failed 0x%08X %ux%u\n", off, r0->w, r0->h); }
+            return -1;
+        }
+        e->st = D3D12_RESOURCE_STATE_COPY_DEST;
+        e->w = r0->w; e->h = r0->h; e->dxgi = r0->dxgi;
+        memset(e->face_res, 0, sizeof e->face_res);
+        s_rt_cube_made++;
+        { static int _n; if (_n++ < 4)
+            fprintf(stderr, "[RTCUBE] cube 0x%08X %ux%u dxgi=%u stride=0x%X\n", off, r0->w, r0->h, r0->dxgi, stride); }
+    }
+    for (int f = 0; f < 6; f++) e->face[f] = face[f];
+    return c;
+}
+static void rt_cube_state(RtCube* e, D3D12_RESOURCE_STATES to)
+{
+    if (e->st == to) return;
+    D3D12_RESOURCE_BARRIER b = {0};
+    b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    b.Transition.pResource = e->res;
+    b.Transition.StateBefore = e->st;
+    b.Transition.StateAfter = to;
+    b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    s_d3d.cmd_list->lpVtbl->ResourceBarrier(s_d3d.cmd_list, 1, &b);
+    e->st = to;
+}
+/* Draw time: bring the cube up to date with the faces as they are now. A face
+ * that is one of the draw's own colour targets keeps its last copy. */
+static void rt_cube_refresh(int c, int cur_rt, const int cur_m[3])
+{
+    RtCube* e = &s_rt_cube[c];
+    if (!e->res) return;
+    for (int f = 0; f < 6; f++) {
+        const int slot = e->face[f];
+        if (slot < 0 || slot == cur_rt || slot == cur_m[0] || slot == cur_m[1] || slot == cur_m[2]) continue;
+        OffRT* r = &s_d3d.off_rt[slot];
+        if (!r->res || r->off != e->off + (u32)f * rt_cube_stride(r) || r->w != e->w || r->h != e->h) continue;
+        if (e->face_res[f] == r->res && e->gen[f] == r->gpu_generation) continue;
+        const D3D12_RESOURCE_STATES back = r->st;
+        off_rt_transition(slot, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        rt_cube_state(e, D3D12_RESOURCE_STATE_COPY_DEST);
+        D3D12_TEXTURE_COPY_LOCATION dst = {0}, src = {0};
+        dst.pResource = e->res; dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX; dst.SubresourceIndex = (UINT)f;
+        src.pResource = r->res; src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX; src.SubresourceIndex = 0;
+        s_d3d.cmd_list->lpVtbl->CopyTextureRegion(s_d3d.cmd_list, &dst, 0, 0, 0, &src, NULL);
+        off_rt_transition(slot, back);
+        e->face_res[f] = r->res; e->gen[f] = r->gpu_generation;
+        s_rt_cube_copies++;
+        if (!(s_rt_cube_copies & (s_rt_cube_copies - 1)))
+            fprintf(stderr, "[RTCUBE] copies=%llu cubes=%llu\n", (unsigned long long)s_rt_cube_copies,
+                    (unsigned long long)s_rt_cube_made);
+    }
+    rt_cube_state(e, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+}
+
 /* Set by the present entry point: 1 = this batch ends with a swapchain
  * Present, 0 = execute the recorded draws only. An OFFSCREEN-only batch (a
  * render-to-texture pass) must still run -- it is what fills the texture a
@@ -7590,6 +7714,15 @@ static void render_frame(void)
                     }
                 }
                 int rt = _vol_unit ? -1 : off_rt_find(dr->tex[_u].raw);
+                if (rt >= 0 && rt_cube_on() && dr->tex[_u].cube && cube_en) {
+                    const int _c = rt_cube_get(dr->tex[_u].raw, rt);
+                    if (_c >= 0) {
+                        dr->tex_rt[_u] = rt;
+                        srv_write_ex(wslot, s_rt_cube[_c].res, (DXGI_FORMAT)s_rt_cube[_c].dxgi,
+                                     D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, 1);
+                        continue;
+                    }
+                }
                 if (rt >= 0) {
                     dr->tex_rt[_u] = rt;
                     ID3D12Resource* _src = s_d3d.off_rt[rt].res;
@@ -8208,6 +8341,12 @@ static void render_frame(void)
                 /* Per-draw textures: bind this draw's t0-t15 SRV window.
                  * Any sampled offscreen RT transitions to PSR first (never
                  * one of the currently-bound colour targets). */
+                if (rt_cube_on() && s_rt_cube_n)
+                    for (int _u = 0; _u < 16; _u++)
+                        if (dr->tex_rt[_u] >= 0 && dr->tex[_u].set && dr->tex[_u].cube) {
+                            const int _c = rt_cube_lookup(dr->tex[_u].raw);
+                            if (_c >= 0) rt_cube_refresh(_c, cur_rt, cur_m);
+                        }
                 for (int _u = 0; _u < 16; _u++) {
                     int rt = dr->tex_rt[_u];
                     if (rt >= 0 && rt != cur_rt &&

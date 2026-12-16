@@ -6255,6 +6255,46 @@ use without the draw-target test; draw-target test without the MRT entries;
 failed creation returns a resource; copy count print rule off by one; miss
 report without the program mask; miss report without the pipeline mask.
 
+## Cube textures rendered as six offscreen faces (#537)
+
+Reason: MotorStorm keeps the mud of each vehicle in a 32x32 A8R8G8B8 cube
+map. `VehicleMud` and `VehicleMudRenderable` draw the splats into it face by
+face, and the six faces lie one face size apart (0x1000 for 32x32 A8R8G8B8).
+The vehicle and rider fragment programs sample it on one unit as a cube. In
+the backend each face is an offscreen target. The texture bind matched face 0
+by offset (`off_rt_find`) and wrote a Texture2D view into a slot that the HLSL
+declares as TextureCube. That view is invalid and reads nothing, so the rider
+and the vehicle never got dirty.
+
+Change, with `RSX_RT_CUBE=1`:
+
+1. In the pre-pass, a unit with the cube bit (and `RSX_CUBE_TEX` on) whose
+   raw offset is an offscreen target looks up the other five faces at
+   `off + n * stride`. The stride is the face size of the target, rounded up
+   to 128 bytes. All six faces must be resident with one size and format.
+2. `rt_cube_get` keeps one 6-slice resource per base offset (at most 64) and
+   recreates it when the size or format changes. The unit binds a TextureCube
+   view of it.
+3. At draw time `rt_cube_refresh` copies each face whose `gpu_generation` or
+   resource changed since the last copy into its slice, then the cube goes to
+   the pixel shader state. A face that is a colour target of the draw keeps
+   its last copy.
+4. When a face is missing or the creation fails, the unit keeps the old
+   binding.
+
+Switch: `RSX_RT_CUBE` is off by default (`1` turns it on). The backend reads
+the switch once per process.
+
+Log lines on `stderr`, prefix `[RTCUBE]`:
+- `cube <offset> <width>x<height> dxgi=<n> stride=<n>`: a cube resource was
+  made. At most 4 lines.
+- `creation failed <offset> <width>x<height>`: at most 4 lines.
+- `copies=<n> cubes=<n>`: one line per power of two of the face copies.
+
+Measured facts: in one MotorStorm race (R406 base) 15 to 16 cubes and about
+16,000 face copies. About 10 s into the race the rider's jacket, the bike's
+boxes and the rear wheel are dusty. Without the switch they stay clean.
+
 ## SPURS kick event for the coordinator wait
 
 Game commit on `perf/spurs-kick-event`, based on `672c9c2d`. Fork commit
