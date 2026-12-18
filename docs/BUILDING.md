@@ -52,7 +52,7 @@ python scripts/project.py setup --elf 'D:/YourDump/EBOOT_MSMVdbgUS.ELF' --disc '
 
 This validates ELF/disc/FFmpeg presence and writes local.json. The public example describes the schema. Presence is not executable/disc compatibility; verify identities.
 
-Install the local staged-source protection once: `python scripts/install_hooks.py`. Before committing, run `python scripts/check_repository.py` and `python scripts/check_docs.py`; see [repository audit](REPOSITORY.md).
+Install the local staged-source protection once: `python scripts/install_hooks.py`. Before committing, run `python scripts/check_repository.py`, `python scripts/check_docs.py` and `python scripts/list_switches.py --check`; the hook runs the three. A new script goes into the index before `python scripts/list_switches.py` writes the page, because the scan reads tracked files only. See [repository audit](REPOSITORY.md).
 
 ## Generate
 
@@ -640,3 +640,29 @@ have medians of 89.6 to 94.7 ms against 91.3 to 94.0 ms. The race frame time
 and the lane CPU per frame show no measurable change. The full oracle of the
 fast forms passes on the game files (`temp/checks/spu-float-fast-1795654048182753800`:
 4 builds, 21 mutants rejected).
+
+## SPU float trust scope
+
+The switch `SPU_FLOAT_TRUST_SCOPE` of the SPU float fast forms is off by
+default: each call of a fast form probes MXCSR. The vendor provenance has the
+description:
+[vendor provenance](VENDOR.md#spu-float-fast-forms-the-spu_float_trust_scope-switch).
+
+Build with `--spu-float-trust-scope 1` for a build whose fast forms trust
+the mode of a float scope:
+
+    python scripts/project.py build --spu-float-trust-scope 1
+
+The option takes `0` or `1`. The default is `0`. The option sets the CMake
+cache variable `PORT_SPU_FLOAT_TRUST_SCOPE`. The root `CMakeLists.txt`
+defines `SPU_FLOAT_TRUST_SCOPE=1` for each unit of the build only when the
+option is `1`, so that one program holds one definition of the always-inline
+functions of `spu_float_simd.h` and `spu_helpers.h`. The default `0` adds no
+definition. The headers compile the code before the switch, and the compile
+command of no unit changes at the default. The build identity and the launch
+record hold `spu_float_trust_scope` `0` or `1`. A change from `0` to `1`, or
+from `1` to `0`, compiles each unit of the build again.
+`python scripts/check_spu_float_trust_scope_build.py` checks the option. It
+needs no game input.
+
+Measured result: none. A/B pending.

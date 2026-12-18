@@ -50,6 +50,9 @@ PRESETS={'race':{
     'native_depth':'1',
 }}
 
+# Keep explicit renderer switches first. run.py checks the full list.
+SWITCHES={'race':('RSX_DEFORM_TARGETS=00A80500','RSX_DEFORM_BUFFER=1','RSX_VP_COMPACT=1')}
+
 BUILD_ADMITTED={
     'native_particle_thresholds':'native_particle_thresholds',
     'native_particle_collisions':'native_particle_collisions',
@@ -107,6 +110,9 @@ def apply(args,given,identity,preset):
             stayed_off.append(name)
             continue
         setattr(args,name,value)
+    given_keys={switch.partition('=')[0] for switch in args.rsx_switch}
+    added=[switch for switch in SWITCHES.get(preset,()) if switch.partition('=')[0] not in given_keys]
+    args.rsx_switch=[*args.rsx_switch,*added]
     return stayed_off
 
 

@@ -40,6 +40,8 @@ typedef void (*spu_lifted_entry_fn)(spu_context*);
  * offline extractor computes the same value so registrations and the images a
  * title passes to cellSpurs line up. */
 uint64_t spu_workload_fingerprint(const void* data, size_t n);
+/* SPU_TASK_FINGERPRINT_MEMO=1: the task dispatch reuses the hash of an unchanged image. */
+uint64_t spu_workload_fingerprint_task(const void* data, size_t n);
 
 /* Register one lifted SPU binary under its image fingerprint. `name` is borrowed
  * (kept by pointer for logging — pass a string literal / static). Idempotent on

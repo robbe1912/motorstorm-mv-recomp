@@ -12,6 +12,8 @@ typedef int HRESULT;
 #define RSX_GPU_REFERENCES_MAX (MAX_DRAWS + 1)
 #include "rsx_gpu_references.h"
 typedef struct ID3D12PipelineState ID3D12PipelineState;
+typedef struct ID3D12CommandSignature ID3D12CommandSignature;
+typedef struct ID3D12Resource ID3D12Resource;
 typedef struct { void (*AddRef)(ID3D12PipelineState*); void (*Release)(ID3D12PipelineState*); } PsoVtbl;
 struct ID3D12PipelineState { PsoVtbl *lpVtbl; unsigned refs; };
 typedef struct Fence Fence;
@@ -21,15 +23,18 @@ typedef struct Device Device;
 typedef struct { HRESULT (*GetDeviceRemovedReason)(Device*); } DeviceVtbl;
 struct Device { DeviceVtbl *lpVtbl; HRESULT status; };
 typedef struct CommandList CommandList;
-typedef struct { void (*DrawInstanced)(CommandList*, u32, u32, u32, u32); } CommandVtbl;
+typedef struct { void (*DrawInstanced)(CommandList*, u32, u32, u32, u32);
+                 void (*ExecuteIndirect)(CommandList*, ID3D12CommandSignature*, u32, ID3D12Resource*, u64, ID3D12Resource*, u32); } CommandVtbl;
 struct CommandList { CommandVtbl *lpVtbl; };
 static struct { Device *device; Fence *fence; u64 fence_values[2]; u32 frame_index; CommandList *cmd_list; } s_d3d;
 static rsx_gpu_references s_gpu_pso_refs;
+static ID3D12CommandSignature *s_draw_signature;
 static unsigned waits, draws, failures;
 static ID3D12PipelineState *bound;
 static int failure_mode;
 static void check(int ok, const char *name) { if (!ok) { fprintf(stderr, "FAIL %s\n", name); ++failures; } }
 static int wait_for_gpu(void) { ++waits; return failure_mode != 2; }
+static void vc_gpu_retired(void) {}   /* RSX_VC_PERSIST=1 stand-in: the vertex cache is off here */
 @FUNCTIONS@
 static void add(ID3D12PipelineState *p) { ++p->refs; }
 static void release(ID3D12PipelineState *p) { check(p->refs != 0, "balanced references"); --p->refs; }
@@ -39,6 +44,12 @@ static void draw(CommandList *p, u32 count, u32 instances, u32 first, u32 instan
     (void)p; check(count == 3 && instances == 1 && first == draws && instance == 0, "draw arguments preserved");
     check(bound->refs >= 2, "draw owns a recorded PSO reference"); ++draws;
 }
+/* The production adapter of an indirect draw calls this method. */
+static void indirect(CommandList *p, ID3D12CommandSignature *signature, u32 count, ID3D12Resource *args, u64 offset, ID3D12Resource *count_args, u32 count_offset) {
+    (void)p; check(signature == s_draw_signature && count == 3 && args != NULL, "indirect arguments preserved");
+    check(offset % 16 == 0 && count_args == NULL && count_offset == 0, "indirect argument offset and count buffer");
+    check(bound->refs >= 2, "indirect draw owns a recorded PSO reference"); ++draws;
+}
 static void aborted(int number) {
     (void)number;
     if (failure_mode && s_gpu_pso_refs.count == 276 && bound->refs == 1) _Exit(77);
@@ -46,14 +57,16 @@ static void aborted(int number) {
 }
 int main(int argc, char **argv) {
     signal(SIGABRT, aborted);
-    PsoVtbl pv = {add, release}; FenceVtbl fv = {completed}; DeviceVtbl dv = {removed}; CommandVtbl cv = {draw};
+    PsoVtbl pv = {add, release}; FenceVtbl fv = {completed}; DeviceVtbl dv = {removed}; CommandVtbl cv = {draw, indirect};
+    s_draw_signature = (ID3D12CommandSignature *)1;
     Device device = {&dv, S_OK}; Fence fence = {&fv, 17}; CommandList list = {&cv};
     s_d3d.device = &device; s_d3d.fence = &fence; s_d3d.cmd_list = &list;
     s_d3d.frame_index = 1; s_d3d.fence_values[1] = 17;
     ID3D12PipelineState objects[276];
     for (u32 i = 0; i < 276; ++i) {
         objects[i].lpVtbl = &pv; objects[i].refs = 1; bound = &objects[i];
-        gpu_pso_draw(bound, 3, i);
+        if (i & 1) gpu_pso_draw_indirect(bound, 3, (ID3D12Resource *)&fence, 16u * i);   /* every second object through the indirect adapter */
+        else gpu_pso_draw(bound, 3, i);
         if (i >= 256) release(&objects[i - 256]);
     }
     check(objects[0].refs == 1, "recorded PSO survives cache eviction");

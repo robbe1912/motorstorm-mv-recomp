@@ -22,6 +22,7 @@ import cpu_surface_report  # noqa: E402 -- the production record reader
 START = "typedef struct CpuSurfaceRequest {"
 STOP = "static void cpu_surface_snapshot_trace("  # the function after cpu_surface_request
 TAIL = ("cpu_surface_bind", "cpu_surface_written", "cpu_surface_retire")
+PREPARE = "batch_color_targets_prepare(s_d3d.draw_count < MAX_DRAWS ? s_d3d.draw_count : MAX_DRAWS);"
 PENDING_START = "#define CPU_SURFACE_PENDING_MAX"
 PENDING_STOP = "/* Client thread. 1 when the renderer holds nothing for the bytes of the"
 CALL = "if(cpu_surface_stale_request(address,bytes,client_thread))return;"
@@ -79,6 +80,15 @@ def function(source, name):
         depth += (source[end] == "{") - (source[end] == "}")
         end += 1
     return source[match.start():end]
+
+
+def translation_unit(text, folder):
+    """The backend as the compiler reads it: a private include of its folder stands in the text."""
+    for name in sorted(set(re.findall(r'^#include "([^"/]+\.inc)"$', text, re.M))):
+        line = '#include "' + name + '"'
+        assert text.count(line) == 1, line
+        text = text.replace(line, "/* " + name + " */\n" + (folder / name).read_text(encoding="utf-8").rstrip("\n"))
+    return text
 
 
 def in_function(text, name, before, after):
@@ -151,6 +161,10 @@ def wiring(source, region, request, init, backend):
     assert region.count(HELD_STORE) == 1 and region.count(
         "        cpu_surface_view_store(&table[i].stale,cpu_surface_view_load(&old[i].stale));\n") == 1, (
         "the table growth keeps the copy state")
+    # render_frame binds the targets of a batch through batch_color_targets_prepare
+    # (rsx_d3d12_batch_targets.inc, a private include of the backend: one bind for
+    # each target of each record). check_rsx_batch_targets.py runs that preparation.
+    assert function(backend, "render_frame").count(PREPARE) == 1, "render_frame prepares the batch targets once"
     for hook in ("cpu_surface_bind(", "cpu_surface_written(", "cpu_surface_retire("):
         assert backend.count(hook) >= 1, "the renderer reaches " + hook[:-1] + " through the backend"
 
@@ -223,6 +237,8 @@ MUTANTS = [
 ]
 
 WIRING_MUTANTS = [
+    ("render-frame-without-batch-targets", {"backend": lambda text: in_function(text, "render_frame", PREPARE, "")}),
+    ("batch-targets-without-bind", {"backend": lambda text: text.replace("cpu_surface_bind(", "cpu_surface_bind_removed(")}),
     ("request-without-stale-path", {"request": lambda text: text.replace(CALL, "")}),
     ("probe-skips-its-recheck", {"region": lambda text: text.replace("    " + RECHECK + "\n", "")}),
     ("request-queues-first", {"request": lambda text: text.replace(CALL + "\n", "").replace(
@@ -253,7 +269,7 @@ def main():
     source_path = ROOT / "vendor/ps3recomp/libs/video/rsx_cpu_surface.inc"
     source = source_path.read_text(encoding="utf-8")
     backend_path = ROOT / "vendor/ps3recomp/libs/video/rsx_d3d12_backend.c"
-    backend = backend_path.read_text(encoding="utf-8")
+    backend = translation_unit(backend_path.read_text(encoding="utf-8"), backend_path.parent)
     fixture_path = ROOT / "scripts/fixtures/cpu_surface_stale.c"
     fixture = fixture_path.read_text(encoding="utf-8")
     prefetch_path = ROOT / "scripts/fixtures/cpu_surface_prefetch.c"

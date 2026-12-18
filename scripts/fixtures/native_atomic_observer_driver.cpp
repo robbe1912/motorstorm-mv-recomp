@@ -30,6 +30,8 @@ int mfc_ea_range_committed(uint32_t ea,uint32_t n){return ea<=4096&&n<=4096-ea;}
 void yz_lockstep_tick(spu_context*){}
 void spu_coh_reserve(spu_context*,uint32_t){assert(fixture_lock_held);}
 void spu_coh_clear_resv(spu_context*){assert(fixture_lock_held);}
+/* The SPU task back-off runs after the unlock of the GETLLAR (issue 333). */
+void spu_coh_spin_backoff(spu_context*,uint32_t,const uint8_t*,const uint8_t*){assert(!fixture_lock_held);}
 /* Curated runtime diagnostics are external dependencies, not replaced commit
  * logic. Authored addresses have no aliases; this fixture does not test alias
  * discovery, legacy watch formatting, or full reservation coherence. */

@@ -130,6 +130,8 @@ void game_original_application_processing(ppu_context *) {
     store<8>(realTimerTotal, load<8>(realTimerTotal) + static_cast<std::uint64_t>(frameUs));
 }
 void game_original_game_flow_update(ppu_context *) {}
+// evo::math::SeedRandomNumberGenerator 0x0067A8BC: the switch is off here.
+void func_0067A8BC(ppu_context *) {}
 
 // Clock of the fixture build of the native (MOTORSTORM_FRAME_TIME_FIXTURE).
 static std::chrono::steady_clock::time_point fakeTime =

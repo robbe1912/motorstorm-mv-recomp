@@ -16,8 +16,8 @@ name as one complete token, in repository path order. A mention only helps you
 navigate. It can belong to another command that uses the same flag name, and it does
 not establish that the page documents the switch, its default, or its effect.
 
-Scan result: 1101 switch names in 4 tables.
-399 rows have a complete mention. 702 rows have none.
+Scan result: 1201 switch names in 4 tables.
+496 rows have a complete mention. 705 rows have none.
 
 Exclusions of the scan:
 
@@ -59,29 +59,37 @@ order of the first file in repository path order, and the `help=` text of that c
 | Name | Kind | First read | Help | First mention |
 |---|---|---|---|---|
 | `--adapter` | flag | scripts/check_cpu_surface_prefetch_gpu.py:20 |  |  |
-| `--against` | flag | scripts/bench_spu_call_path.py:303 | `measure the worktree against this Git revision` | `docs/VENDOR.md` |
+| `--against` | flag | scripts/bench_rsx_decode.py:138 | `measure the worktree decoder against this Git revision` | `docs/VENDOR.md` |
+| `--align` | flag | scripts/fid_compare.py:495 | `k = 0 at GO (default), at the countdown end before the race, or as logged` | `docs/NATIVE_GAME.md` |
 | `--all` | flag | scripts/gen_hle_nids.py:65 | `Register EVERY PRX module compiled into the runtime (the canonical invocation -- can't silently drop a library the way a hand-typed list can).` |  |
-| `--allow-stale-lift` | flag | scripts/project.py:119 | `Allow a stale lift.json for a trial build; record its hashes. Missing manifests warn by default` | `docs/BUILDING.md` |
+| `--allow-stale-lift` | flag | scripts/project.py:122 | `Allow a stale lift.json for a trial build; record its hashes. Missing manifests warn by default` | `docs/BUILDING.md` |
 | `--apply` | flag | scripts/prune_latest_runs.py:156 |  | `docs/RUN_RETENTION.md` |
-| `--backend` | flag | scripts/check_rsx_vertex_continuation.py:113 |  |  |
+| `--arm-ragdoll-blend` | flag | scripts/run.py:166 | `Arm ragdoll blend: 0 to 79 holds the blend weight, the target and the step of the ragdoll feedback of the player rider at value/100 and prints one [armblend] line per game second; 80 to 100 or an empty value keeps the game values; does n...` | `docs/NATIVE_GAME.md` |
+| `--arm-ragdoll-dt-plan` | flag | scripts/run.py:165 | `Arm ragdoll dt plan: 1 gives the time of the ticks that the command acts on (the plan of the Havok entry of the next frame) as dt to the ragdoll feedback of the player rider and prints one [ardtp] line per game second; requires --frame-t...` | `docs/NATIVE_GAME.md` |
+| `--arm-ragdoll-dt-tick` | flag | scripts/run.py:164 | `Arm ragdoll dt tick: 1 gives one Havok tick as dt to the ragdoll feedback of the player rider and prints one [ardt] line per [arm] line of --vehicle-step-log 1; requires --physics-hz 30: with 0 every call keeps the frame time and the swi...` | `docs/NATIVE_GAME.md` |
+| `--arm-ragdoll-tick-drive` | flag | scripts/run.py:167 | `Arm ragdoll tick drive: 1 gives one Havok tick as dt to the ragdoll drive of the player rider and calls the drive again at each further tick of the frame; one [armtdrive] line per game second; does not run together with MS_ARM_RAGDOLL_PE...` | `docs/NATIVE_GAME.md` |
+| `--backend` | flag | scripts/check_rsx_vertex_continuation.py:118 |  |  |
 | `--backend-file` | flag | scripts/check_rsx_surface_layout.py:16 |  |  |
 | `--base` | flag | scripts/spu/lift_flash_codec_at_base.py:93 | `staging base, e.g. 0x32880` | `docs/BUILDING.md` |
-| `--baseline` | flag | scripts/check_rsx_record_cb_extent.py:79 | `revision whose vp_record_cb is compiled for the digest comparison` | `docs/BUILDING.md` |
+| `--baseline` | flag | scripts/check_rsx_record_cb_extent.py:118 | `revision whose vp_record_cb is compiled for the digest comparison` | `docs/BUILDING.md` |
 | `--bench` | flag | scripts/check_particle_bound_entries.py:338 | `measure lifted against native with this many passes` | `docs/VENDOR.md` |
 | `--benchmark` | flag | scripts/check_fp_snapshot.py:10 |  |  |
+| `--brief` | flag | scripts/fid_compare.py:503 | `no detailed jitter tables` | `docs/NATIVE_GAME.md` |
 | `--build` | flag | scripts/check_pvs_kernel.py:41 | `compile the engines before the check` |  |
-| `--build-dir` | flag | scripts/project.py:83 | `Build directory, absolute or relative to the project root (default build/native)` | `docs/BUILDING.md` |
+| `--build-dir` | flag | scripts/project.py:84 | `Build directory, absolute or relative to the project root (default build/native)` | `docs/BUILDING.md` |
 | `--cache` | flag | scripts/bench_spu_call_path.py:311 | `measure the admission cache fixture of scripts/fixtures/spu_owned_cache.h in the gate of the hop loop against the worktree` |  |
-| `--capture-bike` | flag | scripts/run.py:57 | `Prepare bike observer; arm with the owned bike/arm.txt before observed input` | `docs/OPERATIONS.md` |
-| `--capture-burst-frames` | flag | scripts/run.py:70 | `Opt-in once-only consecutive presented-frame burst, 1..120; arm via run-local capture-burst.arm` | `docs/OPERATIONS.md` |
-| `--capture-havok` | flag | scripts/run.py:55 | `Existing Havok plus graphics/audio diagnostic profile` | `docs/OPERATIONS.md` |
-| `--capture-havok-only` | flag | scripts/run.py:56 | `Enable only the existing Havok observer, without graphics/audio probes` | `docs/OPERATIONS.md` |
-| `--capture-jobs` | flag | scripts/project.py:118 | `Build bounded atomic, SPU execution, scheduler and verified queue-call capture` | `docs/NATIVE_REWRITE_PLAYBOOK.md` |
-| `--capture-menu` | flag | scripts/run.py:69 | `Internal menu frames for screen-gated PAD_FILE reproduction; no desktop capture` | `docs/OPERATIONS.md` |
-| `--capture-on-pad` | flag | scripts/run.py:71 | `Arm capture burst in native code when PAD_FILE consumes a matching button mask` | `docs/OPERATIONS.md` |
-| `--capture-textures` | flag | scripts/run.py:59 | `Bounded run-local compressed source snapshots; adds observer overhead` | `docs/OPERATIONS.md` |
+| `--capture-bike` | flag | scripts/run.py:61 | `Prepare bike observer; arm with the owned bike/arm.txt before observed input` | `docs/OPERATIONS.md` |
+| `--capture-burst-frames` | flag | scripts/run.py:74 | `Opt-in once-only consecutive presented-frame burst, 1..120; arm via run-local capture-burst.arm` | `docs/OPERATIONS.md` |
+| `--capture-havok` | flag | scripts/run.py:59 | `Existing Havok plus graphics/audio diagnostic profile` | `docs/OPERATIONS.md` |
+| `--capture-havok-only` | flag | scripts/run.py:60 | `Enable only the existing Havok observer, without graphics/audio probes` | `docs/OPERATIONS.md` |
+| `--capture-jobs` | flag | scripts/project.py:121 | `Build bounded atomic, SPU execution, scheduler and verified queue-call capture` | `docs/NATIVE_REWRITE_PLAYBOOK.md` |
+| `--capture-menu` | flag | scripts/run.py:73 | `Internal menu frames for screen-gated PAD_FILE reproduction; no desktop capture` | `docs/OPERATIONS.md` |
+| `--capture-on-pad` | flag | scripts/run.py:75 | `Arm capture burst in native code when PAD_FILE consumes a matching button mask` | `docs/OPERATIONS.md` |
+| `--capture-textures` | flag | scripts/run.py:63 | `Bounded run-local compressed source snapshots; adds observer overhead` | `docs/OPERATIONS.md` |
 | `--case-index` | flag | scripts/check_native_world_properties.py:43 | `explore just one case (0..511); mutation controls omitted` | `docs/NATIVE_WORLD_PROPERTIES.md` |
-| `--cc` | flag | scripts/check_rsx_record_cb_extent.py:78 |  | `docs/BUILDING.md` |
+| `--cc` | flag | scripts/check_native_shadow_pass.py:629 |  | `docs/BUILDING.md` |
+| `--character-per-tick` | flag | scripts/run.py:179 | `Character update per tick of issue 333: 1 runs CharacterSystem::Update once per Havok tick with the time of that tick, and the call of the game is a no-op in a frame with a tick; one [chartick] line per second; requires --physics-hz 30 w...` | `docs/NATIVE_GAME.md` |
+| `--character-sync-per-tick` | flag | scripts/run.py:180 | `Character sync per tick of issue 333: 1 runs MotorStormRender::SyncWorldTransforms 0x0026C4F8 before the character update of each Havok tick (the order of the console: step, sync, update); requires --character-per-tick 1; counters syncs=...` | `docs/NATIVE_GAME.md` |
 | `--check` | flag | scripts/list_switches.py:900 | `compare docs/reference/SWITCHES.md with the scan and exit 1 on a difference` | `docs/BUILDING.md` |
 | `--chunk` | flag | scripts/check_pvs_kernel.py:39 | `jobs per engine process` |  |
 | `--cnk` | flag | scripts/analysis/audit_ms1_asset_names.py:19 |  | `docs/BUILDING.md` |
@@ -90,56 +98,63 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--compiler-style` | flag | scripts/check_native_world_properties.py:45 | `compiler command syntax; Windows MinGW clang++ can use gnu` | `docs/NATIVE_WORLD_PROPERTIES.md` |
 | `--configure-only` | flag | scripts/project.py:70 |  |  |
 | `--cpu` | flag | scripts/bench_spu_call_path.py:309 | `pin the thread to this CPU (default: no affinity)` |  |
-| `--cpu-surface-fast` | flag | scripts/run.py:99 | `Serve current-generation CPU surface reads on the calling thread (default 0); 1 enables the fast path` | `docs/OPERATIONS.md` |
-| `--cpu-surface-flush` | flag | scripts/run.py:119 | `Submit recorded writes needed by queued CPU reads at the next draw boundary or idle pump` | `docs/VENDOR.md` |
-| `--cpu-surface-prompt` | flag | scripts/run.py:118 | `Prompt disjoint CPU surface reads; default preserves backend policy, 0 uses batch-end service` | `docs/VENDOR.md` |
-| `--cpu-surface-snapshot-fast` | flag | scripts/run.py:100 | `Serve a snapshot CPU read on the calling thread when no recorded draw targets its range and its surfaces are current (default 0: wait for the renderer FIFO boundary)` | `docs/OPERATIONS.md` |
-| `--cpu-surface-stale` | flag | scripts/run.py:101 | `RSX surface offsets (hex, comma separated, up to 4) whose CPU read returns the last completed copy while the renderer reads the current frame behind it; pass the exposure target 02A30480 (default: every read waits for the current frame)` | `docs/OPERATIONS.md` |
-| `--d3d12-debug` | flag | scripts/run.py:89 | `Explicit API validation selection; default preserves build policy and assertions stay enabled` | `docs/OPERATIONS.md` |
+| `--cpu-surface-fast` | flag | scripts/run.py:104 | `Serve current-generation CPU surface reads on the calling thread (default 0); 1 enables the fast path` | `docs/OPERATIONS.md` |
+| `--cpu-surface-flush` | flag | scripts/run.py:129 | `Submit recorded writes needed by queued CPU reads at the next draw boundary or idle pump` | `docs/VENDOR.md` |
+| `--cpu-surface-prompt` | flag | scripts/run.py:128 | `Prompt disjoint CPU surface reads; default preserves backend policy, 0 uses batch-end service` | `docs/VENDOR.md` |
+| `--cpu-surface-snapshot-fast` | flag | scripts/run.py:105 | `Serve a snapshot CPU read on the calling thread when no recorded draw targets its range and its surfaces are current (default 0: wait for the renderer FIFO boundary)` | `docs/OPERATIONS.md` |
+| `--cpu-surface-stale` | flag | scripts/run.py:106 | `RSX surface offsets (hex, comma separated, up to 4) whose CPU read returns the last completed copy while the renderer reads the current frame behind it; pass the exposure target 02A30480 (default: every read waits for the current frame)` | `docs/OPERATIONS.md` |
+| `--d3d12-debug` | flag | scripts/run.py:93 | `Explicit API validation selection; default preserves build policy and assertions stay enabled` | `docs/OPERATIONS.md` |
 | `--dat` | flag | scripts/analysis/audit_ms1_asset_names.py:18 |  | `docs/BUILDING.md` |
 | `--days` | flag | scripts/prune_runs.py:221 |  |  |
-| `--depth-observer` | flag | scripts/native_game_binding.py:529 |  | `docs/NATIVE_GAME.md` |
+| `--dead-m` | flag | scripts/fid_compare.py:500 | `dead bands of the jitter tables in m` | `docs/NATIVE_GAME.md` |
+| `--deck-csv` | flag | scripts/check_rsx_native_pass.py:336 | `rsx_draws.csv of the Deck run` |  |
+| `--deg` | flag | scripts/fid_compare.py:499 | `limit of an orientation difference in degrees` | `docs/NATIVE_GAME.md` |
+| `--depth-observer` | flag | scripts/native_game_binding.py:768 |  | `docs/NATIVE_GAME.md` |
 | `--device` | flag | scripts/check_rsx_clip.py:41 | `Explicit test device; WARP supports CI, hardware has no fallback` | `docs/BUILDING.md` |
 | `--disc` | flag | scripts/project.py:68 |  | `docs/BUILDING.md` |
 | `--dma` | flag | scripts/spu_job_dump.py:200 | `list the DMA records of each job` | `docs/OPERATIONS.md` |
-| `--drain-overlap` | flag | scripts/run.py:123 | `Overlap recording with a submitted capacity batch; default preserves backend policy` | `docs/OPERATIONS.md` |
+| `--drain-overlap` | flag | scripts/run.py:133 | `Overlap recording with a submitted capacity batch; default preserves backend policy` | `docs/OPERATIONS.md` |
 | `--dump` | flag | scripts/check_spu_dma_hash.py:22 |  | `docs/BUILDING.md` |
-| `--dynamic-fps` | flag | scripts/run.py:108 | `1: MS_DYNAMIC_FPS=1 selects the 240 Hz grid, vehicle sub-steps 8 (experimental) and vehicle sub-step uncap unless overridden; the launch stops when the environment holds MS_FIXED_STEP; 0 keeps defaults (default unset)` | `docs/OPERATIONS.md` |
-| `--eager-surface` | flag | scripts/run.py:98 | `Add an RSX surface offset (hex) to the eager list; repeatable, needs --eager-surface-submit 1, 3 extra offsets at most` | `docs/OPERATIONS.md` |
-| `--eager-surface-submit` | flag | scripts/run.py:97 | `Submit the batch as soon as the game stops drawing into the race exposure target (02A30480), ahead of its coherent CPU read (default 0: submit at the read or frame end)` | `docs/OPERATIONS.md` |
+| `--dynamic-fps` | flag | scripts/run.py:114 | `1: MS_DYNAMIC_FPS=1 selects the 240 Hz grid, vehicle sub-steps 8 (experimental) and vehicle sub-step uncap unless overridden; the launch stops when the environment holds MS_FIXED_STEP; 0 keeps defaults (default unset)` | `docs/OPERATIONS.md` |
+| `--eager-surface` | flag | scripts/run.py:103 | `Add an RSX surface offset (hex) to the eager list; repeatable, needs --eager-surface-submit 1, 3 extra offsets at most` | `docs/OPERATIONS.md` |
+| `--eager-surface-submit` | flag | scripts/run.py:102 | `Submit the batch as soon as the game stops drawing into the race exposure target (02A30480), ahead of its coherent CPU read (default 0: submit at the read or frame end)` | `docs/OPERATIONS.md` |
 | `--elf` | flag | scripts/analysis/audit_ms1_asset_names.py:17 |  | `docs/BUILDING.md` |
 | `--exe` | flag | scripts/analyze_native_stacks.py:35 |  |  |
 | `--exe-sha` | flag | scripts/analyze_native_stacks.py:36 |  |  |
-| `--executable` | flag | scripts/run.py:49 | `Executable with its adjacent build_identity.json` | `docs/OPERATIONS.md` |
-| `--execution-profile` | flag | scripts/run.py:50 | `Runtime policy; toolkit-default explicitly starts a fresh baseline` | `docs/OPERATIONS.md` |
+| `--executable` | flag | scripts/run.py:53 | `Executable with its adjacent build_identity.json` | `docs/OPERATIONS.md` |
+| `--execution-profile` | flag | scripts/run.py:54 | `Runtime policy; toolkit-default explicitly starts a fresh baseline` | `docs/OPERATIONS.md` |
 | `--expect-failure` | flag | scripts/check_spurs_guest_fields.py:44 | `Require all three original-store regressions` | `docs/BUILDING.md` |
 | `--extra-funcs-file` | flag | scripts/spu/lift_ms1_jobmods.py:206 | `JSON {module name: [LS address, ...]} of extra function entries (default: jobmod_extra_funcs.json next to this script; pass an empty string to lift with the heuristics alone)` |  |
 | `--extract` | flag | scripts/analysis/audit_ms1_asset_names.py:20 |  | `docs/BUILDING.md` |
-| `--fastmem-count` | flag | scripts/run.py:113 | `1: PPU_FM_COUNT=1 turns on the call counter of the PPU fast memory accessors (a diagnostic: it costs speed); 0: default` | `docs/OPERATIONS.md` |
-| `--fastmem-gate` | flag | scripts/run.py:112 | `1: the PPU fast memory paths run (default); 0: PPU_FM=0 sends each guest memory access of the lifted code through the out-of-line family` | `docs/NATIVE_GAME.md` |
+| `--fastmem-count` | flag | scripts/run.py:120 | `1: PPU_FM_COUNT=1 turns on the call counter of the PPU fast memory accessors (a diagnostic: it costs speed); 0: default` | `docs/OPERATIONS.md` |
+| `--fastmem-gate` | flag | scripts/run.py:119 | `1: the PPU fast memory paths run (default); 0: PPU_FM=0 sends each guest memory access of the lifted code through the out-of-line family` | `docs/NATIVE_GAME.md` |
 | `--fastmem-header` | flag | scripts/check_rsx_cpu_surface.py:34 |  |  |
-| `--fastmem-spin-detector` | flag | scripts/run.py:111 | `0: PPU_FM_SPINDET=0 turns the fast memory spin detector off (default); 1: the detector runs` | `docs/OPERATIONS.md` |
-| `--fetch-historical` | flag | scripts/check_runtime_profile.py:1454 | `Fetch the pinned capability source when reachable; otherwise its test skips explicitly` | `docs/OPERATIONS.md` |
+| `--fastmem-spin-detector` | flag | scripts/run.py:118 | `0: PPU_FM_SPINDET=0 turns the fast memory spin detector off (default); 1: the detector runs` | `docs/OPERATIONS.md` |
+| `--fetch-historical` | flag | scripts/check_runtime_profile.py:1537 | `Fetch the pinned capability source when reachable; otherwise its test skips explicitly` | `docs/OPERATIONS.md` |
 | `--ffmpeg` | flag | scripts/project.py:68 |  | `docs/BUILDING.md` |
-| `--fixture` | flag | scripts/check_spu_task_pool.py:122 |  |  |
+| `--fidelity-log` | flag | scripts/run.py:175 | `Physics fidelity test: 1 prints one [fid] line per tick of the world step with the vehicles, the riders and the chase camera (MS_FIDELITY_LOG=1); k is 0 at the countdown end; use scripts/fid_compare.py on two runs` | `docs/NATIVE_GAME.md` |
+| `--fixture` | flag | scripts/check_job_wait_spin.py:212 |  |  |
 | `--fork` | flag | scripts/check_spu_float_fast.py:199 | `Checkout of the fork to check next to the vendor tree` |  |
 | `--format` | flag | scripts/analysis/cpu_surface_report.py:201 |  | `docs/CPU_SURFACE_REPORT.md` |
-| `--fps-limit` | flag | scripts/run.py:122 | `Limit to 1..240 guest frames a second: an early flip waits until 1/N s passed since the previous present (0 = off, the default)` | `docs/OPERATIONS.md` |
-| `--frame-time` | flag | scripts/native_game_binding.py:531 | `Bind the measured game step, race countdown and UI step` |  |
+| `--fps-limit` | flag | scripts/run.py:132 | `Limit to 1..240 guest frames a second: an early flip waits until 1/N s passed since the previous present (0 = off, the default)` | `docs/OPERATIONS.md` |
+| `--frame-ticks` | flag | scripts/run.py:116 | `0 (default): keeps the measured game time; 1: with --physics-hz 30 the game time of a frame is the whole 30 Hz ticks that Havok runs (MS_FRAME_TICKS=1), so animation, IK and camera step with the vehicle; no effect without --physics-hz 30` | `docs/NATIVE_GAME.md` |
+| `--frame-time` | flag | scripts/native_game_binding.py:770 | `Bind the measured game step, race countdown and UI step` |  |
 | `--functions` | flag | scripts/check_ppu_jumptables.py:258 | `function list of the lift (named.functions.json); default: the header` |  |
-| `--generated` | flag | scripts/check_havok_threads.py:369 | `lifted tree, the directory that holds ppu_recomp.h` |  |
+| `--gcm-sync-wait` | flag | scripts/run.py:126 | `1: the main thread waits for the reference publish of the renderer instead of spinning in sys_timer_usleep (GCM sync wait), the default; 0: GCM_SYNC_WAIT=0 keeps the spin` | `docs/NATIVE_GAME.md` |
+| `--generated` | flag | scripts/check_character_tick.py:435 | `lifted tree, the directory that holds ppu_recomp.h` | `docs/NATIVE_GAME.md` |
 | `--gpu` | flag | scripts/check_rsx_surface_fence.py:10 |  | `docs/NATIVE_GAME.md` |
-| `--hardware` | flag | scripts/check_rsx_headless.py:938 | `Use default hardware adapter instead of WARP.` |  |
+| `--gpu-clock` | flag | scripts/run.py:95 | `SteamOS only, opt-in: hold the GPU at this manual clock for the game session (steamosctl, 100..2000). The automatic performance level returns on every exit path. Refused without steamosctl` | `docs/OPERATIONS.md` |
+| `--hardware` | flag | scripts/check_rsx_headless.py:939 | `Use default hardware adapter instead of WARP.` |  |
 | `--harness` | flag | scripts/check_spurs_wait_priority.py:280 |  |  |
-| `--havok-threads` | flag | scripts/native_game_binding.py:533 |  | `docs/BUILDING.md` |
+| `--havok-threads` | flag | scripts/native_game_binding.py:772 |  | `docs/BUILDING.md` |
 | `--header` | flag | scripts/check_bike_observer.py:66 | `Observer header; use a private old copy to demonstrate the original failure` |  |
-| `--headless` | flag | scripts/run.py:91 | `Run D3D12 offscreen without a Win32 window or DXGI swap chain (RSX_HEADLESS=1)` | `docs/VENDOR.md` |
+| `--headless` | flag | scripts/run.py:96 | `Run D3D12 offscreen without a Win32 window or DXGI swap chain (RSX_HEADLESS=1)` | `docs/VENDOR.md` |
 | `--help` | flag | argparse (automatic option) | `show this help message and exit` | `docs/BUILDING.md` |
 | `--historical-backend` | flag | scripts/check_rsx_texture_gpu.py:19 |  |  |
 | `--historical-discovery` | flag | scripts/check_spu_load_bias.py:29 |  |  |
 | `--historical-helper` | flag | scripts/check_spu_shufb_dispatch.py:21 | `Actual old spu_helpers.h: values must pass but admission must fail` | `docs/VENDOR.md` |
 | `--historical-lifter` | flag | scripts/check_spu_call_boundaries.py:11 |  |  |
-| `--historical-runtime` | flag | scripts/check_runtime_profile.py:1453 |  | `docs/OPERATIONS.md` |
+| `--historical-runtime` | flag | scripts/check_runtime_profile.py:1536 |  | `docs/OPERATIONS.md` |
 | `--historical-source` | flag | scripts/check_rsx_perf_accounting.py:63 |  | `docs/VENDOR.md` |
 | `--historical-source-root` | flag | scripts/check_spu_native_owned.py:12 |  |  |
 | `--historical-surface` | flag | scripts/check_rsx_surface_fence.py:10 |  |  |
@@ -147,117 +162,130 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--images` | flag | scripts/spu/extract_ms1_named.py:240 | `also place the wrapped PM ELF beside the class-A SPU ELFs` | `docs/BUILDING.md` |
 | `--index` | flag | scripts/analysis/audit_ms1_asset_names.py:16 |  | `docs/BUILDING.md` |
 | `--iterations` | flag | scripts/check_spu_stage_probe.py:639 |  | `docs/VENDOR.md` |
-| `--job-capture-execution-pc` | flag | scripts/run.py:76 | `Retain execution events matching a raw source or target SPU PC; repeat up to 32 times` | `docs/OPERATIONS.md` |
-| `--job-capture-seconds` | flag | scripts/run.py:75 | `Open capture for 0.05..5 seconds after the independently observed replay target` | `docs/OPERATIONS.md` |
-| `--job-dump` | flag | scripts/run.py:150 | `Diagnostic: SPU_JOB_DUMP of the runtime, a dump of jobs that enter ENTRY of image IMAGE (at most MAX jobs, 64 by default; EVERY n-th job) into DIR inside this worktree temp directory; slows SPU threads, do not time that run` | `docs/OPERATIONS.md` |
-| `--job-wait` | flag | scripts/native_game_binding.py:525 |  |  |
-| `--jobmod-dispatch-log` | flag | scripts/run.py:135 | `Diagnostic: log the first 16 and every 64th native job transfer a lift serves ([pm-jobmod] DISPATCH resolver=lift); slows SPU threads` | `docs/OPERATIONS.md` |
-| `--jobmod-header-fnv` | flag | scripts/run.py:138 | `Also identify staged job images by their declared C0DEC0DE span, ignoring load padding` | `docs/NATIVE_REWRITE_PLAYBOOK.md` |
+| `--jitter-only` | flag | scripts/fid_compare.py:502 | `only the jitter lines of one or two runs` |  |
+| `--job-capture-execution-pc` | flag | scripts/run.py:80 | `Retain execution events matching a raw source or target SPU PC; repeat up to 32 times` | `docs/OPERATIONS.md` |
+| `--job-capture-seconds` | flag | scripts/run.py:79 | `Open capture for 0.05..5 seconds after the independently observed replay target` | `docs/OPERATIONS.md` |
+| `--job-dump` | flag | scripts/run.py:168 | `Diagnostic: SPU_JOB_DUMP of the runtime, a dump of jobs that enter ENTRY of image IMAGE (at most MAX jobs, 64 by default; EVERY n-th job) into DIR inside this worktree temp directory; slows SPU threads, do not time that run` | `docs/OPERATIONS.md` |
+| `--job-wait` | flag | scripts/native_game_binding.py:764 |  |  |
+| `--job-wait-spin-us` | flag | scripts/run.py:181 | `Spin on the CPU for this many microseconds at the start of each marker wait of the game, before its first blocking step; 0 keeps the timer step (default 0)` | `docs/OPERATIONS.md` |
+| `--jobmod-dispatch-log` | flag | scripts/run.py:145 | `Diagnostic: log the first 16 and every 64th native job transfer a lift serves ([pm-jobmod] DISPATCH resolver=lift); slows SPU threads` | `docs/OPERATIONS.md` |
+| `--jobmod-header-fnv` | flag | scripts/run.py:148 | `Also identify staged job images by their declared C0DEC0DE span, ignoring load padding` | `docs/NATIVE_REWRITE_PLAYBOOK.md` |
 | `--jobmods` | flag | scripts/spu/lift_coverage.py:660 | `f'directory of jobmod_*.bin (default: {DEFAULT_JOBMODS})' (source expression)` | `docs/BUILDING.md` |
 | `--jobs` | flag | scripts/check_pvs_kernel.py:38 | `number of complete jobs (default: all)` | `docs/BUILDING.md` |
-| `--json` | flag | scripts/spu/lift_coverage.py:663 | `also write the full result to this file` |  |
-| `--keep` | flag | scripts/prune_latest_runs.py:155 |  |  |
+| `--json` | flag | scripts/fid_compare.py:504 | `write the report to this file` | `docs/NATIVE_GAME.md` |
+| `--keep` | flag | scripts/bench_rsx_fifo.py:97 | `keep the build directory` |  |
 | `--keys-dir` | flag | scripts/project.py:69 | `Private headers and optional keys.json` | `docs/BUILDING.md` |
 | `--label` | flag | scripts/native_pad.py:268 |  |  |
-| `--launcher` | flag | scripts/check_ppu_fastmem_diet.py:715 |  |  |
+| `--launcher` | flag | scripts/check_job_wait_spin.py:210 |  |  |
 | `--legacy` | flag | scripts/analysis/loadtime_report.py:123 | `Explicit conversion of old malformed kind labels; results remain historical` | `docs/research/RUNTIME.md` |
 | `--level` | flag | scripts/bench_spu_call_path.py:307 |  |  |
-| `--lifted` | flag | scripts/check_native_bind_auto.py:1092 | `ppu directory of a generated tree (auto-detected if omitted with --lifted)` | `docs/NATIVE_GAME.md` |
-| `--lifted-only` | flag | scripts/check_native_bind_auto.py:1100 | `with --lifted: skip part 2 (the not lifted fixture builds and the adapter mutants)` | `docs/NATIVE_GAME.md` |
-| `--loadtime-trace` | flag | scripts/run.py:58 | `Record bounded load-stage events in the owned run` | `docs/research/RUNTIME.md` |
-| `--lto` | flag | scripts/project.py:80 | `ThinLTO: every unit of the game executable and its runtime library compiles as bitcode; --jobs also bounds the codegen jobs of the link step (measurement build; default off)` | `docs/BUILDING.md` |
+| `--lifted` | flag | scripts/check_native_bind_auto.py:1093 | `ppu directory of a generated tree (auto-detected if omitted with --lifted)` | `docs/NATIVE_GAME.md` |
+| `--lifted-only` | flag | scripts/check_native_bind_auto.py:1101 | `with --lifted: skip part 2 (the not lifted fixture builds and the adapter mutants)` | `docs/NATIVE_GAME.md` |
+| `--loadtime-trace` | flag | scripts/run.py:62 | `Record bounded load-stage events in the owned run` | `docs/research/RUNTIME.md` |
+| `--lto` | flag | scripts/project.py:81 | `ThinLTO: every unit of the game executable and its runtime library compiles as bitcode; --jobs also bounds the codegen jobs of the link step (measurement build; default off)` | `docs/BUILDING.md` |
 | `--main` | flag | scripts/check_no_dialogs.py:170 |  |  |
-| `--manifest` | flag | scripts/native_game_binding.py:523 |  |  |
+| `--manifest` | flag | scripts/native_game_binding.py:762 |  |  |
 | `--mask` | flag | scripts/native_pad.py:266 |  |  |
-| `--menu-boot` | flag | scripts/native_game_binding.py:530 |  |  |
-| `--menu-replay` | flag | scripts/run.py:72 | `Private observed-screen profile; normal PAD_FILE input, not a scene jump` | `docs/OPERATIONS.md` |
+| `--max-move` | flag | scripts/pose_uniformity.py:251 | `f'a distance above this many meters between two presents or two ticks is a respawn; the tool leaves it out (default {DEFAULT_MAX_MOVE:g})' (source expression)` |  |
+| `--menu-boot` | flag | scripts/native_game_binding.py:769 |  |  |
+| `--menu-replay` | flag | scripts/run.py:76 | `Private observed-screen profile; normal PAD_FILE input, not a scene jump` | `docs/OPERATIONS.md` |
 | `--meta` | flag | scripts/spu/extract_ms1_named.py:241 | `stable ids/names/identities (default: committed copy)` |  |
-| `--min-free-commit-gib` | flag | scripts/run.py:134 | `Host free-commit reserve, 1..12 GiB (default 12); records budget and preserves other guards` | `docs/OPERATIONS.md` |
-| `--min-free-physical-gib` | flag | scripts/run.py:144 | `Host free physical RAM reserve, 1..4 GiB (default 4); lower explicitly for concurrent host work` | `docs/OPERATIONS.md` |
+| `--min-free-commit-gib` | flag | scripts/run.py:144 | `Host free-commit reserve, 1..12 GiB (default 12); records budget and preserves other guards` | `docs/OPERATIONS.md` |
+| `--min-free-physical-gib` | flag | scripts/run.py:154 | `Host free physical RAM reserve, 1..4 GiB (default 4); lower explicitly for concurrent host work` | `docs/OPERATIONS.md` |
 | `--mode` | flag | scripts/native_pad.py:269 |  |  |
 | `--modes` | flag | scripts/check_spu_dma_fast.py:317 | `modes of the fixture (its argument)` |  |
+| `--module` | flag | scripts/check_pose_interpolation.py:943 | `another text of the module` | `docs/NATIVE_GAME.md` |
 | `--module-lift` | flag | scripts/spu/lift_flash_codec_at_base.py:98 | `original module lift spu_recomp.c (extern stub source)` | `docs/BUILDING.md` |
 | `--modules` | flag | scripts/spu/lift_ms1_debug_dsp.py:211 | `Comma-separated names of the modules that the dump holds (default: every module)` | `docs/BUILDING.md` |
 | `--mutant` | flag | scripts/check_spu_float_fast.py:202 | `Comma separated names: only these mutants, with no build of the forms` |  |
 | `--mutants` | flag | scripts/check_fp_snapshot.py:10 |  | `docs/OPERATIONS.md` |
-| `--native-bind-auto` | flag | scripts/native_game_binding.py:535 | `Bind the native renderer::Technique::BindAutoParams` | `docs/NATIVE_GAME.md` |
-| `--native-compressor-block` | flag | scripts/project.py:105 | `Build the native leaf of the mstream compressor block loop of SPU image 20 (default off)` | `docs/NATIVE_GAME.md` |
-| `--native-depth` | flag | scripts/run.py:88 | `Experimental native depth query; requires --depth-observer and a matching native-query build` | `docs/NATIVE_GAME.md` |
-| `--native-job-wait` | flag | scripts/project.py:87 | `Bind verified native cooperative dependency waits (default on)` |  |
-| `--native-memory-copy` | flag | scripts/native_game_binding.py:534 |  | `docs/BUILDING.md` |
-| `--native-memory-copy-profile` | flag | scripts/run.py:148 | `Count the native copies and the reference calls; the [native-memory-copy] line at exit reports both; requires --native-memory-copy 1` | `docs/OPERATIONS.md` |
-| `--native-owned-image` | flag | scripts/run.py:137 | `Restrict native-owned jobs to one resident SPU image ID` | `docs/OPERATIONS.md` |
-| `--native-owned-jobs` | flag | scripts/run.py:136 | `Opt in to fingerprint-owned native jobs while retaining policy interpretation` | `docs/NATIVE_REWRITE_PLAYBOOK.md` |
-| `--native-particle-collisions` | flag | scripts/project.py:95 | `Build the verified standalone particle-box collision batch (default off)` | `docs/NATIVE_GAME.md` |
-| `--native-particle-kernel` | flag | scripts/native_game_binding.py:547 | `Bind the verified native particle command kernel of SPU image 213` | `docs/OPERATIONS.md` |
-| `--native-particle-random` | flag | scripts/project.py:97 | `Build the native random generator of SPU job image 213 (default off)` | `docs/OPERATIONS.md` |
-| `--native-particle-thresholds` | flag | scripts/project.py:107 | `Bind the verified particle scan (default off; runtime reference/shadow/native policy remains explicit)` | `docs/NATIVE_GAME.md` |
-| `--native-pcm-cubic` | flag | scripts/project.py:93 | `Bind verified PCM cubic DSP (default off; explicit runtime reference/shadow/native mode)` | `docs/NATIVE_GAME.md` |
-| `--native-policy-pass` | flag | scripts/run.py:141 | `Run the SPURS policy module compiled outside its kernel-home window while its loaded text equals the lifted image (SPU_NATIVE_POLICY_PASS=1, default off); changes task dispatch timing; requires --native-owned-jobs` | `docs/OPERATIONS.md` |
-| `--native-pvs` | flag | scripts/native_game_binding.py:549 | `Bind the native kernel of the PVS job main of SPU image 210` | `docs/OPERATIONS.md` |
-| `--native-vehicle-batch` | flag | scripts/native_game_binding.py:545 | `Bind the PPU vehicle batch process/wait hooks and SPU vehicle template capture` | `docs/NATIVE_GAME.md` |
-| `--native-vehicle-update` | flag | scripts/native_game_binding.py:543 | `Bind the verified vehicle update of SPU image 219` | `docs/OPERATIONS.md` |
-| `--native-visibility` | flag | scripts/project.py:89 | `Bind verified visibility prototype (default off; reference execution remains the runtime default)` | `docs/BUILDING.md` |
-| `--native-visibility-batch` | flag | scripts/project.py:91 | `Build the debug-US native visibility batch trial (default off)` | `docs/OPERATIONS.md` |
-| `--native-world-transforms` | flag | scripts/project.py:85 | `Bind verified native hierarchy work (default on; selected debug-US ELF only)` |  |
-| `--no-frame-time` | flag | scripts/project.py:117 | `Bind the measured game step, race countdown and UI step` | `docs/BUILDING.md` |
-| `--no-menu-boot` | flag | scripts/project.py:111 | `Boot supported original targets directly to PLAY` | `docs/OPERATIONS.md` |
+| `--native-bind-auto` | flag | scripts/native_game_binding.py:774 | `Bind the native renderer::Technique::BindAutoParams` | `docs/NATIVE_GAME.md` |
+| `--native-compressor-block` | flag | scripts/project.py:106 | `Build the native leaf of the mstream compressor block loop of SPU image 20 (default off)` | `docs/NATIVE_GAME.md` |
+| `--native-depth` | flag | scripts/run.py:92 | `Experimental native depth query; requires --depth-observer and a matching native-query build` | `docs/NATIVE_GAME.md` |
+| `--native-job-wait` | flag | scripts/project.py:88 | `Bind verified native cooperative dependency waits (default on)` | `docs/NATIVE_GAME.md` |
+| `--native-memory-copy` | flag | scripts/native_game_binding.py:773 |  | `docs/BUILDING.md` |
+| `--native-memory-copy-profile` | flag | scripts/run.py:159 | `Count the native copies and the reference calls; the [native-memory-copy] line at exit reports both; requires --native-memory-copy 1` | `docs/OPERATIONS.md` |
+| `--native-owned-image` | flag | scripts/run.py:147 | `Restrict native-owned jobs to one resident SPU image ID` | `docs/OPERATIONS.md` |
+| `--native-owned-jobs` | flag | scripts/run.py:146 | `Opt in to fingerprint-owned native jobs while retaining policy interpretation` | `docs/NATIVE_REWRITE_PLAYBOOK.md` |
+| `--native-particle-collisions` | flag | scripts/project.py:96 | `Build the verified standalone particle-box collision batch (default off)` | `docs/NATIVE_GAME.md` |
+| `--native-particle-kernel` | flag | scripts/native_game_binding.py:788 | `Bind the verified native particle command kernel of SPU image 213` | `docs/OPERATIONS.md` |
+| `--native-particle-random` | flag | scripts/project.py:98 | `Build the native random generator of SPU job image 213 (default off)` | `docs/OPERATIONS.md` |
+| `--native-particle-thresholds` | flag | scripts/project.py:108 | `Bind the verified particle scan (default off; runtime reference/shadow/native policy remains explicit)` | `docs/NATIVE_GAME.md` |
+| `--native-pcm-cubic` | flag | scripts/project.py:94 | `Bind verified PCM cubic DSP (default off; explicit runtime reference/shadow/native mode)` | `docs/NATIVE_GAME.md` |
+| `--native-policy-pass` | flag | scripts/run.py:151 | `Run the SPURS policy module compiled outside its kernel-home window while its loaded text equals the lifted image (SPU_NATIVE_POLICY_PASS=1, default off); changes task dispatch timing; requires --native-owned-jobs` | `docs/OPERATIONS.md` |
+| `--native-pvs` | flag | scripts/native_game_binding.py:790 | `Bind the native kernel of the PVS job main of SPU image 210` | `docs/OPERATIONS.md` |
+| `--native-shadow-pass` | flag | scripts/native_game_binding.py:776 | `Bind the native shadow pass producer hooks of issue 333` | `docs/NATIVE_GAME.md` |
+| `--native-vehicle-batch` | flag | scripts/native_game_binding.py:786 | `Bind the PPU vehicle batch process/wait hooks and SPU vehicle template capture` | `docs/NATIVE_GAME.md` |
+| `--native-vehicle-update` | flag | scripts/native_game_binding.py:784 | `Bind the verified vehicle update of SPU image 219` | `docs/OPERATIONS.md` |
+| `--native-visibility` | flag | scripts/project.py:90 | `Bind verified visibility prototype (default off; reference execution remains the runtime default)` | `docs/BUILDING.md` |
+| `--native-visibility-batch` | flag | scripts/project.py:92 | `Build the debug-US native visibility batch trial (default off)` | `docs/OPERATIONS.md` |
+| `--native-world-transforms` | flag | scripts/project.py:86 | `Bind verified native hierarchy work (default on; selected debug-US ELF only)` |  |
+| `--no-frame-time` | flag | scripts/project.py:120 | `Bind the measured game step, race countdown and UI step` | `docs/BUILDING.md` |
+| `--no-menu-boot` | flag | scripts/project.py:112 | `Boot supported original targets directly to PLAY` | `docs/OPERATIONS.md` |
 | `--no-mutants` | flag | scripts/check_no_dialogs.py:171 | `run the audit and the fixture only` |  |
-| `--no-native-compressor-block` | flag | scripts/project.py:105 | `Build the native leaf of the mstream compressor block loop of SPU image 20 (default off)` |  |
-| `--no-native-job-wait` | flag | scripts/project.py:87 | `Bind verified native cooperative dependency waits (default on)` | `docs/BUILDING.md` |
-| `--no-native-particle-collisions` | flag | scripts/project.py:95 | `Build the verified standalone particle-box collision batch (default off)` |  |
-| `--no-native-particle-kernel` | flag | scripts/project.py:101 | `Build the verified native particle command kernel of SPU image 213 (default off)` |  |
-| `--no-native-particle-random` | flag | scripts/project.py:97 | `Build the native random generator of SPU job image 213 (default off)` |  |
-| `--no-native-particle-thresholds` | flag | scripts/project.py:107 | `Bind the verified particle scan (default off; runtime reference/shadow/native policy remains explicit)` |  |
-| `--no-native-pcm-cubic` | flag | scripts/project.py:93 | `Bind verified PCM cubic DSP (default off; explicit runtime reference/shadow/native mode)` |  |
-| `--no-native-pvs` | flag | scripts/project.py:103 | `Build the native kernel of the PVS job main of SPU image 210 (default off)` |  |
-| `--no-native-vehicle-update` | flag | scripts/project.py:99 | `Build the verified native vehicle update kernel of SPU image 219 (default off)` |  |
-| `--no-native-visibility` | flag | scripts/project.py:89 | `Bind verified visibility prototype (default off; reference execution remains the runtime default)` | `docs/BUILDING.md` |
-| `--no-native-world-transforms` | flag | scripts/project.py:85 | `Bind verified native hierarchy work (default on; selected debug-US ELF only)` | `docs/BUILDING.md` |
-| `--no-patches` | flag | scripts/project.py:124 | `PPU stage: lift the ELF words as they are. Default: apply scripts/analysis/patches/<ELF stem>.json when that table exists` | `docs/BUILDING.md` |
+| `--no-native-compressor-block` | flag | scripts/project.py:106 | `Build the native leaf of the mstream compressor block loop of SPU image 20 (default off)` |  |
+| `--no-native-job-wait` | flag | scripts/project.py:88 | `Bind verified native cooperative dependency waits (default on)` | `docs/BUILDING.md` |
+| `--no-native-particle-collisions` | flag | scripts/project.py:96 | `Build the verified standalone particle-box collision batch (default off)` |  |
+| `--no-native-particle-kernel` | flag | scripts/project.py:102 | `Build the verified native particle command kernel of SPU image 213 (default off)` |  |
+| `--no-native-particle-random` | flag | scripts/project.py:98 | `Build the native random generator of SPU job image 213 (default off)` |  |
+| `--no-native-particle-thresholds` | flag | scripts/project.py:108 | `Bind the verified particle scan (default off; runtime reference/shadow/native policy remains explicit)` |  |
+| `--no-native-pcm-cubic` | flag | scripts/project.py:94 | `Bind verified PCM cubic DSP (default off; explicit runtime reference/shadow/native mode)` |  |
+| `--no-native-pvs` | flag | scripts/project.py:104 | `Build the native kernel of the PVS job main of SPU image 210 (default off)` |  |
+| `--no-native-vehicle-update` | flag | scripts/project.py:100 | `Build the verified native vehicle update kernel of SPU image 219 (default off)` |  |
+| `--no-native-visibility` | flag | scripts/project.py:90 | `Bind verified visibility prototype (default off; reference execution remains the runtime default)` | `docs/BUILDING.md` |
+| `--no-native-world-transforms` | flag | scripts/project.py:86 | `Bind verified native hierarchy work (default on; selected debug-US ELF only)` | `docs/BUILDING.md` |
+| `--no-patches` | flag | scripts/project.py:127 | `PPU stage: lift the ELF words as they are. Default: apply scripts/analysis/patches/<ELF stem>.json when that table exists` | `docs/BUILDING.md` |
 | `--no-scope` | flag | scripts/bench_spu_call_path.py:308 | `do not hold the SIMD scope around the timing loops` |  |
 | `--no-spu-float-fast` | flag | scripts/project.py:76 | `0 for the SPU_FLOAT_FAST build switch: the float helpers fa, fs, fm, fma, fms and fnms keep the path before the fast forms inside a float scope, for a comparison build (default: x86 fast forms)` | `docs/BUILDING.md` |
 | `--no-spu-simd` | flag | scripts/project.py:75 | `0 for the SPU_SIMD build switch: scalar bodies of rotqby, rotqbyi, cwd, cwx, fm, shufb and the local store quadword swap, for a comparison build (default: x86 SIMD forms)` | `docs/BUILDING.md` |
 | `--observe` | flag | scripts/check_spurs_scheduler.py:18 | `Run actual lifecycle/admission observations` | `docs/VENDOR.md` |
 | `--observer-mutants` | flag | scripts/check_spurs_scheduler.py:19 | `Reject specific observer faults (requires --observe)` | `docs/VENDOR.md` |
-| `--only` | flag | scripts/check_ppu_fastmem3.py:1462 | `commas: the mutants with one of these texts in the name` |  |
+| `--only` | flag | scripts/check_lock_wait.py:664 | `comma list of the variant and mutant labels to run (for example on-hooks,mutant-ticket-no-recheck); default: all` |  |
+| `--operations` | flag | scripts/check_job_wait_spin.py:211 |  |  |
 | `--optimize` | flag | scripts/project.py:71 | `Enable native O1 optimization with symbols and assertions retained` | `docs/BUILDING.md` |
 | `--optimize-guest` | flag | scripts/project.py:73 | `Use checked O2/automatic inlining for the lifted guest units; requires --optimize` | `docs/BUILDING.md` |
-| `--optimize-native-game` | flag | scripts/project.py:78 | `Use checked O2/automatic inlining for the native game sources of src/motorstorm; requires --optimize` | `docs/BUILDING.md` |
+| `--optimize-native-game` | flag | scripts/project.py:79 | `Use checked O2/automatic inlining for the native game sources of src/motorstorm; requires --optimize` | `docs/BUILDING.md` |
 | `--optimize-renderer` | flag | scripts/check_rsx_texture_gpu.py:19 | `Use checked O2 and automatic inlining for actual backend/layout` | `docs/BUILDING.md` |
-| `--optimize-runtime` | flag | scripts/project.py:77 | `Use checked O2/automatic inlining for the whole ps3recomp runtime; requires --optimize` | `docs/BUILDING.md` |
-| `--original-intro` | flag | scripts/run.py:73 | `Use original language/video startup for reference diagnostics` | `docs/OPERATIONS.md` |
+| `--optimize-runtime` | flag | scripts/project.py:78 | `Use checked O2/automatic inlining for the whole ps3recomp runtime; requires --optimize` | `docs/BUILDING.md` |
+| `--original-intro` | flag | scripts/run.py:77 | `Use original language/video startup for reference diagnostics` | `docs/OPERATIONS.md` |
 | `--out` | flag | scripts/analysis/debug_elf_functions.py:18 |  | `docs/BUILDING.md` |
 | `--out-dir` | flag | scripts/analysis/audit_ms1_asset_names.py:21 |  | `docs/BUILDING.md` |
 | `--output` | flag | scripts/analyze_native_stacks.py:38 |  | `docs/WORKTREES.md` |
 | `--packet` | flag | scripts/analyze_native_stacks.py:34 |  |  |
+| `--pad-script` | flag | scripts/run.py:176 | `Pad presses for the native pad poll (PAD_SCRIPT): with --pad-script-clock wall, <seconds>:<mask>,... from the first poll; with plan, @k=<race tick>:<mask>[:<hold in ticks>], @c=<countdown tick>:<mask>[:<hold>] or @f=<plan frame>:<mask>[:...` | `docs/NATIVE_GAME.md` |
+| `--pad-script-clock` | flag | scripts/run.py:177 | `wall (default): PAD_SCRIPT fires at seconds of the host clock; plan: PAD_SCRIPT fires on the counters of the physics plan; with --tick-pattern two rides get an input at the same tick, without it the counters follow the frame pacing of th...` | `docs/NATIVE_GAME.md` |
 | `--pads` | flag | scripts/bench_spu_call_path.py:304 | `comma-separated pad sizes in bytes before spu_drain_call; the two builds are measured at each pad` |  |
 | `--parallel` | flag | scripts/check_pvs_kernel.py:40 |  |  |
-| `--particle-collisions` | flag | scripts/native_game_binding.py:541 | `Bind the verified particle-box collision loop of SPU image 213` |  |
-| `--particle-random` | flag | scripts/native_game_binding.py:539 | `Bind the verified particle random generator of SPU image 213` |  |
-| `--pcm-cubic` | flag | scripts/native_game_binding.py:528 |  |  |
+| `--particle-collisions` | flag | scripts/native_game_binding.py:782 | `Bind the verified particle-box collision loop of SPU image 213` |  |
+| `--particle-random` | flag | scripts/native_game_binding.py:780 | `Bind the verified particle random generator of SPU image 213` |  |
+| `--pcm-cubic` | flag | scripts/native_game_binding.py:767 |  |  |
 | `--pdb-sha` | flag | scripts/analyze_native_stacks.py:37 |  |  |
-| `--pgo-generate` | flag | scripts/project.py:81 | `Profile-guided optimization, generate step: instrument the build; the run writes raw profiles into DIR (default off)` | `docs/BUILDING.md` |
-| `--pgo-use` | flag | scripts/project.py:82 | `Profile-guided optimization, use step: optimize with DIR/default.profdata, the llvm-profdata merge of the raw profiles of a --pgo-generate run (default off)` | `docs/BUILDING.md` |
-| `--pm-native-services` | flag | scripts/run.py:139 | `Run the job manager services native jobs call (registered in src/motorstorm/spu_pm_services.cpp) compiled while their LS text is pristine; requires --native-owned-jobs` | `docs/OPERATIONS.md` |
-| `--pm-svc-verify` | flag | scripts/run.py:140 | `Run each native job manager service call interpreted, then replay the compiled call on a private context and log a line at each mismatch (SPU_PM_SVC_VERIFY=1, default off); needs --pm-native-services` | `docs/OPERATIONS.md` |
+| `--pgo-generate` | flag | scripts/project.py:82 | `Profile-guided optimization, generate step: instrument the build; the run writes raw profiles into DIR (default off)` | `docs/BUILDING.md` |
+| `--pgo-use` | flag | scripts/project.py:83 | `Profile-guided optimization, use step: optimize with DIR/default.profdata, the llvm-profdata merge of the raw profiles of a --pgo-generate run (default off)` | `docs/BUILDING.md` |
+| `--physics-hz` | flag | scripts/run.py:111 | `30: run complete Havok ticks at 30 Hz on measured game time (experimental, requires a --vehicle-step-log build); 0 keeps one update per frame` | `docs/NATIVE_GAME.md` |
+| `--pm-native-services` | flag | scripts/run.py:149 | `Run the job manager services native jobs call (registered in src/motorstorm/spu_pm_services.cpp) compiled while their LS text is pristine; requires --native-owned-jobs` | `docs/OPERATIONS.md` |
+| `--pm-svc-verify` | flag | scripts/run.py:150 | `Run each native job manager service call interpreted, then replay the compiled call on a private context and log a line at each mismatch (SPU_PM_SVC_VERIFY=1, default off); needs --pm-native-services` | `docs/OPERATIONS.md` |
 | `--polls` | flag | scripts/native_pad.py:267 |  |  |
+| `--pos-m` | flag | scripts/fid_compare.py:497 | `limit of a position difference in m` | `docs/NATIVE_GAME.md` |
+| `--pose-interp` | flag | scripts/project.py:119 | `1 or 2 binds the nine render pose interpolation hooks of issue 333 and compiles src/motorstorm/pose_interpolation.cpp; 0, the default: no binding, no source and no definition change` | `docs/NATIVE_GAME.md` |
+| `--pose-interp-log` | flag | scripts/run.py:163 | `Pose interpolation log: 1 prints one [pose] line per vehicle and present and the [pose-facts] lines of step 1, with or without --pose-interp 1; requires a matching --pose-interp 1 build` | `docs/OPERATIONS.md` |
+| `--pose-interpolation` | flag | scripts/native_game_binding.py:794 | `Bind the nine pose interpolation hooks of issue 333` |  |
 | `--ppu-fastmem3` | flag | scripts/project.py:74 | `1: PPU fast memory step 3, inline read accessors and alias answer of the gate (default); 0: the path before that step, for a comparison build` | `docs/BUILDING.md` |
-| `--pr-head` | flag | scripts/check_rsx_vertex_continuation.py:115 |  |  |
+| `--pr-head` | flag | scripts/check_rsx_vertex_continuation.py:120 |  |  |
 | `--prefix` | flag | scripts/spu/lift_flash_codec_at_base.py:94 |  | `docs/BUILDING.md` |
-| `--preset` | flag | scripts/launch_preset.py:71 |  | `docs/BUILDING.md` |
+| `--preset` | flag | scripts/launch_preset.py:74 |  | `docs/BUILDING.md` |
 | `--production-only` | flag | scripts/check_spu_lane_trace.py:274 | `Skip the source mutants` |  |
 | `--production-source` | flag | scripts/check_spu_fingerprint_cache.py:126 |  |  |
-| `--profile-cpu-surfaces` | flag | scripts/run.py:95 | `Existing per-request CPU surface read queue, match, copy and fence diagnostics; adds timing and logging overhead` | `docs/OPERATIONS.md` |
-| `--profile-flip` | flag | scripts/run.py:121 | `Record flip wait, vblank and guest delivery latency in groups of 64 waits` | `docs/OPERATIONS.md` |
-| `--profile-job-waits` | flag | scripts/run.py:93 | `Record completed native marker waits with owner, caller, threshold and QPC timing; requires selected build support` | `docs/OPERATIONS.md` |
-| `--profile-ppu-waits` | flag | scripts/run.py:94 | `Record the wall time of guest waits ([PPU_WAIT_PROFILE] lines: cond, semaphore, mutex, event queue, event flag)` | `docs/OPERATIONS.md` |
-| `--profile-renderer` | flag | scripts/run.py:129 | `CPU renderer phases and per-batch GPU timestamps, without broad asset/Havok probes` | `docs/OPERATIONS.md` |
-| `--profile-renderer-draws` | flag | scripts/run.py:130 | `Add per-draw GPU timestamps to --profile-renderer; adds timing overhead` | `docs/OPERATIONS.md` |
-| `--profile-textures` | flag | scripts/run.py:92 | `Existing aggregate DX12 texture phases and cache outcomes; adds timing overhead` | `docs/OPERATIONS.md` |
-| `--prompt-flip` | flag | scripts/run.py:120 | `Deliver the drained frame completion at take and wake its guest waiter at the original refresh limit` | `docs/OPERATIONS.md` |
-| `--ps3recomp-dir` | flag | scripts/project.py:84 | `Selected toolkit source (default: curated vendor runtime)` | `docs/BUILDING.md` |
-| `--queue-call-observation` | flag | scripts/native_game_binding.py:537 | `Observe verified queue reset/init/publication calls` |  |
+| `--profile-cpu-surfaces` | flag | scripts/run.py:100 | `Existing per-request CPU surface read queue, match, copy and fence diagnostics; adds timing and logging overhead` | `docs/OPERATIONS.md` |
+| `--profile-flip` | flag | scripts/run.py:131 | `Record flip wait, vblank and guest delivery latency in groups of 64 waits` | `docs/OPERATIONS.md` |
+| `--profile-job-waits` | flag | scripts/run.py:98 | `Record completed native marker waits with owner, caller, threshold and QPC timing; requires selected build support` | `docs/OPERATIONS.md` |
+| `--profile-ppu-waits` | flag | scripts/run.py:99 | `Record the wall time of guest waits ([PPU_WAIT_PROFILE] lines: cond, semaphore, mutex, event queue, event flag)` | `docs/OPERATIONS.md` |
+| `--profile-renderer` | flag | scripts/run.py:139 | `CPU renderer phases and per-batch GPU timestamps, without broad asset/Havok probes` | `docs/OPERATIONS.md` |
+| `--profile-renderer-draws` | flag | scripts/run.py:140 | `Add per-draw GPU timestamps to --profile-renderer; adds timing overhead` | `docs/OPERATIONS.md` |
+| `--profile-textures` | flag | scripts/run.py:97 | `Existing aggregate DX12 texture phases and cache outcomes; adds timing overhead` | `docs/OPERATIONS.md` |
+| `--prompt-flip` | flag | scripts/run.py:130 | `Deliver the drained frame completion at take and wake its guest waiter at the original refresh limit` | `docs/OPERATIONS.md` |
+| `--ps3recomp-dir` | flag | scripts/project.py:85 | `Selected toolkit source (default: curated vendor runtime)` | `docs/BUILDING.md` |
+| `--queue-call-observation` | flag | scripts/native_game_binding.py:778 | `Observe verified queue reset/init/publication calls` |  |
 | `--quick` | flag | scripts/check_spu_csflt.py:16 | `main run: the four scales 0, 5, 155 and 255 at WIDTH in every environment, and fewer random inputs (WIDTH 32 is the complete sweep at each scale)` | `docs/VENDOR.md` |
 | `--ra-tool` | flag | scripts/analysis/audit_ms1_asset_names.py:15 |  | `docs/BUILDING.md` |
 | `--raw` | flag | scripts/spu/lift_coverage.py:675 | `no tree marks: only the disassembly` |  |
@@ -265,86 +293,99 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--reference` | flag | scripts/native_pad.py:264 |  |  |
 | `--register` | flag | scripts/spu/lift_ms1_jobmods.py:197 |  |  |
 | `--register-fn` | flag | scripts/spu/lift_ms1_jobmods.py:198 |  |  |
-| `--release-crt` | flag | scripts/project.py:79 | `Link the release CRT in the Debug build (measurement build; default off)` | `docs/BUILDING.md` |
+| `--release-crt` | flag | scripts/project.py:80 | `Link the release CRT in the Debug build (measurement build; default off)` | `docs/BUILDING.md` |
 | `--replay` | flag | scripts/check_native_world_properties.py:44 | `replay a minimized WORLD_FOREST_V1 input; mutation controls omitted` | `docs/NATIVE_WORLD_PROPERTIES.md` |
-| `--replay-observe-seconds` | flag | scripts/run.py:131 | `Observe after the gated replay target (default 5; overall --seconds guard still applies)` | `docs/OPERATIONS.md` |
-| `--replay-screen-stride` | flag | scripts/run.py:132 | `Renderer batches between screen observations during menu replay (default 120)` | `docs/OPERATIONS.md` |
+| `--replay-observe-seconds` | flag | scripts/run.py:141 | `Observe after the gated replay target (default 5; overall --seconds guard still applies)` | `docs/OPERATIONS.md` |
+| `--replay-screen-stride` | flag | scripts/run.py:142 | `Renderer batches between screen observations during menu replay (default 120)` | `docs/OPERATIONS.md` |
 | `--repo` | flag | scripts/prune_latest_runs.py:154 |  | `docs/RUN_RETENTION.md` |
-| `--reps` | flag | scripts/bench_spu_call_path.py:306 | `'repetitions of each build (default %d)' % REPS (source expression)` |  |
-| `--require-lift-manifest` | flag | scripts/project.py:120 | `Stop if a PPU or SPU tree has no lift.json, even with --allow-stale-lift. Default: warn and continue` | `docs/BUILDING.md` |
+| `--reps` | flag | scripts/bench_rsx_decode.py:139 | `runs of each build and case (default 3)` | `docs/VENDOR.md` |
+| `--require-lift-manifest` | flag | scripts/project.py:123 | `Stop if a PPU or SPU tree has no lift.json, even with --allow-stale-lift. Default: warn and continue` | `docs/BUILDING.md` |
 | `--require-simd-code` | flag | scripts/check_spu_shufb_dispatch.py:19 | `Require an SSSE3 host and actual pshufb emission` |  |
+| `--rng-pin-at-countdown` | flag | scripts/run.py:178 | `Physics fidelity test: 1 seeds the Evolution random generator at each countdown start with the constant seed of PS3_TIMEBASE_PIN=1 (evo::math::SeedRandomNumberGenerator 0x0067A8BC), so a restart starts from the seed of the first race; on...` | `docs/NATIVE_GAME.md` |
 | `--roi` | flag | scripts/native_pad.py:265 | `x,y,width,height of observed text` |  |
 | `--rounds` | flag | scripts/check_ppu_vmx_float.py:190 |  |  |
-| `--rsx-switch` | flag | scripts/run.py:110 | `Set one RSX_* switch of the runtime (repeatable); the launch record names each switch` | `docs/OPERATIONS.md` |
+| `--rsx-switch` | flag | scripts/run.py:117 | `Set one RSX_* switch of the runtime (repeatable); the launch record names each switch` | `docs/OPERATIONS.md` |
 | `--run` | flag | scripts/native_pad.py:263 |  |  |
 | `--runs` | flag | scripts/check_spu_dma_fast.py:318 | `comma list of run names` |  |
 | `--runtime` | flag | scripts/check_fp_snapshot.py:11 |  |  |
-| `--samplers` | flag | scripts/check_rsx_draw_profile.py:622 |  |  |
+| `--samplers` | flag | scripts/check_rsx_draw_profile.py:652 |  |  |
 | `--sdk` | flag | scripts/check_spu_interp_count.py:19 |  |  |
-| `--seconds` | flag | scripts/run.py:48 |  | `docs/OPERATIONS.md` |
+| `--seconds` | flag | scripts/run.py:52 |  | `docs/OPERATIONS.md` |
 | `--seed` | flag | scripts/check_native_world_properties.py:42 |  | `docs/NATIVE_WORLD_PROPERTIES.md` |
 | `--seeds` | flag | scripts/check_spu_host_diet.py:211 | `'seeds of the oracle (default %s)' % SEEDS (source expression)` |  |
 | `--self-test` | flag | scripts/check_pvs_kernel_binding.py:115 | `audit the identity windows and stop` | `docs/REPOSITORY.md` |
 | `--selftest` | flag | scripts/check_ppu_lift_coverage.py:220 | `plant the defects on a fixture ELF and check that the check finds them` | `docs/research/HAVOK_STEP.md` |
 | `--skip-actual` | flag | scripts/check_ppu_fastmem3.py:1464 | `no build of the texts without a mutant` |  |
-| `--skip-mutants` | flag | scripts/check_spurs_marker_wake_filter.py:256 | `only the audit and the actual adapter` |  |
+| `--skip-mutants` | flag | scripts/check_native_shadow_pass.py:630 |  |  |
 | `--source` | flag | scripts/check_rsx_clip.py:39 |  |  |
-| `--spu-dma-fast` | flag | scripts/run.py:143 | `Run plain SPU MFC PUT and GET transfers on the short host path mfc_submit_fast (SPU_DMA_FAST=1, default off)` | `docs/VENDOR.md` |
-| `--spu-fingerprint-cache` | flag | scripts/run.py:117 | `1: SPU_FINGERPRINT_CACHE=1 enables the per-thread exact-byte cache for SPU workload fingerprints; 0: default off` | `docs/OPERATIONS.md` |
-| `--spu-generated` | flag | scripts/native_game_binding.py:553 | `Second generated tree that holds the lifted SPU images` |  |
-| `--spu-inplace-merge` | flag | scripts/run.py:116 | `Opt-in scheduling experiment for image 211: skip unchanged 16-byte chunks on learned write-backs (default 0). Allocation reuse and competing writes within a changed chunk remain unsafe.` | `docs/OPERATIONS.md` |
-| `--spu-interp-pc-hist` | flag | scripts/run.py:63 | `Histogram of the interpreted guest pcs per thread: [spu-pchist] lines; adds one count per interpreter step` | `docs/OPERATIONS.md` |
-| `--spu-interp-pc-hist-write` | flag | scripts/run.py:64 | `Seconds between two [spu-pchist] table writes during the run; needs --spu-interp-pc-hist` | `docs/OPERATIONS.md` |
-| `--spu-interp-stats` | flag | scripts/run.py:62 | `Lane interpreter and lifted-dispatch time statistics: [SPUINTERP] and [lanetime] lines once per second and thread` | `docs/research/RIDE_FRAME_BUDGET.md` |
-| `--spu-pm-home-pass` | flag | scripts/run.py:142 | `Run the SPURS policy module home window and its interrupt glue as lifted code while the loaded text equals the lifted image (SPU_PM_HOME_PASS=1, default off); requires --native-owned-jobs` | `docs/VENDOR.md` |
-| `--spu-staged-miss-dir` | flag | scripts/run.py:65 | `Diagnostic: SPU_STAGED_MISS_DIR of the runtime, the directory of the local store dumps that a stage probe miss writes (at most 4 per process); DIR is under this worktree temp directory` | `docs/OPERATIONS.md` |
-| `--spu-task-pool` | flag | scripts/run.py:115 | `Run async SPU tasks on reused host threads instead of a new thread per task (default 0)` | `docs/OPERATIONS.md` |
-| `--spurs-kernel-notify` | flag | scripts/run.py:102 | `Wake the SPURS coordinator when the game publishes job demand, instead of its periodic poll (default 0)` | `docs/OPERATIONS.md` |
-| `--spurs-lanes` | flag | scripts/run.py:105 | `Lane count for each SPURS instance that requests more than one lane, in place of the count of the game; 0 keeps the count of the game (default 0)` | `docs/OPERATIONS.md` |
-| `--spurs-marker-wake` | flag | scripts/run.py:104 | `End a marker wait of the game when a job list commits, in place of its 100 us timer step: 1 at each commit of a line of the waited job list, 2 only when the commit completes the waited marker (default 0)` | `docs/OPERATIONS.md` |
-| `--spurs-wait-priority` | flag | scripts/run.py:103 | `Give a free SPU lane first to the workload of the job list that a marker wait of the game needs (default 0)` | `docs/OPERATIONS.md` |
-| `--stage` | flag | scripts/project.py:122 |  | `docs/BUILDING.md` |
-| `--stamp-existing` | flag | scripts/project.py:123 | `Lift into temp/ and compare with the existing tree; when every file is equal, write the lift.json of this lifter into the existing tree (a tree from before the manifest)` | `docs/BUILDING.md` |
+| `--source-root` | flag | scripts/check_lock_wait.py:663 | `read each production file below this directory when it exists there` |  |
+| `--speed-m` | flag | scripts/fid_compare.py:498 | `limit of a speed difference in m/s` | `docs/NATIVE_GAME.md` |
+| `--spu-dma-fast` | flag | scripts/run.py:153 | `Run plain SPU MFC PUT and GET transfers on the short host path mfc_submit_fast (SPU_DMA_FAST=1, default off)` | `docs/VENDOR.md` |
+| `--spu-fingerprint-cache` | flag | scripts/run.py:124 | `1: SPU_FINGERPRINT_CACHE=1 enables the per-thread exact-byte cache for SPU workload fingerprints; 0: default off` | `docs/OPERATIONS.md` |
+| `--spu-float-trust-scope` | flag | scripts/project.py:77 | `1 defines SPU_FLOAT_TRUST_SCOPE=1 for every unit: the SPU float fast forms trust the mode of a float scope and skip the MXCSR probe; 0, the default: no definition, each call probes MXCSR` | `docs/BUILDING.md` |
+| `--spu-generated` | flag | scripts/native_game_binding.py:796 | `Second generated tree that holds the lifted SPU images` |  |
+| `--spu-getllar-wait` | flag | scripts/run.py:127 | `1: an SPU task thread that reads one unchanged guest line 1024 times again parks until a writer wakes it, the default; 0: SPU_GETLLAR_WAIT=0 keeps the busy loop` | `docs/OPERATIONS.md` |
+| `--spu-inplace-merge` | flag | scripts/run.py:123 | `Opt-in scheduling experiment for image 211: skip unchanged 16-byte chunks on learned write-backs (default 0). Allocation reuse and competing writes within a changed chunk remain unsafe.` | `docs/OPERATIONS.md` |
+| `--spu-interp-pc-hist` | flag | scripts/run.py:67 | `Histogram of the interpreted guest pcs per thread: [spu-pchist] lines; adds one count per interpreter step` | `docs/OPERATIONS.md` |
+| `--spu-interp-pc-hist-write` | flag | scripts/run.py:68 | `Seconds between two [spu-pchist] table writes during the run; needs --spu-interp-pc-hist` | `docs/OPERATIONS.md` |
+| `--spu-interp-stats` | flag | scripts/run.py:66 | `Lane interpreter and lifted-dispatch time statistics: [SPUINTERP] and [lanetime] lines once per second and thread` | `docs/research/RIDE_FRAME_BUDGET.md` |
+| `--spu-lockline-wait` | flag | scripts/run.py:125 | `1: a host thread that waits for the SPU lock-line lock or for a cellSync mutex parks on WaitOnAddress after its spin budget, the default; 0: SPU_LOCKLINE_WAIT=0 keeps the spin and yield` | `docs/OPERATIONS.md` |
+| `--spu-pm-home-pass` | flag | scripts/run.py:152 | `Run the SPURS policy module home window and its interrupt glue as lifted code while the loaded text equals the lifted image (SPU_PM_HOME_PASS=1, default off); requires --native-owned-jobs` | `docs/VENDOR.md` |
+| `--spu-staged-miss-dir` | flag | scripts/run.py:69 | `Diagnostic: SPU_STAGED_MISS_DIR of the runtime, the directory of the local store dumps that a stage probe miss writes (at most 4 per process); DIR is under this worktree temp directory` | `docs/OPERATIONS.md` |
+| `--spu-task-fingerprint-memo` | flag | scripts/run.py:181 | `1: SPU_TASK_FINGERPRINT_MEMO=1 reuses the hash of an unchanged SPU task image after an exact byte comparison on the cellSpursCreateTask path only; the other callers of the fingerprint keep the full hash; one [task-fp-memo] line per secon...` | `docs/OPERATIONS.md` |
+| `--spu-task-pool` | flag | scripts/run.py:122 | `Run async SPU tasks on reused host threads instead of a new thread per task (default 0)` | `docs/OPERATIONS.md` |
+| `--spurs-kernel-notify` | flag | scripts/run.py:107 | `Wake the SPURS coordinator when the game publishes job demand, instead of its periodic poll (default 0)` | `docs/OPERATIONS.md` |
+| `--spurs-lanes` | flag | scripts/run.py:110 | `Lane count for each SPURS instance that requests more than one lane, in place of the count of the game; 0 keeps the count of the game (default 0)` | `docs/OPERATIONS.md` |
+| `--spurs-marker-wake` | flag | scripts/run.py:109 | `End a marker wait of the game when a job list commits, in place of its 100 us timer step: 1 at each commit of a line of the waited job list, 2 only when the commit completes the waited marker (default 0)` | `docs/OPERATIONS.md` |
+| `--spurs-wait-priority` | flag | scripts/run.py:108 | `Give a free SPU lane first to the workload of the job list that a marker wait of the game needs (default 0)` | `docs/OPERATIONS.md` |
+| `--stage` | flag | scripts/project.py:125 |  | `docs/BUILDING.md` |
+| `--stamp-existing` | flag | scripts/project.py:126 | `Lift into temp/ and compare with the existing tree; when every file is equal, write the lift.json of this lifter into the existing tree (a tree from before the manifest)` | `docs/BUILDING.md` |
 | `--steps` | flag | scripts/bench_spu_call_path.py:310 | `measure one variant for each step of the path` |  |
 | `--strict-nan` | flag | scripts/check_ppu_vmx_float.py:191 | `fail the -O1 SSE2 build on NaN-choice lanes too` | `docs/VENDOR.md` |
-| `--submit-draws` | flag | scripts/run.py:114 | `Submit the batch at the first draw boundary holding this many draws (0 = off, the default; otherwise 16 up to the build draw-record capacity)` | `docs/OPERATIONS.md` |
-| `--surface-prefetch` | flag | scripts/run.py:96 | `Copy the race feedback surfaces (deformation 01A80500, 1280x720 00A80500, exposure 02A30480) ahead of coherent CPU reads (default 0: copy on read)` | `docs/OPERATIONS.md` |
+| `--submit-draws` | flag | scripts/run.py:121 | `Submit the batch at the first draw boundary holding this many draws (0 = off, the default; otherwise 16 up to the build draw-record capacity)` | `docs/OPERATIONS.md` |
+| `--surface-prefetch` | flag | scripts/run.py:101 | `Copy the race feedback surfaces (deformation 01A80500, 1280x720 00A80500, exposure 02A30480) ahead of coherent CPU reads (default 0: copy on read)` | `docs/OPERATIONS.md` |
 | `--syntax` | flag | scripts/check_native_atomic_observer.py:17 | `Also compile the full production SPU translation unit` | `docs/VENDOR.md` |
-| `--target-cores` | flag | scripts/run.py:153 | `Physical cores with their SMT siblings for --target-profile deck (default 4)` | `docs/OPERATIONS.md` |
-| `--target-cpu-scale` | flag | scripts/run.py:155 | `How many game threads of the target make one host thread, for the job CPU cap of --target-profile deck (default 2.0)` | `docs/OPERATIONS.md` |
-| `--target-memory-gib` | flag | scripts/run.py:154 | `Commit limit of the game in GiB for --target-profile deck (default 8)` | `docs/OPERATIONS.md` |
-| `--target-profile` | flag | scripts/run.py:152 | `Run the game inside a hardware budget: deck = 4 cores with 8 threads at about half the host clock per thread and 8 GiB of memory; none (default) applies no limit` | `docs/OPERATIONS.md` |
-| `--texture-cache-mib` | flag | scripts/run.py:127 | `Default+upload allocation target, 0..4096 MiB; live batch pins may exceed it` | `docs/OPERATIONS.md` |
-| `--texture-mips` | flag | scripts/run.py:128 | `Upload the guest mip chain below level 0 for 2D/cube textures (default 0: level 0 only)` | `docs/OPERATIONS.md` |
-| `--texture-retention` | flag | scripts/run.py:124 | `Explicit reference or bounded persistent DX12 texture cache` | `docs/OPERATIONS.md` |
-| `--texture-watch` | flag | scripts/run.py:125 | `With --texture-retention 1: skip re-hashing held textures whose guest pages are unwritten since the last hash (guest write watch); verify also hashes every skip and reports misses, with strict OS-write checks (default 0: hash every held ...` | `docs/OPERATIONS.md` |
-| `--time` | flag | scripts/check_native_bind_auto.py:1099 | `also run the timing mode (implies --lifted)` | `docs/NATIVE_GAME.md` |
+| `--target-cores` | flag | scripts/run.py:171 | `Physical cores with their SMT siblings for --target-profile deck (default 4)` | `docs/OPERATIONS.md` |
+| `--target-cpu-scale` | flag | scripts/run.py:173 | `How many game threads of the target make one host thread, for the job CPU cap of --target-profile deck (default 2.0)` | `docs/OPERATIONS.md` |
+| `--target-memory-gib` | flag | scripts/run.py:172 | `Commit limit of the game in GiB for --target-profile deck (default 8)` | `docs/OPERATIONS.md` |
+| `--target-profile` | flag | scripts/run.py:170 | `Run the game inside a hardware budget: deck = 4 cores with 8 threads at about half the host clock per thread and 8 GiB of memory; none (default) applies no limit` | `docs/OPERATIONS.md` |
+| `--test` | flag | scripts/fid_compare.py:505 | `run the cases with authored logs` | `docs/NATIVE_GAME.md` |
+| `--texture-cache-mib` | flag | scripts/run.py:137 | `Default+upload allocation target, 0..4096 MiB; live batch pins may exceed it` | `docs/OPERATIONS.md` |
+| `--texture-mips` | flag | scripts/run.py:138 | `Upload the guest mip chain below level 0 for 2D/cube textures (default 0: level 0 only)` | `docs/OPERATIONS.md` |
+| `--texture-retention` | flag | scripts/run.py:134 | `Explicit reference or bounded persistent DX12 texture cache` | `docs/OPERATIONS.md` |
+| `--texture-watch` | flag | scripts/run.py:135 | `With --texture-retention 1: skip re-hashing held textures whose guest pages are unwritten since the last hash (guest write watch); verify also hashes every skip and reports misses, with strict OS-write checks (default 0: hash every held ...` | `docs/OPERATIONS.md` |
+| `--tick-pattern` | flag | scripts/run.py:174 | `Physics fidelity test: the ticks of each frame come from this list, cycling, such as 1 or 1,1,1,2 (MS_TICK_PATTERN); requires --physics-hz 30 with --frame-ticks 1; empty keeps the plan of the wall time; prints one [physics] pattern line` | `docs/NATIVE_GAME.md` |
+| `--time` | flag | scripts/check_native_bind_auto.py:1100 | `also run the timing mode (implies --lifted)` | `docs/NATIVE_GAME.md` |
 | `--timeout` | flag | scripts/quiet_run.py:194 | `seconds until a blocked command ends (exit 124); 0 for no limit` | `docs/BUILDING.md` |
-| `--title` | flag | scripts/run.py:66 | `Base of the game window title: names the run and what it tests (default ps3recomp)` | `docs/OPERATIONS.md` |
+| `--title` | flag | scripts/run.py:70 | `Base of the game window title: names the run and what it tests (default ps3recomp)` | `docs/OPERATIONS.md` |
 | `--toc` | flag | scripts/check_ppu_jumptables.py:260 | `TOC candidates in place of the ones collected from the ELF` |  |
 | `--top` | flag | scripts/analysis/loadtime_report.py:122 |  | `docs/NATIVE_REWRITE_PLAYBOOK.md` |
-| `--trace-task-image` | flag | scripts/run.py:68 | `Restrict the lifecycle trace to a registered image ID` | `docs/OPERATIONS.md` |
-| `--trace-task-lifecycle` | flag | scripts/run.py:61 | `Opt-in task exit/return trace, 1..4096 events per runtime component` | `docs/OPERATIONS.md` |
-| `--trace-video` | flag | scripts/run.py:60 | `Video/FS/semaphore observations; adds observer overhead` | `docs/OPERATIONS.md` |
+| `--trace-task-image` | flag | scripts/run.py:72 | `Restrict the lifecycle trace to a registered image ID` | `docs/OPERATIONS.md` |
+| `--trace-task-lifecycle` | flag | scripts/run.py:65 | `Opt-in task exit/return trace, 1..4096 events per runtime component` | `docs/OPERATIONS.md` |
+| `--trace-video` | flag | scripts/run.py:64 | `Video/FS/semaphore observations; adds observer overhead` | `docs/OPERATIONS.md` |
 | `--tree` | flag | scripts/check_ppu_jumptables.py:255 | `directory of the lifted PPU units (default: <generated>/ppu)` | `docs/BUILDING.md` |
 | `--trees` | flag | scripts/spu/lift_ms1_debug_dsp.py:210 | `Comma-separated target-specific output trees` | `docs/BUILDING.md` |
-| `--vehicle-batch` | flag | scripts/run.py:107 | `Vehicle batch shadow verification mode: 0 off (default), verify runs native vehicle kernel on host and compares 0x1E20-byte state after SPU wait; requires matching --native-vehicle-batch build` | `docs/NATIVE_GAME.md` |
-| `--vehicle-step-log` | flag | scripts/native_game_binding.py:551 | `Bind the vehicle step rate observers of the [vstep] log` | `docs/BUILDING.md` |
-| `--vehicle-substep-uncap` | flag | scripts/run.py:109 | `1: MS_VEHICLE_SUBSTEP_UNCAP=1 stores +inf in GOT 0xE915B0 so vehicle sub-steps are not capped at 8 below 30 FPS; 0 keeps the cap (default unset)` | `docs/OPERATIONS.md` |
-| `--vehicle-substeps` | flag | scripts/run.py:106 | `8: MS_VEHICLE_SUBSTEPS=8 selects the count of the vehicle sub-steps of the console at each step time from 14 to 28 ms (experimental: a run shows 6, 8 or 10 iterations and a higher frame time); 0 keeps the count of the game (default unset)` | `docs/OPERATIONS.md` |
+| `--update-per-tick` | flag | scripts/run.py:181 | `Update per tick of issue 333: 1 runs MotorStorm::Update 0x004EBD10 once per Havok tick of the plan of the frame, and each pass gets the time of that tick (the console ran one tick per game frame); requires --physics-hz 30 with --frame-ti...` | `docs/NATIVE_GAME.md` |
+| `--vehicle-batch` | flag | scripts/run.py:113 | `Vehicle batch mode: 0 off (default); verify runs the native vehicle kernel on the host and compares the 0x1E20-byte state after the SPU wait; direct runs an eligible vehicle wave (mask 1 with one substep or mask 7 with 0..12 substeps, 1....` | `docs/NATIVE_GAME.md` |
+| `--vehicle-step-log` | flag | scripts/native_game_binding.py:792 | `Bind the vehicle step rate observers of the [vstep] log` | `docs/BUILDING.md` |
+| `--vehicle-substep-uncap` | flag | scripts/run.py:115 | `1: MS_VEHICLE_SUBSTEP_UNCAP=1 stores +inf in GOT 0xE915B0 so vehicle sub-steps are not capped at 8 below 30 FPS; 0 keeps the cap (default unset)` | `docs/OPERATIONS.md` |
+| `--vehicle-substeps` | flag | scripts/run.py:112 | `8: MS_VEHICLE_SUBSTEPS=8 selects the count of the vehicle sub-steps of the console at each step time from 14 to 28 ms (experimental: a run shows 6, 8 or 10 iterations and a higher frame time); 0 keeps the count of the game (default unset)` | `docs/OPERATIONS.md` |
+| `--vehicle-trajectory` | flag | scripts/run.py:157 | `Vehicle trajectory log: 1 prints one [vtraj] line after each 30 Hz physics clock step; requires --physics-hz 30 and a matching build with vehicle_trajectory` | `docs/OPERATIONS.md` |
 | `--vendor` | flag | scripts/check_deform_cpu_buffer.py:578 | `folder of the runtime source` |  |
-| `--vertex-cache` | flag | scripts/run.py:126 | `Reuse converted indexed vertex uploads whose index and vertex guest pages are unwritten since conversion (guest write watch); verify also converts 1 in 512 hits again and reports differences (default 0: convert every draw)` | `docs/OPERATIONS.md` |
+| `--vertex-cache` | flag | scripts/run.py:136 | `Reuse converted indexed vertex uploads whose index and vertex guest pages are unwritten since conversion (guest write watch); verify also converts 1 in 512 hits again and reports differences (default 0: convert every draw)` | `docs/OPERATIONS.md` |
 | `--video-dir` | flag | scripts/check_rsx_surface_layout.py:17 |  |  |
-| `--visibility` | flag | scripts/native_game_binding.py:526 |  |  |
-| `--visibility-batch` | flag | scripts/native_game_binding.py:527 |  |  |
-| `--vsync` | flag | scripts/run.py:90 | `Host D3D12 Present sync: 1 waits for vertical blank (default); 0 disables vsync and enables tearing when supported` | `docs/OPERATIONS.md` |
-| `--warp` | flag | scripts/check_rsx_headless.py:937 | `Use the D3D12 WARP software adapter (default on Windows).` | `docs/VENDOR.md` |
+| `--visibility` | flag | scripts/native_game_binding.py:765 |  |  |
+| `--visibility-batch` | flag | scripts/native_game_binding.py:766 |  |  |
+| `--vsync` | flag | scripts/run.py:94 | `Host D3D12 Present sync: 1 waits for vertical blank (default); 0 disables vsync and enables tearing when supported` | `docs/OPERATIONS.md` |
+| `--warp` | flag | scripts/check_rsx_headless.py:938 | `Use the D3D12 WARP software adapter (default on Windows).` | `docs/VENDOR.md` |
 | `--warp-only` | flag | scripts/check_rsx_depth_admission.py:13 |  |  |
 | `--width` | flag | scripts/check_spu_csflt.py:17 | `width of the exhaustive sweeps: every magnitude below 2^width (default 32, every int32 value; without --quick the complete sweep runs at the scales 155 and 255)` | `docs/VENDOR.md` |
 | `--window` | flag | scripts/analysis/cpu_surface_report.py:199 | `explicit half-open observation window in integer QPC ticks` | `docs/CPU_SURFACE_REPORT.md` |
-| `--window-state` | flag | scripts/run.py:67 | `Window state of the run: shown keeps the window visible and active (default); minimized minimizes the ready window without activation; the D3D12 backend still needs a window` | `docs/OPERATIONS.md` |
-| `--without-world-transforms` | flag | scripts/native_game_binding.py:524 |  |  |
-| `--write-expected` | flag | scripts/check_native_bind_auto.py:1105 | `with --lifted: write the native digests of the lifted fixture to the expected file` | `docs/NATIVE_GAME.md` |
+| `--window-state` | flag | scripts/run.py:71 | `Window state of the run: shown keeps the window visible and active (default); minimized minimizes the ready window without activation; the D3D12 backend still needs a window` | `docs/OPERATIONS.md` |
+| `--without-world-transforms` | flag | scripts/native_game_binding.py:763 |  |  |
+| `--workload` | flag | scripts/check_spu_task_fingerprint_memo.py:234 |  |  |
+| `--workload-header` | flag | scripts/check_spu_task_fingerprint_memo.py:235 |  |  |
+| `--write-expected` | flag | scripts/check_native_bind_auto.py:1106 | `with --lifted: write the native digests of the lifted fixture to the expected file` | `docs/NATIVE_GAME.md` |
 
 ## Runtime environment switches
 
@@ -357,8 +398,8 @@ read consumes. A row gives the earliest read of the name in its file.
 
 | Name | Kind | First read | Help | First mention |
 |---|---|---|---|---|
-| `A2O_DBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2756 |  |  |
-| `A2O_FAILDBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2853 |  |  |
+| `A2O_DBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:3082 |  |  |
+| `A2O_FAILDBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:3179 |  |  |
 | `ADEC_WHO` | env | vendor/ps3recomp/libs/codec/cellAdec.c:204 |  |  |
 | `ALLOCPROBE` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp:3064 |  |  |
 | `AUDIO_MUTE` | env | vendor/ps3recomp/libs/audio/cellAudio.c:317 |  |  |
@@ -366,60 +407,60 @@ read consumes. A row gives the earliest read of the name in its file.
 | `AUDIO_RATE` | env | vendor/ps3recomp/libs/audio/cellAudio.c:599 |  |  |
 | `AUDIO_WAV` | env | vendor/ps3recomp/libs/audio/cellAudio.c:595 |  |  |
 | `BCTRL_RING` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp:1085 |  |  |
-| `BLENDDBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3350 |  |  |
+| `BLENDDBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3771 |  |  |
 | `CAP_BIKE_ARM_FILE` | env | src/diagnostics/bike_capture.h:77 |  | `docs/OPERATIONS.md` |
 | `CAP_BIKE_DIR` | env | src/diagnostics/bike_capture.h:73 |  |  |
 | `CAP_HAVOK_DIR` | env | src/diagnostics/havok_capture.h:43 |  |  |
-| `CELLMARK_BLINKDBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2377 |  |  |
-| `CELLMARK_DUMP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:11544 |  |  |
-| `CELLMARK_DUMP_DIR` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:2524 |  |  |
-| `CELLMARK_DUMP_EVERY` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:8654 |  |  |
-| `CELLMARK_DUMP_MINDRAWS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:8630 |  |  |
-| `CELLMARK_DUMP_SKIP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:11550 |  |  |
+| `CELLMARK_BLINKDBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2701 |  |  |
+| `CELLMARK_DUMP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:12711 |  |  |
+| `CELLMARK_DUMP_DIR` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:2943 |  |  |
+| `CELLMARK_DUMP_EVERY` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:9790 |  |  |
+| `CELLMARK_DUMP_MINDRAWS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:9766 |  |  |
+| `CELLMARK_DUMP_SKIP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:12717 |  |  |
 | `CELLMARK_HOLD` | env | vendor/ps3recomp/libs/system/sysPrxForUser.c:181 |  |  |
-| `CELLMARK_IGPU` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:1357 |  |  |
-| `CLEAR_RGB` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:9263 |  |  |
-| `CMASK_FORCE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:4180 |  |  |
-| `CUBEDBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:4944 |  |  |
-| `CUBEKEYDBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3919 |  |  |
-| `CULL_FLIP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:4149 |  |  |
-| `CULL_OFF` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:4142 |  |  |
+| `CELLMARK_IGPU` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:1762 |  |  |
+| `CLEAR_RGB` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:10407 |  |  |
+| `CMASK_FORCE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:4654 |  |  |
+| `CUBEDBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:5418 |  |  |
+| `CUBEKEYDBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:4393 |  |  |
+| `CULL_FLIP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:4623 |  |  |
+| `CULL_OFF` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:4616 |  |  |
 | `CWENTRY` | env | vendor/ps3recomp/runtime/syscalls/sys_cond.c:181 |  |  |
-| `D3D12_DBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:1295 |  | `docs/OPERATIONS.md` |
-| `D3D12_IQ` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:7811 |  |  |
-| `DBG_CENTER` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:5540 |  |  |
-| `DBG_LOCK` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:5545 |  |  |
-| `DBG_ZOOM` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:5537 |  |  |
-| `DEPTH_OFF` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:4222 |  |  |
-| `DRAWARGS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:8270 |  |  |
-| `DRAW_KEEP_BLEND` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:7299 |  |  |
-| `DRAW_KEEP_NOCLEAR` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:7293 |  |  |
-| `DRAW_KEEP_TEX` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:7285 |  |  |
-| `DRAW_LAST_TEX` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:7327 |  |  |
-| `DRAW_LIMIT` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:7262 |  |  |
-| `DRAW_SKIP_TEX` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:7269 |  |  |
-| `EMPTYTEX` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:7420 |  |  |
-| `FLIP_DBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:880 |  |  |
-| `FLIP_LAT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:157 |  | `docs/VENDOR.md` |
+| `D3D12_DBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:1700 |  | `docs/OPERATIONS.md` |
+| `D3D12_IQ` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:8864 |  |  |
+| `DBG_CENTER` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:6036 |  |  |
+| `DBG_LOCK` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:6041 |  |  |
+| `DBG_ZOOM` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:6033 |  |  |
+| `DEPTH_OFF` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:4696 |  |  |
+| `DRAWARGS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:9330 |  |  |
+| `DRAW_KEEP_BLEND` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:8338 |  |  |
+| `DRAW_KEEP_NOCLEAR` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:8332 |  |  |
+| `DRAW_KEEP_TEX` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:8324 |  |  |
+| `DRAW_LAST_TEX` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:8366 |  |  |
+| `DRAW_LIMIT` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:8301 |  |  |
+| `DRAW_SKIP_TEX` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:8308 |  |  |
+| `EMPTYTEX` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:8460 |  |  |
+| `FLIP_DBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:896 |  |  |
+| `FLIP_LAT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:167 |  | `docs/VENDOR.md` |
 | `FLOW_FORCE_RTCFG` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp:3188 |  |  |
 | `FLOW_FSDBG` | env | vendor/ps3recomp/runtime/syscalls/sys_fs.c:571 |  | `docs/OPERATIONS.md` |
 | `FLOW_LOCKOK` | env | vendor/ps3recomp/libs/system/sysPrxForUser.c:547 |  |  |
 | `FLOW_PSSGTRACE` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp:4091 |  |  |
-| `FLOW_SPURSKERNEL` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:544 |  |  |
+| `FLOW_SPURSKERNEL` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:547 |  |  |
 | `FLOW_TITLEFIX` | env | vendor/ps3recomp/runtime/syscalls/sys_fs.c:353 |  |  |
 | `FLOW_TITLEOPEN` | env | vendor/ps3recomp/runtime/syscalls/sys_fs.c:339 |  |  |
-| `FPK_DBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:5419 |  |  |
+| `FPK_DBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:5893 |  |  |
 | `FPS_STATS` | env | vendor/ps3recomp/libs/video/rsx_fps_stats.c:117 |  |  |
 | `FPS_STATS_CSV` | env | vendor/ps3recomp/libs/video/rsx_fps_stats.c:183 |  |  |
-| `FP_DUMP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3983 |  |  |
-| `FP_FORCE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:4083 |  |  |
-| `FP_KDBG` | env | vendor/ps3recomp/libs/video/rsx_fp_decompiler.c:1379 |  |  |
-| `FP_KILL` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:4063 |  |  |
-| `FP_LIST` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3967 |  |  |
-| `FP_OFF` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3810 |  |  |
-| `FP_ONE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:4040 |  |  |
-| `FP_PICK` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:2785 |  | `docs/NATIVE_WORKFLOW.md` |
-| `FRAME_BUDGET` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:8489 |  |  |
+| `FP_DUMP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:4457 |  |  |
+| `FP_FORCE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:4557 |  |  |
+| `FP_KDBG` | env | vendor/ps3recomp/libs/video/rsx_fp_decompiler.c:1412 |  |  |
+| `FP_KILL` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:4537 |  |  |
+| `FP_LIST` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:4441 |  |  |
+| `FP_OFF` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:4284 |  |  |
+| `FP_ONE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:4514 |  |  |
+| `FP_PICK` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3204 |  | `docs/NATIVE_WORKFLOW.md` |
+| `FRAME_BUDGET` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:9620 |  |  |
 | `FS_CALLER` | env | vendor/ps3recomp/runtime/ppu/ppu_fs.cpp:303 |  |  |
 | `FS_FSTAT_CAP` | env | vendor/ps3recomp/runtime/ppu/ppu_fs.cpp:746 |  | `docs/VENDOR.md` |
 | `FS_FSTAT_CAP_PATH` | env | vendor/ps3recomp/runtime/ppu/ppu_fs.cpp:747 |  |  |
@@ -427,40 +468,41 @@ read consumes. A row gives the earliest read of the name in its file.
 | `FS_READ_PATH` | env | vendor/ps3recomp/runtime/ppu/ppu_fs.cpp:536 |  |  |
 | `FS_STACK` | env | vendor/ps3recomp/runtime/ppu/ppu_fs.cpp:308 |  |  |
 | `FS_ZERO_FILE` | env | vendor/ps3recomp/runtime/ppu/ppu_fs.cpp:210 |  |  |
-| `GCM2D_DBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1604 |  |  |
-| `GCM2D_TRACE` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1497 |  |  |
-| `GCM_COMPOSITE_ROT` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:6702 |  |  |
-| `GCM_COMPOSITE_RT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2070 |  |  |
-| `GCM_CTXDBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1915 |  |  |
-| `GCM_DEFAULT_CTX_REPOINT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:3520 |  |  |
-| `GCM_DRAINDBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1931 |  |  |
-| `GCM_FIFO_KICK` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1794 |  |  |
-| `GCM_FIFO_SNAP` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1966 |  |  |
-| `GCM_FLIPCB_ONTICK` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:442 |  |  |
-| `GCM_FLIPCOUNT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2043 |  |  |
-| `GCM_FLIP_BT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2507 |  |  |
-| `GCM_FLIP_LIMIT_FPS` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:213 |  | `docs/OPERATIONS.md` |
-| `GCM_FLIP_NEEDS_FIFO` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:979 |  |  |
-| `GCM_GET_EQ_PUT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2341 |  |  |
-| `GCM_GUEST_FB` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:6853 |  |  |
-| `GCM_OBJDBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1989 |  |  |
-| `GCM_PUMP_DBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1003 |  |  |
-| `GCM_RATE` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1870 |  |  |
-| `GCM_RECDBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1693 |  |  |
-| `GCM_REFLOG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1713 |  |  |
+| `GCM2D_DBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1695 |  |  |
+| `GCM2D_TRACE` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1588 |  |  |
+| `GCM_COMPOSITE_ROT` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:7696 |  |  |
+| `GCM_COMPOSITE_RT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2339 |  |  |
+| `GCM_CTXDBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2161 |  |  |
+| `GCM_DEFAULT_CTX_REPOINT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:3846 |  |  |
+| `GCM_DRAINDBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2177 |  |  |
+| `GCM_FIFO_KICK` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1892 |  |  |
+| `GCM_FIFO_SNAP` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2212 |  |  |
+| `GCM_FLIPCB_ONTICK` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:452 |  |  |
+| `GCM_FLIPCOUNT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2308 |  |  |
+| `GCM_FLIP_BT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2831 |  |  |
+| `GCM_FLIP_LIMIT_FPS` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:223 |  | `docs/OPERATIONS.md` |
+| `GCM_FLIP_NEEDS_FIFO` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:995 |  |  |
+| `GCM_GET_EQ_PUT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2665 |  |  |
+| `GCM_GUEST_FB` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:7847 |  |  |
+| `GCM_OBJDBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2237 |  |  |
+| `GCM_PUMP_DBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1022 |  |  |
+| `GCM_RATE` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2113 |  |  |
+| `GCM_RECDBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1790 |  | `docs/VENDOR.md` |
+| `GCM_REFLOG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1810 |  |  |
 | `GCM_REFPOLL` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp:2263 |  |  |
-| `GCM_REFPUB` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1748 |  |  |
-| `GCM_SCANREF` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1944 |  |  |
-| `GCM_SEMA_ACQUIRE` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2173 |  |  |
-| `GCM_SUBCH1_2D` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1990 |  |  |
-| `GCM_SUBCH7` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1988 |  |  |
-| `GCM_SUBCH_GATE` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1991 |  |  |
-| `GCM_VAL_WATCH` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1992 |  |  |
+| `GCM_REFPUB` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1846 |  |  |
+| `GCM_SCANREF` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2190 |  |  |
+| `GCM_SEMA_ACQUIRE` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2442 |  |  |
+| `GCM_SUBCH1_2D` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2238 |  |  |
+| `GCM_SUBCH7` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2236 |  |  |
+| `GCM_SUBCH_GATE` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2239 |  |  |
+| `GCM_SYNC_WAIT` | env | vendor/ps3recomp/runtime/syscalls/sys_timer.c:350 |  | `docs/NATIVE_GAME.md` |
+| `GCM_VAL_WATCH` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2240 |  |  |
 | `GUEST_THROTTLE_US` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp:3982 |  |  |
-| `HLE_BT_EVERY` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:629 |  | `docs/VENDOR.md` |
-| `IDXDBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:9837 |  |  |
-| `IDX_DBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3022 |  | `docs/VENDOR.md` |
-| `LBP_HLE_JOBDONE` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:4717 |  |  |
+| `HLE_BT_EVERY` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:635 |  | `docs/VENDOR.md` |
+| `IDXDBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:10981 |  |  |
+| `IDX_DBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3442 |  | `docs/VENDOR.md` |
+| `LBP_HLE_JOBDONE` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:4720 |  |  |
 | `LBP_NO_TASKSET` | env | vendor/ps3recomp/runtime/spu/spu_workload.c:1175 |  |  |
 | `LBP_NO_TASKSET_LS` | env | vendor/ps3recomp/runtime/spu/spu_workload.c:976 |  |  |
 | `LBP_PERSIST_LS` | env | vendor/ps3recomp/runtime/spu/spu_workload.c:595 |  |  |
@@ -506,71 +548,103 @@ read consumes. A row gives the earliest read of the name in its file.
 | `LD_UVDBG` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:6953 |  |  |
 | `LOADTIME_TRACE` | env | vendor/ps3recomp/runtime/diag/loadtime_trace.c:71 |  |  |
 | `LOADTIME_TRACE_FILE` | env | vendor/ps3recomp/runtime/diag/loadtime_trace.c:77 |  |  |
-| `LOAD_DBG` | env | vendor/ps3recomp/libs/video/rsx_commands.c:407 |  |  |
+| `LOAD_DBG` | env | vendor/ps3recomp/libs/video/rsx_commands.c:615 |  |  |
 | `LOCALAPPDATA` | env | vendor/ps3recomp/libs/video/rsx_shader_disk_backend.h:23 |  |  |
 | `LV2_ERRDBG` | env | vendor/ps3recomp/runtime/syscalls/lv2_register.c:2603 |  |  |
 | `LWM_COUNT` | env | vendor/ps3recomp/runtime/ppu/ppu_sysprx.cpp:118 |  |  |
 | `MAINSPIN_WATCH` | env | vendor/ps3recomp/runtime/syscalls/threadstate_probe.c:96 |  |  |
-| `MEMPEEK` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:8444 |  |  |
-| `MOVIE_BIND` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:11252 |  |  |
-| `MOVIE_FIND` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:4982 |  |  |
+| `MEMPEEK` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:9575 |  |  |
+| `MOVIE_BIND` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:12407 |  |  |
+| `MOVIE_FIND` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:5456 |  |  |
 | `MSGDIALOG_ANSWER` | env | vendor/ps3recomp/libs/system/cellMsgDialog.c:218 |  |  |
 | `MSGDIALOG_AUTODISMISS_MS` | env | vendor/ps3recomp/libs/system/cellMsgDialog.c:73 |  |  |
 | `MSGDIALOG_NOBUTTON_WAITS` | env | vendor/ps3recomp/libs/system/cellMsgDialog.c:171 |  |  |
+| `MS_ARM_RAGDOLL_BLEND` | env | src/motorstorm/vehicle_step_log.cpp:2420 |  | `docs/NATIVE_GAME.md` |
+| `MS_ARM_RAGDOLL_BLEND_ZERO` | env | src/motorstorm/vehicle_step_log.cpp:1158 |  | `docs/NATIVE_GAME.md` |
+| `MS_ARM_RAGDOLL_DT_PLAN` | env | src/motorstorm/update_per_tick.cpp:108 |  | `docs/NATIVE_GAME.md` |
+| `MS_ARM_RAGDOLL_DT_TICK` | env | src/motorstorm/update_per_tick.cpp:108 |  | `docs/NATIVE_GAME.md` |
+| `MS_ARM_RAGDOLL_PER_TICK` | env | src/motorstorm/update_per_tick.cpp:109 |  | `docs/NATIVE_GAME.md` |
+| `MS_ARM_RAGDOLL_POS_LIMIT` | env | src/motorstorm/vehicle_step_log.cpp:1775 |  | `docs/NATIVE_GAME.md` |
+| `MS_ARM_RAGDOLL_ROT_LIMIT` | env | src/motorstorm/vehicle_step_log.cpp:1776 |  | `docs/NATIVE_GAME.md` |
+| `MS_ARM_RAGDOLL_TICK_DRIVE` | env | src/motorstorm/update_per_tick.cpp:109 |  | `docs/NATIVE_GAME.md` |
+| `MS_ARM_TRACE` | env | src/motorstorm/vehicle_step_log.cpp:1136 |  | `docs/NATIVE_GAME.md` |
 | `MS_BOOT_MENU` | env | src/motorstorm/menu_boot.cpp:23 |  | `docs/OPERATIONS.md` |
-| `MS_DEATH_CAM_LOG` | env | src/motorstorm/frame_time.cpp:163 |  | `docs/OPERATIONS.md` |
-| `MS_DEATH_CAM_SLOWMO` | env | src/motorstorm/frame_time.cpp:176 |  | `docs/OPERATIONS.md` |
+| `MS_CHARACTER_PER_TICK` | env | src/motorstorm/character_tick.h:115 |  | `docs/NATIVE_GAME.md` |
+| `MS_CHARACTER_SYNC_PER_TICK` | env | src/motorstorm/character_tick.h:130 |  | `docs/NATIVE_GAME.md` |
+| `MS_DEATH_CAM_LOG` | env | src/motorstorm/frame_time.cpp:177 |  | `docs/OPERATIONS.md` |
+| `MS_DEATH_CAM_SLOWMO` | env | src/motorstorm/frame_time.cpp:190 |  | `docs/OPERATIONS.md` |
 | `MS_DEPTH_OBSERVER` | env | src/motorstorm/deformation_depth_observer.cpp:278 |  | `docs/NATIVE_GAME.md` |
-| `MS_DYNAMIC_FPS` | env | src/motorstorm/frame_time.cpp:67 |  | `docs/OPERATIONS.md` |
-| `MS_FIXED_STEP` | env | src/motorstorm/frame_time.cpp:81 |  | `docs/OPERATIONS.md` |
-| `MS_FRAME_TIME` | env | src/motorstorm/frame_time.cpp:39 |  | `docs/BUILDING.md` |
-| `MS_FRAME_TIME_LOG` | env | src/motorstorm/frame_time.cpp:150 |  | `docs/OPERATIONS.md` |
+| `MS_DYNAMIC_FPS` | env | src/motorstorm/frame_time.cpp:81 |  | `docs/OPERATIONS.md` |
+| `MS_FIDELITY_LOG` | env | src/motorstorm/physics_clock.h:118 |  | `docs/NATIVE_GAME.md` |
+| `MS_FIXED_STEP` | env | src/motorstorm/frame_time.cpp:95 |  | `docs/NATIVE_GAME.md` |
+| `MS_FRAME_TICKS` | env | src/motorstorm/physics_clock.h:45 |  | `docs/NATIVE_GAME.md` |
+| `MS_FRAME_TIME` | env | src/motorstorm/frame_time.cpp:53 |  | `docs/BUILDING.md` |
+| `MS_FRAME_TIME_LOG` | env | src/motorstorm/frame_time.cpp:164 |  | `docs/OPERATIONS.md` |
 | `MS_HAVOK_THREADS` | env | src/motorstorm/havok_threads.cpp:21 |  | `docs/BUILDING.md` |
 | `MS_JOB_CAPTURE_DIR` | env | src/motorstorm/job_capture_control.cpp:75 |  | `docs/OPERATIONS.md` |
 | `MS_JOB_CAPTURE_EXECUTION_PCS` | env | src/motorstorm/job_capture_control.cpp:86 |  | `docs/OPERATIONS.md` |
-| `MS_NATIVE_BIND_AUTO` | env | src/motorstorm/bind_auto.cpp:1436 |  | `docs/NATIVE_GAME.md` |
+| `MS_JOB_WAIT_SPIN_US` | env | src/motorstorm/job_wait_adapter.cpp:51 |  | `docs/OPERATIONS.md` |
+| `MS_MAIN_SPLIT` | env | src/motorstorm/main_split.h:378 |  | `docs/NATIVE_GAME.md` |
+| `MS_NATIVE_BIND_AUTO` | env | src/motorstorm/bind_auto.cpp:1437 |  | `docs/NATIVE_GAME.md` |
 | `MS_NATIVE_COMPRESSOR_BLOCK` | env | src/motorstorm/compressor_block_adapter.cpp:23 |  | `docs/NATIVE_GAME.md` |
 | `MS_NATIVE_DEPTH` | env | src/motorstorm/deformation_depth_observer.cpp:295 |  |  |
-| `MS_NATIVE_HIERARCHY` | env | src/motorstorm/scene_hierarchy.cpp:42 |  | `docs/NATIVE_GAME.md` |
-| `MS_NATIVE_JOB_WAIT` | env | src/motorstorm/job_wait_adapter.cpp:36 |  | `docs/NATIVE_GAME.md` |
-| `MS_NATIVE_JOB_WAIT_PROFILE` | env | src/motorstorm/job_wait_adapter.cpp:40 |  | `docs/NATIVE_GAME.md` |
+| `MS_NATIVE_HIERARCHY` | env | src/motorstorm/scene_hierarchy.cpp:43 |  | `docs/NATIVE_GAME.md` |
+| `MS_NATIVE_JOB_WAIT` | env | src/motorstorm/job_wait_adapter.cpp:37 |  | `docs/NATIVE_GAME.md` |
+| `MS_NATIVE_JOB_WAIT_PROFILE` | env | src/motorstorm/job_wait_adapter.cpp:41 |  | `docs/NATIVE_GAME.md` |
 | `MS_NATIVE_MEMORY_COPY` | env | src/motorstorm/memory_copy.cpp:24 |  | `docs/BUILDING.md` |
 | `MS_NATIVE_MEMORY_COPY_PROFILE` | env | src/motorstorm/memory_copy.cpp:28 |  | `docs/NATIVE_GAME.md` |
 | `MS_NATIVE_PARTICLE_COLLISIONS` | env | src/motorstorm/particle_box_collision_adapter.cpp:23 |  | `docs/OPERATIONS.md` |
-| `MS_NATIVE_PARTICLE_KERNEL` | env | src/motorstorm/particle_kernel_adapter.cpp:93 |  | `docs/OPERATIONS.md` |
+| `MS_NATIVE_PARTICLE_KERNEL` | env | src/motorstorm/particle_kernel_adapter.cpp:93 |  | `docs/NATIVE_GAME.md` |
 | `MS_NATIVE_PARTICLE_RANDOM` | env | src/motorstorm/particle_random_adapter.cpp:22 |  | `docs/NATIVE_GAME.md` |
 | `MS_NATIVE_PARTICLE_SURFACES` | env | src/motorstorm/particle_surfaces_adapter.cpp:168 |  |  |
 | `MS_NATIVE_PARTICLE_THRESHOLDS` | env | src/motorstorm/threshold_adapter.cpp:23 |  | `docs/NATIVE_GAME.md` |
-| `MS_NATIVE_PCM_CUBIC` | env | src/motorstorm/pcm_cubic_adapter.cpp:36 |  |  |
-| `MS_NATIVE_PVS` | env | src/motorstorm/pvs_kernel_adapter.cpp:89 |  | `docs/OPERATIONS.md` |
-| `MS_NATIVE_PVS_STOP_LOG` | env | src/motorstorm/pvs_kernel_adapter.cpp:116 |  | `docs/OPERATIONS.md` |
-| `MS_NATIVE_VEHICLE_UPDATE` | env | src/motorstorm/vehicle_update_adapter.cpp:89 |  | `docs/OPERATIONS.md` |
+| `MS_NATIVE_PCM_CUBIC` | env | src/motorstorm/pcm_cubic_adapter.cpp:40 |  |  |
+| `MS_NATIVE_PVS` | env | src/motorstorm/pvs_kernel_adapter.cpp:116 |  | `docs/OPERATIONS.md` |
+| `MS_NATIVE_PVS_STOP_LOG` | env | src/motorstorm/pvs_kernel_adapter.cpp:146 |  | `docs/OPERATIONS.md` |
+| `MS_NATIVE_SHADOW_PASS` | env | src/motorstorm/shadow_pass.cpp:598 |  | `docs/NATIVE_GAME.md` |
+| `MS_NATIVE_VEHICLE_UPDATE` | env | src/motorstorm/vehicle_update_adapter.cpp:89 |  | `docs/NATIVE_GAME.md` |
 | `MS_NATIVE_VISIBILITY` | env | src/motorstorm/visibility_adapter.cpp:51 |  | `docs/BUILDING.md` |
-| `MS_NATIVE_VISIBILITY_BATCH` | env | src/motorstorm/visibility_batch_adapter.cpp:33 |  |  |
-| `MS_NATIVE_VISIBILITY_INITIALIZE` | env | src/motorstorm/visibility_batch_adapter.cpp:316 |  | `docs/OPERATIONS.md` |
-| `MS_NATIVE_VISIBILITY_OCCLUDERS` | env | src/motorstorm/visibility_batch_adapter.cpp:322 |  | `docs/OPERATIONS.md` |
-| `MS_VEHICLE_BATCH` | env | src/motorstorm/vehicle_batch_adapter.cpp:145 |  | `docs/NATIVE_GAME.md` |
-| `MS_VEHICLE_STEP_LOG` | env | src/motorstorm/vehicle_step_log.cpp:59 |  | `docs/OPERATIONS.md` |
-| `MS_VEHICLE_SUBSTEPS` | env | src/motorstorm/frame_time.cpp:103 |  | `docs/OPERATIONS.md` |
-| `MS_VEHICLE_SUBSTEP_UNCAP` | env | src/motorstorm/frame_time.cpp:116 |  | `docs/OPERATIONS.md` |
-| `MVPDBG` | env | vendor/ps3recomp/libs/video/rsx_commands.c:490 |  |  |
-| `MVP_BASE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:10134 |  |  |
-| `NO_ALPHATEST` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3506 |  | `docs/VENDOR.md` |
-| `NV3089_DBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1412 |  |  |
-| `NV3089_GATE` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1332 |  |  |
-| `NV309E_BLIT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1389 |  |  |
-| `PAD_ALWAYS_CHANGE` | env | vendor/ps3recomp/libs/input/cellPad.c:900 |  |  |
-| `PAD_AUTOPRESS` | env | vendor/ps3recomp/libs/input/cellPad.c:654 |  |  |
-| `PAD_FILE` | env | vendor/ps3recomp/libs/input/cellPad.c:726 |  | `docs/NATIVE_GAME.md` |
-| `PAD_NO_KEYBOARD` | env | vendor/ps3recomp/libs/input/cellPad.c:153 |  |  |
-| `PAD_SCRIPT` | env | vendor/ps3recomp/libs/input/cellPad.c:676 |  |  |
-| `PAD_STICK` | env | vendor/ps3recomp/libs/input/cellPad.c:785 |  |  |
-| `PAD_SWEEP` | env | vendor/ps3recomp/libs/input/cellPad.c:800 |  |  |
-| `PERF` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:700 |  | `docs/OPERATIONS.md` |
-| `PM_JOBPARAMS` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:3058 |  |  |
-| `POKE7` | env | vendor/ps3recomp/runtime/syscalls/sys_semaphore.c:129 |  |  |
-| `POKESEM` | env | vendor/ps3recomp/runtime/syscalls/sys_semaphore.c:91 |  |  |
-| `POLLSITE` | env | vendor/ps3recomp/runtime/syscalls/sys_timer.c:345 |  |  |
+| `MS_NATIVE_VISIBILITY_BATCH` | env | src/motorstorm/visibility_batch_adapter.cpp:34 |  | `docs/NATIVE_GAME.md` |
+| `MS_NATIVE_VISIBILITY_INITIALIZE` | env | src/motorstorm/visibility_batch_adapter.cpp:317 |  | `docs/OPERATIONS.md` |
+| `MS_NATIVE_VISIBILITY_OCCLUDERS` | env | src/motorstorm/visibility_batch_adapter.cpp:323 |  | `docs/OPERATIONS.md` |
+| `MS_PHYSICS_HZ` | env | src/motorstorm/physics_clock.h:27 |  | `docs/NATIVE_GAME.md` |
+| `MS_POSE_INTERPOLATION` | env | src/motorstorm/pose_interpolation.cpp:215 |  | `docs/NATIVE_GAME.md` |
+| `MS_POSE_INTERPOLATION_DEBUG` | env | src/motorstorm/pose_interpolation.cpp:232 |  | `docs/NATIVE_GAME.md` |
+| `MS_POSE_INTERPOLATION_LOG` | env | src/motorstorm/pose_interpolation.cpp:227 |  | `docs/OPERATIONS.md` |
+| `MS_RAG_ANIM_HOLD` | env | src/motorstorm/vehicle_step_log.cpp:2737 |  | `docs/NATIVE_GAME.md` |
+| `MS_RAG_BASE_FIRST_TICK` | env | src/motorstorm/vehicle_step_log.cpp:2737 |  | `docs/NATIVE_GAME.md` |
+| `MS_RAG_NEXT_NOW` | env | src/motorstorm/vehicle_step_log.cpp:2737 |  | `docs/NATIVE_GAME.md` |
+| `MS_RENDER_SPLIT` | env | src/motorstorm/main_split.h:289 |  | `docs/NATIVE_GAME.md` |
+| `MS_RNG_PIN_AT_COUNTDOWN` | env | src/motorstorm/frame_time.cpp:301 |  | `docs/NATIVE_GAME.md` |
+| `MS_TEST_FLIP_ARM` | env | src/main.cpp:345 |  | `docs/OPERATIONS.md` |
+| `MS_TEST_FLIP_SEQUENCE` | env | src/main.cpp:343 |  | `docs/OPERATIONS.md` |
+| `MS_TICK_PATTERN` | env | src/motorstorm/physics_clock.h:143 |  | `docs/NATIVE_GAME.md` |
+| `MS_UPDATE_LOG` | env | src/motorstorm/update_per_tick.h:95 |  | `docs/NATIVE_GAME.md` |
+| `MS_UPDATE_PER_TICK` | env | src/motorstorm/update_per_tick.cpp:98 |  | `docs/NATIVE_GAME.md` |
+| `MS_VEHICLE_BATCH` | env | src/motorstorm/vehicle_batch_adapter.cpp:172 |  | `docs/NATIVE_GAME.md` |
+| `MS_VEHICLE_STEP_LOG` | env | src/motorstorm/vehicle_step_log.cpp:105 |  | `docs/OPERATIONS.md` |
+| `MS_VEHICLE_SUBSTEPS` | env | src/motorstorm/frame_time.cpp:117 |  | `docs/OPERATIONS.md` |
+| `MS_VEHICLE_SUBSTEP_UNCAP` | env | src/motorstorm/frame_time.cpp:130 |  | `docs/OPERATIONS.md` |
+| `MS_VEHICLE_TRAJECTORY` | env | src/motorstorm/vehicle_step_log.cpp:120 |  | `docs/OPERATIONS.md` |
+| `MVPDBG` | env | vendor/ps3recomp/libs/video/rsx_commands.c:717 |  |  |
+| `MVP_BASE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:11278 |  |  |
+| `NO_ALPHATEST` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3927 |  | `docs/VENDOR.md` |
+| `NV3089_DBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1503 |  |  |
+| `NV3089_GATE` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1423 |  |  |
+| `NV309E_BLIT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1480 |  |  |
+| `PAD_ALWAYS_CHANGE` | env | vendor/ps3recomp/libs/input/cellPad.c:1067 |  |  |
+| `PAD_AUTOPRESS` | env | vendor/ps3recomp/libs/input/cellPad.c:730 |  |  |
+| `PAD_FILE` | env | vendor/ps3recomp/libs/input/cellPad.c:887 |  | `docs/NATIVE_GAME.md` |
+| `PAD_NO_KEYBOARD` | env | vendor/ps3recomp/libs/input/cellPad.c:154 |  |  |
+| `PAD_SCRIPT` | env | vendor/ps3recomp/libs/input/cellPad.c:753 |  | `docs/NATIVE_GAME.md` |
+| `PAD_SCRIPT_CLOCK` | env | vendor/ps3recomp/libs/input/cellPad.c:565 |  | `docs/NATIVE_GAME.md` |
+| `PAD_STICK` | env | vendor/ps3recomp/libs/input/cellPad.c:952 |  |  |
+| `PAD_SWEEP` | env | vendor/ps3recomp/libs/input/cellPad.c:967 |  |  |
+| `PERF` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:755 |  | `docs/OPERATIONS.md` |
+| `PM_JOBPARAMS` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:3061 |  |  |
+| `POKE7` | env | vendor/ps3recomp/runtime/syscalls/sys_semaphore.c:132 |  |  |
+| `POKESEM` | env | vendor/ps3recomp/runtime/syscalls/sys_semaphore.c:94 |  |  |
+| `POLLSITE` | env | vendor/ps3recomp/runtime/syscalls/sys_timer.c:501 |  |  |
 | `PPU_CASWATCH` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp:1231 |  |  |
 | `PPU_CAS_FAIL` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp:1244 |  |  |
 | `PPU_CSCHECK` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp:3183 |  |  |
@@ -608,7 +682,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `PPU_THREADGATE` | env | vendor/ps3recomp/runtime/syscalls/sys_ppu_thread.c:656 |  |  |
 | `PPU_TOCFIX` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp:3194 |  |  |
 | `PPU_TOCWATCH` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp:3185 |  |  |
-| `PPU_USLEEP_BT` | env | vendor/ps3recomp/runtime/syscalls/sys_timer.c:242 |  |  |
+| `PPU_USLEEP_BT` | env | vendor/ps3recomp/runtime/syscalls/sys_timer.c:398 |  |  |
 | `PPU_VCALL_BT` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp:3469 |  |  |
 | `PPU_VENEER` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp:3322 |  |  |
 | `PPU_WAIT_PROFILE` | env | vendor/ps3recomp/runtime/syscalls/ppu_wait_profile.h:46 |  | `docs/OPERATIONS.md` |
@@ -637,7 +711,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `PS3RECOMP_METAL_HEADLESS` | env | vendor/ps3recomp/libs/video/rsx_metal_backend.m:3178 |  |  |
 | `PS3RECOMP_METAL_SHADER_DUMP` | env | vendor/ps3recomp/libs/video/rsx_metal_backend.m:628 |  |  |
 | `PS3RECOMP_RSX_ENGINE` | env | vendor/ps3recomp/libs/video/rsx_draw_engine.c:1645 |  |  |
-| `PS3RECOMP_SHORT_SLEEP_MIN_US` | env | vendor/ps3recomp/runtime/syscalls/sys_timer.c:69 |  |  |
+| `PS3RECOMP_SHORT_SLEEP_MIN_US` | env | vendor/ps3recomp/runtime/syscalls/sys_timer.c:78 |  |  |
 | `PS3RECOMP_SPU_SIGNAL_POLL_MS` | env | vendor/ps3recomp/runtime/spu/spu_workload.c:1798 |  | `docs/VENDOR.md` |
 | `PS3RECOMP_SPU_TASK_POOL` | env | vendor/ps3recomp/runtime/spu/spu_workload.c:1418 |  | `docs/OPERATIONS.md` |
 | `PS3RECOMP_VM_PRESERVE_POOL_MB` | env | vendor/ps3recomp/runtime/memory/vm_watch.c:513 |  |  |
@@ -664,7 +738,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `PS3_EVT_RECV` | env | vendor/ps3recomp/runtime/syscalls/sys_event.c:627 |  |  |
 | `PS3_EVT_RECV_TRACE` | env | vendor/ps3recomp/runtime/syscalls/sys_event.c:42 |  | `docs/VENDOR.md` |
 | `PS3_EVT_SEND_STACK` | env | vendor/ps3recomp/runtime/syscalls/sys_event.c:995 |  |  |
-| `PS3_EXIT_CHAIN` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:699 |  |  |
+| `PS3_EXIT_CHAIN` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:705 |  |  |
 | `PS3_FRONTIER_RING` | env | vendor/ps3recomp/runtime/diag/yz_frontier_trace.c:189 |  |  |
 | `PS3_FRONTIER_RING_COMPACT` | env | vendor/ps3recomp/runtime/diag/yz_frontier_trace.c:191 |  |  |
 | `PS3_FRONTIER_RING_PARITY` | env | vendor/ps3recomp/runtime/diag/yz_frontier_trace.c:192 |  |  |
@@ -678,10 +752,10 @@ read consumes. A row gives the earliest read of the name in its file.
 | `PS3_FSTRACE` | env | vendor/ps3recomp/runtime/syscalls/sys_fs.c:556 |  |  |
 | `PS3_FS_BLOCK_SIZE` | env | vendor/ps3recomp/runtime/ppu/ppu_fs.cpp:607 |  |  |
 | `PS3_HDD0_ROOT` | env | vendor/ps3recomp/libs/system/cellGame.c:72 |  |  |
-| `PS3_HLE_ARGS` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:682 |  |  |
-| `PS3_HLE_PTRCHECK` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:748 |  |  |
-| `PS3_HLE_TRACE` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:669 |  |  |
-| `PS3_HLE_UNRESOLVED` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:184 |  |  |
+| `PS3_HLE_ARGS` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:688 |  |  |
+| `PS3_HLE_PTRCHECK` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:754 |  |  |
+| `PS3_HLE_TRACE` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:675 |  |  |
+| `PS3_HLE_UNRESOLVED` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:187 |  |  |
 | `PS3_ICALL_GATE` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp:3183 |  |  |
 | `PS3_ICALL_TRACE` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp:3239 |  |  |
 | `PS3_LWMUTEX_TRACE` | env | vendor/ps3recomp/runtime/ppu/ppu_sysprx.cpp:168 |  | `docs/VENDOR.md` |
@@ -698,7 +772,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `PS3_NULL_READ` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp:1807 |  |  |
 | `PS3_NULL_SWEEP` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp:1597 |  |  |
 | `PS3_NULL_WRITE` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp:1593 |  |  |
-| `PS3_POLLTOP` | env | vendor/ps3recomp/runtime/syscalls/sys_timer.c:263 |  |  |
+| `PS3_POLLTOP` | env | vendor/ps3recomp/runtime/syscalls/sys_timer.c:419 |  |  |
 | `PS3_PRX_CALLTRACE` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp:3189 |  |  |
 | `PS3_RIF_KEY` | env | vendor/ps3recomp/libs/filesystem/edat.c:384 |  |  |
 | `PS3_SAMPLE` | env | vendor/ps3recomp/runtime/ppu/ppu_sampler.h:89 |  | `docs/OPERATIONS.md` |
@@ -712,17 +786,18 @@ read consumes. A row gives the earliest read of the name in its file.
 | `PS3_SCTRACE` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp:288 |  |  |
 | `PS3_SCTRACE_TID` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp:4161 |  |  |
 | `PS3_SDK_VERSION` | env | vendor/ps3recomp/runtime/syscalls/lv2_register.c:2254 |  |  |
-| `PS3_SEMTRACE` | env | vendor/ps3recomp/runtime/syscalls/sys_semaphore.c:554 |  |  |
+| `PS3_SEMTRACE` | env | vendor/ps3recomp/runtime/syscalls/sys_semaphore.c:783 |  |  |
 | `PS3_SPU_PCWATCH` | env | vendor/ps3recomp/runtime/spu/spu_dispatch_mt.c:34 |  |  |
 | `PS3_SYNCLOG` | env | vendor/ps3recomp/runtime/syscalls/sys_cond.c:140 |  |  |
 | `PS3_THRLOG` | env | vendor/ps3recomp/runtime/platform/thread_name.c:27 |  |  |
-| `PS3_TITLE` | env | src/main.cpp:311 |  | `docs/OPERATIONS.md` |
+| `PS3_TIMEBASE_PIN` | env | vendor/ps3recomp/runtime/syscalls/sys_timer.c:210 |  | `docs/NATIVE_GAME.md` |
+| `PS3_TITLE` | env | src/main.cpp:405 |  | `docs/OPERATIONS.md` |
 | `PS3_USRDIR_BASE` | env | vendor/ps3recomp/runtime/syscalls/sys_fs.c:241 |  |  |
 | `PS3_VERBOSE` | env | vendor/ps3recomp/runtime/ps3_log.h:41 |  |  |
-| `PS3_VFS_ROOT` | env | src/main.cpp:421 |  |  |
+| `PS3_VFS_ROOT` | env | src/main.cpp:523 |  |  |
 | `PS3_WAITBT` | env | vendor/ps3recomp/runtime/syscalls/sys_event.c:334 |  |  |
-| `PS3_WAIT_OBJ` | env | vendor/ps3recomp/runtime/syscalls/sys_timer.c:309 |  |  |
-| `PSOMISSDBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3893 |  |  |
+| `PS3_WAIT_OBJ` | env | vendor/ps3recomp/runtime/syscalls/sys_timer.c:465 |  |  |
+| `PSOMISSDBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:4367 |  |  |
 | `PT` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp:2181 |  |  |
 | `RD_PROBE_MAINSPIN` | env | vendor/ps3recomp/runtime/syscalls/threadstate_probe.c:229 |  |  |
 | `RD_PROBE_THREADSTATES` | env | vendor/ps3recomp/runtime/syscalls/sys_ppu_thread.c:456 |  | `docs/VENDOR.md` |
@@ -730,7 +805,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `RD_SPU_FRAME_MBOX` | env | vendor/ps3recomp/runtime/syscalls/lv2_register.c:883 |  |  |
 | `RD_SPU_INTERP` | env | vendor/ps3recomp/runtime/syscalls/lv2_register.c:821 |  |  |
 | `RD_SPU_INTERP_ASYNC` | env | vendor/ps3recomp/runtime/syscalls/lv2_register.c:1103 |  |  |
-| `REMAPDBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:4330 |  |  |
+| `REMAPDBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:4804 |  |  |
 | `RESV_DIAG` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp:1119 |  |  |
 | `RSX_A010_CAPTURE_ONCE` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:9641 |  |  |
 | `RSX_A010_EAGER_DUMP` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:7353 |  |  |
@@ -738,15 +813,16 @@ read consumes. A row gives the earliest read of the name in its file.
 | `RSX_A010_PROBE` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:5048 |  |  |
 | `RSX_A010_SURFACE_DUMP` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:5049 |  |  |
 | `RSX_A010_SURFACE_EVERY` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:9625 |  |  |
-| `RSX_ACCUM_FRAME` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:9340 |  |  |
-| `RSX_BIND_REUSE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:719 |  |  |
-| `RSX_CAP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:8831 |  | `docs/NATIVE_WORKFLOW.md` |
-| `RSX_CAP_ARM_FILE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:8832 |  |  |
-| `RSX_CAP_BACKBUFFER_ONLY` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:8848 |  |  |
-| `RSX_CAP_BURST` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:8854 |  |  |
-| `RSX_CAP_DIR` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:2703 |  | `docs/OPERATIONS.md` |
-| `RSX_CAP_PAD_MASK` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:8855 |  |  |
-| `RSX_CAP_SCREEN_ONLY` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:8844 |  | `docs/OPERATIONS.md` |
+| `RSX_ACCUM_FRAME` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:10484 |  |  |
+| `RSX_BIND_REUSE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:774 |  |  |
+| `RSX_CAP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:9967 |  | `docs/NATIVE_WORKFLOW.md` |
+| `RSX_CAP_ARM_FILE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:9968 |  |  |
+| `RSX_CAP_BACKBUFFER_ONLY` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:9984 |  |  |
+| `RSX_CAP_BURST` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:9990 |  |  |
+| `RSX_CAP_DIR` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3122 |  | `docs/OPERATIONS.md` |
+| `RSX_CAP_PAD_MASK` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:9991 |  |  |
+| `RSX_CAP_SCREEN_ONLY` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:9980 |  | `docs/OPERATIONS.md` |
+| `RSX_CB_REUSE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:6177 |  | `docs/OPERATIONS.md` |
 | `RSX_CONST_LOG` | env | vendor/ps3recomp/libs/video/rsx_dispatch.c:350 |  |  |
 | `RSX_COPY_INTO_WRITER_BATCH` | env | vendor/ps3recomp/libs/video/rsx_cpu_surface.inc:1436 |  | `docs/VENDOR.md` |
 | `RSX_CPU_SURFACE_EAGER` | env | vendor/ps3recomp/libs/video/rsx_cpu_surface.inc:1444 |  | `docs/OPERATIONS.md` |
@@ -755,21 +831,22 @@ read consumes. A row gives the earliest read of the name in its file.
 | `RSX_CPU_SURFACE_LOG` | env | vendor/ps3recomp/libs/video/rsx_cpu_surface.inc:896 |  |  |
 | `RSX_CPU_SURFACE_PREFETCH` | env | vendor/ps3recomp/libs/video/rsx_cpu_surface.inc:786 |  | `docs/OPERATIONS.md` |
 | `RSX_CPU_SURFACE_PREFETCH_LOG` | env | vendor/ps3recomp/libs/video/rsx_cpu_surface.inc:789 |  | `docs/OPERATIONS.md` |
-| `RSX_CPU_SURFACE_PROFILE` | env | vendor/ps3recomp/libs/video/rsx_cpu_surface.inc:1425 |  | `docs/OPERATIONS.md` |
+| `RSX_CPU_SURFACE_PROFILE` | env | vendor/ps3recomp/libs/video/rsx_cpu_surface.inc:1425 |  | `docs/NATIVE_GAME.md` |
 | `RSX_CPU_SURFACE_PROMPT` | env | vendor/ps3recomp/libs/video/rsx_cpu_surface.inc:1427 |  |  |
 | `RSX_CPU_SURFACE_SNAPSHOT_FAST` | env | vendor/ps3recomp/libs/video/rsx_cpu_surface.inc:1432 |  | `docs/VENDOR.md` |
 | `RSX_CPU_SURFACE_STALE` | env | vendor/ps3recomp/libs/video/rsx_cpu_surface.inc:787 |  | `docs/OPERATIONS.md` |
-| `RSX_CUBE_TEX` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3494 |  |  |
-| `RSX_D3D12_WARP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:1331 |  | `docs/VENDOR.md` |
+| `RSX_CUBE_TEX` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3915 |  |  |
+| `RSX_D3D12_WARP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:1736 |  | `docs/VENDOR.md` |
 | `RSX_D3D_DEBUG` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:877 |  |  |
-| `RSX_DBG_CB` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:5513 |  |  |
-| `RSX_DBG_PICK` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:10149 |  |  |
-| `RSX_DBG_RECENTER` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:10195 |  |  |
-| `RSX_DBG_SCALE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3021 |  | `docs/VENDOR.md` |
-| `RSX_DBG_SHIFT` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:10211 |  |  |
-| `RSX_DBG_TRACK` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3022 |  | `docs/VENDOR.md` |
-| `RSX_DBG_VP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3136 |  |  |
-| `RSX_DBG_VTX` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3021 |  | `docs/VENDOR.md` |
+| `RSX_DBG_CB` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:6009 |  |  |
+| `RSX_DBG_PICK` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:11293 |  |  |
+| `RSX_DBG_RECENTER` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:11339 |  |  |
+| `RSX_DBG_SCALE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3441 |  | `docs/VENDOR.md` |
+| `RSX_DBG_SHIFT` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:11355 |  |  |
+| `RSX_DBG_TRACK` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3442 |  | `docs/VENDOR.md` |
+| `RSX_DBG_VP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3556 |  |  |
+| `RSX_DBG_VTX` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3441 |  | `docs/VENDOR.md` |
+| `RSX_DECODE_TABLE` | env | vendor/ps3recomp/libs/video/rsx_commands.c:427 |  | `docs/OPERATIONS.md` |
 | `RSX_DEFORM_BUFFER` | env | vendor/ps3recomp/libs/video/rsx_deform_surface.inc:196 |  | `docs/OPERATIONS.md` |
 | `RSX_DEFORM_CAPTURE` | env | vendor/ps3recomp/libs/video/rsx_deform_surface.inc:194 |  | `docs/OPERATIONS.md` |
 | `RSX_DEFORM_CHAIN` | env | vendor/ps3recomp/libs/video/rsx_deform_surface.inc:195 |  | `docs/VENDOR.md` |
@@ -780,108 +857,125 @@ read consumes. A row gives the earliest read of the name in its file.
 | `RSX_DEFORM_OP` | env | vendor/ps3recomp/libs/video/rsx_deform_surface.inc:198 |  | `docs/VENDOR.md` |
 | `RSX_DEFORM_SHADOW` | env | vendor/ps3recomp/libs/video/rsx_deform_surface.inc:197 |  | `docs/OPERATIONS.md` |
 | `RSX_DEFORM_TARGETS` | env | vendor/ps3recomp/libs/video/rsx_deform_surface.inc:190 |  | `docs/OPERATIONS.md` |
-| `RSX_DEPTH_ALIAS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_native_depth.inc:52 |  |  |
+| `RSX_DEPTH_ALIAS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_native_depth.inc:61 |  |  |
 | `RSX_DEPTH_DEBUG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_native_depth.inc:23 |  |  |
 | `RSX_DEPTH_TEXTURE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_native_depth.inc:13 |  |  |
-| `RSX_DRAIN_OVERLAP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:9109 |  | `docs/OPERATIONS.md` |
+| `RSX_DRAIN_OVERLAP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:10249 |  | `docs/OPERATIONS.md` |
 | `RSX_DRAWS` | env | vendor/ps3recomp/libs/video/rsx_record_capacity.h:50 |  | `docs/OPERATIONS.md` |
 | `RSX_DRAW_CSV` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:5960 |  |  |
 | `RSX_DRAW_CSV_A010_ONLY` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:5952 |  |  |
 | `RSX_DRAW_CSV_FROM` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:5939 |  |  |
 | `RSX_DRAW_CSV_GATE` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:5945 |  |  |
+| `RSX_DRAW_MERGE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:6183 |  | `docs/OPERATIONS.md` |
 | `RSX_DUMP` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:9610 |  |  |
 | `RSX_DUMP_EVERY` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:9609 |  |  |
 | `RSX_FENCE_NONBLOCK` | env | vendor/ps3recomp/libs/video/rsx_cpu_surface.inc:1438 |  | `docs/VENDOR.md` |
-| `RSX_FOG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:5344 |  |  |
-| `RSX_FOG_LAYOUT` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:5345 |  |  |
+| `RSX_FIFO_BLOCK` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2246 |  | `docs/OPERATIONS.md` |
+| `RSX_FOG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:5818 |  |  |
+| `RSX_FOG_LAYOUT` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:5819 |  |  |
 | `RSX_FP_CONSTANT_MODE` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:7682 |  |  |
 | `RSX_FP_CTRL_AUTO` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:4227 |  |  |
 | `RSX_FXC_THREADS` | env | vendor/ps3recomp/libs/video/rsx_shader_pool_backend.h:28 |  | `docs/SHADER_PIPELINE_CACHE.md` |
-| `RSX_GPU_SCALE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:2183 |  | `docs/VENDOR.md` |
-| `RSX_HEADLESS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:1203 |  | `docs/VENDOR.md` |
+| `RSX_GPU_SCALE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:2588 |  | `docs/VENDOR.md` |
+| `RSX_HEADLESS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:1608 |  | `docs/VENDOR.md` |
 | `RSX_HEAD_HINT` | env | vendor/ps3recomp/libs/video/rsx_cpu_surface.inc:1434 |  | `docs/VENDOR.md` |
 | `RSX_LIVE_DRAW` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:1246 |  |  |
-| `RSX_LIVE_FEED_DBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1995 |  |  |
+| `RSX_LIVE_FEED_DBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2243 |  |  |
+| `RSX_METHOD_STATS` | env | vendor/ps3recomp/libs/video/rsx_commands.c:367 |  |  |
 | `RSX_MOVEMENT_PROBE_INTERVAL_MS` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:9087 |  |  |
 | `RSX_MOVEMENT_PROOF` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:9067 |  |  |
 | `RSX_MOVEMENT_PROOF_DELAY_MS` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:9086 |  |  |
 | `RSX_MOVIE_COMPOSITE_UI` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:5552 |  |  |
 | `RSX_MOVIE_TRACK` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:8028 |  |  |
+| `RSX_NATIVE_JOIN` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:13956 |  | `docs/OPERATIONS.md` |
+| `RSX_NATIVE_SHADOW_COMPARE_CSV` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:14301 |  |  |
 | `RSX_NO_BATCH_RETIRE` | env | vendor/ps3recomp/libs/video/rsx_cpu_surface.inc:1437 |  | `docs/VENDOR.md` |
 | `RSX_NO_RESTART` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:4798 |  |  |
 | `RSX_NO_SHADER_DISK_CACHE` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:3494 |  |  |
 | `RSX_NO_TEX_REFRESH` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:2452 |  |  |
 | `RSX_NO_ZETA_TRACK` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:3211 |  |  |
 | `RSX_PARITY_DIAG` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:8947 |  |  |
-| `RSX_PHASE_CSV` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:749 |  | `docs/VENDOR.md` |
-| `RSX_PHASE_GPU_DRAWS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:757 |  | `docs/VENDOR.md` |
-| `RSX_PHASE_STATS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:748 |  | `docs/research/RIDE_FRAME_BUDGET.md` |
-| `RSX_PSO_SINGLE_LOOKUP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:713 |  | `docs/SHADER_PIPELINE_CACHE.md` |
+| `RSX_PASS_CSV` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:1373 |  | `docs/OPERATIONS.md` |
+| `RSX_PASS_PROFILE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:1280 |  | `docs/OPERATIONS.md` |
+| `RSX_PHASE_CSV` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:808 |  | `docs/VENDOR.md` |
+| `RSX_PHASE_DRAW_ARM_FILE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:823 |  | `docs/OPERATIONS.md` |
+| `RSX_PHASE_GPU_DRAWS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:821 |  | `docs/VENDOR.md` |
+| `RSX_PHASE_STATS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:807 |  | `docs/VENDOR.md` |
+| `RSX_PSO_SINGLE_LOOKUP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:768 |  | `docs/SHADER_PIPELINE_CACHE.md` |
+| `RSX_RECORD_MASKS` | env | vendor/ps3recomp/libs/video/rsx_record_masks.h:48 |  | `docs/OPERATIONS.md` |
+| `RSX_RECORD_MASKS_CHECK` | env | vendor/ps3recomp/libs/video/rsx_record_masks.h:55 |  | `docs/OPERATIONS.md` |
+| `RSX_RECORD_PREFETCH` | env | vendor/ps3recomp/libs/video/rsx_record_masks.h:62 |  | `docs/OPERATIONS.md` |
 | `RSX_RETIRE_STATS` | env | vendor/ps3recomp/libs/video/rsx_retire_stats.h:56 |  | `docs/VENDOR.md` |
-| `RSX_RT_FEEDBACK_COPY` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:6408 |  | `docs/VENDOR.md` |
+| `RSX_RT_FEEDBACK_COPY` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:7402 |  | `docs/VENDOR.md` |
 | `RSX_SCHEDULE_DIAG` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:598 |  |  |
+| `RSX_SEG_INDIRECT` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:6492 |  | `docs/OPERATIONS.md` |
+| `RSX_SEG_MERGE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:6329 |  | `docs/OPERATIONS.md` |
 | `RSX_SERVICE_AT_BOUNDARY` | env | vendor/ps3recomp/libs/video/rsx_cpu_surface.inc:1435 |  | `docs/VENDOR.md` |
 | `RSX_SHADER_CACHE_DIR` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:3499 |  |  |
 | `RSX_SHADER_CACHE_STATS` | env | vendor/ps3recomp/libs/video/rsx_shader_disk_backend.h:65 |  |  |
 | `RSX_SHADER_DISK_CACHE` | env | vendor/ps3recomp/libs/video/rsx_shader_disk_backend.h:18 |  | `docs/SHADER_PIPELINE_CACHE.md` |
-| `RSX_SRV_REUSE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:707 |  |  |
-| `RSX_SUBMIT_DRAWS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:9126 |  | `docs/OPERATIONS.md` |
+| `RSX_SRV_REUSE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:762 |  |  |
+| `RSX_SUBMIT_DRAWS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:10266 |  | `docs/OPERATIONS.md` |
 | `RSX_TARGET_TRACE` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:5415 |  |  |
-| `RSX_TEX3D` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3476 |  |  |
+| `RSX_TEX3D` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3897 |  |  |
 | `RSX_TEXTURE_CACHE_MIB` | env | vendor/ps3recomp/libs/video/rsx_d3d12_texture_residency.h:10 |  |  |
-| `RSX_TEXTURE_PROFILE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:4403 |  | `docs/OPERATIONS.md` |
-| `RSX_TEXTURE_RETENTION` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:4445 |  | `docs/VENDOR.md` |
-| `RSX_TEX_HINT` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:334 |  |  |
-| `RSX_TEX_HINT_VERIFY` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:4627 |  |  |
-| `RSX_TEX_MIPS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:4463 |  | `docs/OPERATIONS.md` |
+| `RSX_TEXTURE_PROFILE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:4877 |  | `docs/OPERATIONS.md` |
+| `RSX_TEXTURE_RETENTION` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:4919 |  | `docs/VENDOR.md` |
+| `RSX_TEX_HINT` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:361 |  |  |
+| `RSX_TEX_HINT_VERIFY` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:5101 |  |  |
+| `RSX_TEX_MIPS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:4937 |  | `docs/OPERATIONS.md` |
 | `RSX_TEX_WATCH` | env | vendor/ps3recomp/libs/video/rsx_texture_watch.h:46 |  | `docs/OPERATIONS.md` |
-| `RSX_TEX_WATCH_STATS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:5300 |  | `docs/OPERATIONS.md` |
+| `RSX_TEX_WATCH_STATS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:5774 |  | `docs/OPERATIONS.md` |
 | `RSX_TEX_WATCH_VERIFY` | env | vendor/ps3recomp/libs/video/rsx_texture_watch.h:49 |  | `docs/OPERATIONS.md` |
-| `RSX_TRACE` | env | vendor/ps3recomp/libs/video/rsx_commands.c:351 |  |  |
+| `RSX_TRACE` | env | vendor/ps3recomp/libs/video/rsx_commands.c:468 |  |  |
 | `RSX_VALIDATION_CAPTURE` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:9181 |  |  |
 | `RSX_VALIDATION_DIR` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:8948 |  |  |
-| `RSX_VC_CACHE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:12018 |  | `docs/OPERATIONS.md` |
-| `RSX_VC_CACHE_MB` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:12021 |  | `docs/OPERATIONS.md` |
-| `RSX_VC_CACHE_STATS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:12037 |  | `docs/OPERATIONS.md` |
-| `RSX_VC_CACHE_VERIFY` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:12036 |  | `docs/OPERATIONS.md` |
+| `RSX_VCACHE_EVERY` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:13418 |  | `docs/OPERATIONS.md` |
+| `RSX_VC_CACHE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:13397 |  | `docs/OPERATIONS.md` |
+| `RSX_VC_CACHE_MB` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:13400 |  | `docs/OPERATIONS.md` |
+| `RSX_VC_CACHE_STATS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:13417 |  | `docs/OPERATIONS.md` |
+| `RSX_VC_CACHE_VERIFY` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:13416 |  | `docs/OPERATIONS.md` |
+| `RSX_VC_PERSIST` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:13405 |  | `docs/OPERATIONS.md` |
 | `RSX_VERTEX_DIAG_DIR` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:7745 |  |  |
 | `RSX_VERTEX_MODE` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:7708 |  |  |
 | `RSX_VERTEX_PATH` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:7709 |  |  |
-| `RSX_VERTEX_PROFILE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:9513 |  | `docs/OPERATIONS.md` |
+| `RSX_VERTEX_PROFILE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:10657 |  | `docs/OPERATIONS.md` |
 | `RSX_VERTEX_STATE_TRACE` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:7994 |  |  |
-| `RSX_VP_COMPACT` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3023 |  | `docs/OPERATIONS.md` |
-| `RSX_VP_IDXBUF` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:2362 |  |  |
-| `RSX_VP_RAW` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:2378 |  | `docs/OPERATIONS.md` |
-| `RSX_VSYNC` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:1237 |  | `docs/VENDOR.md` |
+| `RSX_VP_COMPACT` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3443 |  | `docs/OPERATIONS.md` |
+| `RSX_VP_CONST_EXTENT` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:5956 |  | `docs/VENDOR.md` |
+| `RSX_VP_IDXBUF` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:2780 |  |  |
+| `RSX_VP_RAW` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:2796 |  | `docs/OPERATIONS.md` |
+| `RSX_VSYNC` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:1642 |  | `docs/VENDOR.md` |
 | `RSX_VTEX_TRACE` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:2649 |  |  |
-| `RSX_VTXDBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:11378 |  |  |
-| `RSX_WIN_X` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:1156 |  |  |
-| `RSX_WIN_Y` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:1157 |  |  |
-| `RTT_DUMP` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2311 |  |  |
-| `RTT_PASS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:7228 |  |  |
-| `RTT_SAVEA` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:8793 |  |  |
-| `RTT_SAVERT` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:8554 |  |  |
-| `RTT_SAVERT_AFTER` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:8564 |  |  |
-| `RTT_SAVERT_SKIP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:8557 |  |  |
-| `RTT_VIEWRT` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:7231 |  |  |
-| `RT_CLEARDBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:8044 |  |  |
-| `RT_DISPLAY_BY_SIZE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:5627 |  |  |
-| `RT_FORCE_RGBA8` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:5789 |  | `docs/VENDOR.md` |
-| `RT_OFFDBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:5607 |  |  |
-| `RT_REBIND` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:8292 |  |  |
-| `RT_SEQDBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:5602 |  |  |
-| `SCREENCOPY_DUMP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:6571 |  |  |
-| `SCREENTEX` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:7464 |  |  |
-| `SCREEN_AS_TEX` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:6527 |  |  |
-| `SEMCHAIN` | env | vendor/ps3recomp/runtime/syscalls/sys_semaphore.c:376 |  | `docs/VENDOR.md` |
-| `SEMTID` | env | vendor/ps3recomp/runtime/syscalls/sys_semaphore.c:359 |  | `docs/VENDOR.md` |
-| `SEM_BADID` | env | vendor/ps3recomp/runtime/syscalls/sys_semaphore.c:205 |  |  |
-| `SEM_ERRDBG` | env | vendor/ps3recomp/runtime/syscalls/sys_semaphore.c:339 |  |  |
-| `SEM_WAITDBG` | env | vendor/ps3recomp/runtime/syscalls/sys_semaphore.c:347 |  | `docs/research/GRAPHICS_AUDIO.md` |
-| `SEQ_DBG` | env | vendor/ps3recomp/libs/video/rsx_commands.c:381 |  |  |
+| `RSX_VTXDBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:12533 |  |  |
+| `RSX_WIN_X` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:1561 |  |  |
+| `RSX_WIN_Y` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:1562 |  |  |
+| `RTT_DUMP` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2630 |  |  |
+| `RTT_PASS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:8267 |  |  |
+| `RTT_SAVEA` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:9929 |  |  |
+| `RTT_SAVERT` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:9690 |  |  |
+| `RTT_SAVERT_AFTER` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:9700 |  |  |
+| `RTT_SAVERT_SKIP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:9693 |  |  |
+| `RTT_VIEWRT` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:8270 |  |  |
+| `RT_CLEARDBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:9096 |  |  |
+| `RT_DISPLAY_BY_SIZE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:6134 |  |  |
+| `RT_FORCE_RGBA8` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:6781 |  | `docs/VENDOR.md` |
+| `RT_OFFDBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:6114 |  |  |
+| `RT_REBIND` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:9352 |  |  |
+| `RT_SEQDBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:6109 |  |  |
+| `SCREENCOPY_DUMP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:7565 |  |  |
+| `SCREENTEX` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:8504 |  |  |
+| `SCREEN_AS_TEX` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:7521 |  |  |
+| `SEMAPHORE_WAIT_TRACE` | env | vendor/ps3recomp/runtime/syscalls/sys_semaphore.c:370 |  | `docs/OPERATIONS.md` |
+| `SEMCHAIN` | env | vendor/ps3recomp/runtime/syscalls/sys_semaphore.c:605 |  | `docs/VENDOR.md` |
+| `SEMTID` | env | vendor/ps3recomp/runtime/syscalls/sys_semaphore.c:588 |  | `docs/VENDOR.md` |
+| `SEM_BADID` | env | vendor/ps3recomp/runtime/syscalls/sys_semaphore.c:208 |  |  |
+| `SEM_ERRDBG` | env | vendor/ps3recomp/runtime/syscalls/sys_semaphore.c:560 |  |  |
+| `SEM_WAITDBG` | env | vendor/ps3recomp/runtime/syscalls/sys_semaphore.c:576 |  | `docs/research/GRAPHICS_AUDIO.md` |
+| `SEQ_DBG` | env | vendor/ps3recomp/libs/video/rsx_commands.c:469 |  |  |
 | `SPURS_EF_FORCE` | env | vendor/ps3recomp/libs/spurs/cellSpurs.c:2539 |  |  |
 | `SPURS_EF_OBJ_DELIVER` | env | vendor/ps3recomp/libs/spurs/cellSpurs.c:444 |  |  |
-| `SPURS_EF_SPU_REPLY` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:3278 |  |  |
+| `SPURS_EF_SPU_REPLY` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:3281 |  |  |
 | `SPURS_EF_STATS` | env | vendor/ps3recomp/libs/spurs/cellSpurs.c:2491 |  |  |
 | `SPURS_EF_WAKE_PARKED` | env | vendor/ps3recomp/libs/spurs/cellSpurs.c:455 |  |  |
 | `SPURS_EVENT_D3` | env | vendor/ps3recomp/libs/spurs/cellSpurs.c:3108 |  |  |
@@ -891,7 +985,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `SPURS_JOB_MBOX` | env | vendor/ps3recomp/runtime/spu/spurs_job.c:383 |  |  |
 | `SPURS_KERNEL_NOTIFY` | env | vendor/ps3recomp/libs/spurs/cellSpurs.c:653 |  | `docs/OPERATIONS.md` |
 | `SPURS_LANES` | env | vendor/ps3recomp/libs/spurs/cellSpurs.c:736 |  | `docs/OPERATIONS.md` |
-| `SPURS_MARKER_WAKE` | env | src/motorstorm/job_wait_adapter.cpp:44 |  | `docs/OPERATIONS.md` |
+| `SPURS_MARKER_WAKE` | env | src/motorstorm/job_wait_adapter.cpp:45 |  | `docs/OPERATIONS.md` |
 | `SPURS_PM_CLAIMLOG` | env | vendor/ps3recomp/runtime/spu/spurs_policy.c:505 |  | `docs/VENDOR.md` |
 | `SPURS_PM_DIAG` | env | vendor/ps3recomp/runtime/spu/spurs_policy.c:528 |  | `docs/VENDOR.md` |
 | `SPURS_PM_DUMP` | env | vendor/ps3recomp/libs/spurs/cellSpurs.c:1734 |  |  |
@@ -899,13 +993,13 @@ read consumes. A row gives the earliest read of the name in its file.
 | `SPURS_PM_FLOW_ALL` | env | vendor/ps3recomp/runtime/spu/spurs_policy.c:455 |  |  |
 | `SPURS_PM_FRESH` | env | vendor/ps3recomp/runtime/spu/spurs_policy.c:261 |  |  |
 | `SPURS_PM_PIPE` | env | vendor/ps3recomp/runtime/spu/spurs_policy.c:485 |  | `docs/VENDOR.md` |
-| `SPURS_PM_TRACE` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:4012 |  |  |
+| `SPURS_PM_TRACE` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:4015 |  |  |
 | `SPURS_QUEUE_PUSH` | env | vendor/ps3recomp/libs/spurs/cellSpurs.c:3435 |  |  |
 | `SPURS_SELF_PICK` | env | vendor/ps3recomp/libs/spurs/cellSpurs.c:1928 |  | `docs/VENDOR.md` |
 | `SPURS_TASKATTR_DESC` | env | vendor/ps3recomp/libs/spurs/cellSpurs.c:1450 |  |  |
 | `SPURS_TASKATTR_LEGACY` | env | vendor/ps3recomp/libs/spurs/cellSpurs.c:1423 |  |  |
 | `SPURS_TASKSET_TRACE` | env | vendor/ps3recomp/libs/spurs/cellSpurs.c:52 |  | `docs/VENDOR.md` |
-| `SPURS_TRACE` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:288 |  |  |
+| `SPURS_TRACE` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:291 |  |  |
 | `SPURS_WAIT_PRIORITY` | env | vendor/ps3recomp/libs/spurs/spurs_wait_priority.h:51 |  | `docs/OPERATIONS.md` |
 | `SPU_ARGS_DUMP` | env | vendor/ps3recomp/runtime/syscalls/lv2_register.c:798 |  |  |
 | `SPU_ARGWATCH` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:805 |  | `docs/VENDOR.md` |
@@ -915,14 +1009,14 @@ read consumes. A row gives the earliest read of the name in its file.
 | `SPU_ATOM_FULL` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:1108 |  |  |
 | `SPU_BOUNDARY_DIR` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:559 |  | `docs/NATIVE_REWRITE_PLAYBOOK.md` |
 | `SPU_CALLTRACE` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:560 |  | `docs/NATIVE_REWRITE_PLAYBOOK.md` |
-| `SPU_CHHIST` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:1478 |  | `docs/VENDOR.md` |
-| `SPU_CH_BLOCK` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:1609 |  |  |
+| `SPU_CHHIST` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:1481 |  | `docs/VENDOR.md` |
+| `SPU_CH_BLOCK` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:1612 |  |  |
 | `SPU_CMDDUMP` | env | vendor/ps3recomp/runtime/spu/spu_dma.h:1972 |  |  |
 | `SPU_CMDHIST` | env | vendor/ps3recomp/runtime/spu/spu_dma.h:1281 |  |  |
 | `SPU_CTX_LOG` | env | vendor/ps3recomp/runtime/spu/spu_lifted_job.h:60 |  | `docs/research/PARKED_MSTREAM.md` |
-| `SPU_DBG_MBOX` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:1547 |  |  |
+| `SPU_DBG_MBOX` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:1550 |  |  |
 | `SPU_DEBUG_PRINTS` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp:2274 |  |  |
-| `SPU_DISPATCH_CACHE` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:2069 |  | `docs/VENDOR.md` |
+| `SPU_DISPATCH_CACHE` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:2072 |  | `docs/VENDOR.md` |
 | `SPU_DMACHK` | env | vendor/ps3recomp/runtime/spu/spu_dma.h:399 |  |  |
 | `SPU_DMATRACE` | env | vendor/ps3recomp/runtime/spu/spu_dma.h:1675 |  |  |
 | `SPU_DMATRACE_ALL` | env | vendor/ps3recomp/runtime/spu/spu_dma.h:589 |  |  |
@@ -934,59 +1028,61 @@ read consumes. A row gives the earliest read of the name in its file.
 | `SPU_DMA_REPEAT_LIMIT` | env | vendor/ps3recomp/runtime/spu/spu_dma.h:1607 |  |  |
 | `SPU_DMA_SKIP_DUMP` | env | vendor/ps3recomp/runtime/spu/spu_dma.h:549 |  |  |
 | `SPU_DMA_WATCH` | env | vendor/ps3recomp/runtime/spu/spu_dma.h:205 |  |  |
-| `SPU_DSPDESC` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:4898 |  |  |
+| `SPU_DSPDESC` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:4901 |  |  |
 | `SPU_DSP_IMAGE_EA` | env | vendor/ps3recomp/runtime/spu/spu_dma.h:657 |  |  |
 | `SPU_DUMP_GET` | env | vendor/ps3recomp/runtime/spu/spu_dma.h:630 |  |  |
 | `SPU_DUMP_IMPORT` | env | vendor/ps3recomp/runtime/syscalls/lv2_register.c:2025 |  |  |
 | `SPU_DUMP_MISS` | env | vendor/ps3recomp/runtime/spu/spu_workload.c:1510 |  |  |
-| `SPU_DUMP_OVL` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:2569 |  |  |
+| `SPU_DUMP_OVL` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:2572 |  |  |
 | `SPU_EXITTRACE` | env | vendor/ps3recomp/runtime/spu/spu_drain.c:108 |  | `docs/VENDOR.md` |
-| `SPU_FINGERPRINT_CACHE` | env | vendor/ps3recomp/runtime/spu/spu_fingerprint_cache.h:164 |  | `docs/OPERATIONS.md` |
-| `SPU_FINGERPRINT_STATS` | env | vendor/ps3recomp/runtime/spu/spu_fingerprint_cache.h:181 |  | `docs/VENDOR.md` |
+| `SPU_FINGERPRINT_CACHE` | env | vendor/ps3recomp/runtime/spu/spu_fingerprint_cache.h:192 |  | `docs/OPERATIONS.md` |
+| `SPU_FINGERPRINT_STATS` | env | vendor/ps3recomp/runtime/spu/spu_fingerprint_cache.h:177 |  | `docs/VENDOR.md` |
 | `SPU_GETHIST` | env | vendor/ps3recomp/runtime/spu/spu_dma.h:413 |  |  |
+| `SPU_GETLLAR_WAIT` | env | vendor/ps3recomp/runtime/spu/spu_coherency.c:220 |  | `docs/OPERATIONS.md` |
 | `SPU_GREAD_RING` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:53 |  | `docs/VENDOR.md` |
 | `SPU_H2LSRC` | env | vendor/ps3recomp/runtime/spu/spu_dma.h:1475 |  |  |
 | `SPU_HOST_DEPTH_MAX` | env | vendor/ps3recomp/runtime/spu/spu_drain.c:451 |  | `docs/VENDOR.md` |
 | `SPU_HOST_STACK_BIG` | env | vendor/ps3recomp/runtime/syscalls/lv2_register.c:649 |  |  |
-| `SPU_IBCOV` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:4161 |  |  |
+| `SPU_IBCOV` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:4164 |  |  |
 | `SPU_IMAGE_DIAG` | env | vendor/ps3recomp/runtime/ppu/ppu_sysprx.cpp:810 |  |  |
 | `SPU_IMG_DUMP` | env | vendor/ps3recomp/runtime/syscalls/lv2_register.c:602 |  |  |
 | `SPU_INPLACE_MERGE` | env | vendor/ps3recomp/runtime/spu/spu_inplace_merge_runtime.inc:21 |  | `docs/OPERATIONS.md` |
 | `SPU_INPLACE_MERGE_IMAGES` | env | vendor/ps3recomp/runtime/spu/spu_inplace_merge_runtime.inc:23 |  | `docs/OPERATIONS.md` |
 | `SPU_INTERP_PC_HIST` | env | vendor/ps3recomp/runtime/spu/spu_interp.c:542 |  | `docs/VENDOR.md` |
 | `SPU_INTERP_PC_HIST_WRITE` | env | vendor/ps3recomp/runtime/spu/spu_interp.c:565 |  | `docs/VENDOR.md` |
-| `SPU_INTERP_STATS` | env | src/motorstorm/pcm_cubic_adapter.cpp:98 |  | `docs/VENDOR.md` |
-| `SPU_INTERP_UNLIFTED` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:4526 |  | `docs/research/NATIVE_JOB_TIMELINE.md` |
-| `SPU_IRQTRACE` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:3993 |  |  |
+| `SPU_INTERP_STATS` | env | src/motorstorm/pcm_cubic_adapter.cpp:110 |  | `docs/VENDOR.md` |
+| `SPU_INTERP_UNLIFTED` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:4529 |  | `docs/research/NATIVE_JOB_TIMELINE.md` |
+| `SPU_IRQTRACE` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:3996 |  |  |
 | `SPU_JOBDRAIN` | env | vendor/ps3recomp/runtime/spu/spu_drain.c:121 |  | `docs/VENDOR.md` |
-| `SPU_JOBEXEC` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:4738 |  |  |
-| `SPU_JOBEXEC_DUMP` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:4749 |  |  |
-| `SPU_JOBMOD_DISPATCH_LOG` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:4253 |  | `docs/OPERATIONS.md` |
+| `SPU_JOBEXEC` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:4741 |  |  |
+| `SPU_JOBEXEC_DUMP` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:4752 |  |  |
+| `SPU_JOBMOD_DISPATCH_LOG` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:4256 |  | `docs/OPERATIONS.md` |
 | `SPU_JOBMOD_HEADER_FNV` | env | vendor/ps3recomp/runtime/spu/spu_jobmod_identity.h:21 |  | `docs/OPERATIONS.md` |
-| `SPU_JOBMOD_STAGE_LOG` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:3014 |  | `docs/VENDOR.md` |
-| `SPU_JOBTRACE` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:4668 |  |  |
+| `SPU_JOBMOD_STAGE_LOG` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:3017 |  | `docs/VENDOR.md` |
+| `SPU_JOBTRACE` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:4671 |  |  |
 | `SPU_JOB_DUMP` | env | vendor/ps3recomp/runtime/spu/spu_job_dump.inc:270 |  | `docs/OPERATIONS.md` |
 | `SPU_KH_MAX` | env | vendor/ps3recomp/runtime/spu/spu_interp.c:1168 |  |  |
 | `SPU_KH_TRACE` | env | vendor/ps3recomp/runtime/spu/spu_interp.c:601 |  | `docs/NATIVE_REWRITE_PLAYBOOK.md` |
 | `SPU_LANE_TRACE` | env | vendor/ps3recomp/runtime/spu/spu_context.h:668 |  | `docs/BUILDING.md` |
 | `SPU_LAUNCH_QUIET_IMAGES` | env | vendor/ps3recomp/runtime/spu/spu_drain.c:124 |  | `docs/VENDOR.md` |
-| `SPU_LLARWATCH` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:1222 |  |  |
-| `SPU_LOCKGUARD` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:2598 |  |  |
+| `SPU_LLARWATCH` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:1225 |  |  |
+| `SPU_LOCKGUARD` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:2601 |  |  |
+| `SPU_LOCKLINE_WAIT` | env | vendor/ps3recomp/runtime/spu/spu_coherency.c:91 |  | `docs/OPERATIONS.md` |
 | `SPU_LOCKSTEP` | env | vendor/ps3recomp/runtime/spu/spu_lockstep.c:88 |  | `docs/VENDOR.md` |
 | `SPU_LOCKSTEP_QUANTUM` | env | vendor/ps3recomp/runtime/spu/spu_lockstep.c:91 |  |  |
-| `SPU_LSDUMP` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:1826 |  |  |
+| `SPU_LSDUMP` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:1829 |  |  |
 | `SPU_LSREAD_TRACE` | env | vendor/ps3recomp/runtime/syscalls/lv2_register.c:1792 |  |  |
 | `SPU_LS_DUMP` | env | vendor/ps3recomp/runtime/spu/spu_workload.c:1338 |  |  |
 | `SPU_LS_LOWREAD` | env | src/motorstorm/particle_bind.h:58 |  | `docs/NATIVE_GAME.md` |
 | `SPU_LS_WATCH` | env | src/motorstorm/particle_bind.h:58 |  | `docs/NATIVE_GAME.md` |
-| `SPU_MBOXTRACE` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:1551 |  |  |
+| `SPU_MBOXTRACE` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:1554 |  |  |
 | `SPU_MBOX_CHAIN` | env | vendor/ps3recomp/runtime/spu/spu_raw.c:379 |  |  |
 | `SPU_MFCLIST_CAP` | env | vendor/ps3recomp/runtime/spu/spu_dma.h:1915 |  |  |
 | `SPU_MFC_OKLOG` | env | vendor/ps3recomp/runtime/spu/spu_dma.h:938 |  | `docs/VENDOR.md` |
 | `SPU_MFC_REJLOG` | env | vendor/ps3recomp/runtime/spu/spu_dma.h:300 |  |  |
 | `SPU_MFC_TRACE` | env | vendor/ps3recomp/runtime/spu/spu_dma.h:465 |  |  |
-| `SPU_MISS_DUMP_IMG` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:4911 |  |  |
-| `SPU_MISS_DUMP_PCMIN` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:4912 |  |  |
+| `SPU_MISS_DUMP_IMG` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:4914 |  |  |
+| `SPU_MISS_DUMP_PCMIN` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:4915 |  |  |
 | `SPU_NATIVE_OWNED_IMAGE` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:576 |  | `docs/OPERATIONS.md` |
 | `SPU_NATIVE_OWNED_JOBS` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:542 |  | `docs/OPERATIONS.md` |
 | `SPU_NATIVE_OWNED_MISS_LOG` | env | vendor/ps3recomp/runtime/spu/spu_native_owned.h:356 |  | `docs/VENDOR.md` |
@@ -994,20 +1090,20 @@ read consumes. A row gives the earliest read of the name in its file.
 | `SPU_NO_LS0_END` | env | vendor/ps3recomp/runtime/spu/spu_drain.c:115 |  | `docs/VENDOR.md` |
 | `SPU_OVL_DIAG` | env | vendor/ps3recomp/runtime/spu/spu_dma.h:696 |  |  |
 | `SPU_PCHIST` | env | src/motorstorm/particle_bind.h:58 |  | `docs/NATIVE_REWRITE_PLAYBOOK.md` |
-| `SPU_PM_CLM` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:4760 |  |  |
+| `SPU_PM_CLM` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:4763 |  |  |
 | `SPU_PM_CLM_MAX` | env | vendor/ps3recomp/runtime/spu/spu_drain.c:770 |  |  |
 | `SPU_PM_FLOW_RESUME` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:728 |  | `docs/OPERATIONS.md` |
 | `SPU_PM_GATE_TRACE` | env | vendor/ps3recomp/runtime/spu/spu_interp.c:679 |  | `docs/OPERATIONS.md` |
 | `SPU_PM_HALT_FORENSIC` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:396 |  |  |
 | `SPU_PM_HOME_PASS` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:604 |  | `docs/VENDOR.md` |
 | `SPU_PM_INTERP` | env | src/motorstorm/threshold_adapter.cpp:20 |  | `docs/OPERATIONS.md` |
-| `SPU_PM_NATIVE_SVC` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:3632 |  | `docs/OPERATIONS.md` |
+| `SPU_PM_NATIVE_SVC` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:3635 |  | `docs/OPERATIONS.md` |
 | `SPU_PM_PC_RESUME` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:725 |  | `docs/OPERATIONS.md` |
 | `SPU_PM_RETIRE_GUARD` | env | vendor/ps3recomp/runtime/spu/spu_interp.c:790 |  | `docs/OPERATIONS.md` |
-| `SPU_PM_SVC_VERIFY` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:3633 |  | `docs/OPERATIONS.md` |
+| `SPU_PM_SVC_VERIFY` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:3636 |  | `docs/OPERATIONS.md` |
 | `SPU_PM_YIELD_RESUME` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:731 |  | `docs/OPERATIONS.md` |
 | `SPU_POLLTRACE` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:1020 |  |  |
-| `SPU_PROBE_INTERP` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:4373 |  |  |
+| `SPU_PROBE_INTERP` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:4376 |  |  |
 | `SPU_PUTEA` | env | vendor/ps3recomp/runtime/spu/spu_dma.h:1503 |  |  |
 | `SPU_PUTHIST` | env | vendor/ps3recomp/runtime/spu/spu_dma.h:423 |  |  |
 | `SPU_PUTLLC_WHY` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp:1210 |  |  |
@@ -1023,141 +1119,142 @@ read consumes. A row gives the earliest read of the name in its file.
 | `SPU_SN_DEFER` | env | vendor/ps3recomp/runtime/spu/spu_drain.c:276 |  | `docs/research/PARKED_MSTREAM.md` |
 | `SPU_SPEED` | env | vendor/ps3recomp/runtime/syscalls/lv2_register.c:884 |  |  |
 | `SPU_STACKEA_WATCH` | env | vendor/ps3recomp/runtime/spu/spu_dma.h:569 |  |  |
-| `SPU_STAGED_MISS_DIR` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:4469 |  |  |
+| `SPU_STAGED_MISS_DIR` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:4472 |  |  |
 | `SPU_STEPCAP` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:561 |  | `docs/NATIVE_REWRITE_PLAYBOOK.md` |
 | `SPU_STEPTRACE` | env | vendor/ps3recomp/runtime/spu/spu_drain.c:117 |  | `docs/VENDOR.md` |
 | `SPU_STEPTRACE_FROM` | env | vendor/ps3recomp/runtime/spu/spu_drain.c:119 |  |  |
-| `SPU_SYSCALL_IMG` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:3220 |  |  |
+| `SPU_SYSCALL_IMG` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:3223 |  |  |
 | `SPU_TAGPROBE` | env | vendor/ps3recomp/runtime/spu/spu_dma.h:2383 |  |  |
 | `SPU_TAILRET` | env | vendor/ps3recomp/runtime/spu/spu_drain.c:504 |  |  |
+| `SPU_TASK_FINGERPRINT_MEMO` | env | vendor/ps3recomp/runtime/spu/spu_fingerprint_cache.h:206 |  | `docs/OPERATIONS.md` |
 | `SPU_TASK_LIFECYCLE_IMAGE` | env | vendor/ps3recomp/runtime/spu/spu_task_lifecycle_trace.h:31 |  |  |
 | `SPU_TASK_LIFECYCLE_TRACE` | env | vendor/ps3recomp/runtime/spu/spu_task_lifecycle_trace.h:27 |  |  |
 | `SPU_TRACE` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:561 |  | `docs/OPERATIONS.md` |
-| `SPU_TRACE_AT_WALL` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:5002 |  |  |
+| `SPU_TRACE_AT_WALL` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:5005 |  |  |
 | `SPU_TRACE_CALLS` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:559 |  | `docs/NATIVE_REWRITE_PLAYBOOK.md` |
-| `SPU_TRACE_FILE` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:5020 |  |  |
-| `SPU_TRACE_FLOWCTX` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:5009 |  |  |
-| `SPU_TRACE_IMG` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:5014 |  |  |
-| `SPU_TRACE_MAX` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:5023 |  |  |
+| `SPU_TRACE_FILE` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:5023 |  |  |
+| `SPU_TRACE_FLOWCTX` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:5012 |  |  |
+| `SPU_TRACE_IMG` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:5017 |  |  |
+| `SPU_TRACE_MAX` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:5026 |  |  |
 | `SPU_VRAMPC` | env | vendor/ps3recomp/runtime/spu/spu_dma.h:1418 |  |  |
 | `SPU_WALKIN_NATIVE` | env | vendor/ps3recomp/runtime/spu/spu_interp.c:944 |  |  |
 | `SPU_WATCHEA` | env | vendor/ps3recomp/runtime/spu/spu_dma.h:1311 |  |  |
 | `SPU_WATCHEA_EVERY` | env | vendor/ps3recomp/runtime/spu/spu_dma.h:1321 |  |  |
 | `SPU_WATCHLSA` | env | vendor/ps3recomp/runtime/spu/spu_dma.h:1347 |  |  |
-| `SPU_WHOPOLLS` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:1804 |  |  |
+| `SPU_WHOPOLLS` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:1807 |  |  |
 | `SPU_WORKDESC_DUMP` | env | vendor/ps3recomp/runtime/syscalls/lv2_register.c:858 |  |  |
 | `SPU_WORKDESC_HDR` | env | vendor/ps3recomp/runtime/syscalls/lv2_register.c:867 |  |  |
 | `SPU_WORKER_TRACE` | env | vendor/ps3recomp/runtime/spu/spu_lifted_job.h:314 |  |  |
 | `SPU_WP` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp:2182 |  | `docs/OPERATIONS.md` |
-| `SUBVP_DBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:669 |  |  |
-| `SUBVP_RTT` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:622 |  |  |
-| `SURFDBG` | env | vendor/ps3recomp/libs/video/rsx_commands.c:142 |  |  |
-| `SYNC_QTRACE` | env | vendor/ps3recomp/libs/sync/cellSync.c:427 |  |  |
+| `SUBVP_DBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:724 |  |  |
+| `SUBVP_RTT` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:656 |  |  |
+| `SURFDBG` | env | vendor/ps3recomp/libs/video/rsx_commands.c:155 |  |  |
+| `SYNC_QTRACE` | env | vendor/ps3recomp/libs/sync/cellSync.c:476 |  |  |
 | `SYNC_TRACE` | env | vendor/ps3recomp/libs/sync/cellSync.c:62 |  |  |
 | `SYNC_WATCH` | env | vendor/ps3recomp/libs/sync/cellSync.c:71 |  |  |
 | `SYS_HEAP_DBG` | env | vendor/ps3recomp/libs/system/sysPrxForUser.c:897 |  |  |
 | `SYS_RSX_DBG` | env | vendor/ps3recomp/libs/video/sys_rsx.c:141 |  |  |
 | `SYS_RSX_DMACTL_OFF` | env | vendor/ps3recomp/libs/video/sys_rsx.c:294 |  |  |
-| `TCONST_ALL` | env | vendor/ps3recomp/libs/video/rsx_commands.c:380 |  |  |
-| `TCONST_DBG` | env | vendor/ps3recomp/libs/video/rsx_commands.c:377 |  |  |
-| `TCONST_FIFO` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1987 |  |  |
-| `TCONST_MAX` | env | vendor/ps3recomp/libs/video/rsx_commands.c:378 |  |  |
-| `TEXFMTDBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:11345 |  |  |
-| `TEXUP_DBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:2670 |  |  |
-| `TEX_AVGDBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:5147 |  |  |
-| `TEX_BINDDBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:6106 |  |  |
-| `TEX_BUDGET` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:4539 |  |  |
-| `TEX_HILITE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:5190 |  |  |
-| `TEX_MARKEMPTY` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:5218 |  |  |
-| `TEX_NOCACHE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:4656 |  |  |
-| `TEX_OFF_BIAS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:4717 |  |  |
-| `TEX_PROBE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:11310 |  |  |
+| `TCONST_ALL` | env | vendor/ps3recomp/libs/video/rsx_commands.c:588 |  |  |
+| `TCONST_DBG` | env | vendor/ps3recomp/libs/video/rsx_commands.c:469 |  |  |
+| `TCONST_FIFO` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2234 |  |  |
+| `TCONST_MAX` | env | vendor/ps3recomp/libs/video/rsx_commands.c:586 |  |  |
+| `TEXFMTDBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:12500 |  |  |
+| `TEXUP_DBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3089 |  |  |
+| `TEX_AVGDBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:5621 |  |  |
+| `TEX_BINDDBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:7100 |  |  |
+| `TEX_BUDGET` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:5013 |  |  |
+| `TEX_HILITE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:5664 |  |  |
+| `TEX_MARKEMPTY` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:5692 |  |  |
+| `TEX_NOCACHE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:5130 |  |  |
+| `TEX_OFF_BIAS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:5191 |  |  |
+| `TEX_PROBE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:12465 |  |  |
 | `TEX_RAWDBG` | env | vendor/ps3recomp/libs/video/rsx_texture_capture.h:39 |  |  |
 | `TEX_RAWDBG_DIR` | env | vendor/ps3recomp/libs/video/rsx_texture_capture.h:41 |  |  |
-| `TEX_REMAP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:4742 |  |  |
-| `TEX_REMAP_ID` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:4325 |  |  |
-| `TEX_RESOLVE_AUTO` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:11298 |  |  |
+| `TEX_REMAP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:5216 |  |  |
+| `TEX_REMAP_ID` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:4799 |  |  |
+| `TEX_RESOLVE_AUTO` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:12453 |  |  |
 | `TEX_RGBA` | env | vendor/ps3recomp/libs/video/rsx_texture_layout.c:164 |  |  |
-| `TEX_SAVE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:5061 |  |  |
-| `TEX_SRCDBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:4780 |  |  |
+| `TEX_SAVE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:5535 |  |  |
+| `TEX_SRCDBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:5254 |  |  |
 | `TTY_BT` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp:4058 |  |  |
 | `TTY_NO_DEDUPE` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp:4023 |  |  |
-| `VDATA_DBG` | env | vendor/ps3recomp/libs/video/rsx_commands.c:845 |  |  |
+| `VDATA_DBG` | env | vendor/ps3recomp/libs/video/rsx_commands.c:1088 |  |  |
 | `VDEC_TRACE` | env | vendor/ps3recomp/libs/codec/cellVdec.c:191 |  | `docs/research/GRAPHICS_AUDIO.md` |
-| `VP_ATTRS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:9619 |  |  |
-| `VP_ATTRS_DUMP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:9647 |  |  |
-| `VP_ATTRS_FP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:9624 |  |  |
-| `VP_BYPASS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3021 |  | `docs/VENDOR.md` |
-| `VP_DUMP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:2860 |  |  |
-| `VP_FIXPROJ` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:5557 |  | `docs/VENDOR.md` |
-| `VP_MVP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:5500 |  |  |
-| `VP_NOFIXPROJ` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:5556 |  | `docs/VENDOR.md` |
-| `VP_NOFREQ` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:11841 |  | `docs/VENDOR.md` |
-| `VP_PROBE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:8312 |  |  |
-| `VP_START_OFF` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3045 |  |  |
-| `VP_SUBMIT` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:7890 |  |  |
-| `VP_TESTTRI` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3021 |  | `docs/VENDOR.md` |
-| `VP_W_ONE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3157 |  |  |
-| `VRAMSCAN` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:8462 |  |  |
-| `VRAMSCAN_BASE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:8466 |  |  |
-| `VTX_DUMP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3022 |  | `docs/VENDOR.md` |
-| `VTX_POS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3022 |  | `docs/VENDOR.md` |
+| `VP_ATTRS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:10763 |  |  |
+| `VP_ATTRS_DUMP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:10791 |  |  |
+| `VP_ATTRS_FP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:10768 |  |  |
+| `VP_BYPASS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3441 |  | `docs/VENDOR.md` |
+| `VP_DUMP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3280 |  |  |
+| `VP_FIXPROJ` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:6053 |  | `docs/VENDOR.md` |
+| `VP_MVP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:5996 |  |  |
+| `VP_NOFIXPROJ` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:6052 |  | `docs/VENDOR.md` |
+| `VP_NOFREQ` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:13213 |  | `docs/VENDOR.md` |
+| `VP_PROBE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:9372 |  |  |
+| `VP_START_OFF` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3465 |  |  |
+| `VP_SUBMIT` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:8943 |  |  |
+| `VP_TESTTRI` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3441 |  | `docs/VENDOR.md` |
+| `VP_W_ONE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3577 |  |  |
+| `VRAMSCAN` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:9593 |  |  |
+| `VRAMSCAN_BASE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:9597 |  |  |
+| `VTX_DUMP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3442 |  | `docs/VENDOR.md` |
+| `VTX_POS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3442 |  | `docs/VENDOR.md` |
 | `VTX_TYPEDBG` | env | vendor/ps3recomp/libs/video/rsx_vertex_fetch.c:314 |  |  |
 | `WAITBT_EVERY` | env | vendor/ps3recomp/runtime/syscalls/sys_event.c:365 |  |  |
 | `WWS_KICK` | env | vendor/ps3recomp/libs/audio/cellAudio.c:624 |  |  |
 | `YDKJ_ASSERTBT` | env | vendor/ps3recomp/runtime/syscalls/lv2_register.c:135 |  |  |
 | `YDKJ_CRIBT` | env | vendor/ps3recomp/runtime/syscalls/lv2_register.c:112 |  |  |
 | `YDKJ_CRI_CHAIN` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:1050 |  |  |
-| `YDKJ_CRI_CREATE_OK` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:521 |  |  |
-| `YDKJ_CRI_EVFLAG` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:286 |  |  |
+| `YDKJ_CRI_CREATE_OK` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:524 |  |  |
+| `YDKJ_CRI_EVFLAG` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:289 |  |  |
 | `YDKJ_CRI_GATE1TRACE` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:561 |  | `docs/NATIVE_REWRITE_PLAYBOOK.md` |
 | `YDKJ_CRI_RESUME` | env | vendor/ps3recomp/runtime/spu/spu_workload.c:1302 |  |  |
 | `YDKJ_CRI_TASKSET` | env | vendor/ps3recomp/runtime/spu/spu_workload.c:1028 |  |  |
 | `YDKJ_CRI_WAKE` | env | vendor/ps3recomp/runtime/spu/spu_workload.c:1329 |  |  |
 | `YDKJ_DMA_IMG` | env | vendor/ps3recomp/runtime/spu/spu_dma.h:590 |  |  |
 | `YDKJ_E60` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:500 |  |  |
-| `YDKJ_EVFLAG_DIR` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:426 |  |  |
-| `YDKJ_EVFLAG_INIT` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:454 |  |  |
+| `YDKJ_EVFLAG_DIR` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:429 |  |  |
+| `YDKJ_EVFLAG_INIT` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:457 |  |  |
 | `YDKJ_EVT_LENIENT` | env | vendor/ps3recomp/runtime/syscalls/sys_event.c:40 |  | `docs/VENDOR.md` |
 | `YDKJ_FAKECOMPLETE` | env | vendor/ps3recomp/runtime/syscalls/sys_event.c:445 |  |  |
-| `YDKJ_FORCEATTR` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:363 |  |  |
-| `YDKJ_FORCE_HLE` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:265 |  |  |
+| `YDKJ_FORCEATTR` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:366 |  |  |
+| `YDKJ_FORCE_HLE` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:268 |  |  |
 | `YDKJ_G1_CTX` | env | vendor/ps3recomp/runtime/spu/spu_workload.c:1112 |  |  |
 | `YDKJ_G1_LSPAT` | env | vendor/ps3recomp/runtime/spu/spu_workload.c:1110 |  |  |
 | `YDKJ_GUARD_INST` | env | vendor/ps3recomp/runtime/syscalls/lv2_register.c:952 |  |  |
-| `YDKJ_GUESTINIT` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:374 |  |  |
-| `YDKJ_GUESTINIT_CRI` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:380 |  |  |
-| `YDKJ_HANDLERFIX` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:458 |  |  |
+| `YDKJ_GUESTINIT` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:377 |  |  |
+| `YDKJ_GUESTINIT_CRI` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:383 |  |  |
+| `YDKJ_HANDLERFIX` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:468 |  |  |
 | `YDKJ_HLE_DRAW` | env | vendor/ps3recomp/runtime/syscalls/sys_event.c:455 |  |  |
-| `YDKJ_INJECT_PAD` | env | vendor/ps3recomp/libs/input/cellPad.c:584 |  |  |
+| `YDKJ_INJECT_PAD` | env | vendor/ps3recomp/libs/input/cellPad.c:660 |  |  |
 | `YDKJ_INSTDUMP` | env | vendor/ps3recomp/runtime/syscalls/lv2_register.c:928 |  |  |
 | `YDKJ_KEEPGROUP` | env | vendor/ps3recomp/runtime/syscalls/lv2_register.c:1275 |  |  |
 | `YDKJ_MEMFIX` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp:2933 |  |  |
 | `YDKJ_MINIMAL_CTX` | env | vendor/ps3recomp/runtime/spu/spu_workload.c:1075 |  |  |
-| `YDKJ_NETOFFLINE` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:609 |  |  |
+| `YDKJ_NETOFFLINE` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:612 |  |  |
 | `YDKJ_NOEXIT` | env | vendor/ps3recomp/libs/system/sysPrxForUser.c:187 |  |  |
 | `YDKJ_NOHDLR` | env | vendor/ps3recomp/runtime/syscalls/sys_ppu_thread.c:641 |  |  |
 | `YDKJ_NO_CRI_CTX` | env | vendor/ps3recomp/runtime/spu/spu_workload.c:1072 |  |  |
-| `YDKJ_NO_CRI_R4` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:4140 |  |  |
+| `YDKJ_NO_CRI_R4` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:4143 |  |  |
 | `YDKJ_NO_PORTROUTE` | env | vendor/ps3recomp/runtime/syscalls/sys_event.c:43 |  | `docs/VENDOR.md` |
-| `YDKJ_NO_REENTRY_ISO` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:499 |  |  |
-| `YDKJ_PAD_BTN` | env | vendor/ps3recomp/libs/input/cellPad.c:585 |  |  |
-| `YDKJ_PAD_DELAY` | env | vendor/ps3recomp/libs/input/cellPad.c:586 |  |  |
-| `YDKJ_POLTRACE` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:4185 |  |  |
+| `YDKJ_NO_REENTRY_ISO` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:502 |  |  |
+| `YDKJ_PAD_BTN` | env | vendor/ps3recomp/libs/input/cellPad.c:661 |  |  |
+| `YDKJ_PAD_DELAY` | env | vendor/ps3recomp/libs/input/cellPad.c:662 |  |  |
+| `YDKJ_POLTRACE` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:4188 |  |  |
 | `YDKJ_Q23STACK` | env | vendor/ps3recomp/runtime/syscalls/sys_event.c:41 |  | `docs/VENDOR.md` |
 | `YDKJ_RDY_D2` | env | vendor/ps3recomp/runtime/syscalls/sys_event.c:49 |  | `docs/VENDOR.md` |
 | `YDKJ_RWATCH` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp:2181 |  |  |
-| `YDKJ_SAVEDATA` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:578 |  |  |
+| `YDKJ_SAVEDATA` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:581 |  |  |
 | `YDKJ_SPUREADY` | env | vendor/ps3recomp/runtime/syscalls/lv2_register.c:626 |  |  |
 | `YDKJ_SPURSKERNEL` | env | vendor/ps3recomp/runtime/syscalls/lv2_register.c:595 |  |  |
 | `YDKJ_SPURS_READY` | env | vendor/ps3recomp/runtime/syscalls/sys_event.c:420 |  |  |
 | `YDKJ_SPUTASK` | env | vendor/ps3recomp/runtime/syscalls/sys_event.c:398 |  |  |
-| `YDKJ_SPU_LSDUMP` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:4929 |  |  |
+| `YDKJ_SPU_LSDUMP` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:4932 |  |  |
 | `YDKJ_SPU_TRACE` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:561 |  | `docs/NATIVE_REWRITE_PLAYBOOK.md` |
 | `YDKJ_STOP_HALT` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:530 |  |  |
 | `YDKJ_SYNCLOG` | env | vendor/ps3recomp/runtime/syscalls/sys_cond.c:140 |  |  |
-| `YDKJ_SYSCALL_ARG` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:3229 |  |  |
-| `YDKJ_TUNERFIX` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:562 |  |  |
+| `YDKJ_SYSCALL_ARG` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:3232 |  |  |
+| `YDKJ_TUNERFIX` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:565 |  |  |
 
 ## Vendor tool environment switches
 
@@ -1183,8 +1280,11 @@ switches of the game.
 | `CXX` | env host | scripts/check_deformation_depth.py:64 |  | `docs/NATIVE_GAME.md` |
 | `INCLUDE` | env host | scripts/check_ppu_vmx_float.py:184 |  |  |
 | `LIB` | env host | scripts/check_ppu_vmx_float.py:184 |  |  |
+| `MS_FIXED_STEP` | env host | scripts/run.py:305 |  | `docs/NATIVE_GAME.md` |
+| `MS_FRAME_TIME` | env host | scripts/run.py:305 |  | `docs/BUILDING.md` |
 | `MV_CLANG` | env host | scripts/bench_spu_call_path.py:137 |  | `docs/NATIVE_GAME.md` |
 | `MV_CLANGXX` | env host | scripts/check_ppu_vmx_float.py:189 |  |  |
 | `MV_COMPRESSOR_IMAGE` | env host | scripts/check_compressor_block.py:47 |  | `docs/NATIVE_GAME.md` |
+| `PATH` | env host | scripts/check_gpu_clock.py:373 |  | `docs/BUILDING.md` |
 | `ProgramFiles(x86)` | env host | scripts/project.py:51 |  |  |
 | `VCINSTALLDIR` | env host | scripts/check_spu_stage_probe.py:619 |  |  |

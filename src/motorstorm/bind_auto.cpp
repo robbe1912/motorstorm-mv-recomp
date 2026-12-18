@@ -1,3 +1,4 @@
+#include "main_split.h"          /* MS_RENDER_SPLIT: the parts of the render section */
 #ifdef MOTORSTORM_BIND_AUTO_FIXTURE
 #include "native_bind_auto_api.h"
 #else
@@ -1589,6 +1590,7 @@ void shadow_run(ppu_context* ctx) {
 }  // namespace
 
 void native_bind_auto(ppu_context* ctx) {
+    const MainSplitPart main_split_part(MS_PART_BINDAUTO);   /* MS_RENDER_SPLIT */
     State& s = state();
     if (s.mode == State::Mode::off) {
         s.fallbacks.fetch_add(1, std::memory_order_relaxed);

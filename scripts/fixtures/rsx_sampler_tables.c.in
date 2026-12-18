@@ -24,8 +24,11 @@ static unsigned waits;
 static int wait_for_gpu(void) { ++waits; return 1; }   /* main: returns whether the fence retired; vp_upload_retire still checks device and fence */
 @VP_UPLOAD_RETIRE@
 #include "rsx_d3d12_guest_sampler.h"
-/* The fields of the production D3D12DrawRecord the sampler owner reads. */
-typedef struct { struct { int set; } tex[16]; rsx_guest_sampler_regs sampler[16]; rsx_depth_sample_view depth_view[16]; u32 fp_snap; } D3D12DrawRecord;
+#include "rsx_record_masks.h"
+/* The fields of the production D3D12DrawRecord the sampler owner reads. The
+ * fixture writes each flag through its writer, so the masks name the flags
+ * in the arm that reads them (RSX_RECORD_MASKS=1). */
+typedef struct { struct { int set; } tex[16]; u32 tex_set_mask; rsx_guest_sampler_regs sampler[16]; rsx_depth_sample_view depth_view[16]; u32 depth_view_mask; u32 fp_snap; } D3D12DrawRecord;
 /* The memory of the table owners: a freed block keeps its bytes, so a bind that
  * uses an owner after its shutdown fails a check instead of crashing. */
 #define MAX_OWNERS 64
@@ -108,7 +111,7 @@ static void draw_init(D3D12DrawRecord* dr, unsigned seed)
 {
     memset(dr, 0, sizeof(*dr));
     for (unsigned u = 0; u < 16; ++u) {
-        dr->tex[u].set = 1;
+        rsx_record_flag_write(&dr->tex[u].set, &dr->tex_set_mask, u, 1);
         set_regs(&dr->sampler[u], 0x00010101u, 0x02060000u, 0x80000000u | (3072u << 7), seed);
     }
 }
@@ -187,6 +190,7 @@ static void depth_checks(void)
     /* Sampler table entry for a compare unit, and only on sampled units. */
     D3D12DrawRecord dr; draw_init(&dr, 0);
     rsx_depth_sample_view_init(&dr.depth_view[3], 0x90, 1024, 1024, 1, 0, 0, (1u << 28) | clamp, 0x02020000u, on, 2048, 2048);
+    rsx_record_depth_write(&dr.depth_view_mask, 3, 1);
     dr.sampler[3].address = (1u << 28) | clamp;
     D3D12_SAMPLER_DESC t[16]; int set[16];
     for (unsigned u = 0; u < 16; ++u) set[u] = 1;
@@ -284,6 +288,7 @@ static void memo_checks(void)
     check(last_table == first, "the first table keeps its slot");
     /* The depth views: the record is the same object, so only their contents differ. */
     rsx_depth_sample_view_init(&a.depth_view[3], 0x90, 1024, 1024, 1, 0, 0, (1u << 28) | clamp, 0x02020000u, on, 2048, 2048);
+    rsx_record_depth_write(&a.depth_view_mask, 3, 1);
     a.sampler[3].address = (1u << 28) | clamp;
     bind_expect(&a, 1u << 3, "a compare view reaches the table");
     a.depth_view[3].compare = 0;
@@ -292,9 +297,9 @@ static void memo_checks(void)
     bind_expect(&a, 1u << 3, "a changed comparison function is not served from the memo");
     bind_expect(&a, 0u, "the fallback mask is not served from the memo");
     bind_expect(&a, 1u << 3, "the sampled mask again");
-    a.tex[3].set = 0;
+    rsx_record_flag_write(&a.tex[3].set, &a.tex_set_mask, 3, 0);
     bind_expect(&a, 1u << 3, "a cleared unit is not served from the memo");
-    a.tex[3].set = 1;
+    rsx_record_flag_write(&a.tex[3].set, &a.tex_set_mask, 3, 1);
     a.sampler[15].border ^= 1u;
     bind_expect(&a, 1u << 3, "a changed register of an unsampled unit is not served from the memo");
     /* A retirement that restarts the base heap: slot 0 holds another table then. */

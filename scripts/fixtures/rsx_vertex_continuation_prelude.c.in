@@ -4,6 +4,9 @@
 #include "rsx_vp_layout.h"
 #include "rsx_record_batch.h"
 #include "rsx_mrt_masks.h"
+#ifndef RSX_RECORD_MASKS_DOUBLED   /* a fixture that keeps its own rsx_env_once double */
+#include "rsx_record_masks.h"
+#endif
 #define XXH_INLINE_ALL
 #include "third_party/xxhash/xxhash.h"
 #include <assert.h>

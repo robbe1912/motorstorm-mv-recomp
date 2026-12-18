@@ -96,6 +96,7 @@ LAUNCHER_MUTANTS = [
 MODULE_MUTANTS = [
     ("table-changed", "'submit_draws':1024,", "'submit_draws':0,"),
     ("given-option-overridden", "        if name in given:continue\n", "        if False:continue\n"),
+    ("renderer-override-lost", "not in given_keys]", "in given_keys]"),
     ("capability-not-tested", "        if key is not None and identity.get(key) is not True:\n", "        if False:\n"),
     ("false-capability-admitted", "identity.get(key) is not True:", "identity.get(key) is None:"),
     ("requirement-not-tested",
@@ -219,6 +220,8 @@ def behaviour(module, source):
     assert given == set(), 'options are named as given: %r' % sorted(given)
     skipped = module.apply(args, given, full, 'race')
     assert skipped == [], 'options stayed off with every capability: %r' % skipped
+    assert args.rsx_switch == ['RSX_DEFORM_TARGETS=00A80500', 'RSX_DEFORM_BUFFER=1', 'RSX_VP_COMPACT=1']
+    assert plain.rsx_switch == []
     for name, value in module.PRESETS['race'].items():
         assert getattr(args, name) == value, 'the preset did not set ' + name
     # 2. An option of the command line keeps its value, also a value that equals the default.
@@ -235,6 +238,11 @@ def behaviour(module, source):
         skipped = module.apply(args, given, full, 'race')
         assert getattr(args, option) == wanted, 'the preset overrode ' + name
         assert option in given and option not in skipped, 'an option of the command line is not named as given: ' + name
+    switches = ['RSX_VP_COMPACT=0', 'RSX_DEFORM_CAPTURE=1', 'RSX_DEFORM_TARGETS=01A80500']
+    args, given = command(module, source, ['--preset', 'race'] +
+                          [word for switch in switches for word in ('--rsx-switch', switch)])
+    module.apply(args, given, full, 'race')
+    assert args.rsx_switch == switches + ['RSX_DEFORM_BUFFER=1']
     # 3. Without a build capability the option stays at its default and is named.
     for name, key in module.BUILD_ADMITTED.items():
         default = getattr(plain, name)

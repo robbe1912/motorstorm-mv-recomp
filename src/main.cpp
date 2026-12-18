@@ -306,6 +306,100 @@ static int frame_clock_iteration(int rsx_ok, unsigned flip_limit_fps)
     return 1;
 }
 
+/* ---------------------------------------------------------------------------
+ * Flip sequence diagnostic (MS_TEST_FLIP_SEQUENCE)
+ * -----------------------------------------------------------------------*/
+/* MS_TEST_FLIP_SEQUENCE=1 and MS_TEST_FLIP_ARM=<arm file> change the rate of
+ * the present limit inside one run. It is the test of issue 341 at three
+ * presentation rates: 10 s at 30, 5, 60 and 30 frames a second, then the
+ * configured rate (GCM_FLIP_LIMIT_FPS) again.
+ *
+ * The sequence starts once per run, and only when the arm file exists. Write
+ * that file after normal PLAY is on screen. Until the sequence starts, the
+ * frame clock looks for the file at most once per FLIP_SEQUENCE_POLL_NS.
+ * After the sequence it reads no file again, so a new arm file starts nothing.
+ *
+ * The limit stays the one of GCM_FLIP_LIMIT_FPS; only its rate changes. Each
+ * pass of the loop takes its rate here. The iteration of the pass and the
+ * next slice use it. A flip that waits at a change then waits for the end of
+ * the period of the new rate.
+ *
+ * Without both variables the rate is the configured one. The loop then reads
+ * no file, no variable of the environment and no clock for this. */
+#define FLIP_SEQUENCE_SEGMENT_NS 10000000000ull    /* the length of one rate */
+#define FLIP_SEQUENCE_POLL_NS    250000000ull      /* the time between two looks at the arm file */
+static const unsigned s_flip_sequence_rates[] = { 30, 5, 60, 30 };   /* frames a second, in the order of the run */
+#define FLIP_SEQUENCE_COUNT ((unsigned)(sizeof s_flip_sequence_rates / sizeof s_flip_sequence_rates[0]))
+enum { FLIP_SEQUENCE_OFF, FLIP_SEQUENCE_WAITING, FLIP_SEQUENCE_RUNNING, FLIP_SEQUENCE_DONE };
+static int s_flip_sequence_state;               /* FLIP_SEQUENCE_*; the frame clock thread only */
+static const char* s_flip_sequence_arm;         /* MS_TEST_FLIP_ARM */
+static unsigned s_flip_sequence_number;         /* the rates that started: FLIP_SEQUENCE_COUNT + 1 when the sequence ended */
+static unsigned s_flip_sequence_fps;            /* the rate that is on: the configured one, or one of the sequence */
+static unsigned long long s_flip_sequence_next_ns;   /* the next look at the arm file, or the end of the rate that is on */
+
+/* Read once, at the start of the frame clock. */
+static void flip_sequence_begin(unsigned configured_fps)
+{
+    const char* value = getenv("MS_TEST_FLIP_SEQUENCE");
+    if (!value || strcmp(value, "1")) return;
+    s_flip_sequence_arm = getenv("MS_TEST_FLIP_ARM");
+    if (!s_flip_sequence_arm || !*s_flip_sequence_arm) return;
+    s_flip_sequence_state = FLIP_SEQUENCE_WAITING;
+    s_flip_sequence_fps = configured_fps;
+    fprintf(stderr, "[FLIPSEQ] wait fps=%u arm=%s\n", configured_fps, s_flip_sequence_arm);
+}
+
+/* Monotonic time in ns of the host: the clock of the frame rate statistics
+ * (rsx_fps_stats.c, fps_now_ns). */
+static unsigned long long flip_sequence_host_ns(void)
+{
+    LARGE_INTEGER frequency, now;
+    QueryPerformanceFrequency(&frequency);
+    QueryPerformanceCounter(&now);
+    return (unsigned long long)((double)now.QuadPart * 1e9 / (double)frequency.QuadPart);
+}
+
+/* The line of one change of the rate. seg is the rate that starts: 1 to
+ * FLIP_SEQUENCE_COUNT for the sequence, then the configured rate. now is the
+ * time of the frame clock, host_ns the time of the frame rate statistics, and
+ * frames the guest frames presented before this pass. The next line ends the
+ * rate that starts here. */
+static void flip_sequence_log(unsigned from, unsigned long long now)
+{
+    fprintf(stderr, "[FLIPSEQ] seg=%u fps=%u->%u t_ns=%llu host_ns=%llu frames=%u\n",
+            s_flip_sequence_number, from, s_flip_sequence_fps,
+            now, flip_sequence_host_ns(), (unsigned)g_frames_presented);
+}
+
+/* The rate of the present limit for one pass of the loop. */
+static unsigned flip_limit_rate(unsigned configured_fps)
+{
+    /* Off, or the sequence ran: the configured rate. Nothing else is read. */
+    if (s_flip_sequence_state != FLIP_SEQUENCE_WAITING && s_flip_sequence_state != FLIP_SEQUENCE_RUNNING)
+        return configured_fps;
+    const unsigned long long now = frame_clock_ns();
+    if (s_flip_sequence_state == FLIP_SEQUENCE_WAITING) {
+        /* The frame clock looks for the arm file here only, once per poll. */
+        if (now < s_flip_sequence_next_ns) return configured_fps;
+        s_flip_sequence_next_ns = now + FLIP_SEQUENCE_POLL_NS;
+        if (GetFileAttributesA(s_flip_sequence_arm) == INVALID_FILE_ATTRIBUTES) return configured_fps;
+        s_flip_sequence_state = FLIP_SEQUENCE_RUNNING;
+        s_flip_sequence_next_ns = now;        /* the first rate starts in this pass */
+    }
+    /* The ends of the rates stay at their times from the arm. A late pass (a
+     * debugger pause) reports each change that it missed. */
+    while (now >= s_flip_sequence_next_ns) {
+        const unsigned from = s_flip_sequence_fps;
+        s_flip_sequence_next_ns += FLIP_SEQUENCE_SEGMENT_NS;
+        s_flip_sequence_number++;
+        s_flip_sequence_fps = s_flip_sequence_number <= FLIP_SEQUENCE_COUNT
+                            ? s_flip_sequence_rates[s_flip_sequence_number - 1] : configured_fps;
+        if (s_flip_sequence_number > FLIP_SEQUENCE_COUNT) s_flip_sequence_state = FLIP_SEQUENCE_DONE;
+        flip_sequence_log(from, now);
+    }
+    return s_flip_sequence_fps;
+}
+
 static DWORD WINAPI frame_clock(LPVOID)
 {
     const char* title = getenv("PS3_TITLE");
@@ -317,6 +411,10 @@ static DWORD WINAPI frame_clock(LPVOID)
 
     /* GCM_FLIP_LIMIT_FPS, read once: 0 keeps the loop as it is. */
     const unsigned flip_limit_fps = cellGcm_flip_limit_fps();
+    /* The rate of the present limit in the last pass: the configured one,
+     * until MS_TEST_FLIP_SEQUENCE changes it inside the loop. */
+    unsigned fps = flip_limit_fps;
+    flip_sequence_begin(flip_limit_fps);
 
 #ifdef _WIN32
     /* Vblank beats at the true PS3 rate (59.94 Hz NTSC), accumulated on QPC.
@@ -352,7 +450,7 @@ static DWORD WINAPI frame_clock(LPVOID)
          * high-resolution timer). GCM_FLIP_LIMIT_FPS ends a slice earlier,
          * at the end of the period, and the take follows there. Each slice
          * ticks the beats and drains. */
-        const unsigned slice = flip_limit_slice_100ns(flip_limit_fps, hrtimer ? 10000u : 20000u);
+        const unsigned slice = flip_limit_slice_100ns(fps, hrtimer ? 10000u : 20000u);
         if (hrtimer) {
             LARGE_INTEGER due; due.QuadPart = -(LONGLONG)slice;
             SetWaitableTimer(hrtimer, &due, 0, NULL, NULL, FALSE);
@@ -382,7 +480,10 @@ static DWORD WINAPI frame_clock(LPVOID)
                 break;
             }
         }
-        if (!frame_clock_iteration(rsx_ok, flip_limit_fps)) rsx_ok = 0;
+        /* MS_TEST_FLIP_SEQUENCE: the rate of this pass. Its iteration and the
+         * next slice use it. */
+        fps = flip_limit_rate(flip_limit_fps);
+        if (!frame_clock_iteration(rsx_ok, fps)) rsx_ok = 0;
         /* FLIP_LAT=1: how long beats queue behind one iteration. */
         if (cellGcm_flip_lat_enabled()) {
             LARGE_INTEGER done;
@@ -395,7 +496,7 @@ static DWORD WINAPI frame_clock(LPVOID)
      * 17 ms whole-ms beats ~= 58.8 Hz (the smoke titles do not pace on it). */
     ULONGLONG next_tick = GetTickCount64();
     for (;;) {
-        Sleep((flip_limit_slice_100ns(flip_limit_fps, 20000) + 9999) / 10000);   /* 2 ms; GCM_FLIP_LIMIT_FPS ends it at the end of the period */
+        Sleep((flip_limit_slice_100ns(fps, 20000) + 9999) / 10000);   /* 2 ms; GCM_FLIP_LIMIT_FPS ends it at the end of the period */
         ULONGLONG now = GetTickCount64();
         while ((long long)(now - next_tick) >= 0) {
             cellGcmTickVBlank();
@@ -403,7 +504,8 @@ static DWORD WINAPI frame_clock(LPVOID)
             next_tick += 17;
             if ((long long)(now - next_tick) > 1000) { next_tick = now; break; }
         }
-        if (!frame_clock_iteration(rsx_ok, flip_limit_fps)) rsx_ok = 0;
+        fps = flip_limit_rate(flip_limit_fps);   /* MS_TEST_FLIP_SEQUENCE */
+        if (!frame_clock_iteration(rsx_ok, fps)) rsx_ok = 0;
     }
 #endif
     return 0;

@@ -180,6 +180,61 @@ int main(void){
     CHECK(h==rsx_fp_structural_hash(vm_base+other,VP_FP_UCODE_MAX,0)&&sz==rsx_fp_program_size(vm_base+other,VP_FP_UCODE_MAX));
     h=pso_identity(0,other,&sz);
     CHECK(h==rsx_fp_structural_hash(vm_base+other,VP_FP_UCODE_MAX,0));
+    /* rsx_fp_same_structure agrees with rsx_fp_structural_hash_sized: inline
+     * constant edits match, any instruction or extent change does not. */
+    {
+        u8 base[VP_FP_UCODE_MAX]={0}, mod[VP_FP_UCODE_MAX]={0};
+        u32 plen=program(base,24,3,11);
+        memcpy(mod,base,plen);
+        CHECK(rsx_fp_same_structure(base,mod,plen)==1);
+        mod[16]^=0xA5; /* inline constant byte */
+        CHECK(rsx_fp_same_structure(base,mod,plen)==1);
+        CHECK(rsx_fp_structural_hash(mod,plen,0)==rsx_fp_structural_hash(base,plen,0));
+        mod[0]^=0x04; /* instruction word byte */
+        CHECK(rsx_fp_same_structure(base,mod,plen)==0);
+        CHECK(rsx_fp_structural_hash(mod,plen,0)!=rsx_fp_structural_hash(base,plen,0));
+        memcpy(mod,base,plen);
+        CHECK(rsx_fp_same_structure(base,mod,plen-16)==0);
+    }
+    /* Two distinct addresses colliding in one 2-way bucket both stay resident,
+     * and dead transient snapshots from an earlier batch are reused before a
+     * resident program is evicted. */
+    {
+        u32 off1 = 0x120000u, off2 = 0;
+        u32 b1 = vp_fp_snap_bucket(off1);
+        for (u32 cand = off1 + 0x200u; cand < 0x1F0000u; cand += 0x200u)
+            if (vp_fp_snap_bucket(cand) == b1) { off2 = cand; break; }
+        CHECK(off2 != 0);
+        program(vm_base + off1, 8, 2, 1);
+        program(vm_base + off2, 10, 2, 2);
+        u32 s1 = vp_fp_snap_take(off1); CHECK(s1);
+        u32 s2 = vp_fp_snap_take(off2); CHECK(s2 && s2 != s1);
+        CHECK(vp_fp_snap_take(off1) == s1);
+        CHECK(vp_fp_snap_take(off2) == s2);
+        u32 churn = 0x1F4000u;
+        program(vm_base + churn, 6, 2, 3);
+        for (unsigned batch = 0; batch < 12; ++batch) {
+            for (unsigned step = 0; step < 64; ++step) {
+                vm_base[churn + 16] = (u8)(batch * 64 + step);
+                u32 sc = vp_fp_snap_take(churn); CHECK(sc);
+                identity_holds(sc, churn);
+            }
+            s_fp_snap_batch++;
+        }
+        CHECK(vp_fp_snap_take(off1) == s1);
+        CHECK(vp_fp_snap_take(off2) == s2);
+        /* A non-current snapshot taken earlier in the current batch (still
+         * referenced by an un-replayed draw) must survive while dead snapshots
+         * from earlier batches exist in the ring. */
+        vm_base[churn + 16] = 0xA1u;
+        u32 keep_now = vp_fp_snap_take(churn); CHECK(keep_now);
+        vm_base[churn + 16] = 0xB2u;
+        u32 mid_now = vp_fp_snap_take(churn); CHECK(mid_now && mid_now != keep_now);
+        s_fp_snap_head = keep_now - 1u; /* point directly at the current-batch non-current slot */
+        vm_base[churn + 16] = 0xC3u;
+        u32 next_now = vp_fp_snap_take(churn); CHECK(next_now && next_now != keep_now);
+        CHECK(s_fp_snap[keep_now - 1u].bytes[16] == 0xA1u);
+    }
     (void)first;
     puts("PASS one-walk hash/extent, stored snapshot identity, constant refresh, structural keep, mismatch memo, malformed no-slot, tail-zero ring reuse, PSO identity selection");
     return 0;
@@ -196,8 +251,14 @@ MUTANTS = {
                          '            if (out_size)\n                *out_size = off - 16;'),
     'unverified-entry': ('backend', '    if (snap && snap <= VP_FPSNAP_MAX && s_fp_snap[snap - 1].off == off\n        && s_fp_snap[snap - 1].hash)\n        return &s_fp_snap[snap - 1];',
                          '    if (snap && snap <= VP_FPSNAP_MAX && s_fp_snap[snap - 1].hash)\n        return &s_fp_snap[snap - 1];'),
-    'hash-live-not-copy': ('backend', '    u64 h = rsx_fp_structural_hash_sized(copy, size, 0, &copied);',
-                           '    u64 h = rsx_fp_structural_hash_sized(copy, size, 0, &copied); h ^= 1;'),
+    'hash-live-not-copy': ('backend', '        h = rsx_fp_structural_hash_sized(copy, size, 0, &copied);',
+                           '        h = rsx_fp_structural_hash_sized(copy, size, 0, &copied); h ^= 1;'),
+    'same-structure-blind': ('decompiler', '        if ((a0 ^ b0) | (a1 ^ b1))\n            return 0;',
+                             '        (void)a0; (void)a1; (void)b0; (void)b1;'),
+    'dead-slot-skipped': ('backend', '        if (!cand->hash || (cand->used_batch != s_fp_snap_batch && !vp_fp_snap_is_cur(j))) {',
+                          '        if (0) { (void)cand;'),
+    'no-2way': ('backend', '    s_fp_snap_cur[b + 1u] = s_fp_snap_cur[b];\n    s_fp_snap_cur[b] = slot;',
+                '    s_fp_snap_cur[b] = slot;'),
     'memo-unwired': ('backend', 's->hash, &s_fp_snap_memo);', 's->hash, NULL);'),
     'memo-storage-null': ('backend', 'static rsx_fp_snapshot_memo s_fp_snap_memo = { NULL, 0, 0, 0, s_fp_snap_memo_bytes };',
                           'static rsx_fp_snapshot_memo s_fp_snap_memo = { NULL, 0, 0, 0, NULL };'),

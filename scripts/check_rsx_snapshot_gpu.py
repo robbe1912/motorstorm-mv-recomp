@@ -71,10 +71,15 @@ report = dict(
 
 
 def run(command, profile=False, overlap="0"):
+    # overlap=None sends no RSX_DRAIN_OVERLAP: the default of the backend runs.
     selected_environment = dict(
         RSX_CPU_SURFACE_PROFILE="1" if profile else "0", RSX_DRAIN_OVERLAP=overlap
     )
+    if overlap is None:
+        del selected_environment["RSX_DRAIN_OVERLAP"]
     env = dict(os.environ, **selected_environment)
+    if overlap is None:
+        env.pop("RSX_DRAIN_OVERLAP", None)
     result = subprocess.run(
         list(map(str, command)), env=env, capture_output=True, text=True, timeout=120
     )
@@ -181,7 +186,13 @@ for overlap in ("0", "1"):
     profiled = run([exe, adapter], profile=True, overlap=overlap)
     assert profiled.returncode == 0, (profiled.stderr, OUT / "result.json")
     verify_trace(profiled.stderr)
-report["overlap_modes"] = ["0", "1"]
+# The backend default: an unset switch keeps the overlap on. The fixture
+# reads the switch with the rule of the backend (RSX_DRAIN_OVERLAP=0 is off).
+result = run([exe, adapter], overlap=None)
+assert result.returncode == 0, (result.stderr, OUT / "result.json")
+assert "zero validation messages" in result.stdout
+assert "[CPUSNAPSHOT_" not in result.stderr
+report["overlap_modes"] = ["0", "1", "unset"]
 for mode, error in [
     (1, "CPU snapshot before command submission"),
     (2, "0x887A0005"),
@@ -286,7 +297,7 @@ assert result.returncode != 0 and "CHECK " in result.stderr, (
     OUT / "result.json",
 )
 ignored_overlap = submission.replace(
-    "return value && value[0] == '1' && !value[1];", "return 0;"
+    "return !(value && value[0] == '0' && !value[1]);", "return 0;"
 )
 assert ignored_overlap != submission
 result = run(

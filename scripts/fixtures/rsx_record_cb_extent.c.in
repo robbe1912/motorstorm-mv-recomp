@@ -4,7 +4,11 @@
  * bank, the viewport epilogue, the projection fallback where its rule says
  * so), no other heap byte may change, and the constants copy must have the
  * extent that the scenario states. BASELINE builds hold the whole-bank copy
- * and print the same per-record digests for the script to compare. */
+ * and print the same per-record digests for the script to compare.
+ * Modes 3 to 5 set RSX_VP_CONST_EXTENT=1 on the fallback modes 0 to 2: the
+ * copy is then the extent of the vertex program, the registers the program
+ * reads equal the state, and the other registers of the slot keep their
+ * bytes. The extent rule of the HLSL text runs on authored programs. */
 #include "rsx_commands.h"
 #include "rsx_env_once.h"
 #include <stdio.h>
@@ -22,11 +26,12 @@ static void native_depth_clear(D3D12DrawRecord* r){(void)r;}
 static void vp_record_fp_b1(u32 slot, D3D12DrawRecord* r){(void)slot;r->fp_const_n=3;}
 static float s_lock_x, s_lock_y; static int s_lock_valid;
 static struct { void* vp_cb_mapped; u32 vp_parity; const rsx_state* current_rsx_state;
-                 int vp_vs_n, vp_uses_c03; struct { int uses_c03; } vp_vs[2];
+                 int vp_vs_n, vp_uses_c03, vp_c_extent; struct { int uses_c03, c_extent; } vp_vs[2];
                  D3D12DrawRecord draws[MAX_DRAWS]; } s_d3d;
 static size_t copied;        /* bytes of the last constants copy */
 static void* counted_memcpy(void* d, const void* s, size_t n){copied=n;return memcpy(d,s,n);}
 #define memcpy counted_memcpy
+@EXTENT@
 @RECORD_CB@
 #undef memcpy
 
@@ -38,7 +43,8 @@ static u8 heap_a[MAX_DRAWS * 2 * VP_CB_STRIDE], heap_b[MAX_DRAWS * 2 * VP_CB_STR
 static u8* heap_now;
 static u8 expected[CB_BYTES];
 static unsigned records; static size_t total_copied;
-static int mode;             /* 0: defaults; 1: VP_FIXPROJ=1; 2: VP_NOFIXPROJ=1 */
+static int mode;             /* 0: defaults; 1: VP_FIXPROJ=1; 2: VP_NOFIXPROJ=1; 3 to 5: the same with RSX_VP_CONST_EXTENT=1 */
+static int fallback_mode, extent_on;
 static u8 fill;              /* the byte the current heap was filled with */
 
 static u64 fnv(const void* p, size_t n){const u8* b=(const u8*)p;u64 h=1469598103934665603ull;
@@ -67,8 +73,8 @@ static void record(u32 slot, int vs, u32 want){
     else{vpx[2]=1.0f;vpx[6]=0.0f;}
     const int uses_c03=(vs>=0&&vs<s_d3d.vp_vs_n)?s_d3d.vp_vs[vs].uses_c03:s_d3d.vp_uses_c03;
     int garbage=!(ex[0]>0.0f&&ex[0]<8.0f);
-    if(mode==2) garbage=0;
-    if((garbage&&uses_c03)||mode==1){
+    if(fallback_mode==2) garbage=0;
+    if((garbage&&uses_c03)||fallback_mode==1){
         for(int i=0;i<16;i++) ex[i]=0.0f;
         ex[0]=1.358f; ex[5]=2.414f; ex[11]=1.0f; ex[10]=1.0f/99.0f; ex[14]=-1.0f/99.0f;
         vpx[2]=1.0f; vpx[6]=0.0f; }
@@ -77,14 +83,26 @@ static void record(u32 slot, int vs, u32 want){
     records++; copied=0;
     s_d3d.current_rsx_state=&st; s_d3d.draws[slot]=rec;
     vp_record_cb(slot,vs,&s_d3d.draws[slot]);
-    CHECK(!memcmp(at,expected,CB_BYTES),"slot bytes differ from the state bank, epilogue and fallback rule");
+    const size_t bank=RSX_MAX_VERTEX_CONSTANTS*16, at_off=(size_t)(at-heap_now);
+    if(extent_on){
+        /* The registers of the extent equal the state bank with the fallback rule;
+         * every other register of the slot keeps the bytes it had. */
+        u32 read=vp_const_extent(vs)*16u; CHECK(read>=16u*16u&&read<=bank,"extent of the program");
+        CHECK(!memcmp(at,expected,read),"registers of the extent differ from the state bank");
+        CHECK(!memcmp(at+read,shadow+at_off+read,bank-read),"a register past the extent changed");
+        CHECK(!memcmp(at+bank,expected+bank,32),"epilogue differs");
+        CHECK(copied==read,"copy is not the extent of the program");
+    }else{
+        CHECK(!memcmp(at,expected,CB_BYTES),"slot bytes differ from the state bank, epilogue and fallback rule");
+#ifndef BASELINE
+        CHECK(copied==(size_t)want,"constants copy extent");
+#endif
+    }
     for(u32 i=CB_BYTES;i<VP_CB_STRIDE;i++) CHECK(at[i]==fill,"record wrote past the viewport epilogue");
     for(size_t i=0;i<sizeof shadow;i++)
         if(heap_now+i<at||heap_now+i>=at+CB_BYTES) CHECK(heap_now[i]==shadow[i],"record wrote outside its slot");
 #ifdef BASELINE
     CHECK(copied==RSX_MAX_VERTEX_CONSTANTS*16,"baseline whole-bank copy");
-#else
-    CHECK(copied==(size_t)want,"constants copy extent");
 #endif
     total_copied+=copied;
     printf("REC %u par=%u slot=%u vs=%d slot=%016llx rec=%016llx\n",records,s_d3d.vp_parity,slot,vs,
@@ -100,11 +118,30 @@ static void set_env(const char* name,const char* value){
 #endif
 }
 
+/* The extent rule on authored program texts. */
+static void extent_oracle(void){
+    static const char* const texts[]={
+        "    float4 vp_c[512];\n    float4 pos = v[0];",
+        "r0 = vp_c[3];",
+        "r1 = vp_c[67] * vp_c[12]; r2 = vp_c[70];",
+        "r1 = vp_c[(16u + a0.x) & 511u]; r2 = vp_c[3];",
+        "r1 = vp_c[511];",
+        "r1 = vp_c[999];"};
+    static const u32 want[]={16,16,71,512,512,16};
+    for(unsigned i=0;i<sizeof want/sizeof want[0];i++)
+        CHECK(vp_hlsl_const_extent(texts[i])==want[i],"extent of an authored program");
+    puts("PASS vp_hlsl_const_extent: declaration, floor, highest direct read, indexed read, last register, out of range");
+}
+
 int main(int argc,char**argv){
-    mode=argc>1?atoi(argv[1]):0; CHECK(mode>=0&&mode<=2,"mode");
-    if(mode==1) set_env("VP_FIXPROJ","1");
-    if(mode==2) set_env("VP_NOFIXPROJ","1");
+    mode=argc>1?atoi(argv[1]):0; CHECK(mode>=0&&mode<=5,"mode");
+    fallback_mode=mode%3; extent_on=mode>=3;
+    if(fallback_mode==1) set_env("VP_FIXPROJ","1");
+    if(fallback_mode==2) set_env("VP_NOFIXPROJ","1");
+    if(extent_on) set_env("RSX_VP_CONST_EXTENT","1");
+    extent_oracle();
     s_d3d.vp_vs_n=2; s_d3d.vp_vs[0].uses_c03=0; s_d3d.vp_vs[1].uses_c03=1; s_d3d.vp_uses_c03=1;
+    s_d3d.vp_vs[0].c_extent=40; s_d3d.vp_vs[1].c_extent=200; s_d3d.vp_c_extent=0;   /* vs 7: no known program: the whole bank */
     /* A fresh heap holds anything: neither path may depend on its bytes. */
     memset(heap_a,0xA5,sizeof heap_a); heap_now=heap_a; fill=0xA5; s_d3d.vp_cb_mapped=heap_a;
     memset(&st,0,sizeof st);                         /* rsx_state_init: all zero */
@@ -154,5 +191,6 @@ int main(int argc,char**argv){
     CHECK(total_copied<(size_t)records*RSX_MAX_VERTEX_CONSTANTS*16,"records copy less than the whole bank");
 #endif
     printf("TOTAL mode=%d records=%u copied=%zu\n",mode,records,total_copied);
-    puts("PASS vp_record_cb slot bytes equal the whole-bank reference; copy extent as stated");return 0;
+    puts(extent_on?"PASS vp_record_cb slot bytes: registers of the program extent equal the state; copy is the extent"
+                   :"PASS vp_record_cb slot bytes equal the whole-bank reference; copy extent as stated");return 0;
 }

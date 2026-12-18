@@ -19,13 +19,15 @@ option(PORT_HAVOK_THREADS "Bind the opt-in Havok PPU worker count switch" OFF)
 option(PORT_NATIVE_MEMORY_COPY "Bind the native copy of the lifted memcpy" OFF)
 option(PORT_NATIVE_FRAME_TIME "Bind the measured game step, race countdown and UI step" OFF)
 option(PORT_VEHICLE_STEP_LOG "Bind the vehicle step rate observers" OFF)
-option(PORT_NATIVE_VEHICLE_BATCH "Bind the native vehicle batch shadow verification hooks" OFF)
+option(PORT_NATIVE_VEHICLE_BATCH "Bind the native vehicle batch execution and verification hooks" OFF)
 option(PORT_NATIVE_BIND_AUTO "Bind the native renderer::Technique::BindAutoParams" OFF)
+option(PORT_NATIVE_SHADOW_PASS "Bind the native shadow pass producer hooks of issue 333" OFF)
+option(PORT_NATIVE_POSE_INTERPOLATION "Bind the nine render pose interpolation hooks of issue 333" OFF)
 set(PORT_TARGET_ELF "" CACHE FILEPATH "Original ELF for verified native game binding")
 
 function(motorstorm_bind_world_transforms)
-    if(NOT PORT_VEHICLE_STEP_LOG AND NOT PORT_NATIVE_WORLD_TRANSFORMS AND NOT PORT_NATIVE_JOB_WAIT AND NOT PORT_NATIVE_VISIBILITY AND NOT PORT_NATIVE_PCM_CUBIC AND NOT PORT_NATIVE_PARTICLE_RANDOM AND NOT PORT_NATIVE_PARTICLE_COLLISIONS AND NOT PORT_NATIVE_VEHICLE_UPDATE AND NOT PORT_NATIVE_PARTICLE_KERNEL AND NOT PORT_NATIVE_PVS AND NOT PORT_DEFORMATION_DEPTH_OBSERVER AND NOT PORT_QUEUE_CALL_OBSERVATION AND NOT PORT_NATIVE_MENU_BOOT AND NOT PORT_HAVOK_THREADS AND NOT PORT_NATIVE_VISIBILITY_BATCH AND NOT PORT_NATIVE_MEMORY_COPY AND NOT PORT_NATIVE_FRAME_TIME AND NOT PORT_NATIVE_BIND_AUTO)
-        if(NOT PORT_NATIVE_VEHICLE_BATCH)
+    if(NOT PORT_VEHICLE_STEP_LOG AND NOT PORT_NATIVE_WORLD_TRANSFORMS AND NOT PORT_NATIVE_JOB_WAIT AND NOT PORT_NATIVE_VISIBILITY AND NOT PORT_NATIVE_PCM_CUBIC AND NOT PORT_NATIVE_PARTICLE_RANDOM AND NOT PORT_NATIVE_PARTICLE_COLLISIONS AND NOT PORT_NATIVE_VEHICLE_UPDATE AND NOT PORT_NATIVE_PARTICLE_KERNEL AND NOT PORT_NATIVE_PVS AND NOT PORT_DEFORMATION_DEPTH_OBSERVER AND NOT PORT_QUEUE_CALL_OBSERVATION AND NOT PORT_NATIVE_MENU_BOOT AND NOT PORT_HAVOK_THREADS AND NOT PORT_NATIVE_VISIBILITY_BATCH AND NOT PORT_NATIVE_MEMORY_COPY AND NOT PORT_NATIVE_FRAME_TIME AND NOT PORT_NATIVE_BIND_AUTO AND NOT PORT_NATIVE_SHADOW_PASS)
+        if(NOT PORT_NATIVE_VEHICLE_BATCH AND NOT PORT_NATIVE_POSE_INTERPOLATION)
             return()
         endif()
     endif()
@@ -89,6 +91,15 @@ function(motorstorm_bind_world_transforms)
     endif()
     if(PORT_NATIVE_BIND_AUTO)
         list(APPEND binding_options --native-bind-auto)
+    endif()
+    if(PORT_NATIVE_SHADOW_PASS)
+        list(APPEND binding_options --native-shadow-pass)
+    endif()
+    if(PORT_NATIVE_POSE_INTERPOLATION)
+        if(NOT PORT_NATIVE_FRAME_TIME)
+            message(FATAL_ERROR "Pose interpolation requires PORT_NATIVE_FRAME_TIME")
+        endif()
+        list(APPEND binding_options --pose-interpolation)
     endif()
     if(PORT_QUEUE_CALL_OBSERVATION)
         if(NOT PORT_ENABLE_JOB_CAPTURE)
@@ -193,8 +204,8 @@ function(motorstorm_configure_world_transforms target)
                 COMPILE_OPTIONS "-O2;-ffp-contract=off;-frounding-math")
         endif()
     endif()
-    if(NOT PORT_VEHICLE_STEP_LOG AND NOT PORT_NATIVE_WORLD_TRANSFORMS AND NOT PORT_NATIVE_COMPRESSOR_BLOCK AND NOT PORT_NATIVE_JOB_WAIT AND NOT PORT_NATIVE_VISIBILITY AND NOT PORT_NATIVE_PARTICLE_THRESHOLDS AND NOT PORT_NATIVE_PCM_CUBIC AND NOT PORT_NATIVE_VEHICLE_UPDATE AND NOT PORT_NATIVE_PARTICLE_KERNEL AND NOT PORT_NATIVE_PVS AND NOT PORT_DEFORMATION_DEPTH_OBSERVER AND NOT PORT_QUEUE_CALL_OBSERVATION AND NOT PORT_NATIVE_MENU_BOOT AND NOT PORT_HAVOK_THREADS AND NOT PORT_NATIVE_MEMORY_COPY AND NOT PORT_NATIVE_FRAME_TIME AND NOT PORT_NATIVE_BIND_AUTO)
-        if(NOT PORT_NATIVE_VEHICLE_BATCH)
+    if(NOT PORT_VEHICLE_STEP_LOG AND NOT PORT_NATIVE_WORLD_TRANSFORMS AND NOT PORT_NATIVE_COMPRESSOR_BLOCK AND NOT PORT_NATIVE_JOB_WAIT AND NOT PORT_NATIVE_VISIBILITY AND NOT PORT_NATIVE_PARTICLE_THRESHOLDS AND NOT PORT_NATIVE_PCM_CUBIC AND NOT PORT_NATIVE_VEHICLE_UPDATE AND NOT PORT_NATIVE_PARTICLE_KERNEL AND NOT PORT_NATIVE_PVS AND NOT PORT_DEFORMATION_DEPTH_OBSERVER AND NOT PORT_QUEUE_CALL_OBSERVATION AND NOT PORT_NATIVE_MENU_BOOT AND NOT PORT_HAVOK_THREADS AND NOT PORT_NATIVE_MEMORY_COPY AND NOT PORT_NATIVE_FRAME_TIME AND NOT PORT_NATIVE_BIND_AUTO AND NOT PORT_NATIVE_SHADOW_PASS)
+        if(NOT PORT_NATIVE_VEHICLE_BATCH AND NOT PORT_NATIVE_POSE_INTERPOLATION)
             return()
         endif()
     endif()
@@ -218,6 +229,8 @@ function(motorstorm_configure_world_transforms target)
     endif()
     if(PORT_VEHICLE_STEP_LOG)
         list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/vehicle_step_log.cpp")
+        # MS_UPDATE_PER_TICK: the wrapper of MotorStorm::Update (update_per_tick.h).
+        list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/update_per_tick.cpp")
     endif()
     if(PORT_NATIVE_MEMORY_COPY)
         list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/memory_copy.cpp")
@@ -225,6 +238,34 @@ function(motorstorm_configure_world_transforms target)
     if(PORT_NATIVE_BIND_AUTO)
         list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/bind_auto.cpp")
     endif()
+    if(PORT_NATIVE_POSE_INTERPOLATION)
+        list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/pose_interpolation.cpp")
+    endif()
+    if(PORT_NATIVE_SHADOW_PASS)
+        list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/shadow_pass.cpp")
+        # The consumer of the sideband marker and of the compare queue is in two
+        # units of ps3recomp_runtime. The macro and the include path of the
+        # producer header go to those two units only, so the other units of the
+        # library keep their compile command.
+        set_source_files_properties(
+            "${PS3RECOMP_DIR}/libs/video/cellGcmSys.c" "${PS3RECOMP_DIR}/libs/video/rsx_d3d12_backend.c"
+            TARGET_DIRECTORY ps3recomp_runtime
+            PROPERTIES INCLUDE_DIRECTORIES "${MOTORSTORM_NATIVE_ROOT}/src"
+                        COMPILE_DEFINITIONS "MOTORSTORM_NATIVE_SHADOW_PASS=1")
+    endif()
+    # MS_MAIN_SPLIT: the flip wait mark of cellGcmSys.c includes the header of
+    # src/motorstorm. The macro and the include path go to that unit only, so
+    # the other units of the library keep their compile command. A build of
+    # the runtime without this project compiles the unit without the marks.
+    set_source_files_properties("${PS3RECOMP_DIR}/libs/video/cellGcmSys.c" TARGET_DIRECTORY ps3recomp_runtime
+        PROPERTIES INCLUDE_DIRECTORIES "${MOTORSTORM_NATIVE_ROOT}/src")
+    set_property(SOURCE "${PS3RECOMP_DIR}/libs/video/cellGcmSys.c" TARGET_DIRECTORY ps3recomp_runtime
+        APPEND PROPERTY COMPILE_DEFINITIONS "MOTORSTORM_MAIN_SPLIT=1")
+    # MS_RENDER_SPLIT: the HLE call mark of ppu_hle.cpp includes the same header.
+    set_source_files_properties("${PS3RECOMP_DIR}/runtime/ppu/ppu_hle.cpp" TARGET_DIRECTORY ps3recomp_runtime
+        PROPERTIES INCLUDE_DIRECTORIES "${MOTORSTORM_NATIVE_ROOT}/src")
+    set_property(SOURCE "${PS3RECOMP_DIR}/runtime/ppu/ppu_hle.cpp" TARGET_DIRECTORY ps3recomp_runtime
+        APPEND PROPERTY COMPILE_DEFINITIONS "MOTORSTORM_MAIN_SPLIT=1")
     if(PORT_NATIVE_WORLD_TRANSFORMS)
         list(APPEND baseline_sources "${adapter}" "${cpu}")
         list(APPEND math_sources "${core}")

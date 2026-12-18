@@ -107,6 +107,20 @@ else()
     add_compile_definitions(SPU_FLOAT_FAST=0)
 endif()
 
+# SPU_FLOAT_TRUST_SCOPE selects the trust path of the SPU float fast forms
+# in spu_float_simd.h and spu_helpers.h. The default adds no definition: the
+# headers compile the code before the switch (each call probes MXCSR), and
+# no compile command changes. With 1 this directory defines
+# SPU_FLOAT_TRUST_SCOPE=1: the forms trust the mode of a float scope and
+# skip the probe. The two headers hold always_inline functions, so one
+# program must hold one definition: the directory defines the value before
+# the first include, subdirectory and target, and no target defines its own.
+# The build identity records the value. The switch needs SPU_FLOAT_FAST=1.
+option(PORT_SPU_FLOAT_TRUST_SCOPE "SPU float fast forms trust the mode of a float scope" OFF)
+if(PORT_SPU_FLOAT_TRUST_SCOPE)
+    add_compile_definitions(SPU_FLOAT_TRUST_SCOPE=1)
+endif()
+
 # Prefer Ninja if available
 if(NOT CMAKE_GENERATOR MATCHES "Ninja" AND NOT DEFINED ENV{CMAKE_GENERATOR})
     message(STATUS "Tip: use -G Ninja for faster builds")
@@ -291,6 +305,14 @@ endif()
 # Bind only after both generated source lists exist. Each binding replaces
 # its selected TU; the SPU compile properties below apply to that replacement.
 motorstorm_bind_world_transforms()
+# The GCM sync wait matcher of sys_timer.c (issue 333). The native game
+# binding writes it from the verified original ELF. Attach the include path
+# only to sys_timer.c so other units of ps3recomp_runtime keep their command.
+set_source_files_properties(
+    "${PS3RECOMP_DIR}/runtime/syscalls/sys_timer.c"
+    TARGET_DIRECTORY ps3recomp_runtime
+    PROPERTIES INCLUDE_DIRECTORIES "${CMAKE_BINARY_DIR}/native-world-input"
+)
 add_executable(${PROJECT_NAME}
     src/main.cpp
     src/stubs.cpp

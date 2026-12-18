@@ -8,6 +8,7 @@ step of the TimeMode. The wrapper also stores three 1/30 s words with the time
 of T1 in the frame: frame x the time rate of TimeMode + 0x14, truncated to
 microseconds and stopped at the clamp after the rate. One of them is the
 accelerator ramp of GameVehicleSystem::ApplyInputs (0x651ABC).
+With a 30 Hz world clock the words cover up to eight ticks per frame.
 On a fixed grid (MS_FIXED_STEP) the wrapper writes the time of the frame to
 TimeMode + 0x00, and Timer::Step copies it. The time holds the time rate of
 the mode, in the form of TimeMode::updateValues 0x672CC8: float32 rate x
@@ -3037,6 +3038,230 @@ def value_self_test():
           "rotate forms and proves the allocation idioms")
 
 
+# The physics fidelity test (docs/NATIVE_GAME.md): text mutants of the two
+# headers. Each anchor must be in the header once; a case of the fixture must
+# fail on every mutant.
+PATTERN_HEADER_MUTANTS = (
+    # The list does not cycle: every frame takes its first number.
+    ("pattern-list-not-cycled", "    patternNext() = (patternNext() + 1) % pattern.count;\n", ""),
+    # A 0 in the list plans frames without a tick.
+    ("pattern-zero-accepted", "if (number < 1 || number > maxTicks || p.count == maxTicks * 8)",
+     "if (number > maxTicks || p.count == maxTicks * 8)"),
+    # A value above the cap of the plan.
+    ("pattern-cap-ignored", "if (number < 1 || number > maxTicks || p.count == maxTicks * 8)",
+     "if (number < 1 || number > 99 || p.count == maxTicks * 8)"),
+    # The pattern runs on the measured step too.
+    ("pattern-needs-no-clock",
+     '        if (!wholeTickFrames())\n            throw std::runtime_error("MS_TICK_PATTERN needs '
+     'MS_FRAME_TICKS=1");\n', ""),
+    # The frame time is not the ticks times the tick time.
+    ("pattern-frame-time-of-wall", "    plan.frameUs = patternFrameUs(plan.ticks);\n",
+     "    plan.frameUs = patternFrameUs(plan.ticks) + (planCount() % 2);\n"),
+    # The pattern drops time.
+    ("pattern-drops-time", "    plan.frameUs = patternFrameUs(plan.ticks);\n",
+     "    plan.frameUs = patternFrameUs(plan.ticks);\n    plan.droppedUs = 1;\n"),
+    # The first tick is not one tick of the rate.
+    ("pattern-first-seconds-of-wall", "    plan.firstSeconds = static_cast<float>(rate / hz);\n",
+     "    plan.firstSeconds = static_cast<float>(2 * rate / hz);\n"),
+    # The pattern also runs with the switch off.
+    ("pattern-off-uses-list", "    if (const Pattern* pattern = tickPattern()) {\n",
+     "    static const Pattern off = [] {\n        Pattern p;\n        p.count = 1;\n        p.ticks[0] = 1;\n"
+     '        std::strcpy(p.text, "1");\n        return p;\n    }();\n'
+     "    if (const Pattern* pattern = tickPattern() ? tickPattern() : &off) {\n"),
+    # The switch of the fidelity log is ignored, or the log is always off.
+    ("log-switch-ignored",
+     '        const char* mode = std::getenv("MS_FIDELITY_LOG");\n'
+     '        if (mode && std::strcmp(mode, "0") && std::strcmp(mode, "1"))\n'
+     '            throw std::runtime_error("MS_FIDELITY_LOG must be 0 or 1");\n',
+     '        const char* mode = "1";\n'),
+    ("log-switch-off",
+     '        return mode && std::strcmp(mode, "0") != 0;\n',
+     "        return false;\n"),
+    # Every plan prints the pattern line.
+    ("pattern-line-every-plan",
+     '    if (const Pattern* pattern = tickPattern()) {\n        if (planCount() == 1)\n',
+     '    if (const Pattern* pattern = tickPattern()) {\n        if (planCount())\n'),
+)
+PLAN_CLOCK_LINES = [
+    # The first read comes before the first plan of the list: no clock yet.
+    "plan frame 1 a: off",
+    # Three menu frames: the plan counts its frames, no race.
+    "plan frame 1 b: f=1 r=0 k=-1 c=-1",
+    "plan frame 2 a: f=1 r=0 k=-1 c=-1",
+    "plan frame 2 b: f=2 r=0 k=-1 c=-1",
+    "plan frame 3 a: f=2 r=0 k=-1 c=-1",
+    "plan frame 3 b: f=3 r=0 k=-1 c=-1",
+    "plan frame 4 a: f=3 r=0 k=-1 c=-1",
+    # The start frame: the Havok entry counts the first tick of the countdown.
+    "plan frame 4 b: f=4 r=1 k=-1 c=1",
+    "plan frame 5 a: f=4 r=1 k=-1 c=1",
+    "plan frame 5 b: f=5 r=1 k=-1 c=2",
+    "plan frame 6 a: f=5 r=1 k=-1 c=2",
+    "plan frame 6 b: f=6 r=1 k=-1 c=3",
+    "plan frame 7 a: f=6 r=1 k=-1 c=3",
+    "plan frame 7 b: f=7 r=1 k=-1 c=4",
+    "plan frame 8 a: f=7 r=1 k=-1 c=4",
+    "plan frame 8 b: f=8 r=1 k=-1 c=5",
+    "plan frame 9 a: f=8 r=1 k=-1 c=5",
+    "plan frame 9 b: f=9 r=1 k=-1 c=6",
+    # The end frame: the counter of the race starts at 0, the entry counts one.
+    "plan frame 10 a: f=9 r=1 k=-1 c=6",
+    "plan frame 10 b: f=10 r=1 k=1 c=-1",
+    "plan frame 11 a: f=10 r=1 k=1 c=-1",
+    "plan frame 11 b: f=11 r=1 k=2 c=-1",
+    "plan frame 12 a: f=11 r=1 k=2 c=-1",
+    "plan frame 12 b: f=12 r=1 k=3 c=-1",
+    # The restart: the second countdown belongs to race 2.
+    "plan frame 13 a: f=12 r=1 k=3 c=-1",
+    "plan frame 13 b: f=13 r=2 k=-1 c=1",
+    "plan frame 14 a: f=13 r=2 k=-1 c=1",
+    "plan frame 14 b: f=14 r=2 k=-1 c=2",
+    "plan frame 15 a: f=14 r=2 k=-1 c=2",
+    "plan frame 15 b: f=15 r=2 k=-1 c=3",
+    "plan frame 16 a: f=15 r=2 k=-1 c=3",
+    "plan frame 16 b: f=16 r=2 k=-1 c=4",
+    "plan frame 17 a: f=16 r=2 k=-1 c=4",
+    "plan frame 17 b: f=17 r=2 k=-1 c=5",
+    "plan frame 18 a: f=17 r=2 k=-1 c=5",
+    "plan frame 18 b: f=18 r=2 k=-1 c=6",
+    "plan frame 19 a: f=18 r=2 k=-1 c=6",
+    "plan frame 19 b: f=19 r=2 k=1 c=-1",
+    "plan clock variant 0: 19 frames, 38 readings",
+]
+PLAN_CLOCK_OFF_LINES = [f"plan frame {frame} {point}: off" for frame in range(1, 20) for point in "ab"]
+# The measured plan (no MS_TICK_PATTERN): the fixture takes frames of 25000 us
+# and 70000 us. The plan of each frame, and the reading after the Havok entry
+# of each frame (f, r, k, c). The first frame plans no tick and turns the clock
+# on. The start frame of a countdown plans two ticks and counts one; the frame
+# after it counts two, so c moves from 1 to 3. A frame without a tick holds c.
+PLAN_CLOCK_MEASURED_PLAN = [0, 1, 1, 2, 1, 0, 1, 1, 1, 0, 1, 1, 2, 1, 0, 1, 1, 1, 0]
+PLAN_CLOCK_MEASURED_AFTER = [
+    (1, 0, -1, -1), (2, 0, -1, -1), (3, 0, -1, -1),
+    (4, 1, -1, 1), (5, 1, -1, 3), (6, 1, -1, 4), (7, 1, -1, 4), (8, 1, -1, 5),
+    (9, 1, -1, 6),
+    (10, 1, 1, -1), (11, 1, 1, -1), (12, 1, 2, -1),
+    (13, 2, -1, 1), (14, 2, -1, 3), (15, 2, -1, 4), (16, 2, -1, 4), (17, 2, -1, 5),
+    (18, 2, -1, 6), (19, 2, 1, -1),
+]
+    # The reading before the plan of frame n + 1 equals the reading after
+    # the Havok entry of frame n.
+PLAN_CLOCK_MEASURED_LINES = ["plan frame 1 a: off"] + [
+    line
+    for frame, (f, r, k, c) in enumerate(PLAN_CLOCK_MEASURED_AFTER, start=1)
+    for line in ((f"plan frame {frame} b: f={f} r={r} k={k} c={c}",
+                  f"plan frame {frame + 1} a: f={f} r={r} k={k} c={c}") if frame < 19 else
+                 (f"plan frame {frame} b: f={f} r={r} k={k} c={c}",))
+] + ["plan clock variant 2: 19 frames, 38 readings "
+      + " ".join(str(ticks) for ticks in PLAN_CLOCK_MEASURED_PLAN)]
+FIDELITY_HEADER_MUTANTS = (
+    # The id of a vehicle is not in the hash.
+    ("fidelity-hash-skips-vehicle-id", "        fnv(h, &s.vehicles[i].id, sizeof s.vehicles[i].id);\n", ""),
+    # Fewer digits: the compare of two runs is not exact.
+    ("fidelity-six-digits", "qw=%.9g ", "qw=%.6g "),
+    # Every orientation is the identity.
+    ("fidelity-orientation-identity", "    const auto m = [rotation](unsigned row, unsigned column) { return rotation[3 * column + row]; };",
+     "    const auto m = [rotation](unsigned row, unsigned column) {\n"
+     "        return rotation[3 * column + row] == 12345.0f ? 0.0f : (row == column ? 1.0f : 0.0f);\n    };"),
+    # The last vehicle is not in the line block.
+    ("fidelity-last-vehicle-dropped",
+     "    for (unsigned i = 0; i < s.vehicleCount && i < maxVehicles; ++i) {\n        const Vehicle& v = s.vehicles[i];",
+     "    for (unsigned i = 0; i + 1 < s.vehicleCount && i < maxVehicles; ++i) {\n        const Vehicle& v = s.vehicles[i];"),
+    # The camera line is not printed.
+    ("fidelity-camera-line-dropped",
+     '    if (s.camera) {\n        add(std::snprintf(out + used, size - used,\n                          "[fidc] k=%llu',
+     '    if (!s.camera) {\n        add(std::snprintf(out + used, size - used,\n                          "[fidc] k=%llu'),
+)
+
+
+def fidelity_fixtures(out, env, compiler, msvc, include):
+    """The two fixtures of the physics fidelity test:
+    scripts/fixtures/physics_pattern.cpp with physics_clock.h (MS_TICK_PATTERN)
+    and scripts/fixtures/fidelity_log.cpp with fidelity_log.h (the lines of
+    MS_FIDELITY_LOG). Each runs with the source header, then with one text
+    mutant of the header at a time. The copy of the header lies in a directory
+    that the include path names before src/motorstorm. Returns the names of
+    the rejected mutants."""
+    import struct
+
+    def f32(value):
+        return struct.unpack("<f", struct.pack("<f", value))[0]
+
+    def fnv(data):
+        h = 0xcbf29ce484222325
+        for byte in data:
+            h = ((h ^ byte) * 0x100000001b3) & 0xFFFFFFFFFFFFFFFF
+        return h
+
+    def words(*values):
+        return b"".join(struct.pack("<f", value) for value in values)
+
+    # The sample of authored() of the fidelity fixture, as the header hashes it.
+    expected = fnv(struct.pack("<I", 0x00F0C0FF) + words(0.1, -1234.5, 0.0) + words(0, 0, 0, f32(1 / 3))
+                   + words(0, 0, 12.5) + words(0, 0, 0)
+                   + struct.pack("<I", 0x00F0C100) + words(0, 0, 0) + words(0, 0, 0, 0) + words(0, 0, 0)
+                   + words(-0.03125, 0, 0)
+                   + struct.pack("<I", 0x00F0C0FF) + struct.pack("<I", 0x01020304)
+                   + words(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1.5)
+                   + words(f32(100 / 3), 0, 0) + words(0, -1, 0))
+
+    def flags(directories, sources, exe, work):
+        if msvc:
+            return [compiler, "/nologo", "/std:c++17", "/EHsc", "/W4", "/WX", "/D_CRT_SECURE_NO_WARNINGS",
+                    *(f"/I{d}" for d in directories), *map(str, sources), f"/Fe:{exe}", f"/Fo{work}{os.sep}"]
+        return [compiler, "-std=c++17", "-Wall", "-Wextra", "-Werror",
+                *(part for d in directories for part in ("-I", str(d))), *map(str, sources), "-o", str(exe)]
+
+    def build(work, directories, sources):
+        work.mkdir(parents=True, exist_ok=True)
+        exe = work / ("fixture.exe" if os.name == "nt" else "fixture")
+        built = subprocess.run(flags(directories, sources, exe, work), env=env, capture_output=True, text=True)
+        (work / "build.log").write_text(built.stdout + built.stderr, encoding="utf-8")
+        assert built.returncode == 0, f"{work.name}: {built.stdout + built.stderr}"
+        return exe
+
+    def failures(exe, cases):
+        bad = []
+        for name, arguments, accepts in cases:
+            run = subprocess.run([str(exe), name, *arguments], env=env, capture_output=True, text=True,
+                                 timeout=120)
+            if not accepts(run.returncode, run.stdout, run.stderr):
+                bad.append(name)
+        return bad
+
+    def ok(code, stdout, stderr):
+        return code == 0 and " ok\n" in stdout
+
+    def one_line(code, stdout, stderr):
+        return code == 0 and stderr.count("[physics] pattern=1,1,1,2") == 1
+
+    def mutant(text, name, before, after):
+        assert text.count(before) == 1, f"anchor of {name}: {text.count(before)} in the header"
+        return text.replace(before, after)
+
+    rejected = []
+    for fixture, header, mutants, cases in (
+        ("fidelity_log.cpp", "motorstorm/fidelity_log.h", FIDELITY_HEADER_MUTANTS,
+         [(name, [f"{expected:016x}"] if name == "hash" else [], ok)
+          for name in ("fields", "hash", "count", "quaternion", "buffer")]),
+        ("physics_pattern.cpp", "physics_clock.h", PATTERN_HEADER_MUTANTS,
+         [(name, [], one_line if name == "line" else ok)
+          for name in ("one", "cycle", "switch-off", "zero", "nine", "needs-clock", "line",
+                       "log-on", "log-off")]),
+    ):
+        text = (include / Path(header).name).read_text(encoding="utf-8")
+        for name, before, after in [(None, None, None), *mutants]:
+            work = out / Path(fixture).stem / ("source" if name is None else name)
+            copy = work / header
+            copy.parent.mkdir(parents=True, exist_ok=True)
+            copy.write_text(text if name is None else mutant(text, name, before, after), encoding="utf-8")
+            exe = build(work, [work, include], [ROOT / "scripts/fixtures" / fixture])
+            bad = failures(exe, cases)
+            assert bad if name else not bad, f"{fixture} {name}: fails {bad}"
+            if name:
+                rejected.append(name)
+    return rejected
+
+
 def main():
     parser = argparse.ArgumentParser(description="Check the frame-time natives and their eight time words.")
     parser.add_argument("--elf", type=Path,
@@ -3087,6 +3312,8 @@ def main():
                 "/WX",
                 "/D_CRT_SECURE_NO_WARNINGS",
                 f"/I{out}",
+                f"/I{native.parent}",
+                f"/I{ROOT / 'vendor/ps3recomp/include'}",
                 *(f"/D{name}" for name in define),
                 str(source),
                 str(fixture),
@@ -3101,19 +3328,25 @@ def main():
                 "-Werror",
                 "-I",
                 str(out),
+                "-I",
+                str(native.parent),
                 *(f"-D{name}" for name in define),
                 str(source),
                 str(fixture),
+                "-I",
+                str(ROOT / "vendor/ps3recomp/include"),
                 "-o",
                 str(exe),
             ]
         return [compiler, *flags]
 
-    on = dict(env, MS_FRAME_TIME="1")
+    on = dict(env, MS_FRAME_TIME="1", MS_PHYSICS_HZ="0")
     on.pop("MS_FIXED_STEP", None)
+    on.pop("MS_FRAME_TICKS", None)
     on.pop("MS_VEHICLE_SUBSTEPS", None)
     on.pop("MS_DYNAMIC_FPS", None)
     on.pop("MS_VEHICLE_SUBSTEP_UNCAP", None)
+    on.pop("MS_TICK_PATTERN", None)
     # The death cam switch and log of frame_time.cpp have their own check.
     for name in ("MS_DEATH_CAM_LOG", "MS_DEATH_CAM_SLOWMO"):
         on.pop(name, None)
@@ -3127,9 +3360,14 @@ def main():
             [],
             (
                 ("countdown", on),
+                # MS_RNG_PIN_AT_COUNTDOWN: the seed at the countdown start.
+                ("rng-pin", dict(on, MS_RNG_PIN_AT_COUNTDOWN="1")),
+                ("rng-pin-off", on),
                 ("transitions", on),
                 ("frame-time", on),
                 ("step", on),
+                # One clock for all without the physics clock: no effect.
+                ("step", dict(on, MS_FRAME_TICKS="1")),
                 ("original", base),
             ),
         ),
@@ -3159,6 +3397,54 @@ def main():
                 ("substeps-off", dict(on, MS_DYNAMIC_FPS="1", MS_VEHICLE_SUBSTEPS="0")),
                 ("substep-uncap-off", dict(on, MS_DYNAMIC_FPS="1", MS_VEHICLE_SUBSTEP_UNCAP="0")),
                 ("scale", on),
+                # MS_FRAME_TICKS=0 with the clock: T1 holds the measured time and
+                # the Havok wrapper owns its accumulator, the step of before.
+                ("world-clock", dict(measured, MS_PHYSICS_HZ="30", MS_FRAME_TICKS="0")),
+                # One clock for all: whole ticks of 1/30 s in T1 and in Havok. An
+                # unset MS_FRAME_TICKS is 1 with the clock.
+                ("whole-ticks", dict(measured, MS_PHYSICS_HZ="30")),
+                ("whole-ticks-one", dict(measured, MS_PHYSICS_HZ="30", MS_FRAME_TICKS="1")),
+                # The time rate of the mode scales the step of T1, or the
+                # switch holds the rate at 1.0.
+                ("whole-ticks-slowmo",
+                 dict(measured, MS_PHYSICS_HZ="30", MS_FRAME_TICKS="1", MS_DEATH_CAM_SLOWMO="1")),
+                ("whole-ticks-slowmo-off",
+                 dict(measured, MS_PHYSICS_HZ="30", MS_FRAME_TICKS="1", MS_DEATH_CAM_SLOWMO="0")),
+                # The countdown with MS_TICK_PATTERN: the timer of the game flow
+                # manager takes the time of the plan, so the countdown ends
+                # after a fixed number of calls and ticks for each wall time of
+                # a frame. Without the pattern the countdown keeps the measured
+                # time and the same stores.
+                ("countdown-pattern",
+                 dict(measured, MS_PHYSICS_HZ="30", MS_FRAME_TICKS="1", MS_TICK_PATTERN="1")),
+                ("countdown-pattern-list",
+                 dict(measured, MS_PHYSICS_HZ="30", MS_FRAME_TICKS="1", MS_TICK_PATTERN="1,2")),
+                ("countdown-measured", dict(measured, MS_PHYSICS_HZ="30", MS_FRAME_TICKS="1")),
+                # The plan clock of the pad (PAD_SCRIPT_CLOCK=plan): on from
+                # the first planned frame, with the pattern of the list and
+                # with the measured plan (no pattern), with the fidelity log;
+                # off without the log, without the wrappers and without a plan
+                # of the frames (MS_FRAME_TICKS=0).
+                ("plan-clock", dict(measured, MS_PHYSICS_HZ="30", MS_FRAME_TICKS="1",
+                                   MS_TICK_PATTERN="1", MS_FIDELITY_LOG="1")),
+                ("plan-clock-measured", dict(measured, MS_PHYSICS_HZ="30", MS_FRAME_TICKS="1",
+                                            MS_FIDELITY_LOG="1")),
+                ("plan-clock-log-off", dict(measured, MS_PHYSICS_HZ="30", MS_FRAME_TICKS="1",
+                                           MS_TICK_PATTERN="1")),
+                ("plan-clock-no-plan", dict(measured, MS_PHYSICS_HZ="30", MS_FRAME_TICKS="0",
+                                           MS_FIDELITY_LOG="1")),
+                # MS_FRAME_TIME=0 cannot run with MS_PHYSICS_HZ=30 (the guard of the
+                # wrapper), so the base arm keeps the clock of the measured time.
+                ("plan-clock-base", dict(base, MS_FRAME_TICKS="1",
+                                       MS_TICK_PATTERN="1", MS_FIDELITY_LOG="1")),
+                ("plan-clock-log-off", dict(measured, MS_PHYSICS_HZ="30", MS_FRAME_TICKS="1",
+                                           MS_TICK_PATTERN="1")),
+                ("plan-clock-measured", dict(measured, MS_PHYSICS_HZ="30", MS_FRAME_TICKS="1",
+                                            MS_FIDELITY_LOG="1")),
+                # MS_FRAME_TIME=0 cannot run with MS_PHYSICS_HZ=30 (the guard of the
+                # wrapper), so the base arm keeps the clock of the measured time.
+                ("plan-clock-base", dict(base, MS_FRAME_TICKS="1",
+                                       MS_TICK_PATTERN="1", MS_FIDELITY_LOG="1")),
             ),
         ),
     }
@@ -3216,22 +3502,53 @@ def main():
         [str(executable("native", "clock")), "countdown"], env=unset, capture_output=True
     ).returncode == 0
     clock = [str(executable("native", "clock")), "countdown"]
-    invalid_env = dict(env, MS_FRAME_TIME="1")
+    invalid_env = dict(on)
     fake = [str(executable("native", "fake-clock")), "t1-no-log", str(out / "invalid.stderr")]
+    rng = [str(executable("native", "clock")), "rng-pin"]
+    whole = [str(executable("native", "fake-clock")), "whole-ticks"]
     # MS_VEHICLE_SUBSTEPS throws on a value that is not 0 or 8: the run stops
     # with the name of the switch.
     for name, value, arguments, message in (
         ("MS_FRAME_TIME", "invalid", clock, "must be 0 or 1"),
+        # The value is read with the physics clock off too: an unset value is 1
+        # only with the clock.
+        ("MS_FRAME_TICKS", "invalid", whole, "must be 0 or 1"),
         ("MS_FRAME_TIME_LOG", "invalid", fake, "must be 0 or 1"),
         ("MS_VEHICLE_SUBSTEPS", "7", fake, "must be 0 or 8"),
         ("MS_DYNAMIC_FPS", "2", fake, "must be 0 or 1"),
         ("MS_VEHICLE_SUBSTEP_UNCAP", "2", fake, "must be 0 or 1"),
+        ("MS_RNG_PIN_AT_COUNTDOWN", "2", rng, "must be 0 or 1"),
     ):
         invalid = subprocess.run(
             arguments, env=dict(invalid_env, **{name: value}), capture_output=True
         )
         assert invalid.returncode != 0 and f"{name} {message}".encode() in invalid.stdout
+    for name, value in (("MS_VEHICLE_SUBSTEPS", "8"), ("MS_VEHICLE_SUBSTEP_UNCAP", "1"),
+                        ("MS_FIXED_STEP", "60"), ("MS_DYNAMIC_FPS", "1"), ("MS_FRAME_TIME", "0")):
+        conflict = subprocess.run(
+            [str(executable("native", "fake-clock")), "world-clock"],
+            env=dict(on, MS_PHYSICS_HZ="30", **{name: value}), capture_output=True)
+        assert conflict.returncode != 0 and b"MS_PHYSICS_HZ requires" in conflict.stdout, name
     original = native.read_text(encoding="utf-8")
+    # The plan clock of the pad: the lines of the frames of the fixture.
+    plan = next(case for case in results if case["mode"] == "plan-clock")
+    assert plan["stdout"].split("PASS native frame time")[0].splitlines() == PLAN_CLOCK_LINES, plan["stdout"]
+    assert "[dt5] rng pin" not in plan["stderr"], plan["stderr"]
+    # The measured plan (no pattern) turns the clock on from its first planned
+    # frame: every field has a value there.
+    plan_measured = next(case for case in results if case["mode"] == "plan-clock-measured")
+    assert plan_measured["stdout"].split("PASS native frame time")[0].splitlines() == (
+        PLAN_CLOCK_MEASURED_LINES), plan_measured["stdout"]
+    for mode in ("plan-clock-log-off", "plan-clock-no-plan", "plan-clock-base"):
+        off = next(case for case in results if case["mode"] == mode)["stdout"]
+        lines = off.split("PASS native frame time")[0].splitlines()
+        assert lines[:-1] == PLAN_CLOCK_OFF_LINES and lines[-1].startswith("plan clock variant"), (
+            mode, off)
+    pin = next(case for case in results if case["mode"] == "rng-pin")["stderr"]
+    seed = f"{79800000:016X}"
+    assert pin.count(f"[dt5] rng pin race=1 seed={seed}") == 1, pin
+    assert pin.count(f"[dt5] rng pin race=2 seed={seed}") == 1, pin
+    assert "[dt5] rng pin" not in next(case for case in results if case["mode"] == "rng-pin-off")["stderr"]
     # Each mutant must fail one case of its build.
     mutations = {
         "no-start-frame": (
@@ -3509,22 +3826,24 @@ def main():
         "second-word-rate-after-clamp": (
             "fake-clock",
             "    const auto t1Us =\n"
-            "        static_cast<std::int64_t>(static_cast<double>(rate) * static_cast<double>(frameUs));\n"
+            "        static_cast<std::int64_t>(static_cast<double>(rate) * static_cast<double>(t1FrameUs));\n"
             "    const float t1 = std::min(static_cast<float>(static_cast<double>(t1Us) * 1e-6), clamp);",
-            "    const float t1 = frame * rate;",
+            "    const float t1Frame =\n"
+            "        std::min(static_cast<float>(static_cast<double>(t1FrameUs) * 1e-6), clamp);\n"
+            "    const float t1 = t1Frame * rate;",
         ),
         "second-word-without-truncation": (
             "fake-clock",
             "    const auto t1Us =\n"
-            "        static_cast<std::int64_t>(static_cast<double>(rate) * static_cast<double>(frameUs));\n"
+            "        static_cast<std::int64_t>(static_cast<double>(rate) * static_cast<double>(t1FrameUs));\n"
             "    const float t1 = std::min(static_cast<float>(static_cast<double>(t1Us) * 1e-6), clamp);",
             "    const float t1 = std::min(\n"
-            "        static_cast<float>(static_cast<double>(rate) * static_cast<double>(frameUs) * 1e-6), clamp);",
+            "        static_cast<float>(static_cast<double>(rate) * static_cast<double>(t1FrameUs) * 1e-6), clamp);",
         ),
         "fixed-step-words-one-step": (
             "fake-clock",
-            "writeFrameWords(steps * grid->stepUs, mode, rate);",
-            "writeFrameWords(grid->stepUs, mode, rate);",
+            "writeFrameWords(steps * grid->stepUs, steps * grid->stepUs, mode, rate);",
+            "writeFrameWords(grid->stepUs, grid->stepUs, mode, rate);",
         ),
         # The time of the frame on a grid holds the time rate, as the fixed
         # step of TimeMode::updateValues 0x672CC8 does. The rows at the rates
@@ -3532,8 +3851,8 @@ def main():
         # 11666.
         "fixed-step-words-without-rate": (
             "fake-clock",
-            "writeFrameWords(steps * grid->stepUs, mode, rate);",
-            "writeFrameWords(steps * grid->stepUs, mode, 1.0f);",
+            "writeFrameWords(steps * grid->stepUs, steps * grid->stepUs, mode, rate);",
+            "writeFrameWords(steps * grid->stepUs, steps * grid->stepUs, mode, 1.0f);",
         ),
         # The zero factor keeps stepRate in use: the build stops on an unused
         # variable.
@@ -3557,8 +3876,8 @@ def main():
         ),
         "fixed-step-slowmo-entry-rate": (
             "fake-clock",
-            "        stepRate = rateOf(mode);",
-            "        stepRate = rate;",
+            "        stepRate = rateOf(mode);\n    }\n    // Timer::Step 0x673778 copies",
+            "        stepRate = rate;\n    }\n    // Timer::Step 0x673778 copies",
         ),
         # The accelerator ramp word on its own: the fixture reads it with the
         # other 1/30 s words and counts the frames of the ramp on the fixed
@@ -3579,8 +3898,8 @@ def main():
         # for the ramp word alone gives three different words.
         "ramp-word-fixed-step-rate-twice": (
             "fake-clock",
-            "writeFrameWords(steps * grid->stepUs, mode, rate);",
-            "writeFrameWords(steps * grid->stepUs, mode, rate);\n"
+            "writeFrameWords(steps * grid->stepUs, steps * grid->stepUs, mode, rate);",
+            "writeFrameWords(steps * grid->stepUs, steps * grid->stepUs, mode, rate);\n"
             "        if (rate != 1.0f) {\n"
             "            const float scaled = std::min(\n"
             "                static_cast<float>(static_cast<double>(rate) *\n"
@@ -3695,12 +4014,16 @@ def main():
         "pause-skips-frame-words": (
             "fake-clock",
             "        accumulatorUs = 0;\n"
+            "        if (wholeTicks)\n"
+            "            physics_clock::resetFrame();\n"
             "        if (lastValid) {\n"
             "            const auto frameUs =\n"
             "                std::chrono::duration_cast<std::chrono::microseconds>(now - last).count();\n"
-            "            writeFrameWords(frameUs, mode, rate);\n"
+            "            writeFrameWords(frameUs, frameUs, mode, rate);\n"
             "        }\n",
             "        accumulatorUs = 0;\n"
+            "        if (wholeTicks)\n"
+            "            physics_clock::resetFrame();\n"
             "        if (lastValid) {\n"
             "            const auto frameUs =\n"
             "                std::chrono::duration_cast<std::chrono::microseconds>(now - last).count();\n"
@@ -3716,6 +4039,207 @@ def main():
             "                     mode);\n"
             "        return dynamicFps() ? &kFixedGrids[1] : static_cast<const FixedGrid*>(nullptr);",
         ),
+        # One clock for all (MS_FRAME_TICKS=1): the five ticker words keep the
+        # measured step, the words of T1 take the time of the ticks, T1 steps
+        # by that time, the mode is measured again after the call, and a pause
+        # clears the clock.
+        "whole-ticks-ticker-words-follow-ticks": (
+            "fake-clock",
+            "writeFrameWords(frameUs, plan.frameUs, mode, stepRate);",
+            "writeFrameWords(plan.frameUs, plan.frameUs, mode, stepRate);",
+        ),
+        "whole-ticks-t1-words-follow-wall": (
+            "fake-clock",
+            "writeFrameWords(frameUs, plan.frameUs, mode, stepRate);",
+            "writeFrameWords(frameUs, frameUs, mode, stepRate);",
+        ),
+        "whole-ticks-other-t1-step": (
+            "fake-clock",
+            "fixedStepUs(plan.frameUs, stepRate)",
+            "fixedStepUs(plan.frameUs + 1000, stepRate)",
+        ),
+        "whole-ticks-no-pause-reset": (
+            "fake-clock",
+            "        if (wholeTicks)\n            physics_clock::resetFrame();\n",
+            "",
+        ),
+        "whole-ticks-step-mode-stays-fixed": (
+            "fake-clock",
+            "            // plan (motorstorm_countdown_time).\n"
+            "            forceMeasuredStep(mode);\n",
+            "            // plan (motorstorm_countdown_time).\n",
+        ),
+        # The countdown with MS_TICK_PATTERN: the timer of the game flow
+        # manager takes the time of the plan, only with the pattern, after
+        # the call, not while the timer is paused, not before the first plan
+        # of the thread, with the time rate of the mode, and the list of the
+        # pattern starts again at the start of the countdown.
+        "countdown-plan-time-removed": (
+            "fake-clock",
+            "    vm_write64(self + kTimerTotal, static_cast<std::uint64_t>(total - step + plan));\n"
+            "    vm_write64(self + kFlowTimerStep, static_cast<std::uint64_t>(plan));\n",
+            "    vm_write64(self + kTimerTotal, static_cast<std::uint64_t>(total));\n"
+            "    vm_write64(self + kFlowTimerStep, static_cast<std::uint64_t>(step));\n",
+        ),
+        "countdown-plan-time-without-pattern": (
+            "fake-clock",
+            "physics_clock::wholeTickFrames() && physics_clock::tickPattern() != nullptr",
+            "true",
+        ),
+        "countdown-plan-time-before-call": (
+            "fake-clock",
+            "    game_original_game_flow_update(context);\n"
+            "    // With MS_TICK_PATTERN the timer of the manager takes the time of the plan\n"
+            "    // of the frame: the countdown ends after a fixed number of ticks.\n"
+            "    const bool pattern = patternTime();\n"
+            "    if (pattern) planTime(self);\n",
+            "    if (patternTime()) planTime(self);\n"
+            "    game_original_game_flow_update(context);\n"
+            "    // With MS_TICK_PATTERN the timer of the manager takes the time of the plan\n"
+            "    // of the frame: the countdown ends after a fixed number of ticks.\n"
+            "    const bool pattern = patternTime();\n",
+        ),
+        "countdown-plan-time-paused": (
+            "fake-clock",
+            "    if (vm_read8(self + kFlowTimerPaused)) return;\n",
+            "    if (vm_read8(self + kFlowTimerPaused) == 0xFF) return;\n",
+        ),
+        "countdown-plan-time-first-plan": (
+            "fake-clock",
+            "    if (plan <= 0) return;\n",
+            "",
+        ),
+        "countdown-plan-time-ignores-rate": (
+            "fake-clock",
+            "rateOf(self + kFlowMode)",
+            "rateOf(self + kFlowMode) * 0.5f + 0.5f",
+        ),
+        "countdown-pattern-list-not-reset": (
+            "fake-clock",
+            "        if (pattern) physics_clock::patternNext() = 0;\n",
+            "",
+        ),
+        # The plan clock of the pad and the seed pin at the countdown start.
+        "plan-clock-race-not-counted": (
+            "fake-clock",
+            "        planRace.fetch_add(1, relaxed);\n",
+            "",
+        ),
+        "plan-clock-countdown-start-not-stored": (
+            "fake-clock",
+            "        countdownStartTick.store(\n"
+            "            static_cast<std::int64_t>(physics_clock::fidelityTick().load(relaxed)));\n",
+            "",
+        ),
+        "plan-clock-countdown-end-not-cleared": (
+            "fake-clock",
+            "        countdownStartTick.store(-1);\n",
+            "",
+        ),
+        "plan-clock-frame-count-double": (
+            "fake-clock",
+            "            planFrames.fetch_add(1, relaxed);\n",
+            "            planFrames.fetch_add(2, relaxed);\n",
+        ),
+        # The clock is on from the first planned frame, with a pattern and
+        # with the measured plan: not before the first plan, not from the second.
+        "plan-clock-ready-before-plan": (
+            "fake-clock",
+            "        const bool timed = lastValid;\n",
+            "        const bool timed = lastValid;\n"
+            "        planClockReady.store(true, relaxed);\n",
+        ),
+        "plan-clock-ready-after-second-plan": (
+            "fake-clock",
+            "            planClockReady.store(true, relaxed);\n",
+            "            if (planFrames.load(relaxed) > 1) planClockReady.store(true, relaxed);\n",
+        ),
+        # Not only with a pattern, and not only without one.
+        "plan-clock-needs-pattern": (
+            "fake-clock",
+            "            planClockReady.store(true, relaxed);\n",
+            "            if (physics_clock::tickPattern()) planClockReady.store(true, relaxed);\n",
+        ),
+        "plan-clock-needs-measured-plan": (
+            "fake-clock",
+            "            planClockReady.store(true, relaxed);\n",
+            "            if (!physics_clock::tickPattern()) planClockReady.store(true, relaxed);\n",
+        ),
+        # MS_FRAME_TICKS=0 plans no frame: the clock stays off there.
+        "plan-clock-arms-without-a-plan": (
+            "fake-clock",
+            "        if (deathCamLogging())\n            logDeathCam();\n        return;\n    }\n"
+            "    const auto globals = vm_read32(vm_read32(kGlobalVarsPointerSlot));\n",
+            "        if (deathCamLogging())\n            logDeathCam();\n"
+            "        planClockReady.store(true, relaxed);\n        return;\n    }\n"
+            "    const auto globals = vm_read32(vm_read32(kGlobalVarsPointerSlot));\n",
+        ),
+        # The frame counter of the plan has a value with the measured plan too.
+        "plan-clock-frames-only-with-pattern": (
+            "fake-clock",
+            "            planFrames.fetch_add(1, relaxed);\n",
+            "            if (physics_clock::tickPattern()) planFrames.fetch_add(1, relaxed);\n",
+        ),
+        "plan-clock-needs-no-log": (
+            "fake-clock",
+            "    if (!planClockReady.load(relaxed) || !physics_clock::fidelityLogOn()) return -1;\n",
+            "    if (!planClockReady.load(relaxed)) return -1;\n",
+        ),
+        "plan-clock-tick-before-first-race": (
+            "fake-clock",
+            "    out->race_tick = start < 0 && race > 0 ? tick : -1;\n",
+            "    out->race_tick = start < 0 ? tick : -1;\n",
+        ),
+        "plan-clock-countdown-tick-off-by-one": (
+            "fake-clock",
+            "    out->countdown_tick = start < 0 ? -1 : tick - start;\n",
+            "    out->countdown_tick = start < 0 ? -1 : tick - start + 1;\n",
+        ),
+        "plan-clock-frame-of-nothing": (
+            "fake-clock",
+            "    out->frame = static_cast<long long>(planFrames.load(relaxed));\n",
+            "    out->frame = static_cast<long long>(planFrames.load(relaxed)) + planRace.load(relaxed);\n",
+        ),
+        # The seed pin at the countdown start.
+        "rng-pin-words-swapped": (
+            "clock",
+            "    context->gpr[3] = kSeedPinBase & 0xFFFFFFFFull;\n"
+            "    context->gpr[4] = kSeedPinBase >> 32;\n",
+            "    context->gpr[3] = kSeedPinBase >> 32;\n"
+            "    context->gpr[4] = kSeedPinBase & 0xFFFFFFFFull;\n",
+        ),
+        "rng-pin-other-seed": (
+            "clock",
+            "constexpr std::uint64_t kSeedPinBase = 79800000ull;\n",
+            "constexpr std::uint64_t kSeedPinBase = 79800001ull;\n",
+        ),
+        # The TOC of the caller is not that of the game.
+        "rng-pin-toc-of-caller": (
+            "clock",
+            "    context->gpr[2] = 0xE8A6C0ull;\n",
+            "",
+        ),
+        "rng-pin-toc-not-restored": (
+            "clock",
+            "    context->gpr[2] = saved[0];\n",
+            "",
+        ),
+        # The lifted caller reads its object through r3 after the call.
+        "rng-pin-args-not-restored": (
+            "clock",
+            "    context->gpr[3] = saved[1];\n"
+            "    context->gpr[4] = saved[2];\n"
+            "    context->gpr[9] = saved[3];\n",
+            "",
+        ),
+        "rng-pin-switch-ignored": (
+            "clock",
+            "            throw std::runtime_error(\"MS_RNG_PIN_AT_COUNTDOWN must be 0 or 1\");\n"
+            "        return mode && std::strcmp(mode, \"0\") != 0;\n",
+            "            throw std::runtime_error(\"MS_RNG_PIN_AT_COUNTDOWN must be 0 or 1\");\n"
+            "        (void)mode;\n"
+            "        return true;\n",
+        ),
     }
     rejected = []
     for name, (variant, before, after) in mutations.items():
@@ -3725,13 +4249,50 @@ def main():
         failures, _, _ = check(mutant, variant, name)
         assert any(failures), name
         rejected.append(name)
+    # Mutants of the header. A copy of the native in the output directory
+    # includes the mutated copy of the header that lies beside it.
+    header = native.with_name("physics_clock.h")
+    header_text = header.read_text(encoding="utf-8")
+    for name, before, after in (
+        # The cap: a frame above eight ticks keeps eight and drops the rest.
+        ("whole-ticks-no-cap", "constexpr double limit = maxTicks * tick;",
+         "constexpr double limit = 64 * tick;"),
+        # MS_FRAME_TICKS=0 gives the measured T1 of the build without the fix.
+        ("whole-ticks-switch-ignored",
+         '        return mode ? std::strcmp(mode, "0") != 0 : enabled();\n',
+         "        return enabled();\n"),
+        # The sum of T1 follows the wall time: the partial tick carries.
+        ("whole-ticks-drops-partial-tick", "    c.phase += remaining;\n", ""),
+        # T1 is a whole multiple of the tick time.
+        ("whole-ticks-frame-time-not-ticks",
+         "    plan.frameUs = static_cast<std::int64_t>(plan.ticks) * tickUs;\n",
+         "    plan.frameUs = static_cast<std::int64_t>(plan.ticks) * (tickUs + 1);\n"),
+        ("whole-ticks-no-microsecond-carry",
+         "    c.micro += plan.ticks * (tick / hz - tickUs);\n",
+         "    c.micro += 0;\n"),
+        ("whole-ticks-no-slack",
+         "while (needed <= remaining + hz && plan.ticks < maxTicks)",
+         "while (needed <= remaining && plan.ticks < maxTicks)"),
+    ):
+        assert header_text.count(before) == 1, name
+        mutant = out / f"{name}.cpp"
+        mutant.write_text(original, encoding="utf-8")
+        (out / "physics_clock.h").write_text(header_text.replace(before, after), encoding="utf-8")
+        try:
+            failures, _, _ = check(mutant, "fake-clock", name)
+        finally:
+            (out / "physics_clock.h").unlink()
+        assert any(failures), name
+        rejected.append(name)
+    # The physics fidelity test: MS_TICK_PATTERN and the lines of MS_FIDELITY_LOG.
+    rejected.extend(fidelity_fixtures(out, env, compiler, msvc, native.parent))
     report = dict(
         commands=commands,
         cases=results,
         mutants=rejected,
         sources={
             str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest()
-            for p in (native, fixture)
+            for p in (native, header, fixture)
         },
     )
     (out / "result.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
@@ -3744,9 +4305,13 @@ def main():
         if line.startswith("grid 240: "):
             print(line)
     print(
-        "PASS native frame time: step mode of T1, countdown, ticker words by the mode "
+        "PASS native frame time: step mode of T1, countdown, countdown by the plan of "
+        "MS_TICK_PATTERN, ticker words by the mode "
         f"step, three 1/30 s words with the time of T1 in seconds, base arm, T1 rate log, "
-        f"the grids of 60 Hz and 240 Hz with the time rate and {len(rejected)} mutants"
+        "the grids of 60 Hz and 240 Hz with the time rate, whole ticks of T1 with "
+        f"one clock for all, the fidelity fixtures of the tick pattern and the fidelity log, "
+        "the plan clock of the pad and the seed pin at the countdown start, "
+        f"and {len(rejected)} mutants"
     )
 
 

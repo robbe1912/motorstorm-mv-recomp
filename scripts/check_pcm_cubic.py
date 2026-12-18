@@ -1,4 +1,5 @@
-"""Authored rational oracle and FP/transaction controls for native PCM DSP."""
+"""Authored rational oracle and FP/transaction controls for native PCM DSP, and
+the context admission cases of its adapter."""
 from fractions import Fraction as F
 from pathlib import Path
 import hashlib
@@ -91,12 +92,74 @@ def build(core, label):
     return exe
 
 
+def output(args, env):
+    p = subprocess.run(list(map(str, args)), env=env, capture_output=True, text=True, timeout=90)
+    report['commands'].append({'argv': list(map(str, args)), 'returncode': p.returncode, 'stdout': p.stdout, 'stderr': p.stderr})
+    (OUT/'result.json').write_text(json.dumps(report, indent=2))
+    assert p.returncode == 0, f'Command failed; see {OUT / "result.json"}'
+    return p.stdout.strip()
+
+
 ENV = dict(os.environ)
 if os.name == 'nt':
     from project import build_environment
     ENV = build_environment(); CC = ENV['MV_CLANG']
 else: CC = shutil.which('c++')
 assert CC
+
+
+def admission():
+    """The context tests of prepare() in pcm_cubic_adapter.cpp. RUNNING and the
+    STOPPED of the lifted job runner are admitted. Every other status and a
+    local store that is not the private one are refused."""
+    includes = [('/I' if os.name == 'nt' else '-I') + str(path) for path in
+                (ROOT/'src/motorstorm', ROOT/'vendor/ps3recomp/runtime/spu', ROOT/'vendor/ps3recomp/include')]
+    text = (ROOT/'src/motorstorm/pcm_cubic_adapter.cpp').read_text(encoding='utf-8')
+    start = 'const char* prepare(spu_context* ctx, Prepared& p) {'
+    end = '    if (ctx->image_id <= 0 || spu_lookup(0x9d5c, ctx->image_id)'
+    if text.count(start) != 1 or text.count(end) != 1:
+        raise AssertionError('admission anchors of pcm_cubic_adapter.cpp must be found once')
+    block = text[text.index(start) + len(start):text.index(end)].replace('\r\n', '\n')
+    marker = '/*@admission@*/'
+    template = (ROOT/'scripts/fixtures/pcm_cubic_admission.cpp').read_text(encoding='utf-8')
+    if template.count(marker) != 1:
+        raise AssertionError('admission marker must be found once')
+    refused = {'stopped-by-stop': 'ctx_status', 'stopped-by-halt': 'ctx_status', 'waiting-channel': 'ctx_status',
+               'ls': 'ctx_ls', 'null': 'ctx_null'}
+
+    def build(name, lines):
+        folder = OUT/('admission-'+name); folder.mkdir()
+        source = folder/'pcm_cubic_admission.cpp'
+        source.write_text(template.replace(marker, 'const char* admission(spu_context* ctx, Prepared& p) {\n' + lines + '\n    return nullptr;\n}'), encoding='utf-8', newline='\n')
+        exe = folder/('test.exe' if os.name == 'nt' else 'test')
+        if os.name == 'nt':
+            command([CC, '/nologo', '/std:c++20', '/EHsc', '/O2', '/MDd', '/UNDEBUG', *includes, source, '/Fe'+str(exe)], ENV)
+        else:
+            command([CC, '-x', 'c++', '-std=c++17', '-O2', '-UNDEBUG', *includes, source, '-o', exe], ENV)
+        return exe
+
+    produced = build('production', block)
+    cases = []
+    for state, expected in [(state, 'admitted') for state in ('running', 'stopped')] + sorted(refused.items()):
+        line = output([produced, state], ENV)
+        assert line == expected, f'{state}: expected {expected}, got {line}'
+        cases.append({'state': state, 'reason': line})
+    # Each mutant admits or refuses one state wrongly. The fixture must report that state.
+    status = 'ctx->status != SPU_STATUS_RUNNING && ctx->status != SPU_STATUS_STOPPED'
+    mutants = {
+        'running-only': (status, 'ctx->status != SPU_STATUS_RUNNING', 'stopped', 'ctx_status'),
+        'stopped-by-stop-admitted': (status, status + ' && ctx->status != SPU_STATUS_STOPPED_BY_STOP', 'stopped-by-stop', 'admitted'),
+        'stopped-by-halt-admitted': (status, status + ' && ctx->status != SPU_STATUS_STOPPED_BY_HALT', 'stopped-by-halt', 'admitted'),
+        'waiting-channel-admitted': (status, status + ' && ctx->status != SPU_STATUS_WAITING_CHANNEL', 'waiting-channel', 'admitted'),
+        'ls-unchecked': ('if (ctx->ls != ctx->ls_store) return "ctx_ls";', '', 'ls', 'admitted'),
+    }
+    for name, (before, after, state, expected) in mutants.items():
+        if block.count(before) != 1:
+            raise AssertionError('admission mutant %s: anchor found %d times' % (name, block.count(before)))
+        line = output([build(name, block.replace(before, after)), state], ENV)
+        assert line == expected, f'admission mutant {name} escaped: {state} gave {line}, expected {expected}'
+    report['admission'] = {'cases': cases, 'mutants': list(mutants)}
+    print(f'PASS admission: RUNNING and STOPPED admitted, {len(refused)} states refused, {len(mutants)} mutants rejected')
 core = ROOT/'src/motorstorm/pcm_cubic.cpp'
 report['sources'] = {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in [core, core.with_suffix('.h'), ROOT/'scripts/fixtures/pcm_cubic.cpp']}
 native = build(core, 'native')
@@ -142,3 +205,4 @@ assert mutant_differences, 'Unfused arithmetic mutant escaped'
 report['mutant_differences'] = mutant_differences
 (OUT/'result.json').write_text(json.dumps(report, indent=2))
 print(f'PASS {len(cases)} authored cases x16 caller FP modes; unfused mutant rejected in {mutant_differences} cases; no game/performance claim')
+admission()

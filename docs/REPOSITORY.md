@@ -13,7 +13,13 @@ semantic validation; hosted execution remains required.
 python scripts/check_repository.py --self-test
 python scripts/check_repository.py
 python scripts/check_docs.py
+python scripts/list_switches.py --check
 ```
+
+`scripts/install_hooks.py` puts the last three into the pre-commit hook. The page check
+compares `docs/reference/SWITCHES.md` with the scan of the tracked files. A row holds
+the line of the first definition of its option, so run `python scripts/list_switches.py`
+after an edit that adds or moves a line above an option.
 
 The root allowlist reduces accidental publication; the index check catches force-add mistakes. Historical original audio/hidden ELF/lifted C++ fixtures exercise rejection. Review arbitrary textual arrays/fixtures by provenance: format checks alone cannot certify them. Private key audit signatures contain digests, not key bytes.
 

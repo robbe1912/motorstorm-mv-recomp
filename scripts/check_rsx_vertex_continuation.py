@@ -53,6 +53,9 @@ def unit(backend, baseline=None):
                       ['static int vc_reemit_run(', 'static void vc_note_record('])
     parts += [function(backend, sig) for sig in cache_helpers]
     draw_source = baseline if baseline is not None else backend
+    # The record copy of the draw is one helper since the record masks (issue 333).
+    parts += ([function(draw_source, 'static void record_tex_copy(')]
+              if 'static void record_tex_copy(' in draw_source else [])
     parts += [function(draw_source, 'static int vp_triangle_can_merge('),
               function(draw_source, 'static void d3d12_draw_indexed('),
               (FIXTURES / 'rsx_vertex_continuation_cases.c.in').read_text()]
@@ -96,13 +99,15 @@ def deform_unit(backend, deform):
         function(backend, 'static void vc_join_run('),
         function(backend, 'static u32 vc_ring_arrays('),
         function(backend, 'static u32 vc_upload_arrays('),
+        function(backend, 'static void record_tex_copy('),
         function(backend, 'static int vp_triangle_can_merge('),
         function(backend, 'static void d3d12_draw_arrays('),
         function(backend, 'static void d3d12_draw_indexed('),
     ]
     template = (FIXTURES / 'rsx_deform_continuation_cases.c.in').read_text(encoding='utf-8')
     return (template
-            .replace('@PRELUDE@', (FIXTURES / 'rsx_vertex_continuation_prelude.c.in').read_text(encoding='utf-8'))
+            .replace('@PRELUDE@', '#define RSX_RECORD_MASKS_DOUBLED 1\n'
+                      + (FIXTURES / 'rsx_vertex_continuation_prelude.c.in').read_text(encoding='utf-8'))
             .replace('@RECORD@', backend[record_start:record_end])
             .replace('@PRODUCTION@', '\n\n'.join(production)))
 

@@ -27,6 +27,7 @@ int mfc_ea_range_committed(uint32_t,uint32_t);
 void yz_lockstep_tick(spu_context*);
 void spu_coh_reserve(spu_context*,uint32_t);
 void spu_coh_clear_resv(spu_context*);
+void spu_coh_spin_backoff(spu_context*,uint32_t,const uint8_t*,const uint8_t*);
 int issue219_atomic(spu_context*,uint32_t);
 int ppu_stwcx32(uint64_t,uint32_t,uint32_t);
 int ppu_stdcx64(uint64_t,uint64_t,uint64_t);

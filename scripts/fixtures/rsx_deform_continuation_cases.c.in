@@ -72,10 +72,23 @@ static int vp_get_vs(const rsx_state* s)
 }
 static u32 vp_fp_snap_for(u32 a) { (void)a; return 0; }
 static void vp_record_cb(u32 slot, int vs, D3D12DrawRecord* dr) { (void)slot; (void)vs; (void)dr; }
+static void vp_record_cb_reuse(u32 slot, D3D12DrawRecord* dr) { dr->cb_slot = slot; vp_record_cb(slot, 0, dr); }
+static int vp_draw_merge(D3D12DrawRecord* dr, u32 first, u32 count, int indexed, u32 primitive) { (void)dr; (void)first; (void)count; (void)indexed; (void)primitive; return 0; }
 static int guest_sampler_matches(const D3D12DrawRecord* dr) { (void)dr; return 1; }
 static u32 rsx_blend_key(const rsx_state* s, int b) { (void)s; return (u32)(b ? 1 : 0); }
 static u32 rsx_depth_stencil_key(const rsx_state* s) { (void)s; return 0; }
 static int rsx_env_once(const char* name) { (void)name; return 0; }
+/* The draw records write their masks through two names of rsx_record_masks.h,
+ * which includes the rsx_env_once.h that this fixture doubles. The two names in
+ * the form of the header; the mask arm is off here. */
+static int rsx_record_masks_on(void) { return 0; }
+static void rsx_record_flag_write(int* flag, uint32_t* mask, unsigned u, int value)
+{
+    const uint32_t bit = 1u << u;
+    if (value) *mask |= bit;
+    else *mask &= ~bit;
+    *flag = value != 0;
+}
 static u32 rsx_primitive_topology(u32 p) { (void)p; return RSX_TOPOLOGY_TRIANGLES; }
 static int vp_raw_on(void) { return 0; }
 static int vp_idxbuf_on(void) { return 0; }

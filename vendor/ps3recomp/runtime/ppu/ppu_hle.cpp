@@ -20,6 +20,9 @@
 #include "ps3emu/nid.h"   /* ps3_nid_table, ps3_nid_entry */
 #include "ps3emu/milestone.h" /* ps3_msf -- boot milestone log */
 #include "ps3emu/ppu_fastmem.h" /* ppu_fm_arm (memory-diagnostic gate) */
+#ifdef MOTORSTORM_MAIN_SPLIT
+#include "motorstorm/main_split.h"   /* MS_RENDER_SPLIT: the parts of the render section */
+#endif
 #include <stdlib.h>       /* getenv */
 #include <stdint.h>
 #include <stdio.h>
@@ -619,6 +622,9 @@ static void ps3_hle_handle_unresolved(uint32_t nid, ppu_context* ctx)
 
 extern "C" void ps3_hle_call(uint32_t nid, ppu_context* ctx)
 {
+#ifdef MOTORSTORM_MAIN_SPLIT
+    const MainSplitPart main_split_part(MS_PART_HLE);   /* MS_RENDER_SPLIT */
+#endif
     /* HLE_BT_EVERY=<n>: dump the calling thread's guest stack every nth HLE
      * call it makes. WAITBT_EVERY only samples threads that are blocking on an
      * event queue, which misses a thread that stops looping while it is BUSY --
