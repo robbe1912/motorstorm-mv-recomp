@@ -1,6 +1,10 @@
 /* ps3recomp: sample guest XY16F words stored through an RGBA8 render target.
  * The guest A,R,G,B bytes are host texel lanes W,X,Y,Z. Decode each half
  * before filtering; filtering packed bytes first changes the represented value.
+ * Y16_X16_FLOAT presents X from the low half of the guest word (G,B bytes)
+ * and Y from the high half (A,R bytes), as its name orders them. Reference:
+ * RPCS3 views this format with an R/G swap (swizzle G,R,0,1 at remap 29E4).
+ * The reverse order turned MotorStorm's motion blur by 90 degrees (#546).
  * This adapter serves the backend's existing one-mip static sampler states.
  */
 #ifndef PS3RECOMP_RSX_TEXTURE_ALIAS_H
@@ -61,8 +65,8 @@ static int rsx_texture_alias_apply(char* hlsl, size_t capacity, unsigned mask,
     const char* shared =
         "float4 rsx_alias_half(float4 c) {\n"
         " uint4 b = (uint4)round(saturate(c) * 255.0);\n"
-        " return float4(f16tof32((b.w << 8) | b.x),\n"
-        "               f16tof32((b.y << 8) | b.z), 0.0, 1.0);\n}\n"
+        " return float4(f16tof32((b.y << 8) | b.z),\n"
+        "               f16tof32((b.w << 8) | b.x), 0.0, 1.0);\n}\n"
         "float4 rsx_alias_read(Texture2D<float4> t, int2 p, int2 n, bool is_point) {\n"
         " p = is_point ? clamp(p, int2(0,0), n-1) : ((p % n + n) % n);\n"
         " return rsx_alias_half(t.Load(int3(p,0)));\n}\n";

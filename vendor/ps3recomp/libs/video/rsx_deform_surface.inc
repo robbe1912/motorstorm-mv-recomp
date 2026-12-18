@@ -149,16 +149,25 @@ typedef struct {
     int        op;                /* index into s_deform_ops                   */
     u64        log_frames;        /* frames between two [DEFORM] lines         */
     u64        log_frame;         /* frame of the last [DEFORM] line           */
+    int        auto_find;         /* RSX_DEFORM_TARGETS lists auto             */
 } RsxDeformConfig;
 
-static RsxDeformConfig s_deform = { -1, 0, { 0 }, 0, 0, 0, 0, 0, 0, 300, 0 };
+static RsxDeformConfig s_deform = { -1, 0, { 0 }, 0, 0, 0, 0, 0, 0, 300, 0, 0 };
 
-/* Comma separated hex offsets. Returns the count, at most RSX_DEFORM_TARGETS_MAX. */
-static int deform_read_offsets(const char* list, u32* out)
+/* Comma separated hex offsets and the word auto. Returns the count of
+ * offsets, at most RSX_DEFORM_TARGETS_MAX; *auto_find is 1 when the list
+ * holds auto. */
+static int deform_read_offsets(const char* list, u32* out, int* auto_find)
 {
     int n = 0;
     const char* p = list;
     while (p && *p && n < (int)RSX_DEFORM_TARGETS_MAX) {
+        if (strncmp(p, "auto", 4) == 0 && (p[4] == 0 || p[4] == ',' || p[4] == ' ')) {
+            *auto_find = 1;
+            p += 4;
+            while (*p == ',' || *p == ' ') p++;
+            continue;
+        }
         char* end = NULL;
         unsigned long v = strtoul(p, &end, 16);
         if (end == p) break;
@@ -189,8 +198,8 @@ static void deform_config_read(void)
 {
     const char* targets = getenv("RSX_DEFORM_TARGETS");
     if (!targets || !*targets) return;
-    s_deform.n_offsets = deform_read_offsets(targets, s_deform.offsets);
-    if (!s_deform.n_offsets) return;
+    s_deform.n_offsets = deform_read_offsets(targets, s_deform.offsets, &s_deform.auto_find);
+    if (!s_deform.n_offsets && !s_deform.auto_find) return;
     s_deform.capture = deform_switch("RSX_DEFORM_CAPTURE");
     s_deform.chain = s_deform.capture && deform_switch("RSX_DEFORM_CHAIN");
     s_deform.buffer = deform_switch("RSX_DEFORM_BUFFER");
@@ -239,6 +248,41 @@ static int deform_listed(u32 offset)
     for (int i = 0; i < s_deform.n_offsets; i++)
         if (s_deform.offsets[i] == offset) return 1;
     return 0;
+}
+
+/* RSX_DEFORM_TARGETS=auto. Renderer thread, when a draw sets up its colour
+ * target. The deformation level 0 is the only colour target of the game with
+ * the B8 layout, pitch 4096 and a 4096 x 4096 clip; each track places it at
+ * its own offset (00A80500 on the first festival race, 00A7AF80 on Coyote
+ * Rage). The first set-up lists the offset, before its first clear or paint,
+ * so the record starts with the surface. Returns 1 when the offset is listed
+ * now. A list that is full keeps its offsets. */
+static int deform_note_target(u32 offset, u32 format, u32 pitch, u32 clip_w, u32 clip_h)
+{
+    if (!s_deform.auto_find || !offset) return 0;
+    if ((format & 0x1Fu) != 0x09u || pitch != 4096u || clip_w != 4096u || clip_h != 4096u) return 0;
+    if (deform_listed(offset)) return 1;
+    int n = s_deform.n_offsets;
+    if (n >= (int)RSX_DEFORM_TARGETS_MAX) {
+        static int warned;
+        if (!warned++)
+            fprintf(stderr, "[DEFORM] auto: target list full (%u), offset %08X not listed\n",
+                    (u32)RSX_DEFORM_TARGETS_MAX, offset);
+        return 0;
+    }
+    s_deform.offsets[n] = offset;
+    /* Other threads read n_offsets and then offsets[i] and the record of i,
+     * whose sequence is 0 until the first paint: publish the offset first. */
+    atomic_thread_fence(memory_order_release);
+    s_deform.n_offsets = n + 1;
+    fprintf(stderr, "[DEFORM] auto: target %d at offset %08X\n", n, offset);
+    return 1;
+}
+
+/* The backend calls it with the colour target of a draw. */
+static void rsx_deform_note_target(u32 offset, u32 format, u32 pitch, u32 clip_w, u32 clip_h)
+{
+    if (deform_on()) (void)deform_note_target(offset, format, pitch, clip_w, clip_h);
 }
 
 /* ---------------------------------------------------------------------------

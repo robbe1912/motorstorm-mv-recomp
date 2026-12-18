@@ -3469,18 +3469,30 @@ static int dr_num_rts(const D3D12DrawRecord* dr)
  * 16x16x16 / 8x8x8 B8 volume with three coordinates (#272); reading it as a
  * 2D image mixed Z slices into the mask and dropped the third coordinate, so
  * the box showed its sides or filled in completely. Compressed (VTC) volumes
- * keep the old path and are reported once by vp_upload_tex_slot. */
+ * keep the old path unless RSX_TEX3D_BC=1 (below). */
 static int tex3d_on(void)
 {
     static int v = -1;
     if (v < 0) { const char* e = getenv("RSX_TEX3D"); v = !(e && e[0] == '0'); }
     return v;
 }
+/* RSX_TEX3D_BC=1: block-compressed (DXT1/23/45) volumes take the 3D path too,
+ * out of their VTC layout (rsx_texture_decode_volume). Off, they keep the 2D
+ * treatment, which samples only the first slice. MotorStorm's boost fire
+ * trail (ParticleFire_PS, particleDiffuseMap3D) is a DXT1 volume whose first
+ * slices are black, so on the 2D path the flames never show. */
+static int tex3d_bc_on(void)
+{
+    static int v = -1;
+    if (v < 0) { const char* e = getenv("RSX_TEX3D_BC"); v = e && e[0] == '1'; }
+    return v;
+}
 static int tex_unit_volume(const D3D12DrawRecord* dr, int u)
 {
     const u32 base = dr->tex[u].fmt & 0x9Fu;
+    const int bc = base == 0x86u || base == 0x87u || base == 0x88u;
     return tex3d_on() && dr->tex[u].set && !dr->tex[u].cube && dr->tex[u].depth > 1u &&
-           base != 0x86u && base != 0x87u && base != 0x88u;
+           (!bc || tex3d_bc_on());
 }
 static u32 dr_cube_mask(const D3D12DrawRecord* dr)
 {
@@ -4578,7 +4590,7 @@ static int vp_upload_tex_slot_impl(u32 off, u32 w, u32 h, u32 fmt, int cube, u32
      * never Morton-swizzled on RSX). Row of blocks = (w/4)*blocksize. */
     u32 blkrow  = dxt ? tl.row_bytes : 0;
     u32 blkrows = dxt ? tl.rows      : 0;
-    if (depth < 1u || cube || dxt) depth = 1u;   /* volumes: uncompressed, non-cube */
+    if (depth < 1u || cube || (dxt && !tex3d_bc_on())) depth = 1u;   /* volumes: non-cube; DXT only with RSX_TEX3D_BC */
     const int vol = depth > 1u;
     if (vol && (w > 256u || h > 256u || depth > 256u || (tl.swizzled && (depth & (depth - 1u))))) {
         static int warned;
@@ -4595,7 +4607,7 @@ static int vp_upload_tex_slot_impl(u32 off, u32 w, u32 h, u32 fmt, int cube, u32
     if (!levels) return -1;
     const u32 src_bytes = levels > 1u
         ? mip_lv[levels - 1u].offset + mip_lv[levels - 1u].tl.face_bytes
-        : (dxt ? (blkrow * blkrows) : (w * h * bpp * depth));
+        : (dxt ? (blkrow * blkrows * depth) : (w * h * bpp * depth));
     const u32 key_off = off;         /* lookup key: the offset as bound */
     /* Sparse checksum of a texture's source bytes -- enough to notice an
      * animated surface changing, cheap enough to run on every bind. */
@@ -4951,10 +4963,10 @@ static int vp_upload_tex_slot_impl(u32 off, u32 w, u32 h, u32 fmt, int cube, u32
      * semantics and lives in rsx_texture_layout.c, so a second backend gets
      * it by calling this rather than porting the loops again. */
     if (vol) {
-        /* All depth slices, rows `pitch` apart and slices pitch*h apart --
+        /* All depth slices, rows `pitch` apart and slices pitch*h (block rows: pitch*blkrows) apart --
          * the placed footprint the Texture3D copy below reads. */
-        if ((u64)off + (u64)tl.row_bytes * h * depth > (UINT64_C(1) << 32) ||
-            rsx_texture_decode_volume(mapped, pitch, pitch * h, vm_base + off, w, h, depth, &tl,
+        if ((u64)off + (u64)tl.face_bytes * depth > (UINT64_C(1) << 32) ||
+            rsx_texture_decode_volume(mapped, pitch, pitch * (dxt ? blkrows : h), vm_base + off, w, h, depth, &tl,
                                       rsx_texture_argb_is_rgba()) != 0) {
             fprintf(stderr, "[RSXTEXTURE] 3D volume decode failed off=%08X %ux%ux%u fmt=%02X\n", off, w, h, depth, fmt);
             abort();
@@ -5631,7 +5643,10 @@ static u32 current_rt_off(u32* out_w, u32* out_h, u32 out_mrt[3])
     /* Surface clip dims when sane; else the window size. Any size works --
      * passes draw normalized full-surface quads -- this only picks resolution. */
     u32 w = st->surface_clip_w, h = st->surface_clip_h;
-    /* A deformation target of the CPU buffer keeps its clip size (4096 x 4096). */
+    /* A deformation target of the CPU buffer keeps its clip size (4096 x 4096).
+     * RSX_DEFORM_TARGETS=auto lists it here, at its first set-up. */
+    rsx_deform_note_target(raw, st->surface_format, st->surface_color_pitch[sel],
+                           st->surface_clip_w, st->surface_clip_h);
     if (!rsx_deform_true_size(raw) && (!w || w > 2048 || !h || h > 2048)) { w = 0; h = 0; }
     if (w && h && !rsx_surface_sample_extent(st->surface_format,w,h,&w,&h)) {
         fprintf(stderr,"[RSXAA] Unsupported surface layout 0x%X\n",st->surface_format);
@@ -7945,6 +7960,7 @@ static void render_frame(void)
             for (u32 d = 0; d < s_d3d.draw_count && d < MAX_DRAWS; d++) {
                 const D3D12DrawRecord* dr = &s_d3d.draws[d];
                 if (!dr->is_vp) continue;
+                native_depth_keep_settle(dr);   /* RSX_DEPTH_READ_KEEP: depth reads this record does not share */
                 /* Draw CSV: state changes and transitions of this record. */
                 u32 row_flags = 0, row_barriers = s_rt_barriers;
                 /* No depth use: bind no DSV, and leave every guest depth
@@ -8424,6 +8440,7 @@ static void render_frame(void)
                             dr->vs_idx, dr->cb_slot, dr->vb_byte_offset / dr->vb_stride,
                             dr->cull, dr->blend, 10); } }
             }
+            native_depth_keep_settle(NULL);   /* RSX_DEPTH_READ_KEEP: all attachments back to DEPTH_WRITE */
             if (bind_reuse_on()) bound_pso->lpVtbl->Release(bound_pso);
             if (perf_on()) s_perf_gpu += perf_now() - _rec0;   /* reuse: record time */
             /* Leave the backbuffer bound for the dump/present epilogue. */
@@ -12011,6 +12028,59 @@ static void vc_arena_view(u32 arena, D3D12_GPU_VIRTUAL_ADDRESS* loc, UINT* size)
     *loc = s_vca[arena & 1].gpu;
     *size = s_vca_bytes;
 }
+/* RSX_VC_CACHE_GPU_UPLOAD=1: the two RSX_VC_CACHE arenas live in the GPU
+ * upload heap (Resizable BAR). They stay CPU-written and persistently mapped,
+ * but sit in video memory, so the static meshes the cache holds are no longer
+ * read across PCIe by every draw of every frame. An entry is written once, so
+ * the extra cost of CPU writes to video memory is paid on a miss only. The
+ * per-frame vertex ring stays in the upload heap: it is rewritten every frame
+ * and measured slower in video memory. Without device support (no Resizable
+ * BAR, older runtime) or when the allocation fails, the upload heap stays,
+ * with a note. RSX_VC_CACHE_VERIFY reads the arenas back; from video memory
+ * that read is slow. The two constants and the OPTIONS16 layout are those of
+ * d3d12.h (Windows SDK 10.0.26100), restated so older headers build. */
+typedef struct { BOOL DynamicDepthBiasSupported; BOOL GPUUploadHeapSupported; } vc_options16;
+enum { VC_FEATURE_OPTIONS16 = 45, VC_HEAP_TYPE_GPU_UPLOAD = 5 };
+static int vc_gpu_upload_on(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char* e = getenv("RSX_VC_CACHE_GPU_UPLOAD");
+        on = e && e[0] == '1' && !e[1];
+    }
+    return on;
+}
+/* 2: GPU upload heap, 1: upload heap, 0: allocation failed. */
+static int vc_arena_allocate(u32 bytes, rsx_upload_buffer* b)
+{
+    if (vc_gpu_upload_on()) {
+        vc_options16 o = {0};
+        if (SUCCEEDED(s_d3d.device->lpVtbl->CheckFeatureSupport(s_d3d.device,
+                (D3D12_FEATURE)VC_FEATURE_OPTIONS16, &o, sizeof o)) && o.GPUUploadHeapSupported) {
+            D3D12_HEAP_PROPERTIES hp = {0}; hp.Type = (D3D12_HEAP_TYPE)VC_HEAP_TYPE_GPU_UPLOAD;
+            D3D12_RESOURCE_DESC bd = {0};
+            bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; bd.Width = bytes;
+            bd.Height = 1; bd.DepthOrArraySize = 1; bd.MipLevels = 1;
+            bd.SampleDesc.Count = 1; bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+            ID3D12Resource* resource = NULL;
+            void* mapped = NULL;
+            D3D12_RANGE nr = {0, 0};
+            if (SUCCEEDED(s_d3d.device->lpVtbl->CreateCommittedResource(s_d3d.device, &hp,
+                    D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COMMON, NULL,
+                    &IID_ID3D12Resource, (void**)&resource))) {
+                if (SUCCEEDED(resource->lpVtbl->Map(resource, 0, &nr, &mapped)) && mapped) {
+                    b->resource = resource; b->memory = mapped;
+                    return 2;
+                }
+                resource->lpVtbl->Release(resource);
+            }
+            fprintf(stderr, "[VCACHE] RSX_VC_CACHE_GPU_UPLOAD=1: GPU upload heap allocation failed; upload heap kept\n");
+        } else {
+            fprintf(stderr, "[VCACHE] RSX_VC_CACHE_GPU_UPLOAD=1: GPU upload heaps unsupported (Resizable BAR off?); upload heap kept\n");
+        }
+    }
+    return vp_upload_allocate(NULL, bytes, b);
+}
 static int vc_enabled(void)
 {
     if (s_vc_on >= 0) return s_vc_on;
@@ -12025,9 +12095,12 @@ static int vc_enabled(void)
     s_vca_bytes = mb << 20;
     s_vc = (vc_ent*)calloc(VC_N, sizeof *s_vc);
     if (!s_vc) return 0;
+    int heap = 1;
     for (int i = 0; i < 2; i++) {
         rsx_upload_buffer b = {0};
-        if (!vp_upload_allocate(NULL, s_vca_bytes, &b)) { fprintf(stderr, "[VCACHE] off: arena allocation failed\n"); return 0; }
+        const int got = vc_arena_allocate(s_vca_bytes, &b);
+        if (!got) { fprintf(stderr, "[VCACHE] off: arena allocation failed\n"); return 0; }
+        if (got < heap || i == 0) heap = got;
         s_vca[i].res = (ID3D12Resource*)b.resource;
         s_vca[i].mem = (u8*)b.memory;
         s_vca[i].gpu = s_vca[i].res->lpVtbl->GetGPUVirtualAddress(s_vca[i].res);
@@ -12035,7 +12108,8 @@ static int vc_enabled(void)
     }
     e = getenv("RSX_VC_CACHE_VERIFY"); s_vc_verify = e && e[0] == '1';
     e = getenv("RSX_VC_CACHE_STATS"); s_vc_stats = e && e[0] == '1';
-    fprintf(stderr, "[VCACHE] on: 2 x %u MiB arenas, %u entries%s\n", mb, (unsigned)VC_N, s_vc_verify ? ", verify" : "");
+    fprintf(stderr, "[VCACHE] on: 2 x %u MiB arenas%s, %u entries%s\n", mb,
+            heap == 2 ? " in video memory" : "", (unsigned)VC_N, s_vc_verify ? ", verify" : "");
     s_vc_on = 1;
     return 1;
 }

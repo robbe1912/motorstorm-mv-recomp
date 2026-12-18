@@ -779,6 +779,18 @@ no copy of the surface and no wait for a recorded draw. The GPU keeps the
 paint draws. The native depth query of the game takes its four bytes
 through `rsx_deform_sample` in `libs/video/rsx_deform_surface.h`.
 
+The deformation level 0 sits at a different offset on each track:
+`00A80500` on the first festival race, `00A7AF80` on Coyote Rage (ticket
+#02, "Judgement Day"). A fixed list leaves the buffer off on the other
+tracks, and the depth queries wait for GPU copies again. The word `auto`
+in `RSX_DEFORM_TARGETS` (alone, or next to offsets: `00A80500,auto`)
+lists the target of the loaded track. When a draw sets up its colour
+target, the backend lists the offset of the one target with the B8 layout,
+pitch 4096 and a 4096 x 4096 clip, before its first clear or paint. It
+prints `[DEFORM] auto: target <n> at offset <offset>`. The list holds
+`RSX_DEFORM_TARGETS_MAX` (4) offsets; a full list keeps them and prints
+one line. Without `auto` the list is as before.
+
 A texel that two triangles of one draw cover gets the last paint of the
 draw on its byte before the draw. The backend binds the OffRT of the
 target as the texture and as the render target of the draw, so the GPU
@@ -3870,7 +3882,8 @@ combined `3df23866`. Its focused regression was published modular `d8dfc805`
 and cherry-picked into that combined commit.
 After the merge of `main` (commit `57eda4b`, "perf(ppu): vectorize lifted VMX
 float ops") the lifter emits `ppu_vx_madd` and `ppu_vx_nmsub` for these two
-opcodes. They use separate multiply and add. `check_ppu_vmx_float.py` covers
+opcodes. They used separate multiply and add; they are fused again since
+"PPU float results that match the console" below. `check_ppu_vmx_float.py` covers
 that emission. The lifter no longer includes `runtime/ppu/ppu_vmx.h`. The
 merge removed that header and `check_ppu_vmx_fused.py` from this repository,
 because no code used them. `check_deformation_projection.py` keeps the exact
@@ -4419,8 +4432,9 @@ arithmetic. It does not guarantee the same payload for two NaN operands.
 byte-swapped scalar lanes each. They now call `ppu_vx_add`, `ppu_vx_sub`,
 `ppu_vx_madd` and `ppu_vx_nmsub` from the source preamble. With SSE2 each one
 loads, byte-swaps, computes and stores the whole vector: the same
-single-precision operations in the same order (the product is still rounded
-before the add or subtract) under the same MXCSR. Without SSE2, or with
+single-precision operations in the same order under the same MXCSR
+(`vmaddfp` and `vnmsubfp`: fused since "PPU float results that match the
+console" below). Without SSE2, or with
 `PPU_VX_SCALAR`, the helpers are the old per-lane loops. A lift has to be
 regenerated to use them. `vrefp` and `vrsqrtefp` are unchanged.
 
@@ -6598,3 +6612,56 @@ Checks:
 - `python scripts/check_docs.py` and `python scripts/check_repository.py`.
 
 Measured result: none. The change fixes the guest-visible struct layout only.
+
+### PPU float results that match the console
+
+Game source commit: this branch. The curated lifter's source preamble now
+rounds these PPU instructions as the console does. A lift has to be
+regenerated to use them.
+
+- `vmaddfp` and `vnmsubfp` are fused: one rounding of the exact `a*c+b`
+  (AltiVec Technology Programming Environments Manual, Rev. 3, Table 4-8 and
+  section 4.2.2.1). `vnmsubfp` is `-(a*c-b)`, so an exact zero is -0; a NaN
+  result is not negated. With FMA3 (`__FMA__`: `/arch:AVX2`, `-mfma`, as the
+  guest sources are built) `ppu_vx_madd` and `ppu_vx_nmsub` use
+  `_mm_fmadd_ps` and `_mm_fmsub_ps`; otherwise, and with `PPU_VX_SCALAR`,
+  per-lane `fmaf`. Before, the product was rounded first. In the current lift
+  that is 16,217 `vmaddfp` and 1,760 `vnmsubfp` sites. This also gives the
+  fused TransformPoint result that #302 records in the lifted code.
+- `fmadds`, `fmsubs`, `fnmadds` and `fnmsubs` round once to single
+  (`ppu_fmadds_core`). The double `fma` followed by a conversion rounded
+  twice. That differs only when the double result is exactly halfway between
+  two singles; then the sign of the exact remainder (an error-free sum of
+  `a*c = p + q`, `b` and `-r`) picks the side. sp00nznet#823 records the
+  console value: `1.5 x 20000.6f + FLT_MIN` is `46EA61CD`, not `46EA61CC`.
+  The fast path tests the 29 low mantissa bits of the double result.
+- `fsqrts` rounds once to single in the same way (the square-root
+  remainder is exact in one `fma`).
+- `fsqrt`, `fsqrts` and `frsqrte` of a negative number give the default
+  QNaN `7FF8000000000000`, not x86's `FFF8...` (sp00nznet#823).
+- `stfs`, `stfsu`, `stfsx` and `stfsux` store a bit copy of the double (Book I
+  4.6.3, `ppu_stfs_bits`): `FRS[0:1] || FRS[5:34]` above exponent 896 and for
+  zero, infinity and NaN (a signalling NaN stays signalling), the truncated
+  denormal from 874 to 896, and a signed zero below 874, as the console stores
+  it (sp00nznet#823: `3F80123456789ABC` stores `3C0091A2`, not `3C0091A3`).
+
+Not changed: `fres`, `frsqrte` and the VMX estimates are still exact rather
+than the console's table estimates; VSCR[NJ], FPSCR status bits and
+non-nearest rounding modes are not modelled.
+
+`scripts/check_ppu_fp_console.py` compiles the lifter's preamble and compares
+each helper with an exact `Fraction` oracle over 17,719 scalar and 4,000
+vector cases: results exactly halfway between two singles in the double, true
+ties, cancellation, exact zeros, subnormal and overflow edges, every `stfs`
+exponent band and the sp00nznet#823 hardware values. It builds with and without
+FMA3 and with `PPU_VX_SCALAR`, checks the emission of each instruction, and
+rejects ten mutants (the old double rounding, a wrong midpoint mask, a lost
+remainder sign, the old negative NaN, a twice-rounded `fsqrts`, a rounding
+`stfs`, a wrong denormal shift, a kept value below the denormal range, an
+unfused `vmaddfp` and a `vnmsubfp` without -0). `check_ppu_vmx_float.py`
+uses `fmaf` per lane as the reference for the two fused opcodes and adds FMA3
+builds and an unfused mutant.
+
+Measured on the owner's host (i7-12700K + RTX 4070 SUPER, 175 Hz), with the
+two vector helpers fused in a regenerated tree: race HUD+0..90 s, 8 v 8,
+-0.62 +/- 1.47 fps, p = 0.68 (#533). No visual or physics comparison yet.

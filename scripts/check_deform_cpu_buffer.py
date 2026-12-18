@@ -38,6 +38,8 @@ BLOCK_END = "    result = motorstorm::game::sample_deformation_depth(patch, mode
 CPU_BRANCH = "    if (deform == 1 && cpu_count == 4) {"
 ELSE_BRANCH = "    } else {"
 TRUE_SIZE = "if (!rsx_deform_true_size(raw) && (!w || w > 2048 || !h || h > 2048)) { w = 0; h = 0; }"
+AUTO_NOTE = ("rsx_deform_note_target(raw, st->surface_format, st->surface_color_pitch[sel],\n"
+             "                           st->surface_clip_w, st->surface_clip_h);")
 OWNED = "s_cpu_surface_deform.owned&&s_cpu_surface_deform.owned(r->off)"
 PROTOTYPES = (
     r"int\s+rsx_deform_mode\s*\(\s*void\s*\)\s*;",
@@ -85,6 +87,9 @@ def wiring(backend, cpu, deform, header, query):
         "rsx_deform_batch_end runs after cpu_surface_frame_complete"
     assert TRUE_SIZE in function(backend, "static u32 current_rt_off("), \
         "only a target of the buffer keeps a clip size above 2048"
+    rt_off = function(backend, "static u32 current_rt_off(")
+    assert rt_off.count(AUTO_NOTE) == 1 and rt_off.index(AUTO_NOTE) < rt_off.index(TRUE_SIZE), \
+        "RSX_DEFORM_TARGETS=auto sees each colour target before its size is chosen"
     expected = {
         "cpu_surface_fast_request": "if(s_cpu_surface_deform.serve&&s_cpu_surface_deform.serve(address,bytes))return 1;",
         "cpu_surface_read": "if(s_cpu_surface_deform.serve&&s_cpu_surface_deform.serve(address,bytes))return;",
@@ -100,7 +105,7 @@ def wiring(backend, cpu, deform, header, query):
     for hook in ("serve = rsx_deform_serve_range;", "owned = rsx_deform_owned;", "sequence = rsx_deform_sequence;"):
         assert "s_cpu_surface_deform." + hook in init, "rsx_deform_init installs " + hook
     assert "deform_shadow_compare(&s_deform_surface[i])" in function(deform, BATCH), "the batch hook compares each target"
-    assert "static RsxDeformConfig s_deform = { -1, 0, { 0 }, 0, 0, 0, 0, 0, 0, 300, 0 };" in deform, \
+    assert "static RsxDeformConfig s_deform = { -1, 0, { 0 }, 0, 0, 0, 0, 0, 0, 300, 0, 0 };" in deform, \
         "every switch is off by default"
     for prototype in PROTOTYPES:
         assert re.search(prototype, header), "missing prototype " + prototype
@@ -249,6 +254,49 @@ int main(void)
     configure("00A80500", "0", "1", "");
     CHECK(rsx_deform_mode() == 0 && rsx_deform_true_size(0x00A80500) == 0);
     printf("PASS capture only: no buffer, no shadow\n");
+
+    /* RSX_DEFORM_TARGETS=auto: the set-up of the B8 colour target with pitch
+     * 4096 and a 4096 x 4096 clip lists its offset (one per track); any other
+     * target stays off, a listed offset is not listed twice, and a full list
+     * keeps its offsets. */
+    configure("auto", "1", "", "");
+    CHECK(deform_on() == 1 && rsx_deform_mode() == 1 && s_deform.n_offsets == 0);
+    CHECK(rsx_deform_true_size(0x00A7AF80) == 0);
+    rsx_deform_note_target(0x00A7AF80, 0x148, 4096, 4096, 4096);    /* A8R8G8B8 layout */
+    rsx_deform_note_target(0x00A7AF80, 0x149, 2048, 4096, 4096);    /* other pitch */
+    rsx_deform_note_target(0x00A7AF80, 0x149, 4096, 2048, 4096);    /* other clip */
+    rsx_deform_note_target(0x00A7AF80, 0x149, 4096, 4096, 2048);
+    rsx_deform_note_target(0, 0x149, 4096, 4096, 4096);
+    CHECK(s_deform.n_offsets == 0 && log_text[0] == 0);
+    rsx_deform_note_target(0x00A7AF80, 0x149, 4096, 4096, 4096);    /* Coyote Rage */
+    CHECK(s_deform.n_offsets == 1 && s_deform.offsets[0] == 0x00A7AF80);
+    CHECK(rsx_deform_true_size(0x00A7AF80) == 1 && rsx_deform_true_size(0x00A80500) == 0);
+    CHECK(strstr(log_text, "[DEFORM] auto: target 0 at offset 00A7AF80\n") == log_text);
+    rsx_deform_note_target(0x00A7AF80, 0x149, 4096, 4096, 4096);
+    CHECK(s_deform.n_offsets == 1);
+    rsx_deform_note_target(0x00A80500, 0x009, 4096, 4096, 4096);    /* the first festival race */
+    CHECK(s_deform.n_offsets == 2 && rsx_deform_true_size(0x00A80500) == 1);
+    rsx_deform_note_target(0x00B00000, 0x149, 4096, 4096, 4096);
+    rsx_deform_note_target(0x00C00000, 0x149, 4096, 4096, 4096);
+    CHECK(s_deform.n_offsets == (int)RSX_DEFORM_TARGETS_MAX);
+    log_text[0] = 0;
+    rsx_deform_note_target(0x00D00000, 0x149, 4096, 4096, 4096);
+    rsx_deform_note_target(0x00E00000, 0x149, 4096, 4096, 4096);
+    CHECK(s_deform.n_offsets == (int)RSX_DEFORM_TARGETS_MAX && rsx_deform_true_size(0x00D00000) == 0);
+    CHECK(strstr(log_text, "[DEFORM] auto: target list full (4), offset 00D00000 not listed\n") == log_text
+          && strstr(log_text + 1, "[DEFORM] auto") == NULL);
+    configure("00A80500, auto", "1", "", "");
+    CHECK(deform_on() == 1 && s_deform.n_offsets == 1 && s_deform.auto_find == 1);
+    rsx_deform_note_target(0x00A7AF80, 0x149, 4096, 4096, 4096);
+    CHECK(s_deform.n_offsets == 2 && s_deform.offsets[1] == 0x00A7AF80);
+    configure("00A80500", "1", "", "");
+    rsx_deform_note_target(0x00A7AF80, 0x149, 4096, 4096, 4096);    /* no auto in the list */
+    CHECK(s_deform.n_offsets == 1 && rsx_deform_true_size(0x00A7AF80) == 0);
+    configure("auto", "", "", "");
+    rsx_deform_note_target(0x00A7AF80, 0x149, 4096, 4096, 4096);    /* no buffer, no capture */
+    CHECK(deform_on() == 0 && s_deform.n_offsets == 0);
+    printf("PASS auto: the B8 4096 x 4096 target of each track is listed once at its set-up, others are not, "
+           "a full list keeps its offsets\n");
 
     /* The mode on: the reads take their bytes from the CPU buffer. */
     configure("00A80500", "1", "", "");
@@ -523,6 +571,14 @@ RUNTIME_MUTANTS = [
     ("wait-bound-at-once", "        if (perf_now() - start >= RSX_DEFORM_SAMPLE_WAIT_S) {",
      "        if (perf_now() - start >= 0.0) {"),
     ("wait-without-yield", "        rsx_deform_yield();\n", ""),
+    ("auto-word-ignored", "            *auto_find = 1;\n", ""),
+    ("auto-off-without-offsets", "if (!s_deform.n_offsets && !s_deform.auto_find) return;", "if (!s_deform.n_offsets) return;"),
+    ("auto-any-layout", "(format & 0x1Fu) != 0x09u || ", ""),
+    ("auto-any-pitch", "pitch != 4096u || ", ""),
+    ("auto-any-clip", "clip_w != 4096u || clip_h != 4096u", "clip_w < 2048u"),
+    ("auto-lists-twice", "    if (deform_listed(offset)) return 1;\n", ""),
+    ("auto-without-limit", "    if (n >= (int)RSX_DEFORM_TARGETS_MAX) {", "    if (n >= 64) {"),
+    ("auto-without-switch", "    if (!s_deform.auto_find || !offset) return 0;", "    if (!offset) return 0;"),
 ]
 QUERY_MUTANTS = [
     ("cpu-path-ignored", CPU_BRANCH, "    if (false) {"),
@@ -541,14 +597,15 @@ WIRING_MUTANTS = [
      {"backend": lambda text: text.replace("cpu_surface_frame_complete();\n    rsx_deform_batch_end();",
                                            "rsx_deform_batch_end();\n    cpu_surface_frame_complete();")}),
     ("backend-without-true-size", {"backend": lambda text: text.replace(TRUE_SIZE, TRUE_SIZE.replace("!rsx_deform_true_size(raw) && ", ""))}),
+    ("backend-without-auto-note", {"backend": lambda text: text.replace(AUTO_NOTE, "")}),
     ("init-without-serve-hook",
      {"deform": lambda text: text.replace("    s_cpu_surface_deform.serve = rsx_deform_serve_range;\n", "")}),
     ("copy-ignores-owned",
      {"cpu": lambda text: text.replace(function(text, "static void cpu_surface_copy("),
                                        function(text, "static void cpu_surface_copy(").replace(OWNED + ")return;", ""))}),
     ("buffer-on-by-default",
-     {"deform": lambda text: text.replace("static RsxDeformConfig s_deform = { -1, 0, { 0 }, 0, 0, 0, 0, 0, 0, 300, 0 };",
-                                          "static RsxDeformConfig s_deform = { -1, 0, { 0 }, 0, 0, 1, 0, 0, 0, 300, 0 };")}),
+     {"deform": lambda text: text.replace("static RsxDeformConfig s_deform = { -1, 0, { 0 }, 0, 0, 0, 0, 0, 0, 300, 0, 0 };",
+                                          "static RsxDeformConfig s_deform = { -1, 0, { 0 }, 0, 0, 1, 0, 0, 0, 300, 0, 0 };")}),
     ("header-without-sample-prototype",
      {"header": lambda text: re.sub(r"int\s+rsx_deform_sample\s*\([^;]*;\s*", "", text, flags=re.S)}),
     ("query-without-header", {"query": lambda text: text.replace('#include "rsx_deform_surface.h"\n', "")}),

@@ -450,6 +450,26 @@ static void dest_mask(u32 op0, char* m)
  * FragmentProgramDecompiler::BuildCode (gcm_enums.h). */
 #define FP_CTRL_32BIT_EXPORTS 0x40u
 
+/* CELL_GCM_SHADER_CONTROL_DEPTH_EXPORT: the program replaces the fragment's
+ * depth with R1.z -- the fp32 register, whatever width the colour exports
+ * use. MotorStorm's race depth copy is a 16-bit-export program that builds
+ * the depth in R1.z (TEX R1.xyw from the packed scene depth, DP3 R1.z with
+ * 255/256, 255/65536, 1/65536); reading H2.z instead gives a flat 0. Without
+ * the export a depth-copy quad leaves its own constant z behind, and
+ * everything tested against that buffer later fails (#544, the race's
+ * low-resolution dust pass). Opt-in with RSX_FP_DEPTH_EXPORT=1 for now; off,
+ * every program compiles as before. */
+#define FP_CTRL_DEPTH_EXPORT 0x0Eu
+static int fp_depth_export_enabled(void)
+{
+    static int enabled = -1;
+    if (enabled < 0) {
+        const char* e = getenv("RSX_FP_DEPTH_EXPORT");
+        enabled = (e && *e && strcmp(e, "0") != 0) ? 1 : 0;
+    }
+    return enabled;
+}
+
 /* The four colour exports live at fixed register indices, one set per export
  * width: r0/r2/r3/r4 with 32-bit exports and h0/h4/h6/h8 with 16-bit ones
  * (rsx_commands.h, SHADER_CONTROL 0x40; RPCS3 FragmentProgramDecompiler's
@@ -1001,7 +1021,11 @@ static int rsx_fp_decompile_internal(
     for (u32 t = FP_MAX_COLOR_TARGETS; t-- > 1; )
         if (wrote[half_exports][t]) { targets = t + 1; break; }
 
-    if (targets == 1) {
+    const int depth_export = (ctrl != RSX_FP_CTRL_AUTO &&
+                              (ctrl & FP_CTRL_DEPTH_EXPORT) != 0)
+                             ? fp_depth_export_enabled() : 0;
+
+    if (targets == 1 && !depth_export) {
         char tail[96];
         snprintf(tail, sizeof(tail),
                  "    float4 _o = %s[0];\n"
@@ -1020,6 +1044,10 @@ static int rsx_fp_decompile_internal(
                      t, export_file, fp_export_reg[half_exports][t],
                      t, t, t, t);
             out_puts(&o, line);
+        }
+        if (depth_export) {
+            out_puts(&o, "    float _d = r[1].z;\n"
+                         "    _out.depth = (_d == _d) ? _d : 0.0;\n");
         }
         out_puts(&o, "    return _out;\n}\n");
     }
@@ -1122,7 +1150,7 @@ static int rsx_fp_decompile_internal(
         if (rsx_depth_sample_hlsl(helper, sizeof(helper), u, &native_depth[u]) < 0) return -1;
         out_puts(&p, helper);
     }
-    if (targets == 1) {
+    if (targets == 1 && !depth_export) {
         out_puts(&p, "float4 main(PSInput input) : SV_TARGET {\n");
     } else {
         out_puts(&p, "struct PSOutput {\n");
@@ -1132,6 +1160,7 @@ static int rsx_fp_decompile_internal(
                      "    float4 t%u : SV_TARGET%u;\n", t, t);
             out_puts(&p, member);
         }
+        if (depth_export) out_puts(&p, "    float depth : SV_DEPTH;\n");
         out_puts(&p, "};\n"
                      "PSOutput main(PSInput input) {\n");
     }

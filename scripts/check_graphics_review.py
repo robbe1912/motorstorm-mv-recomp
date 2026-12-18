@@ -38,7 +38,7 @@ def main():
     if include_volume:
         parts.extend(
             function(backend, name)
-            for name in ["tex3d_on", "tex_unit_volume", "dr_cube_mask"]
+            for name in ["tex3d_on", "tex3d_bc_on", "tex_unit_volume", "dr_cube_mask"]
         )
     production = "\n".join(parts)
     fixture = (ROOT / "scripts/fixtures/graphics_review_controls.c").read_text()
@@ -67,18 +67,18 @@ def main():
         subprocess.run(command, check=True, timeout=120)
         failed = []
         for mode in ["depth", "volume"] if include_volume else ["depth"]:
-            for cube, volume in [("0", "0"), ("0", "1"), ("1", "0"), ("1", "1")]:
+            for cube, volume, bc in [(c, v, b) for c in "01" for v in "01" for b in "01"]:
                 result = subprocess.run(
                     [str(exe), mode, cube, volume],
-                    env=dict(os.environ, RSX_CUBE_TEX=cube, RSX_TEX3D=volume),
+                    env=dict(os.environ, RSX_CUBE_TEX=cube, RSX_TEX3D=volume, RSX_TEX3D_BC=bc),
                     timeout=15,
                 )
                 if result.returncode:
-                    failed.append((mode, cube, volume))
+                    failed.append((mode, cube, volume, bc))
         assert not failed, failed
     print("PASS actual alias clear/MRT/write order")
     if include_volume:
-        print("PASS four independent cube/volume flag combinations")
+        print("PASS eight independent cube/volume/DXT-volume flag combinations")
 
 
 if __name__ == "__main__":

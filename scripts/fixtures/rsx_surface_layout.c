@@ -9,6 +9,10 @@ int cellGcmOffsetIsDisplay(u32 offset) { return offset == 0xF0000; }
  * CPU buffer is on and lists the offset. This fixture has no CPU buffer, so the
  * model is off and the answer is 0, as in production without RSX_DEFORM_BUFFER. */
 static int rsx_deform_true_size(u32 offset) { (void)offset; return 0; }
+/* rsx_deform_note_target of rsx_deform_surface.inc: lists the target only with
+ * RSX_DEFORM_TARGETS=auto and the CPU buffer on. Off here, as above. */
+static void rsx_deform_note_target(u32 offset, u32 format, u32 pitch, u32 clip_w, u32 clip_h)
+{ (void)offset; (void)format; (void)pitch; (void)clip_w; (void)clip_h; }
 
 /* PRODUCTION_TARGET_FUNCTION */
 
