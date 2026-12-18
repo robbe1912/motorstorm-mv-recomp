@@ -234,6 +234,18 @@ static unsigned long long frame_clock_ns(void)
 #endif
 }
 
+/* GCM_FLIP_LIMIT_GRID=1 (default off): the holds of GCM_FLIP_LIMIT_FPS
+ * follow a deadline grid (see frame_clock_iteration). Read once. */
+static int flip_limit_grid_on(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char* e = getenv("GCM_FLIP_LIMIT_GRID");
+        on = e && e[0] == '1' && !e[1];
+    }
+    return on;
+}
+
 /* The period of the limit in ns; 0 when the limit is off. */
 static unsigned long long flip_limit_period_ns(unsigned fps)
 {
@@ -291,9 +303,20 @@ static int frame_clock_iteration(int rsx_ok, unsigned flip_limit_fps)
      * flipping). */
     if (cellGcm_take_flip_pending_synced()) {
         /* GCM_FLIP_LIMIT_FPS: the start of this present is the reference of
-         * the next hold. */
+         * the next hold. GCM_FLIP_LIMIT_GRID=1: a frame taken less than one
+         * eighth of a period after its deadline moves the reference by one
+         * period instead, so the wake and take latency after each deadline
+         * does not lengthen every period (the limit is reached, not
+         * undershot). A later frame starts the grid again at its take, so a
+         * slow frame is never followed by a catch-up. */
         if (flip_limit_fps) {
-            s_flip_limit_present_ns = frame_clock_ns();
+            const unsigned long long now = frame_clock_ns();
+            const unsigned long long period = flip_limit_period_ns(flip_limit_fps);
+            if (flip_limit_grid_on() && s_flip_limit_presents &&
+                now - s_flip_limit_present_ns < period + period / 8)
+                s_flip_limit_present_ns += period;
+            else
+                s_flip_limit_present_ns = now;
             s_flip_limit_presents++;
         }
         present_guest_frame();

@@ -929,8 +929,18 @@ The launcher sets `GCM_FLIP_LIMIT_FPS=N` and records it in `launch.json`.
 frame clock writes `[FPSLIMIT] fps=<N> prompt=1` to `native.err` at the first
 held flip. A value outside 1 to 240 keeps the limit off.
 
-`python scripts/check_flip_limit.py` checks the hold, the beat rule and the
-launcher lines.
+The hold ends at the first loop pass after the deadline, and the next period
+starts at that take. The wake, the drain and the take after each deadline
+therefore lengthen every period: `--fps-limit 60` presents about 59 frames a
+second in a race. `scripts/run.py --fps-limit-grid` (`GCM_FLIP_LIMIT_GRID=1`)
+keeps the deadlines on a grid: a frame taken less than one eighth of a period
+after its deadline moves the reference by one period, not to its take. A
+later frame restarts the grid at its take, so a slow frame is never followed
+by a catch-up. The grid needs `--fps-limit`; the launcher refuses it alone.
+Any other value than `1` keeps the grid off.
+
+`python scripts/check_flip_limit.py` checks the hold, the grid, the beat rule
+and the launcher lines.
 
 Measured result: none. No run yet.
 
