@@ -63,9 +63,17 @@ int main(int argc, char **argv) {
     d.tex[1].cube = 1;
     d.tex[1].depth = 6;
     d.tex[1].fmt = 0x85;
-    u32 expected = (atoi(argv[2]) ? 2u : 0u) | (atoi(argv[3]) ? 0x10000u : 0u);
+    /* A DXT1 volume is a volume only with RSX_TEX3D_BC=1 as well. */
+    d.tex[2].set = 1;
+    d.tex[2].depth = 8;
+    d.tex[2].fmt = 0x86;
+    const char *bc_env = getenv("RSX_TEX3D_BC");
+    const int bc = atoi(argv[3]) && bc_env && bc_env[0] == '1';
+    u32 expected = (atoi(argv[2]) ? 2u : 0u) | (atoi(argv[3]) ? 0x10000u : 0u) |
+                   (bc ? 0x40000u : 0u);
     CHECK(dr_cube_mask(&d) == expected);
     CHECK(tex_unit_volume(&d, 0) == !!atoi(argv[3]));
+    CHECK(tex_unit_volume(&d, 2) == bc);
     return 0;
   }
 #endif

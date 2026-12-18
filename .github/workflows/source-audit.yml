@@ -71,6 +71,8 @@ jobs:
         run: python scripts/check_rsx_texture_watch.py
       - name: Vertex upload cache by guest write watch
         run: python scripts/check_rsx_vertex_cache.py
+      - name: Vertex cache arenas in the GPU upload heap (RSX_VC_CACHE_GPU_UPLOAD)
+        run: python scripts/check_rsx_vc_cache_gpu_upload.py
       - name: Vertex cache continuation with captured bytes
         run: python scripts/check_rsx_vertex_continuation.py
       - name: Vertex fetch SIMD form and bounds
@@ -223,6 +225,10 @@ jobs:
         run: python scripts/check_rsx_read_sync_edge.py
       - name: Native depth textures, packed depth reads and B8 remap
         run: python scripts/check_rsx_native_depth.py
+      - name: Fragment depth export from R1.z (RSX_FP_DEPTH_EXPORT)
+        run: python scripts/check_rsx_fp_depth_export.py
+      - name: Depth reads keep the shader resource state (RSX_DEPTH_READ_KEEP)
+        run: python scripts/check_rsx_depth_read_keep.py
       - name: Depth alias clear ownership
         run: python scripts/check_graphics_review.py
       - name: Actual indexed vertex reuse regression
@@ -449,6 +455,10 @@ jobs:
         run: python scripts/check_rsx_read_sync_edge.py
       - name: Native depth textures, packed depth reads and B8 remap
         run: python scripts/check_rsx_native_depth.py
+      - name: Fragment depth export from R1.z (RSX_FP_DEPTH_EXPORT)
+        run: python scripts/check_rsx_fp_depth_export.py --warp-only
+      - name: Depth reads keep the shader resource state (RSX_DEPTH_READ_KEEP)
+        run: python scripts/check_rsx_depth_read_keep.py
       - name: Depth alias clear ownership
         run: python scripts/check_graphics_review.py
       - name: Evicted recorded pipelines execute (WARP)
@@ -595,6 +605,8 @@ jobs:
         run: python scripts/check_rsx_texture_watch.py
       - name: Vertex upload cache by guest write watch
         run: python scripts/check_rsx_vertex_cache.py
+      - name: Vertex cache arenas in the GPU upload heap (RSX_VC_CACHE_GPU_UPLOAD)
+        run: python scripts/check_rsx_vc_cache_gpu_upload.py
       - name: Vertex cache continuation with captured bytes
         run: python scripts/check_rsx_vertex_continuation.py
       - name: Vertex fetch SIMD form and bounds

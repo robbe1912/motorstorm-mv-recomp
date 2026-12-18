@@ -40,7 +40,8 @@ int main(int argc, char** argv) {
     ComPtr<ID3D11RasterizerState> rs;
     check(device->CreateRasterizerState(&raster, &rs), "raster"); context->RSSetState(rs.Get());
     D3D11_VIEWPORT vp = {0,0,1,1,0,1}; context->RSSetViewports(1,&vp);
-    // Host RGBA stores guest ARGB byte order. Four distinct XY16F pairs.
+    // Host RGBA stores guest ARGB byte order. Four distinct XY16F pairs:
+    // X is the low half of the guest word (G,B), Y the high half (A,R).
     unsigned char bytes[] = {0,0x38,0,0x3c, 0,0x40,0,0xbc,
                              0,0xb4,0,0x34, 0,0x42,0,0x40};
     D3D11_TEXTURE2D_DESC td = {}; td.Width=td.Height=2; td.MipLevels=td.ArraySize=1;
@@ -61,13 +62,13 @@ int main(int argc, char** argv) {
     check(device->CreateTexture2D(&td,nullptr,&readback), "readback");
     struct Case { unsigned unit; float u,v; unsigned remap; bool named; float want[4];
                   const char* method; const char* extra; } cases[] = {
-        {0,.25f,.25f,0x29e4,false,{1,.5f,0,1}},
-        {0,.75f,.25f,0xaae4,false,{-1,2,0,1}},
-        {0,-2,2,0xaae4,false,{.25f,-.25f,0,1}},
-        {1,.5f,.5f,0xaae4,false,{.5625f,1.3125f,0,1}},
-        {1,0,0,0xaae4,true,{.5625f,1.3125f,0,1}},
-        {0,.25f,.25f,0xaa1b,false,{.5f,1,1,0},"SampleLevel",",0"},
-        {1,.5f,.5f,0xaae4,false,{.5625f,1.3125f,0,1},"SampleBias",",0"},
+        {0,.25f,.25f,0x29e4,false,{.5f,1,0,1}},
+        {0,.75f,.25f,0xaae4,false,{2,-1,0,1}},
+        {0,-2,2,0xaae4,false,{-.25f,.25f,0,1}},
+        {1,.5f,.5f,0xaae4,false,{1.3125f,.5625f,0,1}},
+        {1,0,0,0xaae4,true,{1.3125f,.5625f,0,1}},
+        {0,.25f,.25f,0xaa1b,false,{1,.5f,1,0},"SampleLevel",",0"},
+        {1,.5f,.5f,0xaae4,false,{1.3125f,.5625f,0,1},"SampleBias",",0"},
     };
     int failed=0;
     unsigned remaps[16]={};
