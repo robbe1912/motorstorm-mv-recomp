@@ -16,8 +16,8 @@ name as one complete token, in repository path order. A mention only helps you
 navigate. It can belong to another command that uses the same flag name, and it does
 not establish that the page documents the switch, its default, or its effect.
 
-Scan result: 1201 switch names in 4 tables.
-496 rows have a complete mention. 705 rows have none.
+Scan result: 1204 switch names in 4 tables.
+500 rows have a complete mention. 704 rows have none.
 
 Exclusions of the scan:
 
@@ -88,8 +88,8 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--capture-textures` | flag | scripts/run.py:63 | `Bounded run-local compressed source snapshots; adds observer overhead` | `docs/OPERATIONS.md` |
 | `--case-index` | flag | scripts/check_native_world_properties.py:43 | `explore just one case (0..511); mutation controls omitted` | `docs/NATIVE_WORLD_PROPERTIES.md` |
 | `--cc` | flag | scripts/check_native_shadow_pass.py:629 |  | `docs/BUILDING.md` |
-| `--character-per-tick` | flag | scripts/run.py:179 | `Character update per tick of issue 333: 1 runs CharacterSystem::Update once per Havok tick with the time of that tick, and the call of the game is a no-op in a frame with a tick; one [chartick] line per second; requires --physics-hz 30 w...` | `docs/NATIVE_GAME.md` |
-| `--character-sync-per-tick` | flag | scripts/run.py:180 | `Character sync per tick of issue 333: 1 runs MotorStormRender::SyncWorldTransforms 0x0026C4F8 before the character update of each Havok tick (the order of the console: step, sync, update); requires --character-per-tick 1; counters syncs=...` | `docs/NATIVE_GAME.md` |
+| `--character-per-tick` | flag | scripts/run.py:180 | `Character update per tick of issue 333: 1 runs CharacterSystem::Update once per Havok tick with the time of that tick, and the call of the game is a no-op in a frame with a tick; one [chartick] line per second; requires --physics-hz 30 w...` | `docs/NATIVE_GAME.md` |
+| `--character-sync-per-tick` | flag | scripts/run.py:181 | `Character sync per tick of issue 333: 1 runs MotorStormRender::SyncWorldTransforms 0x0026C4F8 before the character update of each Havok tick (the order of the console: step, sync, update); requires --character-per-tick 1; counters syncs=...` | `docs/NATIVE_GAME.md` |
 | `--check` | flag | scripts/list_switches.py:900 | `compare docs/reference/SWITCHES.md with the scan and exit 1 on a difference` | `docs/BUILDING.md` |
 | `--chunk` | flag | scripts/check_pvs_kernel.py:39 | `jobs per engine process` |  |
 | `--cnk` | flag | scripts/analysis/audit_ms1_asset_names.py:19 |  | `docs/BUILDING.md` |
@@ -138,7 +138,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--format` | flag | scripts/analysis/cpu_surface_report.py:201 |  | `docs/CPU_SURFACE_REPORT.md` |
 | `--fps-limit` | flag | scripts/run.py:132 | `Limit to 1..240 guest frames a second: an early flip waits until 1/N s passed since the previous present (0 = off, the default)` | `docs/OPERATIONS.md` |
 | `--frame-ticks` | flag | scripts/run.py:116 | `0 (default): keeps the measured game time; 1: with --physics-hz 30 the game time of a frame is the whole 30 Hz ticks that Havok runs (MS_FRAME_TICKS=1), so animation, IK and camera step with the vehicle; no effect without --physics-hz 30` | `docs/NATIVE_GAME.md` |
-| `--frame-time` | flag | scripts/native_game_binding.py:770 | `Bind the measured game step, race countdown and UI step` |  |
+| `--frame-time` | flag | scripts/native_game_binding.py:770 | `Bind the measured game step, race countdown and UI step` | `docs/NATIVE_GAME.md` |
 | `--functions` | flag | scripts/check_ppu_jumptables.py:258 | `function list of the lift (named.functions.json); default: the header` |  |
 | `--gcm-sync-wait` | flag | scripts/run.py:126 | `1: the main thread waits for the reference publish of the renderer instead of spinning in sys_timer_usleep (GCM sync wait), the default; 0: GCM_SYNC_WAIT=0 keeps the spin` | `docs/NATIVE_GAME.md` |
 | `--generated` | flag | scripts/check_character_tick.py:435 | `lifted tree, the directory that holds ppu_recomp.h` | `docs/NATIVE_GAME.md` |
@@ -167,7 +167,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--job-capture-seconds` | flag | scripts/run.py:79 | `Open capture for 0.05..5 seconds after the independently observed replay target` | `docs/OPERATIONS.md` |
 | `--job-dump` | flag | scripts/run.py:168 | `Diagnostic: SPU_JOB_DUMP of the runtime, a dump of jobs that enter ENTRY of image IMAGE (at most MAX jobs, 64 by default; EVERY n-th job) into DIR inside this worktree temp directory; slows SPU threads, do not time that run` | `docs/OPERATIONS.md` |
 | `--job-wait` | flag | scripts/native_game_binding.py:764 |  |  |
-| `--job-wait-spin-us` | flag | scripts/run.py:181 | `Spin on the CPU for this many microseconds at the start of each marker wait of the game, before its first blocking step; 0 keeps the timer step (default 0)` | `docs/OPERATIONS.md` |
+| `--job-wait-spin-us` | flag | scripts/run.py:182 | `Spin on the CPU for this many microseconds at the start of each marker wait of the game, before its first blocking step; 0 keeps the timer step (default 0)` | `docs/OPERATIONS.md` |
 | `--jobmod-dispatch-log` | flag | scripts/run.py:145 | `Diagnostic: log the first 16 and every 64th native job transfer a lift serves ([pm-jobmod] DISPATCH resolver=lift); slows SPU threads` | `docs/OPERATIONS.md` |
 | `--jobmod-header-fnv` | flag | scripts/run.py:148 | `Also identify staged job images by their declared C0DEC0DE span, ignoring load padding` | `docs/NATIVE_REWRITE_PLAYBOOK.md` |
 | `--jobmods` | flag | scripts/spu/lift_coverage.py:660 | `f'directory of jobmod_*.bin (default: {DEFAULT_JOBMODS})' (source expression)` | `docs/BUILDING.md` |
@@ -181,6 +181,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--level` | flag | scripts/bench_spu_call_path.py:307 |  |  |
 | `--lifted` | flag | scripts/check_native_bind_auto.py:1093 | `ppu directory of a generated tree (auto-detected if omitted with --lifted)` | `docs/NATIVE_GAME.md` |
 | `--lifted-only` | flag | scripts/check_native_bind_auto.py:1101 | `with --lifted: skip part 2 (the not lifted fixture builds and the adapter mutants)` | `docs/NATIVE_GAME.md` |
+| `--load-hold-ticks` | flag | scripts/run.py:179 | `Physics fidelity test: 1 or more holds the end of GAME_MODE_INTRO (game flow state 9) until this many plan ticks passed since the start of the intro, so two rides start the countdown at the same tick after the entry into the intro; one [...` | `docs/NATIVE_GAME.md` |
 | `--loadtime-trace` | flag | scripts/run.py:62 | `Record bounded load-stage events in the owned run` | `docs/research/RUNTIME.md` |
 | `--lto` | flag | scripts/project.py:81 | `ThinLTO: every unit of the game executable and its runtime library compiles as bitcode; --jobs also bounds the codegen jobs of the link step (measurement build; default off)` | `docs/BUILDING.md` |
 | `--main` | flag | scripts/check_no_dialogs.py:170 |  |  |
@@ -240,6 +241,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--no-spu-simd` | flag | scripts/project.py:75 | `0 for the SPU_SIMD build switch: scalar bodies of rotqby, rotqbyi, cwd, cwx, fm, shufb and the local store quadword swap, for a comparison build (default: x86 SIMD forms)` | `docs/BUILDING.md` |
 | `--observe` | flag | scripts/check_spurs_scheduler.py:18 | `Run actual lifecycle/admission observations` | `docs/VENDOR.md` |
 | `--observer-mutants` | flag | scripts/check_spurs_scheduler.py:19 | `Reject specific observer faults (requires --observe)` | `docs/VENDOR.md` |
+| `--old-tree` | flag | scripts/check_load_hold.py:419 | `run only the text audits on the files under this tree (the negative control)` | `docs/NATIVE_GAME.md` |
 | `--only` | flag | scripts/check_lock_wait.py:664 | `comma list of the variant and mutant labels to run (for example on-hooks,mutant-ticket-no-recheck); default: all` |  |
 | `--operations` | flag | scripts/check_job_wait_spin.py:211 |  |  |
 | `--optimize` | flag | scripts/project.py:71 | `Enable native O1 optimization with symbols and assertions retained` | `docs/BUILDING.md` |
@@ -332,7 +334,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--spu-lockline-wait` | flag | scripts/run.py:125 | `1: a host thread that waits for the SPU lock-line lock or for a cellSync mutex parks on WaitOnAddress after its spin budget, the default; 0: SPU_LOCKLINE_WAIT=0 keeps the spin and yield` | `docs/OPERATIONS.md` |
 | `--spu-pm-home-pass` | flag | scripts/run.py:152 | `Run the SPURS policy module home window and its interrupt glue as lifted code while the loaded text equals the lifted image (SPU_PM_HOME_PASS=1, default off); requires --native-owned-jobs` | `docs/VENDOR.md` |
 | `--spu-staged-miss-dir` | flag | scripts/run.py:69 | `Diagnostic: SPU_STAGED_MISS_DIR of the runtime, the directory of the local store dumps that a stage probe miss writes (at most 4 per process); DIR is under this worktree temp directory` | `docs/OPERATIONS.md` |
-| `--spu-task-fingerprint-memo` | flag | scripts/run.py:181 | `1: SPU_TASK_FINGERPRINT_MEMO=1 reuses the hash of an unchanged SPU task image after an exact byte comparison on the cellSpursCreateTask path only; the other callers of the fingerprint keep the full hash; one [task-fp-memo] line per secon...` | `docs/OPERATIONS.md` |
+| `--spu-task-fingerprint-memo` | flag | scripts/run.py:182 | `1: SPU_TASK_FINGERPRINT_MEMO=1 reuses the hash of an unchanged SPU task image after an exact byte comparison on the cellSpursCreateTask path only; the other callers of the fingerprint keep the full hash; one [task-fp-memo] line per secon...` | `docs/OPERATIONS.md` |
 | `--spu-task-pool` | flag | scripts/run.py:122 | `Run async SPU tasks on reused host threads instead of a new thread per task (default 0)` | `docs/OPERATIONS.md` |
 | `--spurs-kernel-notify` | flag | scripts/run.py:107 | `Wake the SPURS coordinator when the game publishes job demand, instead of its periodic poll (default 0)` | `docs/OPERATIONS.md` |
 | `--spurs-lanes` | flag | scripts/run.py:110 | `Lane count for each SPURS instance that requests more than one lane, in place of the count of the game; 0 keeps the count of the game (default 0)` | `docs/OPERATIONS.md` |
@@ -365,7 +367,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--trace-video` | flag | scripts/run.py:64 | `Video/FS/semaphore observations; adds observer overhead` | `docs/OPERATIONS.md` |
 | `--tree` | flag | scripts/check_ppu_jumptables.py:255 | `directory of the lifted PPU units (default: <generated>/ppu)` | `docs/BUILDING.md` |
 | `--trees` | flag | scripts/spu/lift_ms1_debug_dsp.py:210 | `Comma-separated target-specific output trees` | `docs/BUILDING.md` |
-| `--update-per-tick` | flag | scripts/run.py:181 | `Update per tick of issue 333: 1 runs MotorStorm::Update 0x004EBD10 once per Havok tick of the plan of the frame, and each pass gets the time of that tick (the console ran one tick per game frame); requires --physics-hz 30 with --frame-ti...` | `docs/NATIVE_GAME.md` |
+| `--update-per-tick` | flag | scripts/run.py:182 | `Update per tick of issue 333: 1 runs MotorStorm::Update 0x004EBD10 once per Havok tick of the plan of the frame, and each pass gets the time of that tick (the console ran one tick per game frame); requires --physics-hz 30 with --frame-ti...` | `docs/NATIVE_GAME.md` |
 | `--vehicle-batch` | flag | scripts/run.py:113 | `Vehicle batch mode: 0 off (default); verify runs the native vehicle kernel on the host and compares the 0x1E20-byte state after the SPU wait; direct runs an eligible vehicle wave (mask 1 with one substep or mask 7 with 0..12 substeps, 1....` | `docs/NATIVE_GAME.md` |
 | `--vehicle-step-log` | flag | scripts/native_game_binding.py:792 | `Bind the vehicle step rate observers of the [vstep] log` | `docs/BUILDING.md` |
 | `--vehicle-substep-uncap` | flag | scripts/run.py:115 | `1: MS_VEHICLE_SUBSTEP_UNCAP=1 stores +inf in GOT 0xE915B0 so vehicle sub-steps are not capped at 8 below 30 FPS; 0 keeps the cap (default unset)` | `docs/OPERATIONS.md` |
@@ -571,19 +573,20 @@ read consumes. A row gives the earliest read of the name in its file.
 | `MS_BOOT_MENU` | env | src/motorstorm/menu_boot.cpp:23 |  | `docs/OPERATIONS.md` |
 | `MS_CHARACTER_PER_TICK` | env | src/motorstorm/character_tick.h:115 |  | `docs/NATIVE_GAME.md` |
 | `MS_CHARACTER_SYNC_PER_TICK` | env | src/motorstorm/character_tick.h:130 |  | `docs/NATIVE_GAME.md` |
-| `MS_DEATH_CAM_LOG` | env | src/motorstorm/frame_time.cpp:177 |  | `docs/OPERATIONS.md` |
-| `MS_DEATH_CAM_SLOWMO` | env | src/motorstorm/frame_time.cpp:190 |  | `docs/OPERATIONS.md` |
+| `MS_DEATH_CAM_LOG` | env | src/motorstorm/frame_time.cpp:180 |  | `docs/OPERATIONS.md` |
+| `MS_DEATH_CAM_SLOWMO` | env | src/motorstorm/frame_time.cpp:193 |  | `docs/OPERATIONS.md` |
 | `MS_DEPTH_OBSERVER` | env | src/motorstorm/deformation_depth_observer.cpp:278 |  | `docs/NATIVE_GAME.md` |
-| `MS_DYNAMIC_FPS` | env | src/motorstorm/frame_time.cpp:81 |  | `docs/OPERATIONS.md` |
+| `MS_DYNAMIC_FPS` | env | src/motorstorm/frame_time.cpp:84 |  | `docs/OPERATIONS.md` |
 | `MS_FIDELITY_LOG` | env | src/motorstorm/physics_clock.h:118 |  | `docs/NATIVE_GAME.md` |
-| `MS_FIXED_STEP` | env | src/motorstorm/frame_time.cpp:95 |  | `docs/NATIVE_GAME.md` |
+| `MS_FIXED_STEP` | env | src/motorstorm/frame_time.cpp:98 |  | `docs/NATIVE_GAME.md` |
 | `MS_FRAME_TICKS` | env | src/motorstorm/physics_clock.h:45 |  | `docs/NATIVE_GAME.md` |
-| `MS_FRAME_TIME` | env | src/motorstorm/frame_time.cpp:53 |  | `docs/BUILDING.md` |
-| `MS_FRAME_TIME_LOG` | env | src/motorstorm/frame_time.cpp:164 |  | `docs/OPERATIONS.md` |
+| `MS_FRAME_TIME` | env | src/motorstorm/frame_time.cpp:56 |  | `docs/BUILDING.md` |
+| `MS_FRAME_TIME_LOG` | env | src/motorstorm/frame_time.cpp:167 |  | `docs/OPERATIONS.md` |
 | `MS_HAVOK_THREADS` | env | src/motorstorm/havok_threads.cpp:21 |  | `docs/BUILDING.md` |
 | `MS_JOB_CAPTURE_DIR` | env | src/motorstorm/job_capture_control.cpp:75 |  | `docs/OPERATIONS.md` |
 | `MS_JOB_CAPTURE_EXECUTION_PCS` | env | src/motorstorm/job_capture_control.cpp:86 |  | `docs/OPERATIONS.md` |
 | `MS_JOB_WAIT_SPIN_US` | env | src/motorstorm/job_wait_adapter.cpp:51 |  | `docs/OPERATIONS.md` |
+| `MS_LOAD_HOLD_TICKS` | env | src/motorstorm/load_hold.h:68 |  | `docs/NATIVE_GAME.md` |
 | `MS_MAIN_SPLIT` | env | src/motorstorm/main_split.h:378 |  | `docs/NATIVE_GAME.md` |
 | `MS_NATIVE_BIND_AUTO` | env | src/motorstorm/bind_auto.cpp:1437 |  | `docs/NATIVE_GAME.md` |
 | `MS_NATIVE_COMPRESSOR_BLOCK` | env | src/motorstorm/compressor_block_adapter.cpp:23 |  | `docs/NATIVE_GAME.md` |
@@ -615,7 +618,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `MS_RAG_BASE_FIRST_TICK` | env | src/motorstorm/vehicle_step_log.cpp:2737 |  | `docs/NATIVE_GAME.md` |
 | `MS_RAG_NEXT_NOW` | env | src/motorstorm/vehicle_step_log.cpp:2737 |  | `docs/NATIVE_GAME.md` |
 | `MS_RENDER_SPLIT` | env | src/motorstorm/main_split.h:289 |  | `docs/NATIVE_GAME.md` |
-| `MS_RNG_PIN_AT_COUNTDOWN` | env | src/motorstorm/frame_time.cpp:301 |  | `docs/NATIVE_GAME.md` |
+| `MS_RNG_PIN_AT_COUNTDOWN` | env | src/motorstorm/frame_time.cpp:304 |  | `docs/NATIVE_GAME.md` |
 | `MS_TEST_FLIP_ARM` | env | src/main.cpp:345 |  | `docs/OPERATIONS.md` |
 | `MS_TEST_FLIP_SEQUENCE` | env | src/main.cpp:343 |  | `docs/OPERATIONS.md` |
 | `MS_TICK_PATTERN` | env | src/motorstorm/physics_clock.h:143 |  | `docs/NATIVE_GAME.md` |
@@ -623,8 +626,8 @@ read consumes. A row gives the earliest read of the name in its file.
 | `MS_UPDATE_PER_TICK` | env | src/motorstorm/update_per_tick.cpp:98 |  | `docs/NATIVE_GAME.md` |
 | `MS_VEHICLE_BATCH` | env | src/motorstorm/vehicle_batch_adapter.cpp:172 |  | `docs/NATIVE_GAME.md` |
 | `MS_VEHICLE_STEP_LOG` | env | src/motorstorm/vehicle_step_log.cpp:105 |  | `docs/OPERATIONS.md` |
-| `MS_VEHICLE_SUBSTEPS` | env | src/motorstorm/frame_time.cpp:117 |  | `docs/OPERATIONS.md` |
-| `MS_VEHICLE_SUBSTEP_UNCAP` | env | src/motorstorm/frame_time.cpp:130 |  | `docs/OPERATIONS.md` |
+| `MS_VEHICLE_SUBSTEPS` | env | src/motorstorm/frame_time.cpp:120 |  | `docs/OPERATIONS.md` |
+| `MS_VEHICLE_SUBSTEP_UNCAP` | env | src/motorstorm/frame_time.cpp:133 |  | `docs/OPERATIONS.md` |
 | `MS_VEHICLE_TRAJECTORY` | env | src/motorstorm/vehicle_step_log.cpp:120 |  | `docs/OPERATIONS.md` |
 | `MVPDBG` | env | vendor/ps3recomp/libs/video/rsx_commands.c:717 |  |  |
 | `MVP_BASE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:11278 |  |  |
@@ -1280,8 +1283,8 @@ switches of the game.
 | `CXX` | env host | scripts/check_deformation_depth.py:64 |  | `docs/NATIVE_GAME.md` |
 | `INCLUDE` | env host | scripts/check_ppu_vmx_float.py:184 |  |  |
 | `LIB` | env host | scripts/check_ppu_vmx_float.py:184 |  |  |
-| `MS_FIXED_STEP` | env host | scripts/run.py:305 |  | `docs/NATIVE_GAME.md` |
-| `MS_FRAME_TIME` | env host | scripts/run.py:305 |  | `docs/BUILDING.md` |
+| `MS_FIXED_STEP` | env host | scripts/run.py:306 |  | `docs/NATIVE_GAME.md` |
+| `MS_FRAME_TIME` | env host | scripts/run.py:306 |  | `docs/BUILDING.md` |
 | `MV_CLANG` | env host | scripts/bench_spu_call_path.py:137 |  | `docs/NATIVE_GAME.md` |
 | `MV_CLANGXX` | env host | scripts/check_ppu_vmx_float.py:189 |  |  |
 | `MV_COMPRESSOR_IMAGE` | env host | scripts/check_compressor_block.py:47 |  | `docs/NATIVE_GAME.md` |

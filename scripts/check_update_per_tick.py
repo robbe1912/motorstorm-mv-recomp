@@ -174,6 +174,10 @@ LAUNCHER_ENV = "    env['MS_UPDATE_PER_TICK']=args.update_per_tick\n"
 LAUNCHER_RECORD = "    record['environment']['MS_UPDATE_PER_TICK'] = env['MS_UPDATE_PER_TICK']\n"
 WORKFLOW_STEP = ("      - name: Update per tick (MS_UPDATE_PER_TICK)\n"
                  "        run: python scripts/check_update_per_tick.py\n")
+# The step of the load hold (scripts/check_load_hold.py) is between the step
+# of the plan pad clock and this step.
+LOAD_HOLD_STEP = ("      - name: Load hold ticks (MS_LOAD_HOLD_TICKS)\n"
+                  "        run: python scripts/check_load_hold.py\n")
 
 # The mutants of the header: the pass state and the counters. Each replaces
 # texts (old, new, count).
@@ -495,8 +499,9 @@ def audit_sites(texts):
     assert texts[LAUNCHER].count(LAUNCHER_NEEDS) == 1 and texts[LAUNCHER].count(LAUNCHER_CONFLICT) == 1
     assert texts[WORKFLOW].count(WORKFLOW_STEP) == 2, \
         f"source-audit.yml: {texts[WORKFLOW].count(WORKFLOW_STEP)} steps, 2 expected"
-    # The step comes after the step of the plan pad clock in the two jobs.
-    before = "        run: python scripts/check_plan_input.py\n"
+    # The step comes after the step of the plan pad clock and the step of the
+    # load hold in the two jobs.
+    before = "        run: python scripts/check_plan_input.py\n" + LOAD_HOLD_STEP
     workflow = texts[WORKFLOW]
     assert workflow.count(before) == 2, f"source-audit.yml: {workflow.count(before)} plan input steps, 2 expected"
     assert workflow.count(before + WORKFLOW_STEP) == 2, "source-audit.yml: the step does not follow the plan input step"

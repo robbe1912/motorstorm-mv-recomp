@@ -99,6 +99,7 @@ def main():
         "std::uint8_t vm_read8(std::uint64_t address);\n"
         "std::uint32_t vm_read32(std::uint64_t address);\n"
         "std::uint64_t vm_read64(std::uint64_t address);\n"
+        "void vm_write8(std::uint64_t address, std::uint8_t value);\n"
         "void vm_write32(std::uint64_t address, std::uint32_t value);\n"
         "void vm_write64(std::uint64_t address, std::uint64_t value);\n"
         "",

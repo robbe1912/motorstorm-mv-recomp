@@ -2684,3 +2684,76 @@ pattern, with the measured plan (frames of 70000 us and 25000 us), without
 the log, without the wrappers and with `MS_FRAME_TICKS=0`: the clock is on
 from the first planned frame in the first two arms and is off in the other
 three.
+
+### Load hold of the intro (MS_LOAD_HOLD_TICKS)
+
+The wait between the grid placement and the countdown is `GAME_MODE_INTRO`,
+state 9 of `GAMEFLOWMANAGER`. It is not `INIT_COUNTDOWN` (state 12).
+`GAMEFLOWMANAGER::onMsgUpdate` (0x390BD4) runs one state step per call. INTRO
+stays while `CameraSystem::CurrentCameraIsAtEndOfPath()` (0x1ECB98) returns
+0 and the skip byte at GAMEFLOWMANAGER + 0xAE is 0 (0x392028 to 0x39203C).
+The exit (0x392044 to 0x392074) writes 1 to the byte at + 0x6C, 10 to the
+state word at + 0x68, 0 to the skip byte and 1 to the byte at CameraSystem
++ 0x900. `INIT_COUNTDOWN` lasts one call. It leaves when the byte at
+GlobalVars + 0x209 is 0 (0x391E0C). `MotorStorm::Update` (0x4EBD84) writes
+that 0 once per process, ten updates after `MotorStorm::Finalise`
+(0x4EB698). No write of that byte ends a load. [INFERENCE] The path of the
+intro camera takes the time of the host: the two rides of the section above
+start the countdown 152 and 401 ticks after the placement, and INTRO ends
+two calls before the countdown.
+
+`MS_LOAD_HOLD_TICKS=<n>` (default off) holds the end of INTRO in the host.
+The wrapper of `onMsgUpdate` (`motorstorm_countdown_time` in
+`src/motorstorm/frame_time.cpp`) reads the four values before each call. A
+call that leaves INTRO puts them back when fewer than `n` plan ticks passed
+since the entry into INTRO. base is the plan tick of the call that enters
+INTRO (the store of 9 at 0x391704). The plan tick is the counter of the
+`[fid]` lines (`MS_FIDELITY_LOG=1`), so the hold needs that log. The guest
+writes the four values again at its next call, so the hold loses no write:
+the exit that stays is an exit of the guest. When the guest leaves INTRO at
+base + n or later, nothing is delayed. An unset switch and 0 are off: the
+wrapper does not read. `src/motorstorm/load_hold.h` holds the rule. Each end
+of INTRO prints one line to stderr:
+
+```
+[loadhold] signal_tick=20 release_tick=40 held_ticks=20 state=10
+```
+
+`signal_tick` is the plan tick of the first exit of the guest.
+`release_tick` is the tick of the exit that stays. `held_ticks` is their
+difference. `state` is the state after that call. `POST_INTRO`,
+`INIT_COUNTDOWN` and `COUNTDOWN_321` follow in the next three calls.
+
+A restart of the race goes from `PRE_INTRO` to `POST_INTRO` without INTRO
+(the mode lines of `native.log` after `GAME_MODE_PRE_RESTART_RACE`), so the
+switch does nothing there. The restart places the vehicles two ticks before
+the countdown start.
+
+The hold runs with and without `MS_FRAME_TIME`. The launcher sets the switch
+with `--load-hold-ticks <n>`. The value must be 0 or more. A value of 1 or
+more requires `--fidelity-log 1` and a matching `--frame-time` build, as for
+`--rng-pin-at-countdown 1`. The launcher records the switch in the
+environment of the run.
+
+Limits. The hold sets the tick of the countdown start in relation to the
+entry into INTRO. [INFERENCE] The audio of the load end, the camera cut and
+the placement in relation to the entry can still differ between two rides.
+No ride with the switch ran at the time of this section.
+
+Check: `python scripts/check_load_hold.py` builds
+`scripts/fixtures/load_hold_harness.cpp` with `src/motorstorm/load_hold.h`
+on a fake guest memory. The eleven modes cover the switch off, the value 0,
+an exit before base + n, an exit at base + n, an exit after base + n, a
+second race with INTRO and a plan tick that starts again, a restart without
+INTRO, the skip byte, an entry that the wrapper did not see, an exit outside
+the wrapper, and the text of the switch. A bad value of the switch stops the
+harness with its message. Each mutant of the header must fail a mode or the
+build. The text audits cover the wiring in `src/motorstorm/frame_time.cpp`,
+the launcher, the step `Load hold ticks (MS_LOAD_HOLD_TICKS)` of the two jobs
+of `source-audit.yml` after `Input by the plan clock (PAD_SCRIPT_CLOCK)`,
+the adjacency in `scripts/check_update_per_tick.py`, this section and the
+switch page. `--generated DIR` also compares the lifted code of the exit of
+INTRO, of the entry into INTRO, of `INIT_COUNTDOWN` and of the writers of
+the byte at GlobalVars + 0x209. `--old-tree DIR` runs the text audits on the
+files of another tree. The text of `71d736f2` has no switch, so that run
+exits with 1.

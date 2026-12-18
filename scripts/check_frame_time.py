@@ -3283,6 +3283,7 @@ def main():
         "std::uint8_t vm_read8(std::uint64_t address);\n"
         "std::uint32_t vm_read32(std::uint64_t address);\n"
         "std::uint64_t vm_read64(std::uint64_t address);\n"
+        "void vm_write8(std::uint64_t address, std::uint8_t value);\n"
         "void vm_write32(std::uint64_t address, std::uint32_t value);\n"
         "void vm_write64(std::uint64_t address, std::uint64_t value);\n"
         "",
@@ -3550,6 +3551,21 @@ def main():
     assert pin.count(f"[dt5] rng pin race=2 seed={seed}") == 1, pin
     assert "[dt5] rng pin" not in next(case for case in results if case["mode"] == "rng-pin-off")["stderr"]
     # Each mutant must fail one case of its build.
+    # The hold of the intro (MS_LOAD_HOLD_TICKS) after the original call of the
+    # game flow update. load_hold.h holds the rule; the mutants of the plan time
+    # keep this block after the call.
+    hold_block = (
+        "    game_original_game_flow_update(context);\n"
+        "    if (hold) {\n"
+        "        const auto tick = static_cast<std::int64_t>(physics_clock::fidelityTick().load(relaxed));\n"
+        "        const auto result = loadHold().after(kGuestMemory, self, saved, tick);\n"
+        "        if (result.ended)\n"
+        "            std::fprintf(stderr, load_hold::kLineFormat, static_cast<long long>(result.signalTick),\n"
+        "                         static_cast<long long>(result.releaseTick),\n"
+        "                         static_cast<long long>(result.heldTicks), result.state);\n"
+        "    }\n"
+        "    if (!timed) return;\n"
+    )
     mutations = {
         "no-start-frame": (
             "clock",
@@ -4088,14 +4104,14 @@ def main():
         ),
         "countdown-plan-time-before-call": (
             "fake-clock",
-            "    game_original_game_flow_update(context);\n"
-            "    // With MS_TICK_PATTERN the timer of the manager takes the time of the plan\n"
+            hold_block
+            + "    // With MS_TICK_PATTERN the timer of the manager takes the time of the plan\n"
             "    // of the frame: the countdown ends after a fixed number of ticks.\n"
             "    const bool pattern = patternTime();\n"
             "    if (pattern) planTime(self);\n",
             "    if (patternTime()) planTime(self);\n"
-            "    game_original_game_flow_update(context);\n"
-            "    // With MS_TICK_PATTERN the timer of the manager takes the time of the plan\n"
+            + hold_block
+            + "    // With MS_TICK_PATTERN the timer of the manager takes the time of the plan\n"
             "    // of the frame: the countdown ends after a fixed number of ticks.\n"
             "    const bool pattern = patternTime();\n",
         ),

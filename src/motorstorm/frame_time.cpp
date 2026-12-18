@@ -9,10 +9,13 @@
 // motorstorm_plan_clock gives the counters of the race and of the countdown.
 // MS_RNG_PIN_AT_COUNTDOWN=1 seeds the random generator of the game at each
 // countdown start with a constant seed.
+// MS_LOAD_HOLD_TICKS=<n> holds the end of GAME_MODE_INTRO until n plan ticks
+// passed since its start (load_hold.h).
 #include "ppu_recomp.h"
 #include "physics_clock.h"
 #include "main_split.h"
 #include "update_per_tick.h"
+#include "load_hold.h"
 #include "ps3emu/plan_clock.h"
 #include <algorithm>
 #include <atomic>
@@ -302,6 +305,35 @@ bool rngPinAtCountdown() {
         if (mode && std::strcmp(mode, "0") && std::strcmp(mode, "1"))
             throw std::runtime_error("MS_RNG_PIN_AT_COUNTDOWN must be 0 or 1");
         return mode && std::strcmp(mode, "0") != 0;
+    }();
+    return value;
+}
+
+// The guest memory for load_hold.h: the accessors of ppu_recomp.h.
+struct GuestMemory {
+    std::uint8_t read8(std::uint64_t address) const { return vm_read8(address); }
+    std::uint32_t read32(std::uint64_t address) const { return vm_read32(address); }
+    void write8(std::uint64_t address, std::uint8_t value) const { vm_write8(address, value); }
+    void write32(std::uint64_t address, std::uint32_t value) const { vm_write32(address, value); }
+};
+
+constexpr GuestMemory kGuestMemory;
+
+load_hold::Hold& loadHold() {
+    static load_hold::Hold hold{load_hold::ticks()};
+    return hold;
+}
+
+// MS_LOAD_HOLD_TICKS is on when its value is 1 or more. The plan tick is the
+// counter of the [fid] lines, so the hold needs MS_FIDELITY_LOG=1. Without
+// that log the hold is off, with one line.
+bool loadHoldOn() {
+    static const bool value = [] {
+        if (!load_hold::ticks()) return false;
+        if (physics_clock::fidelityLogOn()) return true;
+        std::fprintf(stderr, "[loadhold] MS_LOAD_HOLD_TICKS=%ld needs MS_FIDELITY_LOG=1: the hold is off\n",
+                     load_hold::ticks());
+        return false;
     }();
     return value;
 }
@@ -676,13 +708,24 @@ int motorstorm_plan_clock(plan_clock* out) {
 
 void motorstorm_countdown_time(ppu_context* context) {
     update_per_tick::count(update_per_tick::flow);
-    if (!enabled()) {
-        game_original_game_flow_update(context);
-        return;
-    }
+    // MS_LOAD_HOLD_TICKS (load_hold.h): the exit of GAME_MODE_INTRO waits for
+    // the plan tick. The four writes of the exit go back after each call that
+    // leaves INTRO before base + n. The hold runs with and without MS_FRAME_TIME.
+    const bool hold = loadHoldOn();
+    const bool timed = enabled();
     const auto self = static_cast<std::uint32_t>(context->gpr[3]);
-    const auto before = vm_read32(self + kState);
+    const auto saved = hold ? loadHold().save(kGuestMemory, self) : load_hold::Saved{};
+    const auto before = !timed ? 0u : hold ? saved.state : vm_read32(self + kState);
     game_original_game_flow_update(context);
+    if (hold) {
+        const auto tick = static_cast<std::int64_t>(physics_clock::fidelityTick().load(relaxed));
+        const auto result = loadHold().after(kGuestMemory, self, saved, tick);
+        if (result.ended)
+            std::fprintf(stderr, load_hold::kLineFormat, static_cast<long long>(result.signalTick),
+                         static_cast<long long>(result.releaseTick),
+                         static_cast<long long>(result.heldTicks), result.state);
+    }
+    if (!timed) return;
     // With MS_TICK_PATTERN the timer of the manager takes the time of the plan
     // of the frame: the countdown ends after a fixed number of ticks.
     const bool pattern = patternTime();

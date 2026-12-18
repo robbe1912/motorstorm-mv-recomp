@@ -40,6 +40,8 @@ jobs:
         run: python scripts/check_render_split.py
       - name: Input by the plan clock (PAD_SCRIPT_CLOCK)
         run: python scripts/check_plan_input.py
+      - name: Load hold ticks (MS_LOAD_HOLD_TICKS)
+        run: python scripts/check_load_hold.py
       - name: Update per tick (MS_UPDATE_PER_TICK)
         run: python scripts/check_update_per_tick.py
       - name: Native PVS kernel entry 1 (the job main)
@@ -548,6 +550,8 @@ jobs:
         run: python scripts/check_render_split.py
       - name: Input by the plan clock (PAD_SCRIPT_CLOCK)
         run: python scripts/check_plan_input.py
+      - name: Load hold ticks (MS_LOAD_HOLD_TICKS)
+        run: python scripts/check_load_hold.py
       - name: Update per tick (MS_UPDATE_PER_TICK)
         run: python scripts/check_update_per_tick.py
       - name: Native PVS kernel entry 1 (the job main)

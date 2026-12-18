@@ -77,6 +77,11 @@ template <unsigned Size> static void store(std::uint64_t address, std::uint64_t 
 std::uint32_t vm_read32(std::uint64_t address) { ++reads; return static_cast<std::uint32_t>(load<4>(address)); }
 std::uint8_t vm_read8(std::uint64_t address) { ++reads; return static_cast<std::uint8_t>(load<1>(address)); }
 std::uint64_t vm_read64(std::uint64_t address) { ++reads; return load<8>(address); }
+void vm_write8(std::uint64_t address, std::uint8_t value) {
+    ++writes;
+    written.insert(address);
+    store<1>(address, value);
+}
 void vm_write32(std::uint64_t address, std::uint32_t value) {
     ++writes;
     written.insert(address);
