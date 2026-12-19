@@ -245,7 +245,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--ppu-fastmem3` | flag | scripts/project.py:74 | `1: PPU fast memory step 3, inline read accessors and alias answer of the gate (default); 0: the path before that step, for a comparison build` | `docs/BUILDING.md` |
 | `--pr-head` | flag | scripts/check_rsx_vertex_continuation.py:126 |  |  |
 | `--prefix` | flag | scripts/spu/lift_flash_codec_at_base.py:94 |  | `docs/BUILDING.md` |
-| `--preset` | flag | scripts/launch_preset.py:71 |  | `docs/BUILDING.md` |
+| `--preset` | flag | scripts/launch_preset.py:81 |  | `docs/BUILDING.md` |
 | `--production-only` | flag | scripts/check_spu_lane_trace.py:274 | `Skip the source mutants` |  |
 | `--production-source` | flag | scripts/check_spu_fingerprint_cache.py:126 |  |  |
 | `--profile-cpu-surfaces` | flag | scripts/run.py:95 | `Existing per-request CPU surface read queue, match, copy and fence diagnostics; adds timing and logging overhead` | `docs/OPERATIONS.md` |
@@ -809,7 +809,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `RSX_MOVEMENT_PROOF_DELAY_MS` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:9086 |  |  |
 | `RSX_MOVIE_COMPOSITE_UI` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:5552 |  |  |
 | `RSX_MOVIE_TRACK` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:8028 |  |  |
-| `RSX_NO_BATCH_RETIRE` | env | vendor/ps3recomp/libs/video/rsx_cpu_surface.inc:1437 |  | `docs/VENDOR.md` |
+| `RSX_NO_BATCH_RETIRE` | env | vendor/ps3recomp/libs/video/rsx_cpu_surface.inc:1437 |  | `docs/OPERATIONS.md` |
 | `RSX_NO_RESTART` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:4798 |  |  |
 | `RSX_NO_SHADER_DISK_CACHE` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:3494 |  |  |
 | `RSX_NO_TEX_REFRESH` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:2452 |  |  |

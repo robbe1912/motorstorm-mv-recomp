@@ -185,7 +185,7 @@ The preset gives a value to an option only where the command line leaves that op
 default. An option that you pass keeps your value, also a value that equals the default. Without
 `--preset` the launcher changes nothing.
 
-The set has four groups. Presentation: `--vsync 0`, `--d3d12-debug 0`, `--submit-draws 1024`,
+The set has six option groups and the switch group `RSX`. Presentation: `--vsync 0`, `--d3d12-debug 0`, `--submit-draws 1024`,
 `--drain-overlap 1` and `--prompt-flip`. Textures: `--texture-retention 1`, `--texture-watch 1`
 and `--vertex-cache 1`. Surfaces: `--cpu-surface-fast 1`, `--cpu-surface-snapshot-fast 1`,
 `--surface-prefetch 1` and `--eager-surface-submit 1`. Jobs: `--native-owned-jobs`,
@@ -202,6 +202,40 @@ default. `build_identity.json` holds `build_preset`.
 An option of the two groups stays off when the selected executable lacks its capability. The
 native depth query also stays off without the observer. `launch.json` holds `preset` and
 `preset_skipped`, the names of the options that stayed off.
+
+The set also holds the switch group `RSX` with the three RSX deform switches:
+`--rsx-switch RSX_DEFORM_TARGETS=00A80500`, `--rsx-switch RSX_DEFORM_BUFFER=1` and
+`--rsx-switch RSX_VP_COMPACT=1`. The preset appends these three switches to the switches of your
+command line. The switches of your command line stay first. When you pass a switch with the same
+key, your switch keeps its value and the preset appends no switch for that key. The key is the
+part before `=`. The launcher validates the appended switches with the same loop that validates
+the switches of your command line. A switch never stays off.
+
+Measured result (chain `w7pr`, 2026-12-13): the frame time is `dt_ms` of `frames.csv` over the
+last 1800 frames. Arm `pr0` is `--preset race` of the launcher before this change. It gives p50
+35.35 ms in 3 runs (standard deviation 1.33 ms). Arm `pr2` is the same set with the three
+switches. It gives p50 19.73 ms in 2 runs (standard deviation 0.62 ms). One run of arm `pr2` did
+not observe the menu replay target. The count does not include it. The p50 of arm `pr2` against
+arm `pr0` is -15.61 ms (Welch t -17.73). The exe is `f9b3fdaa8e2c` of build `w6-main`. The table
+of the four windows is in `docs/research/RIDE_FRAME_BUDGET.md`, section 9.5 "Launch preset
+against the measured set".
+
+Three options of the full chain set are not in the preset: `--cpu-surface-stale 02A30480`,
+`--rsx-switch RSX_NO_BATCH_RETIRE=1` and `--spu-inplace-merge 1`. Chain `w7lo` (2026-12-13,
+exe `f9b3fdaa8e2c` of `build/w6-main`, commit `87823f20`, window last 1800 frames, `dt_ms` of
+`frames.csv`, valid runs only, perturbed runs excluded and replaced) tests removing each option
+from the full chain set: arm `lo1` (full set, 4 runs) gives p50 18.88 ms (sd 1.13, mean
+20.84 ms); arm `lo2` (without `--cpu-surface-stale 02A30480`, 3 runs) gives p50 19.22 ms
+(sd 0.32, p50 delta +0.34 ms, Welch t +0.58, mean 20.18 ms, mean delta -0.66 ms, t -2.80);
+arm `lo3` (without `--rsx-switch RSX_NO_BATCH_RETIRE=1`, 3 runs) gives p50 19.29 ms (sd 0.63,
+p50 delta +0.42 ms, Welch t +0.62, mean 20.32 ms, mean delta -0.52 ms, t -1.19); arm `lo4`
+(without `--spu-inplace-merge 1`, 2 valid runs) gives p50 19.08 ms (sd 0.54, p50 delta +0.21 ms,
+Welch t +0.31, mean 20.02 ms, mean delta -0.82 ms, t -1.21); arm `lo5` (without all three,
+3 runs) gives p50 18.93 ms (sd 0.41, p50 delta +0.05 ms, Welch t +0.08, mean 20.10 ms, mean
+delta -0.75 ms, t -2.15). The p50 deltas are inside the noise: +0.05 to +0.42 ms, Welch t
++0.08 to +0.62. The mean deltas favor the arm without the option: -0.52 to -0.82 ms, Welch t
+-1.19 to -2.80. The preset does not need the three options for the p50. The table is in
+`docs/research/RIDE_FRAME_BUDGET.md`, section 9.5 "Launch preset against the measured set".
 
 The measurement of each group is in `docs/research/RIDE_FRAME_BUDGET.md`, section "Launcher
 options". The preset is not the default. `scripts/check_launch_preset.py` checks the wiring and
