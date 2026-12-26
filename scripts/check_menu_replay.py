@@ -867,6 +867,96 @@ class MenuReplayTests(unittest.TestCase):
             self.assertEqual(result['retry_receipt_missing'], 1)
             self.assertTrue(result['target_observed'])
 
+    def test_restart_rejects_ambiguous_pause_selection_and_long_throttle(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            def screen(name, left):
+                image = root / (name + '.bmp')
+                synthetic_bmp(image, left)
+                return dict(label=name, reference=str(image), roi=[0, 0, 80, 40], mode='contrast')
+            play = dict(screen('play', 10), mask=0x4000, polls=4)
+            route = dict(schema=1, elf_sha256='test', steps=[play], target=screen('hud', 20))
+            plan = {'count': 2, 'continue': screen('resume', 30), 'restart': screen('restart', 50)}
+            path = root / 'route.json'
+            path.write_text(json.dumps(dict(route, race_restart=plan)))
+            for key, other in [('continue', 'restart'), ('restart', 'continue')]:
+                gates = load_profile(path)['race_restart']
+                self.assertTrue(matches(plan[key]['reference'], gates[key]))
+                self.assertFalse(matches(plan[key]['reference'], gates[other]))
+            for invalid in [dict(plan, restart=plan['continue']), dict(plan, restart=None),
+                            dict(plan, count=True), dict(plan, count=0), dict(plan, count=3)]:
+                path.write_text(json.dumps(dict(route, race_restart=invalid)))
+                with self.assertRaises(ValueError):
+                    load_profile(path)
+            path.write_text(json.dumps(dict(route, race_restart=plan, gameplay_hold=dict(mask=512, polls=60000))))
+            with self.assertRaisesRegex(ValueError, 'blocks the pause'):
+                load_profile(path)
+
+    def test_pause_by_script_leaves_the_start_press_to_the_pad_script(self):
+        # PAD_SCRIPT_CLOCK=plan pressed START at a tick of the plan. The pause menu
+        # stops that clock, so the driver waits for the Continue screen and sends
+        # the rest through PAD_FILE. Without the key the driver presses START.
+        from race_restart import repeat
+        with tempfile.TemporaryDirectory() as d:
+            run = Path(d)
+            log, err = run / 'native.log', run / 'native.err'
+            first = (b'[dt5] countdown start gfm=0x1 ticks=90\n'
+                     b'[dt5] countdown end frames=91 wall_ms=3500\n')
+            racing = (b'GAME_MODE_PRE_RESTART_RACE GAME_MODE_INIT_COUNTDOWN '
+                      b'GAME_MODE_COUNTDOWN_321 GAME_MODE_RACING\n')
+            steps = (b'[vstep] t=1 frames=1 mode=2 car=1 bike=1 heat=1\n' * 4)
+            log.write_bytes(b'GAME_MODE_RACING\n')
+            err.write_bytes(first)
+            def screen(name, left):
+                image = run / (name + '.bmp')
+                synthetic_bmp(image, left)
+                return dict(label=name, reference=str(image), roi=[0, 0, 80, 40], mode='contrast')
+            hud, cont, rest = screen('hud', 10), screen('continue', 30), screen('restart', 50)
+            pause = {'count': 1, 'observe': 0, 'continue': cont, 'restart': rest,
+                     'pause_by_script': True}
+            path = run / 'route.json'
+            play = dict(hud, label='play', mask=0x4000, polls=4)
+            route = dict(schema=1, elf_sha256='test', steps=[play], target=hud, race_restart=pause)
+            path.write_text(json.dumps(route))
+            self.assertTrue(load_profile(path)['race_restart']['pause_by_script'])
+            path.write_text(json.dumps(dict(route, race_restart=dict(pause, pause_by_script='yes'))))
+            with self.assertRaisesRegex(ValueError, 'pause_by_script'):
+                load_profile(path)
+            for pressed, expected in [(False, [('continue', None), ('continue', 0x0040)]),
+                                      (True, [('Pause race', 0x0008), ('continue', 0x0040)])]:
+                log.write_bytes(b'GAME_MODE_RACING\n')
+                err.write_bytes(first)
+                calls = []
+                clock = itertools.count(0, 0.5)
+                def gate(target, state, deadline, mask=None, other=None):
+                    calls.append((state['label'], mask))
+                    if state is rest and mask == 0x4000:
+                        with err.open('ab') as stream:
+                            stream.write(first)
+                        with log.open('ab') as stream:
+                            stream.write(racing)
+                    return f'frame{len(calls)}'
+                def throttle(target, mask, polls, label):
+                    return {'acknowledged': True}
+                def slept(seconds):
+                    # The race prints its vehicle samples after the throttle receipt.
+                    with err.open('ab') as stream:
+                        stream.write(steps)
+                frames = itertools.chain(['grid-old'], itertools.repeat('grid-new'))
+                with patch('race_restart._gate', side_effect=gate), \
+                     patch('race_restart.time.monotonic', side_effect=lambda: next(clock)), \
+                     patch('race_restart.time.sleep', side_effect=slept), \
+                     patch('race_restart.native_pad.owned', return_value={}), \
+                     patch('race_restart.native_pad.latest_frame', side_effect=frames), \
+                     patch('race_restart.native_pad.hold', side_effect=throttle):
+                    repeat(run, hud, pause, 1, 1000, observe=1, pause_press=pressed)
+                self.assertEqual(calls[:2], expected)
+                self.assertEqual([mask for label, mask in calls if mask == 0x0008],
+                                 [0x0008] if pressed else [])
+                self.assertEqual(calls[-2:], [('hud', None), ('hud', None)])
+                self.assertEqual(len((run / 'restarts.jsonl').read_text().splitlines()),
+                                 1 if not pressed else 2)
+
     def test_gameplay_hold_key_loads_and_rejects_invalid_forms(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)

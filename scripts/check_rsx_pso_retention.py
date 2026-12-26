@@ -26,12 +26,17 @@ def main():
     source = (VIDEO / 'rsx_d3d12_backend.c').read_text(encoding='utf-8')
     signatures = ['static void gpu_pso_add(', 'static void gpu_pso_release(',
                   'static int vp_upload_retire(', 'static void gpu_pso_draw(',
-                  'static void gpu_pso_retire(']
+                  'static void gpu_pso_draw_indirect(', 'static void gpu_pso_retire(']
     bodies = [function(source, signature) for signature in signatures]
     # New draws must use the ownership adapter, including diagnostic paths.
     draw = bodies[3]
     assert source.count('->DrawInstanced(') == draw.count('->DrawInstanced(') == 1, \
         'Route every draw through gpu_pso_draw so recorded PSOs stay alive'
+    indirect = bodies[4]
+    assert source.count('->ExecuteIndirect(') == indirect.count('->ExecuteIndirect(') == 1, \
+        'Route every indirect draw through gpu_pso_draw_indirect so recorded PSOs stay alive'
+    assert indirect.index('rsx_gpu_reference_hold(') < indirect.index('->ExecuteIndirect('), \
+        'the indirect adapter holds the pipeline before it records the draw'
     render = function(source, 'static void render_frame(')
     shutdown = function(source, 'void rsx_d3d12_backend_shutdown(')
     assert render.index('gpu_pso_retire();') < render.index('phase_gpu_collect();')

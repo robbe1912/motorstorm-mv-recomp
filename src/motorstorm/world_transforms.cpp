@@ -2,7 +2,6 @@
 
 #include <immintrin.h>
 #include <stdexcept>
-#include <vector>
 
 namespace motorstorm::game {
 namespace {
@@ -19,6 +18,8 @@ public:
 private:
     unsigned saved_;
 };
+
+const char* compute_matrices(WorldTransforms& h) noexcept;
 
 }
 
@@ -42,13 +43,23 @@ void evaluate_world_transforms(WorldTransforms& h) {
         h.topology_dirty = false;
     }
 
+    // Proton can restore the throw site's MXCSR after exception cleanup.
+    // Leave the SPU rounding scope before raising either numeric error.
+    if (const char* error = compute_matrices(h))
+        throw std::domain_error(error);
+    h.transforms_dirty = false;
+}
+
+namespace {
+
+const char* compute_matrices(WorldTransforms& h) noexcept {
     FloatScope floating;
     const auto exponent = _mm_set1_epi32(0x7f800000);
     for (std::uint32_t i = 0; i < h.count; ++i) {
         for (const auto& row : h.local[i].row) {
             const auto bits = _mm_castps_si128(_mm_loadu_ps(row.value));
             if (_mm_movemask_epi8(_mm_cmpeq_epi32(_mm_and_si128(bits, exponent), exponent)))
-                throw std::domain_error("World transform non-finite input");
+                return "World transform non-finite input";
         }
         if (h.parent[i] == i) {
             h.world[i] = h.local[i];
@@ -80,8 +91,10 @@ void evaluate_world_transforms(WorldTransforms& h) {
             _mm_add_ps(_mm_loadu_ps(h.world[i].row[3].value), root_t));
     }
     if (_mm_getcsr() & 0x1du)
-        throw std::domain_error("World transform floating-point range");
-    h.transforms_dirty = false;
+        return "World transform floating-point range";
+    return nullptr;
+}
+
 }
 
 }

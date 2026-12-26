@@ -4,7 +4,8 @@ Research of 2026-12-10. Scope: the path from the frame time to the vehicle
 physics, `HavokUpdate` to `GameVehicleAction`. Addresses are from the debug ELF
 with TOC `0xE8A6C0`. The lifted function names are from the tree
 `build/generated/ppu5-mainlift-20261204`. Quoted lines are disassembly of the
-debug ELF. No game run was made for this note.
+debug ELF. Sections 1 to 4 describe the original frame-based path. Section 5
+also covers the experimental 30 Hz clock on the Steam Deck.
 
 ## 1. Result
 
@@ -22,8 +23,8 @@ debug ELF. No game run was made for this note.
    substep too few) is not shown by this code.
 4. Two documents described the unreached loop: `FRAME_RATE.md` and
    `BUILDING.md`. This change set corrects both.
-5. The mechanism of the low grip above 30 FPS is **not proven**. The branch
-   holds the telemetry only: the switch `MS_VEHICLE_STEP_LOG`.
+5. The mechanism of the low grip above 30 FPS is **not proven**.
+   `MS_VEHICLE_STEP_LOG` counts the steps. It does not measure grip.
 
 ## 2. Step structure
 
@@ -268,13 +269,15 @@ first fill and the copy of the same 4096x4096 deformation target.
 | (b) Native replacement of a guest function | Replace `applyActionPreUpdate`, `Vehicle::update` or an SPU job | Depends on the defect | The code shows no defect. A replacement without a proven mechanism changes the physics of the 30 FPS case too. |
 | (c) Repair of the depth readback | Correct the fill or the copy of the deformation target | Not related | The depth value has no time factor. PR 472 and PR 480 are after the first reports of the user. |
 
-Decision: none of the three is proven. The branch adds telemetry only.
+None of these options has a verified grip result. The experimental clock
+instead steps the world at 30 Hz and keeps the UI on measured time.
 
 ## 4. Telemetry
 
 Build with `python scripts/project.py build --vehicle-step-log`. Start with
 `--vehicle-step-log 1`. The launcher sets `MS_VEHICLE_STEP_LOG=1`. The hook
-`src/motorstorm/vehicle_step_log.cpp` wraps six lifted functions and prints
+`src/motorstorm/vehicle_step_log.cpp` wraps six physics functions and two
+chase camera functions. With the step log on, it prints
 one `[vstep]` line for each second on the game thread. See
 [Vehicle step log](../OPERATIONS.md#vehicle-step-log).
 
@@ -282,6 +285,8 @@ one `[vstep]` line for each second on the game thread. See
 
 Run the same replay at a frame limit of 30, 40 and 60 FPS, with
 `MS_VEHICLE_STEP_LOG=1`. Read the `[vstep]` lines of the ride window.
+The table describes the original frame-based update (`--physics-hz 0`).
+With `--physics-hz 30`, count world updates per second, not per frame.
 
 | Field | 30 FPS | 40 FPS | 60 FPS |
 | --- | --- | --- | --- |
@@ -303,17 +308,90 @@ Run the same replay at a frame limit of 30, 40 and 60 FPS, with
 
 The telemetry proves the counts. It does not prove the cause of the low grip.
 
+### Steam Deck world clock check (2026-12-13)
+
+Run `play-20261213T165803Z` used executable `f6cf555a52d4`, Proton 10,
+the direct vehicle batch and `--physics-hz 30`. Normal PLAY reached the
+race. The replay paused, restarted the loaded race and held R2 for 32 pad
+polls. The eight-tick limit discarded 619,750 us during the restart.
+It discarded no time after the second countdown.
+
+The first `[vstep]` interval after the countdown can include countdown time.
+In the next five intervals, `HavokSystem::Update` ran 155 times in 5.192234 s
+(29.85 Hz) across 53 calls to `HavokUpdate`. The 4,650 half steps each used
+eight iterations. The mean half step was 16.667 ms. The unit was 2.083 ms.
+The 3,720 car calls and 930 bike calls account for two calls per vehicle
+per tick for all 15 vehicles.
+
+The longer `[vtraj]` window starts at the end of the countdown. It includes
+partial intervals. It identified player `00F0C10D` on 165 consecutive ticks.
+The bike moved 71.7 m from its start. The log shows two to four ticks per
+update.
+
+Run `play-20261213T170056Z` used the same build and held R2 without a
+restart. The 38 complete intervals contained 1,182 world updates in
+39.417462 s (29.99 Hz). The clock discarded no time after the countdown.
+The half step used eight iterations at full speed and two at 0.2 speed.
+The only position change above 3 m in 1,206 player ticks was a 40 m
+jump at tick 2133. The HUD reads 17.90 s in capture 168 with the rider
+off the bike. Capture 169 shows the respawn at 18.23 s. The jump occurs
+at 18.18 s of accumulated game time. Do not interpolate across a respawn.
+Neither replay has steering input. These counts do not measure grip,
+camera motion or render speed.
+
+### Chase camera during catch-up
+
+Deck run `play-20261213T183317Z` used executable `69356d2dfdd5`. After
+the countdown it logged 1,465 consecutive player ticks and no dropped time.
+In 46 complete intervals the world ran 1,438 times in 47.908247 s.
+The camera logged 377 chase updates. Twenty calls reset the springs at
+`lr=0020B998`. All twenty followed three to six ticks of normal movement.
+The largest single tick outside the 37.918 m respawn was 1.154 m or less.
+Two other initialisations came from different callers at the respawn.
+
+The original chase update uses the target displacement for one update to
+compute velocity. It compares the magnitude with 200 and uses the vector
+again for spring damping. The 30 Hz clock now computes the mean per tick
+for consecutive updates of the same target. This does not change the
+threshold or the vehicle state. The trace measures springs, not the view.
+
+### Deck timer schedule with player inputs
+
+Probe build `8f7d48962c88` ran the normal PLAY bike race on the Deck with
+direct vehicle batches. The probe supplied four seconds of game time
+at each timer cadence and let Havok consume the last timer value. The
+30 Hz reference used Havok's original timer read. The other runs used
+the fixed 30 Hz world clock. This test did not set the present rate.
+
+| Timer cadence | Consumed updates | World ticks per update | Completed world ticks | Player half steps | Net distance from grid |
+| --- | ---: | --- | ---: | ---: | ---: |
+| 5 Hz (`play-20261213T212740Z`) | 20 | 6 | 120 | 240 | 60.11 m |
+| 30 Hz (`play-20261213T212533Z`) | 120 | 1 | 120 | 240 | 59.56 m |
+| 60 Hz (`play-20261213T212953Z`) | 240 | 0 and 1, alternating | 120 | 240 | 38.65 m |
+
+All 240 sampled player half steps in each run recorded the same four
+input values in the same order. All sampled half steps used eight
+subdivisions. The fixed clock used a 16.666668 ms half step. The original
+timer used 16.666500 or 16.666999 ms. The runs finished without discarding
+scheduled time.
+
+The player started 0.028 m from the reference position at 60 Hz, but its
+heading differed by 17.1 degrees before the first sampled world tick.
+The wheel surface values also differed in the first half step. The
+player's position then differed by 21.43 m at tick 120. Reject this run
+as a grip comparison. A position check alone cannot qualify the grid.
+Compare the same starting position, rotation, velocities and wheel
+contact state before changing tyre forces. Use steering input and compare
+camera and HUD motion separately. The timer probe does not vary Presents.
+
 ## 6. Gaps
 
 1. The cause of the low grip above 30 FPS is not proven. Two candidates stay:
    a term without a time factor in the stage 1 job (`Wheel::update` and the
    `upTorque` accumulator), and the rate of the chassis force calls per game
    second (60 at 30 FPS, 120 at 60 FPS).
-2. The telemetry has no run. The check `scripts/check_vehicle_step_log.py`
-  was run in its Python parts only (launcher lines, registration lines, 21
-  mutants, body identity of the six lifted functions in the tree
-  `ppu5-mainlift-20261204`). The compile of the hook with its fixture did not
-  run, because the host was owned by a measurement queue.
+2. The [measured frame rates](FRAME_RATE.md) and the Deck check do not
+   compare the same steering input at 5, 30 and 60 presents per second.
 3. The meaning of the vtable slot `+0x34` of `StepVehicles` is not read.
 4. The SPU stage 1 job (`jobmod_8de1770ee613_e1cd40`, entry `0x11FE0`) is not
   read for a term without a time factor.

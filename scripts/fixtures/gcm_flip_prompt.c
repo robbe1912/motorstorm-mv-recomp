@@ -14,6 +14,8 @@ static DWORD fixture_wait(HANDLE handle, DWORD timeout);
 static void fixture_sleep(DWORD milliseconds);
 #define Sleep fixture_sleep
 #endif
+/* sys_timer.h declares lv2_sync_wake under _WIN32 only; the fixture defines it below. */
+void lv2_sync_wake(void);
 #include GCM_SOURCE
 #ifdef _WIN32
 #undef WaitForSingleObject
@@ -63,6 +65,8 @@ uint32_t sysmem_spu_alias_fixup(uint32_t ea) { return ea; }
 /* The read sync transport (vm_read_sync_pages, vm_read_sync_any,
  * vm_read_sync_dispatch) comes from runtime/memory/guest_read_sync.c. */
 void rsx_fps_stats_on_flip(void) {}
+void lv2_sync_wake(void) {}   /* GCM sync wait: sys_timer.c is not part of this fixture */
+void lv2_timebase_frame(void) {}   /* PS3_TIMEBASE_PIN: sys_timer.c is not part of this fixture */
 u32 g_rsx_last_reference;
 void rsx_d3d12_composite_from_offscreen(u32 raw_off) { (void)raw_off; }
 int rsx_draw_engine_enabled(void) { return 0; }
@@ -77,6 +81,27 @@ int rsx_live_draw_resolve_blit(u32 a, u32 b, u32 c, u32 d, u32 e, u32 f, u32 g, 
 { (void)a; (void)b; (void)c; (void)d; (void)e; (void)f; (void)g; (void)h; (void)x; (void)y; (void)w; (void)hh; return 0; }
 void rsx_state_init(rsx_state* state) { (void)state; }
 int rsx_process_method(rsx_state* state, u32 method, u32 data) { (void)state; (void)method; (void)data; return 0; }
+/* Refused: the FIFO runs the per-word path (the stub above). */
+int rsx_transform_constant_packet(rsx_state* state, u32 method, const u32* words, u32 count)
+{ (void)state; (void)method; (void)words; (void)count; return 0; }
+/* The FIFO block decode (issue 333) with the decoder stub above, in the form
+ * of rsx_fifo_harness.h. The kind table has one slot for each method
+ * (RSX_METHOD_SLOTS of the decoder is 8192). All slots are K_LADDER (0), the
+ * value of a slot that the production table does not fill; 1 is K_NONE. The
+ * block path makes the calls of the per-word path. */
+static unsigned char flip_prompt_kinds[8192];
+const unsigned char* rsx_method_kinds(void) { return flip_prompt_kinds; }
+u32 rsx_method_none_kind(void) { return 1u; }
+u32 rsx_process_block(rsx_state* state, u32 method, u32 step, const unsigned char* words, u32 count, u32* none)
+{
+    u32 skipped = 0;
+    for (u32 i = 0; i < count; i++, method += step, words += 4u) {
+        if (flip_prompt_kinds[method >> 2] == 1u) skipped++;
+        else rsx_process_method(state, method, rsx_fifo_block_word(words));
+    }
+    *none = skipped;
+    return count - skipped;
+}
 void rsx_raise_user_cmd(u32 arg) { (void)arg; }
 ps3_guest_caller_fn g_ps3_guest_caller;
 PPU_THREAD_LOCAL ppu_context* g_active_ctx;

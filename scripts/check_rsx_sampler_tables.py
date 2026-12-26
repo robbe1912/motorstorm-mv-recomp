@@ -7,6 +7,8 @@ retirement (device error, incomplete fence, removed sentinel), shutdown and
 re-initialization on a new device, the compiled pixel-shader sampler mask for
 tables and draw merging, the previous-bind memo (same inputs, same table; the
 memo dies with a retirement and with a shutdown), and live mutants of each fix.
+Each run is made in both arms (RSX_RECORD_MASKS=0 and 1); the output of the
+old arm is the reference.
 """
 import os
 from pathlib import Path
@@ -19,6 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 VIDEO = ROOT / 'vendor/ps3recomp/libs/video'
 FIX = ROOT / 'scripts/fixtures'
 INC = 'rsx_d3d12_sampler_tables.inc'
+ARMS = (0, 1)   # RSX_RECORD_MASKS: the old loops, then the masks of the record
 
 
 def function(source, signature):
@@ -77,12 +80,15 @@ def main():
             shutil.copy(FIX / 'rsx_sampler_d3d12_mock.h', include / 'd3d12.h')
             shutil.copy(VIDEO / 'rsx_d3d12_guest_sampler.h', include / 'rsx_d3d12_guest_sampler.h')
             shutil.copy(VIDEO / 'rsx_depth_sample.h', include / 'rsx_depth_sample.h')
+            shutil.copy(VIDEO / 'rsx_bytes.h', include / 'rsx_bytes.h')
+            shutil.copy(VIDEO / 'rsx_record_masks.h', include / 'rsx_record_masks.h')
+            shutil.copy(VIDEO / 'rsx_env_once.h', include / 'rsx_env_once.h')
             (include / INC).write_text(inc_text, encoding='utf-8')
             unit = include / 'test.c'
             unit.write_text(unit_text, encoding='utf-8')
             exe = out / (name + ('.exe' if os.name == 'nt' else ''))
             if os.name == 'nt':
-                command = [env['MV_CLANG'], '/nologo', '/I' + str(include), str(unit),
+                command = [env['MV_CLANG'], '/nologo', '/D_CRT_SECURE_NO_WARNINGS', '/I' + str(include), str(unit),
                            '/Fe' + str(exe), '/Fo' + str(include) + os.sep]
             else:
                 command = [env.get('CC', 'cc'), '-std=c11', '-Wall', '-Wextra', '-Werror',
@@ -90,14 +96,19 @@ def main():
             subprocess.run(command, cwd=out, env=env, check=True, timeout=60)
             return exe
 
-        def run(exe, args=()):
-            return subprocess.run([str(exe), *args], capture_output=True, text=True, timeout=15)
+        def run(exe, args=(), arm=0):
+            arm_env = dict(env, RSX_RECORD_MASKS=str(arm))
+            return subprocess.run([str(exe), *args], capture_output=True, text=True, timeout=15, env=arm_env)
 
         actual = build('actual', inc)
         for args in [[], ['device'], ['incomplete'], ['removed-sentinel'], ['shutdown-failed']]:
-            result = run(actual, args)
-            assert result.returncode == 0 and 'failures=0' in result.stdout, (args, result)
-            print('actual', ' '.join(args) or 'default', result.stdout.strip().splitlines()[-1])
+            outputs = []
+            for arm in ARMS:
+                result = run(actual, args, arm)
+                assert result.returncode == 0 and 'failures=0' in result.stdout, (args, arm, result)
+                outputs.append(result.stdout)
+            assert outputs[0] == outputs[1], (args, 'the two arms differ')
+            print('actual', ' '.join(args) or 'default', result.stdout.strip().splitlines()[-1], 'in both arms')
 
         # Each review finding, reintroduced into the production include, must fail.
         mutants = [
@@ -119,26 +130,42 @@ def main():
              '            if (h->heap) h->heap->lpVtbl->Release(h->heap);', ['shutdown-failed'],
              'failed shutdown retirement never releases heaps'),
             ('memo-ignores-depth',
-             '        (!mask || !memcmp(s_sampler_memo.depth, dr->depth_view, sizeof s_sampler_memo.depth))) {',
+             '        (!mask || (s_sampler_memo.depth_mask == dmask &&\n'
+             '                   (!dmask || rsx_bytes_equal(s_sampler_memo.depth, dr->depth_view, sizeof s_sampler_memo.depth))))) {',
              '        1) {', [], 'a changed depth view is not served from the memo'),
+
             ('memo-ignores-mask', 's_sampler_memo.valid && s_sampler_memo.mask == mask &&', 's_sampler_memo.valid &&',
              [], 'the fallback mask is not served from the memo'),
-            ('memo-ignores-set', '        !memcmp(s_sampler_memo.set, set, sizeof set) &&\n', '', [],
+            ('memo-ignores-set', '        rsx_bytes_equal(s_sampler_memo.set, set, sizeof set) &&\n', '', [],
              'a cleared unit is not served from the memo'),
             ('memo-ignores-registers',
-             '        !memcmp(s_sampler_memo.sampler, dr->sampler, sizeof s_sampler_memo.sampler) &&\n', '', [],
+             '        rsx_bytes_equal(s_sampler_memo.sampler, dr->sampler, sizeof s_sampler_memo.sampler) &&\n', '', [],
              'sampled unit change is kept'),
             ('memo-outlives-retirement', '    s_sampler_memo.valid = 0;   /* the base heap can restart at slot 0 */\n',
              '', [], 'the table is created again at slot 0 after a retirement'),
             ('memo-outlives-shutdown', '    s_sampler_memo.valid = 0;\n    s_sampler_guest_units = s_sampler_tables_made = 0;',
              '    s_sampler_guest_units = s_sampler_tables_made = 0;', [], 'shutdown clears the previous-bind memo'),
         ]
-        for name, before, after, args, failure in mutants:
+        # name, old, new, arguments, the words of the FAIL line, the arms that must fail
+        mutants = [(*mutant, ARMS) for mutant in mutants]
+        # The mask arm of the bind: it reads the masks of the record. Arm 1 only.
+        mutants += [
+            ('mask-arm-set-bit-of-the-next-unit', 'set[u] = (int)((dr->tex_set_mask >> u) & 1u);',
+             'set[u] = (int)((dr->tex_set_mask >> ((u + 1u) & 15u)) & 1u);', [],
+             'a cleared unit is not served from the memo', (1,)),
+            ('mask-arm-without-the-depth-mask', 'dmask = mask & dr->depth_view_mask;', 'dmask = 0;', [],
+             'a changed depth view is not served from the memo', (1,)),
+        ]
+        for name, before, after, args, failure, arms in mutants:
             assert inc.count(before) == 1, name
-            result = run(build(name, inc.replace(before, after)), args)
-            assert result.returncode != 0 and 'FAIL ' + failure in result.stdout, (name, result)
-            print('mutant', name, 'caught:', failure)
-    print('PASS: sampler decoder, compiled-PS mask, checked retirement, shutdown/re-init and mutants')
+            exe = build(name, inc.replace(before, after))
+            for arm in ARMS:
+                result = run(exe, args, arm)
+                assert (result.returncode != 0 and 'FAIL ' + failure in result.stdout) or arm not in arms, (name, arm, result)
+                if arm in arms:
+                    print('mutant', name, f'caught in masks={arm}:', failure)
+    print(f'PASS: sampler decoder, compiled-PS mask, checked retirement, shutdown/re-init and mutants '
+          f'({len(mutants)} mutants) in both arms')
 
 
 if __name__ == '__main__':

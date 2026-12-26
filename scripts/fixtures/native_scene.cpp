@@ -131,6 +131,7 @@ int main(int argc,char**){try{
  prepare(ctx);word(0x202c,0x5000);saved=bytes;invoke(ctx);check(calls==1&&bytes==saved,"Overlapping scratch fallback without writes");
  prepare(ctx);word(0x105c,2);word(0x1804,0x2400);word(0x201c,0x2400);saved=bytes;
  invoke(ctx);check(calls==1&&bytes==saved,"Inactive object metadata cannot overlap world writes");
+ prepare(ctx);scalar(0x4000,0x1p127f);scalar(0x4040,2.f);saved=bytes;invoke(ctx);check(calls==1&&bytes==saved,"Finite overflow fallback without writes");
  prepare(ctx);word(0x4000,0x7f800000);saved=bytes;invoke(ctx);check(calls==1&&bytes==saved,"Numeric range fallback without writes");
  prepare(ctx);bytes[0x30000]=0;saved=bytes;invoke(ctx);check(calls==1&&bytes==saved,"Original CPU mode preserved");
  std::puts("PASS native adapter: real world/flag commit, no original on supported work, whole-list fallbacks without writes, clean/inactive/empty cases, context/FP preservation");return 0;

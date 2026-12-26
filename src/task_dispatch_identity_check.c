@@ -11,6 +11,9 @@
 #ifdef POOL_API
 #include "spu_task_pool.h"   /* the job type embeds a pool item */
 #endif
+#ifdef TASK_MEMO_API
+#include "spu_fingerprint_cache.h"   /* the actual task-image fingerprint owner */
+#endif
 
 /* ACTUAL_JOB_TYPE */
 
@@ -28,8 +31,10 @@ int spu_task_claim_locked(uint32_t ea, uint8_t* h, uint32_t id, spu_task_owner* 
 int spu_task_cancel_locked(const spu_task_owner* o, uint8_t* h) { (void)o; (void)h; return 1; }
 #endif
 static void entry(spu_context *c) { (void)c; abort(); }
+/* Slot 2 holds the fingerprint of the memo image, filled in by the memo case
+ * from the value the check computed independently of this fixture. */
 static struct { uint64_t fp; spu_lifted_entry_fn fn; int image_id; }
-    s_registry[] = {{42, entry, 1}};
+    s_registry[] = {{42, entry, 1}, {0, entry, 0}};
 static unsigned s_registry_count = 1;
 static spu_async_job captured;
 static unsigned spawns;
@@ -103,6 +108,8 @@ static int fixture_pool_submit_ex(spu_task_pool *pool, spu_task_pool_item *it,
 #endif
 #endif
 
+/* ACTUAL_FINGERPRINT_OWNER */
+
 /* ACTUAL_DISPATCH_APIS */
 
 static int generic(const uint8_t *image) {
@@ -112,21 +119,57 @@ static int generic(const uint8_t *image) {
     return spu_workload_dispatch_async(image, 1, 0);
 #endif
 }
-static int owned_dispatch(const uint8_t *image, uint32_t ts, uint32_t id) {
+static int owned_dispatch(const uint8_t *image, uint32_t size, uint32_t ts, uint32_t id) {
     g_ydkj_real_taskset_ea = ts; g_ydkj_real_taskid = id;
 #ifdef EXPLICIT_TASK_API
-    return spu_workload_dispatch_task(image, 1, 0, NULL, ts, id);
+    return spu_workload_dispatch_task(image, size, 0, NULL, ts, id);
 #else
+    (void)size;
     return generic(image);
 #endif
 }
+#ifdef TASK_MEMO_API
+/* The real task-image fingerprint owner, hashed as the image it is given. A
+ * wrong identity, a stale memo or a memo switch ignored by the wrapper all fail
+ * here: the registry only holds the fingerprint of the unchanged image. */
+static int memo_cases(uint64_t expect) {
+    static uint8_t image[4096];
+    int failures = 0;
+    for (size_t i = 0; i < sizeof image; i++) image[i] = (uint8_t)(i * 37 + 19);
+    if (!spu_fp_task_memo_on()) { fprintf(stderr, "FAIL memo switch off\n"); return 1; }
+    if (spu_workload_fingerprint_task(image, sizeof image) != expect) {
+        fprintf(stderr, "FAIL memo identity: wrong image fingerprint\n"); failures++;
+    }
+    s_registry[1].fp = expect;
+    s_registry_count = 2;
+    refuse_spawn = 0;
+    for (unsigned i = 0; i < 3; i++) {   /* unchanged image: one hash, reused */
+        unsigned before = spawns;
+        if (!owned_dispatch(image, sizeof image, 0x10000, 9) || spawns != before + 1 ||
+            captured.taskset_ea != 0x10000 || captured.taskid != 9) {
+            fprintf(stderr, "FAIL memo dispatch: round=%u got=%08X/%u\n",
+                    i, captured.taskset_ea, captured.taskid);
+            failures++; break;
+        }
+    }
+    /* A changed image must never reuse the stored hash, so a stale memo cannot
+     * authorize a dispatch under the old identity. */
+    image[10] ^= 0xa5;
+    unsigned before = spawns;
+    if (owned_dispatch(image, sizeof image, 0x10000, 9) || spawns != before) {
+        fprintf(stderr, "FAIL memo stale: changed image reused the stored hash\n"); failures++;
+    }
+    s_registry[1].fp = 0; s_registry_count = 1;
+    return failures;
+}
+#endif
 static int cases(void) {
     const uint8_t image[] = {42}, missing[] = {43};
     int failures = 0;
     refuse_spawn = 0;
     for (unsigned i = 0; i < 256; i++) {
         unsigned before = spawns;
-        if (!owned_dispatch(image, 0x10000, i % 128) || spawns != before + 1 ||
+        if (!owned_dispatch(image, 1, 0x10000, i % 128) || spawns != before + 1 ||
             captured.taskset_ea != 0x10000 || captured.taskid != i % 128) {
             fprintf(stderr, "FAIL explicit identity: iteration=%u got=%08X/%u\n",
                     i, captured.taskset_ea, captured.taskid);
@@ -150,10 +193,19 @@ static int cases(void) {
     before = spawns;
 #endif
     refuse_spawn = 1;
-    if (owned_dispatch(image, 0x10000, 3) || spawns != before) { failures++; }
+    if (owned_dispatch(image, 1, 0x10000, 3) || spawns != before) { failures++; }
     return failures;
 }
-int main(void) {
+int main(int argc, char **argv) {
+#ifdef TASK_MEMO_API
+    /* The memo run: argv[1] is the fingerprint of the memo image that the check
+     * computed on its own, so the fixture never agrees with a wrong product. */
+    if (argc > 1) {
+        int failures = memo_cases(strtoull(argv[1], NULL, 10));
+        printf("task memo fixture failures=%d spawns=%u\n", failures, spawns);
+        return failures ? 1 : 0;
+    }
+#endif
     int failures = cases();
 #ifdef POOL_API
     /* The same cases with the async task pool switched on. */

@@ -29,7 +29,8 @@ ROOT = Path(__file__).resolve().parents[1]
 BEGIN = "/* RSX draw CSV."
 END = "/* End of the RSX draw CSV block. */"
 HEADER = ("batch,draw,verts,idx,prim,rt0,rt1,rt2,rt3,zeta,vp_w,vp_h,vs,vs_hash,fp,fp_snap,"
-          "rt_chg,vp_chg,pso_chg,srv_chg,barriers,depth,gap_us,gpu_us,cmd,vc_sig,fc_sig,state_eq")
+          "rt_chg,vp_chg,pso_chg,srv_chg,barriers,depth,gap_us,gpu_us,cmd,vc_sig,fc_sig,state_eq,"
+          "vtx_ea,vtx_layout,vtx_off,vtx_imm")
 ROW_CALL = "phase_draw_row(dr, d, row_flags, s_rt_barriers - row_barriers);\n"
 WRITE_CALL = "phase_draw_rows_write(ticks, s_phase_query_n, s_phase_gpu_frame, s_phase_frequency);"
 RESET = "phase_draw_batch_begin();"
@@ -60,10 +61,14 @@ typedef struct {
     int vs_idx;
     u32 depth_sample_mask;
     u8 depth_sampled_slot[16];
-    u32 cb_slot;      /* constant slot of the record */
-    u32 fp_const_n;   /* fragment constants in the b1 slot; 0xFFFF = refused */
-} D3D12DrawRecord;
+     u32 cb_slot;      /* constant slot of the record */
+     u32 fp_const_n;   /* fragment constants in the b1 slot; 0xFFFF = refused */
+     u32 seg_verts;    /* vertices of the extra ranges of the record (RSX_SEG_MERGE) */
+ } D3D12DrawRecord;
 static int s_phase_gpu_draws;
+static int s_phase_draw_active;
+static u64 s_phase_gpu_frame;
+static int s_phase_draw_window_failed;
 static void* s_phase_readback;
 static u32 s_phase_query_n;
 /* Vertex program cache of the backend: slot 2 holds a known program. The
@@ -195,6 +200,8 @@ int main(int argc, char** argv)
     g_phase_csv = argc > 2 && strcmp(argv[2], "-") ? argv[2] : NULL;
     s_phase_readback = (void*)1;
     s_phase_gpu_draws = strcmp(mode, "off") != 0;
+    s_phase_draw_active = s_phase_gpu_draws;
+    (void)phase_draw_window_flush;
     s_d3d.vp_cb_mapped = slot_b0; s_d3d.vp_fpcb_mapped = slot_b1;
     for (u32 s = 0; s < MAX_DRAWS; s++) {
         for (u32 w = 0; w < B0_WORDS; w++) slot_b0[s * B0_WORDS + w] = (u64)(s + 1) * 1000003u + w;
@@ -253,6 +260,8 @@ int main(int argc, char** argv)
         row_flags = PHASE_DRAW_PSO | PHASE_DRAW_SRV; row_barriers = 0;
         draw(row_flagged, 1);                                 /* a flag with equal constants: 0 */
         row_flags = 0; row_barriers = 3;
+        s_draw_vtx[0] = 0x10203040u; s_draw_vtx[1] = 0x81u;    /* the words go to the next row only */
+        s_draw_vtx[2] = 0x1122334455667788ull; s_draw_vtx[3] = 0x0A0B0C0D0E0F1011ull;
         draw(row_flagged, 1);                                 /* barriers only: 1 */
         check(s_draw_sign[1] == 0, "no b1 buffer gives fc_sig 0");
         s_d3d.vp_fpcb_mapped = slot_b1;
@@ -330,9 +339,15 @@ VK, FK = signature(2, B0_WORDS), signature(2, 4)
 NONE = "0" * 16                            # no b1 buffer
 
 
-def line(batch, draw, record, state, cmd, vc, fc, same):
-    """One expected row. Every fixture draw has gap 100 us and draw time 100 us."""
-    return "%u,%u,%s,%s,100.000,100.000,%u,%s,%s,%u" % (batch, draw, record, state, cmd, vc, fc, same)
+VTX_NONE = (NONE, "0" * 8, NONE, NONE)  # a draw without vertex words; vtx_layout prints 8 hex digits
+VTX_SET = ("0000000010203040", "00000081", "1122334455667788", "0A0B0C0D0E0F1011")   # the words set before the barriers row
+
+
+def line(batch, draw, record, state, cmd, vc, fc, same, vtx=VTX_NONE):
+    """One expected row. Every fixture draw has gap 100 us and draw time 100 us.
+    The last four columns are the vertex words of the draw."""
+    return "%u,%u,%s,%s,100.000,100.000,%u,%s,%s,%u,%s,%s,%s,%s" % (
+        (batch, draw, record, state, cmd, vc, fc, same) + tuple(vtx))
 
 
 def record(verts, idx=0):
@@ -359,7 +374,7 @@ EXPECTED = [
     line(7, 10, record(10), SAME_STATE, 0, VC, NONE, 0),      # no b1 buffer
     line(7, 7, D, SAME_STATE, 0, VC, NONE, 1),                # no b1 buffer again
     line(7, 12, D, "0,0,1,1,0,0", 0, VC, NONE, 0),            # a flag with equal constants
-    line(7, 12, D, "0,0,0,0,3,0", 0, VC, NONE, 1),            # barriers only: barriers are not part of state_eq
+    line(7, 12, D, "0,0,0,0,3,0", 0, VC, NONE, 1, VTX_SET),   # barriers only; the row also takes the vertex words
     line(7, 4, "300,0,4,00000000,00000000,00000000,00000000,00000000,320,180,-1,00000000,00000010,0",
          "1,0,1,0,7,2", 0, VB, FB, 0),                        # flags with other constants
     line(7, 5, "6,0,4,00000000,00000000,00000000,00000000,00000000,0,0,9,00000000,00000000,0",
@@ -474,8 +489,8 @@ def audit(source, launcher, samplers):
         "the viewport flag compares the values given to the command list"
     collect = function(source, "phase_gpu_collect")
     assert collect.count(WRITE_CALL) == 1, "one write per readback"
-    assert collect.index("->Unmap(") < collect.index(WRITE_CALL) < collect.index("s_phase_query_n = 0;"), \
-        "the rows are written with the readback timestamps"
+    assert collect.index(WRITE_CALL) < collect.index("->Unmap(") < collect.index("s_phase_query_n = 0;"), \
+        "the mapped readback stays valid until the rows are written"
     row_function = function(text, "phase_draw_row")
     assert "row->vs_hash = dr->vs_idx >= 0 && dr->vs_idx < s_d3d.vp_vs_n ? s_d3d.vp_vs[dr->vs_idx].hash : 0;" \
         in row_function, "the row takes the vertex program hash from the slot of the record"
@@ -508,9 +523,10 @@ def audit(source, launcher, samplers):
     indexed = function(source, "gpu_pso_draw_indexed")
     ibv_guard = ("if (bound->BufferLocation != view.BufferLocation || bound->SizeInBytes != view.SizeInBytes ||\n"
                  "        bound->Format != view.Format) {")
+    # The else branch is the draw of a record without index buffer: one draw, or
+    # the paths of the extra ranges of a record (RSX_SEG_MERGE).
     indexed_issue = ("if (dr->index_count)\n"
-                     "                    gpu_pso_draw_indexed(next_pso, dr, vbv.BufferLocation, &bound_ibv);\n"
-                     "                else\n")
+                     "                    gpu_pso_draw_indexed(next_pso, dr, vbv.BufferLocation, &bound_ibv);\n")
     assert source.count("->IASetIndexBuffer(") == 1 and "->IASetIndexBuffer(s_d3d.cmd_list, &view);" in indexed, \
         "only gpu_pso_draw_indexed binds an index buffer"
     assert source.count("->DrawIndexedInstanced(") == 1 and "->DrawIndexedInstanced(" in indexed, \
@@ -547,14 +563,23 @@ def audit(source, launcher, samplers):
     assert "row->cmds = s_draw_cmds; s_draw_cmds = 0;" in row_function and \
         "row->vc_sig = s_draw_sign[0]; row->fc_sig = s_draw_sign[1];" in row_function, \
         "the row takes the commands and the signatures of its draw"
+    assert "row->vtx[3] = s_draw_vtx[3];" in row_function and "s_draw_vtx[3] = 0;" in row_function, \
+        "the row takes the vertex words of its draw and clears them for the next draw"
+    assert source.count("phase_draw_vertex_words();\n                phase_draw_sign(dr);\n") == 1, \
+        "the vertex words come from the guest state of the draw, before its slot signature"
     writer = function(text, "phase_draw_rows_write")
-    assert text.count('gpu_us,cmd,vc_sig,fc_sig,state_eq\\n");') == 1, "the header names the state columns"
+    assert text.count('gpu_us,cmd,vc_sig,fc_sig,state_eq,"') == 1 and \
+        text.count('"vtx_ea,vtx_layout,vtx_off,vtx_imm\\n");') == 1, \
+        "the header names the state columns and the vertex words"
     rule = text[:text.index("static void phase_draw_rows_write")]
     for phrase in RULE:
         assert rule.count(phrase) == 1, "the rule of state_eq is in the comment of the writer: " + phrase
     assert writer.count(SAME) == 1, "state_eq needs no flag, no command and the constants of the previous row"
-    assert writer.count('"%u,%016llX,%016llX,%u\\n",') == 1 and \
-        "(unsigned long long)row->fc_sig, same != 0);" in writer, "the row writes cmd, the signatures and state_eq"
+    assert writer.count('"%u,%016llX,%016llX,%u,%016llX,%08llX,%016llX,%016llX\\n",') == 1 and \
+        writer.count("row->cmds, (unsigned long long)row->vc_sig, (unsigned long long)row->fc_sig, same != 0,") == 1 and \
+        writer.count("(unsigned long long)row->vtx[0], (unsigned long long)row->vtx[1], (unsigned long long)row->vtx[2],\n"
+                     "            (unsigned long long)row->vtx[3]);") == 1, \
+        "the row writes cmd, the signatures, state_eq and the vertex words"
     # RSX_VP_IDXBUF: idx is the index count of the record, 0 for an expanded list.
     assert "row->idx = dr->index_count;" in row_function, "the row takes the index count of its record"
     assert writer.count('"%llu,%u,%u,%u,%u,%08X,%08X,%08X,%08X,%08X,%u,%u,%d,%08X,%08X,%u,%u,%u,%u,%u,%u,%u,%.3f,%.3f,"') == 1 and \
@@ -579,10 +604,15 @@ def audit(source, launcher, samplers):
     assert text.count("#define PHASE_DRAW_B0_BYTES (RSX_MAX_VERTEX_CONSTANTS * 16 + 32)") == 1, \
         "b0 covers the vertex constants and the 8 floats of the viewport epilogue"
     record_cb = function(source, "vp_record_cb")
-    assert "u32 n = RSX_MAX_VERTEX_CONSTANTS;" in record_cb and "if (*w) n = mark < 16u ? 16u : mark;" in record_cb and \
-        "else *w = 1;" in record_cb and "memcpy(dst, st->vertex_constants, (size_t)n * 16u);" in record_cb and \
-        "float* vpx = (float*)(dst + RSX_MAX_VERTEX_CONSTANTS * 16);" in record_cb, \
-        "vp_record_cb writes the vertex constants (whole bank on a slot's first record) and the viewport epilogue of b0"
+    slot_write = function(source, "vp_record_slot_write")
+    assert record_cb.count("vp_record_slot_write(") == 1 and \
+        record_cb.index("guest_sampler_record(") < record_cb.index("vp_record_slot_write(") and \
+        record_cb.index("native_depth_clear(") < record_cb.index("vp_record_slot_write("), \
+        "vp_record_cb keeps its record steps and writes the slot bytes through vp_record_slot_write"
+    assert "u32 n = RSX_MAX_VERTEX_CONSTANTS;" in slot_write and "if (*w) n = mark < 16u ? 16u : mark;" in slot_write and \
+        "else *w = 1;" in slot_write and "memcpy(dst, st->vertex_constants, (size_t)n * 16u);" in slot_write and \
+        "float* vpx = (float*)(dst + RSX_MAX_VERTEX_CONSTANTS * 16);" in slot_write, \
+        "vp_record_slot_write writes the vertex constants (whole bank on a slot's first record) and the viewport epilogue of b0"
     b1 = function(source, "vp_record_fp_b1")
     assert "if (n) memcpy(ks, fpk.values, (size_t)n * 16u);" in b1 and \
         "u32 shader_n = n ? n : 1u;" in b1 and "memcpy(ks + shader_n * 4u, &ref, 4);" in b1, \
@@ -638,7 +668,8 @@ def main():
         source.replace("                    row_flags |= PHASE_DRAW_PSO;\n", "", 1),
         source.replace("                    row_flags |= PHASE_DRAW_TARGETS;\n", "", 1),
         source.replace("                        row_flags |= PHASE_DRAW_VIEWPORT;\n", "", 1),
-        moved(source, "    " + WRITE_CALL + "\n", "    s_phase_query_n = 0;\n"),
+        moved(source, "        " + WRITE_CALL + "\n",
+              "        s_phase_readback->lpVtbl->Unmap(s_phase_readback, 0, &no_write);\n"),
         source.replace(WRITE_CALL, "", 1),
         source.replace("v = s_phase_gpu_draws && s_phase_readback && path != NULL;", "v = 1;", 1),
         source.replace("            " + RESET + "\n", "", 1),
@@ -661,7 +692,7 @@ def main():
         without(source, STENCIL_CALL),
         moved(source, STENCIL_CALL, "row_flags |= PHASE_DRAW_PSO;\n"),
         without(source, "count, 1, first, 0);", "count, 2, first, 0);"),
-        without(source, 'gpu_us,cmd,vc_sig,fc_sig,state_eq\\n");', 'gpu_us\\n");'),
+        without(source, '"vtx_ea,vtx_layout,vtx_off,vtx_imm\\n");', '"\\n");'),
         without(source, "row->idx = dr->index_count;"),
         without(source, "row->verts, row->idx, row->prim,", "row->verts, 0, row->prim,"),
         without(source, "if (bound->BufferLocation != view.BufferLocation || bound->SizeInBytes != view.SizeInBytes ||\n"
@@ -676,8 +707,15 @@ def main():
         without(source, "row->vc_sig == prior->vc_sig && row->fc_sig == prior->fc_sig;", "1;"),
         without(source, "const PhaseDrawRow* prior = i ? &s_draw_rows[i - 1] : NULL;",
                 "const PhaseDrawRow* prior = &s_draw_rows[i ? i - 1 : 0];"),
-        without(source, '"%u,%016llX,%016llX,%u\\n",', '"%u,%u\\n",'),
-        without(source, "(unsigned long long)row->fc_sig, same != 0);", "same != 0);"),
+        without(source, '"%u,%016llX,%016llX,%u,%016llX,%08llX,%016llX,%016llX\\n",', '"%u,%u\\n",'),
+        without(source, "(unsigned long long)row->fc_sig, same != 0,", "same != 0,"),
+        without(source, "(unsigned long long)row->vtx[0], (unsigned long long)row->vtx[1], (unsigned long long)row->vtx[2],\n"
+                 "            (unsigned long long)row->vtx[3]);",
+                 "            (unsigned long long)row->vtx[0]);"),
+        without(source, "row->vtx[0] = s_draw_vtx[0]; row->vtx[1] = s_draw_vtx[1];\n"
+                 "    row->vtx[2] = s_draw_vtx[2]; row->vtx[3] = s_draw_vtx[3];\n"
+                 "    s_draw_vtx[0] = s_draw_vtx[1] = s_draw_vtx[2] = s_draw_vtx[3] = 0;"),
+        without(source, "phase_draw_vertex_words();\n                phase_draw_sign(dr);", "phase_draw_sign(dr);"),
         without(source, "    s_draw_previous[0] = s_draw_previous[1] = NULL;\n"),
         without(source, "row->cmds = s_draw_cmds; s_draw_cmds = 0;"),
         without(source, "row->vc_sig = s_draw_sign[0]; row->fc_sig = s_draw_sign[1];"),
@@ -706,7 +744,9 @@ def main():
         except (AssertionError, ValueError):
             pass
         else:
-            raise AssertionError("mutant %d accepted" % index)
+            first = next((n for n, (was, now) in enumerate(zip(source.split("\n"), mutant.split("\n")), 1)
+                          if was != now), 0)
+            raise AssertionError("mutant %d accepted at line %d" % (index, first))
     table_mutants = [
         without(samplers, store),
         moved(samplers, store, "    unsigned long long hash = guest_sampler_hash(desc);\n"),

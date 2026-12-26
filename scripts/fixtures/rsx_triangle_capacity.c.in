@@ -2,6 +2,7 @@
 #include "rsx_commands.h"
 #include "rsx_primitives.h"
 #include "rsx_env_once.h"
+#include "rsx_record_masks.h"
 #include "rsx_vp_layout.h"
 #include "rsx_index_strip.h"
 #include <stdio.h>
@@ -45,6 +46,8 @@ static u64 rsx_polygon_offset_key(const rsx_state*s){(void)s;return 0;}
 /* Program identity = shader_program parity; each slot has its own layout. */
 static int vp_get_vs(const rsx_state*s){int i=(int)(s->shader_program&1u);s_d3d.vp_vs_n=2;s_d3d.vp_vs[i].input_mask=program_masks[i];s_d3d.vp_vs[i].refs++;return i;}
 static void vp_record_cb(u32 i,int vs,D3D12DrawRecord*r){(void)i;(void)vs;(void)r;cb_calls++;}
+static void vp_record_cb_reuse(u32 i,D3D12DrawRecord*r){r->cb_slot=i;vp_record_cb(i,0,r);}
+static int vp_draw_merge(D3D12DrawRecord*r,u32 first,u32 count,int indexed,u32 primitive){(void)r;(void)first;(void)count;(void)indexed;(void)primitive;return 0;}
 static u32 current_rt_off(u32*w,u32*h,u32*m){*w=*h=1;memset(m,0,12);return 0;}
 static void cpu_surface_capture(D3D12DrawRecord*r){(void)r;}
 /* rsx_deform_surface.inc is opt-in at record time; its capture hook paints nothing here. */

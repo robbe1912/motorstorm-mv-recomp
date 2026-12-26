@@ -82,5 +82,14 @@ def main():
         r=subprocess.run([str(exe),'0','overlap'],capture_output=True,text=True,timeout=10)
         if r.returncode == 0:
             raise RuntimeError('ignored overlap switch was not exposed')
-        print('PASS: actual retirement rejects incomplete/device-error fences before and after drain on both frames, serialized and overlapped; draw cap submits at the first boundary at or past it; post-drain, pre-drain, ignored-switch and 3 draw-cap controls exposed')
+        # The joined draws of the native pass (issue 333) hold constant slots
+        # at the top of the bank: the records stop below them.
+        r=subprocess.run([str(exe),'0','join'],capture_output=True,text=True,timeout=10)
+        if r.returncode or 'PASS: the records stop below' not in r.stdout:
+            raise RuntimeError(f'join slots: {r.returncode} {r.stdout} {r.stderr}')
+        mutated('record-limit-ignores-the-join-slots', 'const u32 record_limit = MAX_DRAWS - s_join_slots;', 'const u32 record_limit = MAX_DRAWS;')
+        r=subprocess.run([str(exe),'0','join'],capture_output=True,text=True,timeout=10)
+        if r.returncode == 0:
+            raise RuntimeError('a record limit that ignores the join slots was not exposed')
+        print('PASS: actual retirement rejects incomplete/device-error fences before and after drain on both frames, serialized and overlapped; draw cap submits at the first boundary at or past it; post-drain, pre-drain, ignored-switch, 3 draw-cap and the join-slot record-limit controls exposed')
 if __name__=='__main__': main()

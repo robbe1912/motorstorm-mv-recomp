@@ -1,6 +1,7 @@
 """Compile the production render-target feedback decisions against authored draws."""
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 from pathlib import Path
@@ -11,7 +12,9 @@ HELPERS = 'static int rt_feedback_copy_on(void)\n{'
 TAKE = 'static void off_rt_snapshot_take(int slot)'
 RECORD_END = '} D3D12DrawRecord;'
 TEX_FIELDS = ('u32 raw;', 'int set;')
-FIELDS = ('int tex_rt[16];', 'u32 fb_mask;', 'u32 fb_units;', 'u32 rt_off;', 'u32 rt_mrt[3];')
+FIELDS = ('int tex_rt[16];', 'u32 tex_rt_mask;', 'u32 fb_mask;', 'u32 fb_units;', 'u32 rt_off;', 'u32 rt_mrt[3];',
+          'u32 tex_set_mask;')
+ARMS = (0, 1)   # RSX_RECORD_MASKS: the old loops, then the masks of the record
 DETECT = 'int _fb = 0;\n        unsigned _fb_units = 0;'
 DETECT_IF = 'if (rt_feedback_copy_on() && (dr->rt_off'
 USE = 'ID3D12Resource* _src = s_d3d.off_rt[rt].res;'
@@ -28,6 +31,7 @@ typedef uint64_t u64;
 typedef int HRESULT;
 typedef int DXGI_FORMAT;
 typedef unsigned UINT;
+#include "rsx_record_masks.h"   /* the production header; the runner copies it next to the unit */
 /* The part of the D3D12 surface that the feedback code uses. A resource is an
  * opaque pointer; the constants only have to differ from each other. */
 typedef struct ID3D12Resource ID3D12Resource;
@@ -88,6 +92,8 @@ typedef struct {
 } CmdVtbl;
 typedef struct { const CmdVtbl* lpVtbl; } Cmd;
 static struct { Dev* device; Cmd* cmd_list; OffRT off_rt[POOL]; } s_d3d;
+/* The bit index of the lowest set bit, in the form of the backend (rsx_ctz32). */
+static unsigned rsx_ctz32(u32 x) { unsigned i = 0; while (!(x & 1u)) { x >>= 1; ++i; } return i; }
 static HRESULT create_result;       /* HRESULT of every CreateCommittedResource */
 static int create_calls, copy_calls;
 static unsigned s_mask;             /* units the program of the record samples */
@@ -140,16 +146,22 @@ static void detect(D3D12DrawRecord* dr, int* fb, unsigned* fb_units) {
     *fb_units = _fb_units;
 }
 static int s_fb;
+static void fixture_target_slots(const D3D12DrawRecord* dr, int targets[4]) {
+    targets[0] = off_rt_find(dr->rt_off);
+    for (int i = 0; i < 3; i++) targets[i + 1] = off_rt_find(dr->rt_mrt[i]);
+}
 /* The per-unit block of the pre-pass, for one unit that resolves to OffRT slot rt. */
 static ID3D12Resource* use_run(D3D12DrawRecord* dr, int u) {
-    const int _u = u, rt = dr->tex_rt[u];
+    const int _u = u, rt = dr->tex_rt[u], _d = 0;
+    int s_batch_color_slots[1][4];
+    fixture_target_slots(dr, s_batch_color_slots[0]);
     const u32 wslot = 64;
     int _fb;
     unsigned _fb_units;
     detect(dr, &_fb, &_fb_units);
     s_fb = _fb;
 @USE@
-    (void)rt; (void)_u; (void)wslot; (void)_fb; (void)_fb_units;   /* a mutant can drop their last use in the block */
+    (void)rt; (void)_u; (void)_d; (void)wslot; (void)_fb; (void)_fb_units;
     return _src;
 }
 /* The miss check of the replay loop, for the targets that are bound. */
@@ -187,8 +199,8 @@ static void record(D3D12DrawRecord* dr, u32 rt_off, u32 m0, u32 m1, u32 m2) {
 }
 static void unit(D3D12DrawRecord* dr, int u, u32 raw) {
     dr->tex[u].raw = raw;
-    dr->tex[u].set = 1;
-    dr->tex_rt[u] = off_rt_find(raw);
+    rsx_record_flag_write(&dr->tex[u].set, &dr->tex_set_mask, (unsigned)u, 1);   /* the writers keep the masks */
+    rsx_record_rt_write(&dr->tex_rt[u], &dr->tex_rt_mask, (unsigned)u, off_rt_find(raw));
 }
 static const char* switch_is(int want) {
     const int first = rt_feedback_copy_on();
@@ -200,27 +212,24 @@ static const char* st_switch_on(void) { return switch_is(1); }
 static const char* st_switch_0(void) { return switch_is(0); }
 static const char* st_switch_1(void) { return switch_is(1); }
 static const char* st_target_rt_off(void) {
-    D3D12DrawRecord dr;
-    record(&dr, OFFS(2), 0, 0, 0);
-    CHECK(off_rt_is_draw_target(&dr, 2) == 1);
-    CHECK(off_rt_is_draw_target(&dr, 3) == 0);
+    const int targets[4] = {2, -1, -1, -1};
+    CHECK(off_rt_is_draw_target(targets, 2) == 1);
+    CHECK(off_rt_is_draw_target(targets, 3) == 0);
     return NULL;
 }
 static const char* st_target_mrt(void) {
-    D3D12DrawRecord dr;
-    record(&dr, OFFS(1), OFFS(2), OFFS(3), OFFS(4));
-    CHECK(off_rt_is_draw_target(&dr, 1) == 1 && off_rt_is_draw_target(&dr, 2) == 1);
-    CHECK(off_rt_is_draw_target(&dr, 3) == 1 && off_rt_is_draw_target(&dr, 4) == 1);
-    CHECK(off_rt_is_draw_target(&dr, 0) == 0);
-    record(&dr, 0, OFFS(0), 0, OFFS(5));
-    CHECK(off_rt_is_draw_target(&dr, 0) == 1 && off_rt_is_draw_target(&dr, 5) == 1);
-    CHECK(off_rt_is_draw_target(&dr, 2) == 0);
+    const int dense[4] = {1, 2, 3, 4};
+    const int sparse[4] = {-1, 0, -1, 5};
+    CHECK(off_rt_is_draw_target(dense, 1) && off_rt_is_draw_target(dense, 2));
+    CHECK(off_rt_is_draw_target(dense, 3) && off_rt_is_draw_target(dense, 4));
+    CHECK(!off_rt_is_draw_target(dense, 0));
+    CHECK(off_rt_is_draw_target(sparse, 0) && off_rt_is_draw_target(sparse, 5));
+    CHECK(!off_rt_is_draw_target(sparse, 2));
     return NULL;
 }
 static const char* st_target_none(void) {
-    D3D12DrawRecord dr;
-    record(&dr, 0, 0, 0, 0);
-    for (int k = 0; k < POOL; k++) CHECK(off_rt_is_draw_target(&dr, k) == 0);
+    const int targets[4] = {-1, -1, -1, -1};
+    for (int k = 0; k < POOL; k++) CHECK(!off_rt_is_draw_target(targets, k));
     return NULL;
 }
 /* The detection block keeps the program mask in the record whatever it decides. */
@@ -269,7 +278,7 @@ static const char* st_detect_unset(void) {        /* the program samples unit 2,
     D3D12DrawRecord dr;
     record(&dr, OFFS(1), 0, 0, 0);
     unit(&dr, 2, OFFS(1));
-    dr.tex[2].set = 0;
+    rsx_record_flag_write(&dr.tex[2].set, &dr.tex_set_mask, 2, 0);
     return detect_case(&dr, 1u << 2, 0, 1u << 2);
 }
 static const char* st_detect_other(void) {        /* unit 2 samples a target that the record does not draw */
@@ -628,7 +637,7 @@ STATES = {
 MUTANTS = (
     ('default off', "on = !(e && e[0] == '0');", "on = (e && e[0] != '0');", 'switch on by default'),
     ('is-draw-target without the MRT entries',
-     '    for (int m = 0; m < 3; m++)\n        if (dr->rt_mrt[m] && off_rt_find(dr->rt_mrt[m]) == slot) return 1;\n',
+     '    for (int m = 1; m < 4; m++)\n        if (targets[m] == slot) return 1;\n',
      '', 'MRT entries are draw targets'),
     ('failed creation returns a resource', '        r->snap = NULL;\n', '        return r->snap;\n',
      'snapshot creation failed'),
@@ -637,9 +646,10 @@ MUTANTS = (
     ('detection without the program mask', '(_fb_units & (1u << _u)) && dr->tex[_u].set', 'dr->tex[_u].set',
      'detect unsampled unit'),
     ('unit use without the program mask',
-     'if (_fb && (_fb_units & (1u << _u)) && off_rt_is_draw_target(dr, rt)) {', 'if (_fb && off_rt_is_draw_target(dr, rt)) {',
+     'if (_fb && (_fb_units & (1u << _u)) && off_rt_is_draw_target(s_batch_color_slots[_d], rt)) {',
+     'if (_fb && off_rt_is_draw_target(s_batch_color_slots[_d], rt)) {',
      'use unsampled unit keeps direct binding'),
-    ('unit use without the draw-target test', ' && off_rt_is_draw_target(dr, rt)) {', ') {',
+    ('unit use without the draw-target test', ' && off_rt_is_draw_target(s_batch_color_slots[_d], rt)) {', ') {',
      'use other target keeps direct binding'),
     ('miss check without the program mask', '(dr->fb_units & (1u << _u)) && ', '', 'miss silent outside the record mask'),
     ('miss check without the pipeline mask', '(!dpso || (dsampler_mask & (1u << _u))) &&', '1 &&',
@@ -703,30 +713,40 @@ def main():
             unit = out / (name + '.c')
             unit.write_text(text, encoding='utf-8')
             compile_c(unit, exe, out)
-        def run(state, environment):
+        for header in ('rsx_record_masks.h', 'rsx_env_once.h'):
+            shutil.copy(VIDEO / header, out / header)
+        def run(state, environment, arm=None):
             env = os.environ.copy()
             env.pop('RSX_RT_FEEDBACK_COPY', None)
+            env.pop('RSX_RECORD_MASKS', None)
             if environment is not None:
                 env['RSX_RT_FEEDBACK_COPY'] = environment
+            if arm is not None:
+                env['RSX_RECORD_MASKS'] = str(arm)
             return subprocess.run([str(exe), state], capture_output=True, text=True, timeout=30, env=env)
         build('production', texts)
         listed = subprocess.run([str(exe), '--list'], capture_output=True, text=True, timeout=30).stdout.splitlines()
         if listed != list(STATES):
             raise RuntimeError(f'the fixture states {listed} are not the authored states {list(STATES)}')
+        # Each state in both arms: the old loops (RSX_RECORD_MASKS=0) are the
+        # reference for the mask arm.
         for name, (environment, check) in STATES.items():
-            why = failure(name, run(name, environment), check)
-            if why:
-                raise RuntimeError(f'{name}: {why}')
-            print(f'ok {name}')
+            for arm in ARMS:
+                why = failure(name, run(name, environment, arm), check)
+                if why:
+                    raise RuntimeError(f'{name} (masks={arm}): {why}')
+            print(f'ok {name} in both arms')
         for i, (name, old, new, state) in enumerate(MUTANTS):
             joined = SEP.join(texts)
             assert joined.count(old) == 1, name
             build(f'mutant{i}', joined.replace(old, new).split(SEP))
-            why = failure(state, run(state, STATES[state][0]), STATES[state][1])
-            if why is None:
+            whys = [why for why in (failure(state, run(state, STATES[state][0], arm), STATES[state][1]) for arm in ARMS)
+                    if why]
+            if not whys:
                 raise RuntimeError(f'{name} mutant was not exposed by "{state}"')
-            print(f'exposed: {name} ({why})')
-    print(f'PASS: render-target feedback snapshot decisions hold in {len(STATES)} states; {len(MUTANTS)} mutants exposed')
+            print(f'exposed: {name} ({whys[0]})')
+    print(f'PASS: render-target feedback snapshot decisions hold in {len(STATES)} states in both arms; '
+          f'{len(MUTANTS)} mutants exposed')
 
 
 if __name__ == '__main__':

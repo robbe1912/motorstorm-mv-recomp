@@ -34,6 +34,7 @@ CEILING_LINES = {
     'static u32 s_draw_srv_base[RSX_DRAWS_LIMIT];',
     'static u32 s_srv_table_hash[RSX_DRAWS_LIMIT * 2];',
     'static DrawPSOCache s_draw_pso[RSX_DRAWS_LIMIT];',
+    'static int s_batch_color_slots[RSX_DRAWS_LIMIT][4];',
     'static D3D12DrawRecord kept[RSX_DRAWS_LIMIT];',
     'static D3D12DrawRecord moved[RSX_DRAWS_LIMIT];',
     'const size_t full = head + (size_t)RSX_DRAWS_LIMIT * sizeof s_d3d.draws[0];',
@@ -44,7 +45,7 @@ RUNTIME_NAMES = ('MAX_DRAWS', 'SRV_HEAP_SIZE', 'PHASE_QUERIES')
 # The arrays sized by the ceiling, directly or through a macro.
 CEILING_ARRAYS = ('vp_vs[VP_VS_CACHE]', 'draws', 's_phase_small', 's_draw_rows',
                   'rsx_gpu_references objects[RSX_GPU_REFERENCES_MAX]', 'whole', 's_draw_srv', 's_draw_srv_base',
-                  's_srv_table_hash', 'kept', 'moved')
+                  's_srv_table_hash', 's_draw_pso', 's_batch_color_slots', 'kept', 'moved')
 # The hash of the descriptor tables is sized by the capacity in force.
 SRV_MASKS = ('u32 slot = (u32)hash & SRV_TABLE_HASH_MASK;', 'slot = (slot + 1) & SRV_TABLE_HASH_MASK;')
 SRV_CLEAR = 'memset(s_srv_table_hash, 0, (size_t)MAX_DRAWS * 2u * sizeof s_srv_table_hash[0]);'

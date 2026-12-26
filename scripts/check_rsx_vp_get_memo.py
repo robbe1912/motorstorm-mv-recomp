@@ -71,6 +71,7 @@ static int ucode_method(rsx_state* state, u32 method, u32 data)
 @UCODE_METHOD@
     return 1;
 }
+@VP_EXTENT@
 @VP_HASH@
 @VP_GET_VS@
 '''
@@ -178,8 +179,10 @@ def compose(backend, commands):
     method_start = commands.index('    if (method >= NV4097_SET_TRANSFORM_PROGRAM &&')
     method = commands[method_start:commands.index('\n        return 0;\n    }\n', method_start) + len('\n        return 0;\n    }\n')]
     return (PREFIX.replace('@VPVSENTRY@', entry).replace('@UCODE_METHOD@', method)
+            .replace('@VP_EXTENT@', function(backend, 'static u32 vp_hlsl_const_extent('))
             .replace('@VP_HASH@', function(backend, 'static u32 vp_hash_ucode('))
             .replace('@VP_GET_VS@', function(backend, 'static int vp_get_vs(')) + CHECK)
+
 
 
 def main():

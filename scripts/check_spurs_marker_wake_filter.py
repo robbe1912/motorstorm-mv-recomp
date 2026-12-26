@@ -46,7 +46,8 @@ LAUNCHER_WIRING = [
 ]
 LAUNCHER_MUTANTS = [
     # name, text in scripts/run.py, replacement; the audit must reject each one
-    ('launcher-rejects-2', "choices=('0','1','2'),default='0',", "choices=('0','1'),default='0',"),
+    # The anchor holds the option name: --pose-interp uses the same choices text.
+    ('launcher-rejects-2', base.ARGUMENT + "choices=('0','1','2'),default='0',", base.ARGUMENT + "choices=('0','1'),default='0',"),
     ('launcher-sets-only-1', base.SET, "if args.spurs_marker_wake=='1':env['SPURS_MARKER_WAKE']='1'"),
 ]
 PUBLISH = '        marker_wake_marker.store(marker, std::memory_order_relaxed);\n'
@@ -98,7 +99,7 @@ ADAPTER_MUTANTS = [
      '    MarkerWakeRegistration() { if (marker_wake_on()) g_spu_host_line_commit_hook = &marker_wake_commit; }\n',
      '    MarkerWakeRegistration() {}\n', FILTER_VALUE),
     ('wake-not-signaled',
-     '    if (marker_wake_waiting.load(std::memory_order_seq_cst)) SetEvent(marker_wake_event);\n', '', FILTER_VALUE),
+     '    if (waiting) SetEvent(marker_wake_event);\n', '', FILTER_VALUE),
     ('wait-does-not-flag', '    marker_wake_waiting.store(true, std::memory_order_seq_cst);\n', '', FILTER_VALUE),
     ('commit-not-counted', '    marker_wake_generation.fetch_add(1, std::memory_order_seq_cst);\n', '', FILTER_VALUE),
     ('commit-during-poll-waits', '    if (now != seen) { seen = now; return true; }\n', '    seen = now;\n', FILTER_VALUE),

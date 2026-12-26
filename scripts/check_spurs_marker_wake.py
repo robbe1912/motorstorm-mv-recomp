@@ -95,7 +95,7 @@ ADAPTER_MUTANTS = [
      'g_spu_host_line_commit_hook = &marker_wake_commit;'),
     ('switch-any-value', '        return mode && (!std::strcmp(mode, "1") || !std::strcmp(mode, "2"));\n', '        return mode != nullptr;\n'),
     ('switch-always-off', '        return mode && (!std::strcmp(mode, "1") || !std::strcmp(mode, "2"));\n', '        return false;\n'),
-    ('wake-not-signaled', '    if (marker_wake_waiting.load(std::memory_order_seq_cst)) SetEvent(marker_wake_event);\n', ''),
+    ('wake-not-signaled', '    if (waiting) SetEvent(marker_wake_event);\n', ''),
     ('wait-does-not-flag', '    marker_wake_waiting.store(true, std::memory_order_seq_cst);\n', ''),
     ('commit-not-counted', '    marker_wake_generation.fetch_add(1, std::memory_order_seq_cst);\n', ''),
     ('commit-during-poll-waits', '    if (now != seen) { seen = now; return true; }\n', '    seen = now;\n'),

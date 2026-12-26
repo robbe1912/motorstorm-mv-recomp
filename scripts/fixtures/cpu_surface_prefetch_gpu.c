@@ -16,6 +16,20 @@ u32 rsx_find_vram_upload(u32 bytes) {
   abort();
 }
 
+/* The game unit cellGcmSys.c holds the two resolvers. This fixture draws no
+ * shader input, so a call is a contract failure. */
+u32 cellGcmResolveOffset(u32 off) {
+  (void)off;
+  fprintf(stderr, "Unexpected cellGcmResolveOffset\n");
+  abort();
+}
+u32 cellGcmResolveLocated(int local, u32 off) {
+  (void)local;
+  (void)off;
+  fprintf(stderr, "Unexpected cellGcmResolveLocated\n");
+  abort();
+}
+
 static void require(int condition, const char *expression, int line) {
   if (condition)
     return;

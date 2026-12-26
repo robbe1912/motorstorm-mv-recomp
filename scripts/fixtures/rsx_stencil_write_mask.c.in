@@ -12,6 +12,9 @@
 #include "rsx_commands.h"
 #include "rsx_d3d12_fallback.h"
 
+/* rsx_dispatch_init of rsx_commands.c builds the decode table: empty here. */
+static void rsx_dispatch_init(void) {}
+
 /* rsx_state_init of rsx_commands.c: the reset values of the RSX state. */
 @STATE_INIT@
 

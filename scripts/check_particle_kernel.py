@@ -16,9 +16,16 @@ functions that it reaches. Steps:
             shadow mode must equal those of mode 0.
   bench     Mode 0 against mode 1 over the whole job, with the flags of the game. The sides
             alternate. 9 passes. temp/particlekernel/BENCH5.txt holds the result.
+  block     The box collision block at LS 0x0A87C (particle_box_collision_loop.h). The entry table
+            must route the block to the hand-written pair, and the cold path and the lifted tail
+            must hold the statements of the lifted pair. scripts/fixtures/particle_box_collision.c
+            compares the hand-written pair with the lifted pair: all 128 registers and the whole
+            local store, on directed cases and random cases, at the return and at each stop of an
+            interrupt. Each mutant of the header must be rejected. The bench runs with --block only.
 
 The generated unit, the ELF and the dumps are private. They are not in git.
-Usage: python scripts/check_particle_kernel.py [--no-mutants] [--no-bench]
+Usage: python scripts/check_particle_kernel.py [--no-mutants] [--no-bench] [--block] [--no-block]
+       --block runs the box collision block only. It needs no private input.
 """
 from __future__ import annotations
 
@@ -626,23 +633,324 @@ def cost_table(unit: Path, elf: Path):
     return files
 
 
+BLOCK = FIXTURES / 'particle_box_collision.c'
+BLOCK_HEADER = SOURCE / 'particle_box_collision_loop.h'
+BLOCK_OUT = OUT / 'block'
+# The constant pool of the block: five shuffle patterns of 16 bytes at LS 0x17360.
+BLOCK_POOL = 0x17360
+# (name, description, [(pattern, replacement, number of sites)]). The patterns hold the text of the
+# header. One mutant per rule of the hand-written block.
+BLOCK_MUTANTS = [
+    ('flag_word', 'the skip test reads word 1 of the flag, not word 0',
+     [(r"if \(r2\._u32\[0\] != 0\) \{\n            turn\.kind = pk_box_test", 'if (r2._u32[1] != 0) {\n            turn.kind = pk_box_test', 1)]),
+    ('removal_index', 'the removal copies the record after the last live one',
+     [(r'spu_ai\(g\[2\], -1\);', 'spu_ai(g[2], 0);', 1)]),
+    ('removal_order', 'the removal reads the count after its decrement',
+     [(r'spu_ai\(g\[2\], -1\);', 'spu_ai(g[2], -2);', 1)]),
+    ('park_exit_dropped', 'the registers r2 to r14 are not parked when the loop leaves',
+     [(r"pk_box_park\(s, r2, r3, r4, &turn, exit\);\n            g\[2\] = spu_ceq\(g\[85\], g\[86\]\);\n            PK_INTR\(0x0ABEC\);",
+       'g[2] = spu_ceq(g[85], g[86]);\n            PK_INTR(0x0ABEC);', 1)]),
+    ('park_step_dropped', 'the registers r2 to r14 are not parked at the stop of the step',
+     [(r"pk_box_park\(s, r2, r3, r4, &turn, exit\);\n            return PK_BAIL;", 'return PK_BAIL;', 1)]),
+    ('park_skip_dropped', 'r2, r3 and r4 of a skip turn do not go into the state',
+     [(r"if \(!exit\) \{\n            g\[2\] = r2;\n            g\[3\] = r3;\n            g\[4\] = r4;\n            return;\n        \}",
+       'if (!exit) return;', 1)]),
+    ('exit_kept', 'a cold path does not end the pending turn of the hot path',
+     [(r"exit = 0;\n                turn\.kind = PK_BOX_COLD;", 'turn.kind = PK_BOX_COLD;', 1)]),
+    ('start_word3', 'word 3 of the start is not 1.0',
+     [(r"    r4 = spu_shufb\(g\[101\], r4, g\[97\]\); */\* word 3 of the start is 1\.0 \*/\n", '', 1)]),
+    ('plain_multiply', 'the two multiplies of the square are multiplies of the host, without the lane fixup',
+     [(r"#include <stdint\.h>\n",
+       '#include <stdint.h>\n#include <string.h>\nstatic inline u128 pk_mutant_mul(u128 a, u128 b) {\n'
+       '    u128 r;\n    float x, y;\n    for (int i = 0; i < 4; ++i) {\n        memcpy(&x, &a._u32[i], 4);\n'
+       '        memcpy(&y, &b._u32[i], 4);\n        x = x * y;\n        memcpy(&r._u32[i], &x, 4);\n    }\n'
+       '    return r;\n}\n', 1),
+      (r"r5 = spu_fm\(g\[90\], r5\);", 'r5 = pk_mutant_mul(g[90], r5);', 2)]),
+    ('stop_address_step', 'the stop of the step names the loop entry',
+     [(r"if \(pk_interrupt\(s, 0x0A86C\) == PK_BAIL\) \{", 'if (pk_interrupt(s, 0x0A87C) == PK_BAIL) {', 1)]),
+    ('stop_address_epilogue', 'the stop before the epilogue names the loop entry',
+     [(r"PK_INTR\(0x0ABEC\);", 'PK_INTR(0x0A87C);', 3)]),
+]
+
+
+def block_routes():
+    """The entry table routes LS 0x0A87C and LS 0x0A86C to the hand-written pair, the function at
+    LS 0x0A700 ends with a jump to the hand-written loop, and no code calls the lifted pair besides
+    the pair itself. Returns the problems (empty: none)."""
+    text = KERNEL.read_text(encoding='utf-8')
+    keys = re.search(r'static const uint32_t pk_keys\[(\d+)\] = \{([^}]*)\};', text)
+    fns = re.search(r'static const pk_fn pk_fns\[(\d+)\] = \{([^}]*)\};', text)
+    if not keys or not fns:
+        return ['the entry table of the kernel is missing']
+    key_values = [int(k[:-1], 16) for k in re.findall(r'0x[0-9A-Fa-f]+u', keys.group(2))]
+    names = [n.strip() for n in fns.group(2).split(',')]
+    problems = []
+
+    def route(address):
+        i = (((address >> 2) * 2654435761) & 0xFFFFFFFF) >> 21
+        for _ in range(int(keys.group(1))):
+            key = key_values[i]
+            if key == 0xffffffff:
+                return None
+            if (key & 0xffff) == (address >> 2):
+                return names[key >> 16]
+            i = (i + 1) & (int(keys.group(1)) - 1)
+        return None
+
+    for address, name in ((0x0A87C, 'pk_box_loop'), (0x0A86C, 'pk_box_step')):
+        got = route(address)
+        if got != name:
+            problems.append('the table routes LS 0x%05X to %s, expected %s' % (address, got, name))
+    for anchor in ('#include "particle_box_collision_loop.h"', '{ PK_INTR(0x0A87C); PK_TAIL return pk_box_loop(s); }'):
+        if text.count(anchor) != 1:
+            problems.append('"%s" occurs %d times in the kernel, expected 1' % (anchor, text.count(anchor)))
+    # The lifted pair calls itself. No code outside the pair calls it.
+    pair = ''.join(_function(text, 'static pk_status %s(MotorstormParticleState* s) {' % name)
+                   for name in ('pk_b_00A87C', 'pk_b_00A86C'))
+    for name in ('pk_b_00A87C', 'pk_b_00A86C'):
+        calls, inside = len(re.findall(r'\b%s\(s\)' % name, text)), len(re.findall(r'\b%s\(s\)' % name, pair))
+        if not inside or calls != inside:
+            problems.append('%s(s) occurs %d times in the kernel and %d times inside the lifted pair' % (
+                name, calls, inside))
+    table = fns.group(2)
+    for name in ('pk_b_00A87C', 'pk_b_00A86C'):
+        if re.search(r'\b%s\b' % name, table):
+            problems.append('an entry of the table still points to %s' % name)
+    return problems
+
+
+def _function(text, head):
+    start = text.index(head)
+    return text[start:text.index('\n}\n', start)]
+
+
+def _statements(body):
+    out = []
+    for line in body.split('\n'):
+        line = line.strip()
+        if not line or line.startswith('/*') or line in ('{', '}'):
+            continue
+        out.append(re.sub(r'\s+/\*.*\*/$', '', line).replace('s->gpr[', 'g['))
+    return out
+
+
+def block_text():
+    """The hand-written block holds the statements of the lifted pair pk_b_00A87C.
+    1. The cold path of pk_box_loop, from the scale read to the exit: the lifted statements. Only the
+       control forms differ (a tail call to the step is a jump to a label; the loop-back is continue).
+    2. pk_box_lifted_tail, from the square of the length to the second test: the lifted statements.
+       Only the exit of the step differs (a parameter in place of the flag of the first test).
+    3. The hot path up to the direction: the same helper calls as a multiset. The lifted code reads
+       the half size two times; the hand-written form sets its zero constant inside the test.
+    Returns the problems (empty: none)."""
+    problems = []
+    try:
+        kernel = KERNEL.read_text(encoding='utf-8')
+        hand = BLOCK_HEADER.read_text(encoding='utf-8')
+        lifted = _statements(_function(kernel, 'static pk_status pk_b_00A87C(MotorstormParticleState* s) {'))
+        loop = _statements(_function(hand, 'static pk_status pk_box_loop(MotorstormParticleState* s) {'))
+        tail = _statements(_function(hand, 'static __attribute__((noinline, cold)) void pk_box_lifted_tail('))
+        test = _statements(_function(hand, 'u128* direction, u128* start) {'))
+    except (ValueError, OSError) as error:
+        return ['cannot read the lifted pair or the hand-written block: %s' % error]
+
+    def compare(name, a, b):
+        diff = [k for k, (x, y) in enumerate(zip(a, b)) if x != y]
+        if diff or len(a) != len(b):
+            first = ('; statement %d: lifted "%s", hand "%s"' % (diff[0], a[diff[0]], b[diff[0]])) if diff else ''
+            problems.append('%s: lifted %d statements, hand %d, %d differ%s' % (name, len(a), len(b), len(diff), first))
+
+    def index(statements, statement):
+        return next(k for k, s in enumerate(statements) if s == statement)
+
+    try:
+        i, j = index(lifted, 'g[3] = spu_il(1780);'), index(loop, 'g[3] = spu_il(1780);')
+        norm = lambda s: s.replace('{ PK_INTR(0x0A86C); PK_TAIL return pk_b_00A86C(s); }', 'goto step;').replace(
+            'if (g[2]._u32[0] == 0) goto loc_0000A87C;', 'if (g[2]._u32[0] == 0) continue;')
+        hand_cold = loop[j:]
+        hand_cold = hand_cold[:index(hand_cold, '{ PK_INTR(0x0ABEC); PK_TAIL return pk_b_00ABEC(s); }') + 1]
+        compare('cold path', [norm(s) for s in lifted[i:-1]], hand_cold)
+        first = 'g[5] = spu_fm(g[12], g[12]);'
+        lt, ht = index(lifted, first), index(tail, first)
+        compare('lifted tail', lifted[lt:lt + 45], tail[ht:ht + 45])
+        lh = index(lifted, 'g[2] = pk_read(s, g[3]._u32[0] + 0x30);')
+        last = index(test, 'const u128 r12 = spu_fa(r2, r6);')
+        pattern = re.compile(r'spu_\w+\(|pk_read\(|pk_write\(')
+        calls = lambda lines: sorted(x for s in lines for x in pattern.findall(s))
+        a, b = calls(lifted[lh:lt]), calls(test[index(test, 'u128* const g = s->gpr;'):last + 1])
+        a.remove('pk_read(')  # the second read of the half size (Q + 0x50)
+        b.remove('spu_il(')   # the zero constant: the lifted code sets it at the function entry
+        if a != b:
+            problems.append('hot path to the direction: helper calls lifted %d, hand %d; only lifted %s, only hand %s' % (
+                len(a), len(b), sorted(set(a) - set(b)), sorted(set(b) - set(a))))
+        # The one control form of the tail: the lifted code leaves at a flag of the first test, the
+        # tail returns at a parameter. Statement 46 holds the second test in both.
+        if lifted[lt + 45] != 'if (g[2]._u32[0] == 0) { PK_INTR(0x0A86C); PK_TAIL return pk_b_00A86C(s); }' \
+                or tail[ht + 45] != 'if (stop == PK_BOX_OUTSIDE) return;' or lifted[lt + 46] != tail[ht + 46]:
+            problems.append('lifted tail statement 45 or 46: lifted "%s", "%s"; hand "%s", "%s"' % (
+                lifted[lt + 45], lifted[lt + 46], tail[ht + 45], tail[ht + 46]))
+    except (StopIteration, IndexError) as error:
+        problems.append('a statement of the compare is missing: %s' % error)
+    return problems
+
+
+def build_block(name, kernel_dir=None):
+    """Compiles the box collision oracle. scripts/fixtures/particle_box_collision.c includes the
+    kernel file, with the flags of the kernel in the game. kernel_dir: a folder that holds another
+    copy of particle_kernel.c and of particle_box_collision_loop.h (a mutant)."""
+    from check_spu_pm_services import SPU
+    from project import build_environment
+    env = build_environment()
+    own = BLOCK_OUT / name
+    # An absolute path: a quoted include searches the folder of the fixture first, and that holds
+    # another particle_kernel.c (the plain check).
+    extra = ['/DPARTICLE_BOX_KERNEL="%s/particle_kernel.c"' % str(kernel_dir).replace('\\', '/')] if kernel_dir else []
+    jobs = [(SPU / 'spu_float_simd.c', OUT / 'shared' / 'spu_float_simd.obj', C + COMMON + FAST),
+            (BLOCK, own / 'block.obj', KERNEL_FLAGS + ['/D_CRT_SECURE_NO_WARNINGS'] + extra)]
+    compile_all(env, jobs)
+    exe = own / 'particle_box_collision.exe'
+    link(env, exe, [o for _, o, _ in jobs])
+    return exe
+
+
+def block_pool():
+    """The 80 bytes of the constant pool at LS 0x17360, from the ELF. None without the ELF."""
+    try:
+        _, elf = inputs()
+        if not elf.exists():
+            return None
+        image = elf.read_bytes()
+    except Exception:  # no config, no ELF: the patterns of byte indices of the fixture are enough
+        return None
+    if len(image) < LS_BASE + BLOCK_POOL + 0x50:
+        return None
+    BLOCK_OUT.mkdir(parents=True, exist_ok=True)
+    path = BLOCK_OUT / 'pool.bin'
+    path.write_bytes(image[LS_BASE + BLOCK_POOL:LS_BASE + BLOCK_POOL + 0x50])
+    return path
+
+
+def block_result(exe, *args):
+    """Runs the oracle. Returns (bad, fields of the BLOCK line, first problem line)."""
+    code, out, err = run(exe, 'check', *args)
+    rows = [fields(l) for l in out.splitlines() if l.startswith('BLOCK ')]
+    problem = next((l for l in out.splitlines() if l.startswith(('DIFF ', 'FAIL '))), '')
+    if len(rows) != 1:  # a crash or an abort before the last line
+        return True, {}, (out[-700:] + err[-700:]) or ('exit %d' % code)
+    f = rows[0]
+    if code != 0:
+        return True, f, problem or ('exit %d' % code)
+    bad = (f['fail'] != '0' or f['inner'] != '0' or int(f['whole']) != int(f['cases'])
+           or int(f['equal']) != int(f['runs']) or int(f['end_plain']) != int(f['ends'])
+           or int(f['stops']) < 100 or int(f['epilogue']) < 1)
+    return bad, f, problem
+
+
+def block_mutants():
+    """Each mutant of the header must make the oracle fail."""
+    text = BLOCK_HEADER.read_text(encoding='utf-8')
+    rejected = 0
+    for name, description, steps in BLOCK_MUTANTS:
+        changed = text
+        for pattern, repl, count in steps:
+            changed, n = re.subn(pattern, repl, changed)
+            if n != count:
+                raise RuntimeError('mutant %s: %d sites of its pattern, expected %d' % (name, n, count))
+        folder = BLOCK_OUT / ('mutant_' + name)
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / 'particle_box_collision_loop.h').write_text(changed, encoding='utf-8', newline='\n')
+        shutil.copyfile(KERNEL, folder / 'particle_kernel.c')
+        exe = build_block('mutant_' + name, folder)
+        exe.with_suffix('.obj').unlink(missing_ok=True)
+        bad, f, problem = block_result(exe)
+        if not bad:
+            raise RuntimeError('mutant %s is NOT rejected (%s)' % (name, description))
+        rejected += 1
+        print('mutant %-22s (%s): rejected; runs %s equal %s of %s cases, stops %s, fail %s; %s' % (
+            name, description, f.get('runs'), f.get('equal'), f.get('cases'), f.get('stops'), f.get('fail'),
+            problem[:120]), flush=True)
+    print('block mutants: %d of %d mutants of the header rejected' % (rejected, len(BLOCK_MUTANTS)), flush=True)
+
+
+def block_bench(exe):
+    """The lifted pair against the hand-written pair: three shapes of 1024 records."""
+    code, out, err = run(exe, 'bench')
+    rows = [fields(l) for l in out.splitlines() if l.startswith('BENCH ')]
+    if code or len(rows) != 4:
+        raise RuntimeError('the bench of the block fails (exit %d):\n%s%s' % (code, out[-1500:], err[-1500:]))
+    text = ['BENCH box collision block: the lifted pair (LS 0x0A87C) against the hand-written pair.',
+            'One call runs the block from its entry state (after the prologue of LS 0x0A700) to its return. 1024 records.',
+            'Flags of the game on both sides (%s).' % ' '.join(KERNEL_FLAGS),
+            'The float scope of the game holds around the bench. The sides alternate: an even pass runs the lifted pair first.',
+            '%d passes of %d calls: median and range [min, max] of the passes, in ns per record.' % (9, 20),
+            '', 'shape           lifted ns per record   hand-written ns per record   hand/lifted']
+    for f in rows:
+        n = int(f['N'])
+        text.append('%-15s %8.2f [%6.2f, %6.2f]   %8.2f [%6.2f, %6.2f]   %.3f' % (
+            f['shape'], float(f['lifted_ns']) / n, float(f['lifted_lo']) / n, float(f['lifted_hi']) / n,
+            float(f['kernel_ns']) / n, float(f['kernel_lo']) / n, float(f['kernel_hi']) / n, float(f['kernel_per_lifted'])))
+    text.append('')
+    (BLOCK_OUT / 'BENCH_BLOCK.txt').write_text('\n'.join(text), encoding='utf-8', newline='\n')
+    print('\n'.join(text[6:]), flush=True)
+
+
+def block_check(mutants_on, bench_on):
+    """The box collision block: the hand edits of the kernel, the oracle, the mutants and the bench."""
+    problems = block_routes() + block_text()
+    for problem in problems:
+        print('PROBLEM ' + problem, flush=True)
+    if problems:
+        raise RuntimeError('the hand-written box collision block differs from the lifted pair (%d problems)' % len(problems))
+    print('block text: the table routes the block to the hand-written pair; the cold path and the lifted tail hold '
+          'the statements of the lifted pair', flush=True)
+    exe = build_block('reference')
+    pool = block_pool()
+    for item in ([None] + ([pool] if pool else [])):
+        bad, f, problem = block_result(exe, *([item] if item else []))
+        label = 'pool %s' % ('of the ELF' if item else 'of byte indices')
+        if bad:
+            raise RuntimeError('the oracle of the block fails (%s): %s' % (label, problem or (f or 'no result')))
+        print('block oracle %s: %s cases, %s runs equal in all 128 registers and in the whole local store; %s stops of '
+              'the trace equal, %s of them before the epilogue; whole function %s of %s' % (
+                  label, f['cases'], f['equal'], f['stops'], f['epilogue'], f['whole'], f['cases']), flush=True)
+    if mutants_on:
+        block_mutants()
+    if bench_on:
+        block_bench(exe)
+
+
 def main():
     mutants_on = '--no-mutants' not in sys.argv
     if os.name != 'nt':
         print('SKIP particle kernel check: needs Windows and clang-cl')
+        return 0
+    OUT.mkdir(parents=True, exist_ok=True)
+    if '--block' in sys.argv:
+        block_check(mutants_on, '--no-bench' not in sys.argv)
+        print('PASS particle box collision block: bit-exact against the lifted pair')
         return 0
     if not DUMPS.is_dir():
         raise RuntimeError('Dump directory missing: %s' % DUMPS)
     unit, elf = inputs()
     if not (unit / 'spu_recomp.c').exists() or not elf.exists():
         raise RuntimeError('the generated unit or the ELF is missing (config/local.json)')
-    OUT.mkdir(parents=True, exist_ok=True)
     HERE.mkdir(parents=True, exist_ok=True)
-    files = cost_table(unit, elf)
-    kernel_check([files[j][0] for j in JOBS] + [OUT / 'pairs' / 'collision.bin'], mutants_on)
-    if '--no-bench' not in sys.argv:
-        bench(unit, elf, files)
-    print('PASS particle kernel: the kernel is bit-exact on the pairs and the dumped jobs')
+    tracked = KERNEL.read_bytes()
+    try:
+        if '--no-block' not in sys.argv:
+            block_check(mutants_on, False)
+        files = cost_table(unit, elf)
+        kernel_check([files[j][0] for j in JOBS] + [OUT / 'pairs' / 'collision.bin'], mutants_on)
+        if '--no-bench' not in sys.argv:
+            bench(unit, elf, files)
+        print('PASS particle kernel: the kernel is bit-exact on the pairs and the dumped jobs')
+    finally:
+        # The generator knows no hand edit of the kernel. When it wrote the kernel, the tracked
+        # kernel with the hand edits comes back.
+        if b'particle_box_collision_loop.h' in tracked and KERNEL.read_bytes() != tracked:
+            KERNEL.write_bytes(tracked)
+            print('NOTE the generator wrote the kernel without the hand edits: the tracked kernel is back. '
+                  'Apply the hand edits to the new text.', flush=True)
     return 0
 
 

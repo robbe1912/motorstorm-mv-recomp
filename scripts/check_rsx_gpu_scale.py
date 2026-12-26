@@ -11,7 +11,10 @@
 2. Audits the hooks in rsx_d3d12_backend.c and rsx_cpu_surface.inc: every real
    fence wait is followed by its hook, every submitted command list is measured
    from first to last command, each hook tests the switch once, the model uses
-   the swap chain's buffer count. Two removed-hook controls must fail.
+   the swap chain's buffer count. A prefetched copy is mapped by
+   cpu_surface_prefetch_pack, after the fence wait and the modeled drain of
+   cpu_surface_prefetch_take. Three audit controls must fail: two removed
+   hooks and a pack before the modeled drain.
 Windows also syntax-compiles the backend with clang-cl /Zs (no object, no link).
 CC overrides the compiler: cl or clang-cl takes MSVC flags, anything else gcc
 flags. No GPU execution, game input or performance claim."""
@@ -217,7 +220,8 @@ COUNTS = {
         'cpu_surface_prefetch_issue': [(r'gpu_scale_begin\(s_cpu_surface_prefetch_list\);', 1),
                                        (r'gpu_scale_end\(s_cpu_surface_prefetch_list,gscale\);', 1),
                                        (r'gpu_scale_submitted\(gscale,s_d3d\.frame_index\);', 1)],
-        'cpu_surface_prefetch_take': [(r'gpu_scale_drained_all\(\);', 1)],
+        'cpu_surface_prefetch_take': [(r'gpu_scale_drained_all\(\);', 1), (r'cpu_surface_prefetch_pack\(', 1)],
+        'cpu_surface_prefetch_pack': [(r'->Map\(', 1), (r'->Unmap\(', 1)],
         'cpu_surface_prefetch_retire': [(r'if\(e->generation\)cpu_surface_fence_block\([^;]*\);\n    if\(e->generation\)gpu_scale_drained_all\(\);', 1)],
     },
 }
@@ -234,12 +238,13 @@ ORDER = {
                          'gpu_scale_submitted(', 'cpu_surface_fence_wait();', 'gpu_scale_drained_all();', '->Map('],
     'cpu_surface_prefetch_issue': ['->Reset(s_cpu_surface_prefetch_list,', 'gpu_scale_begin(', 'gpu_scale_end(',
                                    '->Close(', 'ExecuteCommandLists(', 'gpu_scale_submitted('],
-    'cpu_surface_prefetch_take': ['cpu_surface_fence_block(', 'gpu_scale_drained_all();', '->Map('],
+    'cpu_surface_prefetch_take': ['cpu_surface_fence_block(', 'gpu_scale_drained_all();', 'cpu_surface_prefetch_pack('],
+    'cpu_surface_prefetch_pack': ['->Map(', 'rsx_surface_readback_rows(', '->Unmap(', 'r->cpu_generation=generation;'],
     'cpu_surface_prefetch_retire': ['cpu_surface_fence_block(', 'gpu_scale_drained_all();', 'cpu_surface_prefetch_untrack('],
 }
 ORDER_FILES = {BACKEND: ('render_frame', 'move_to_next_frame'),
                CPU_SURFACE: ('cpu_surface_copy', 'cpu_surface_prefetch_issue', 'cpu_surface_prefetch_take',
-                             'cpu_surface_prefetch_retire')}
+                             'cpu_surface_prefetch_pack', 'cpu_surface_prefetch_retire')}
 # One cached switch test opens every hook; nothing else reads the environment.
 GUARDED = ['gpu_scale_begin', 'gpu_scale_drained', 'gpu_scale_drained_all', 'gpu_scale_present_wait',
            'gpu_scale_report', 'gpu_scale_presented']
@@ -377,12 +382,16 @@ def main():
     report['audit'] = raw
     print('audit: ' + ('every wait and submit hooked' if not raw else 'MISSING ' + '; '.join(raw)))
     ok &= not raw
-    for name, path, line in [('present-wait-removed', BACKEND, '        gpu_scale_present_wait();\n'),
-                             ('copy-wait-removed', CPU_SURFACE,
-                              '    gpu_scale_drained_all();   /* RSX_GPU_SCALE: the modeled time of the copy */\n')]:
+    take_drain = '    gpu_scale_drained_all();   /* RSX_GPU_SCALE: the modeled time of the copy and of the batches it runs behind */\n'
+    take_pack = '    cpu_surface_prefetch_pack(e,r,r->gpu_generation);e->used++;cpu_surface_view_update(r);\n'
+    for name, path, line, by in [
+            ('present-wait-removed', BACKEND, '        gpu_scale_present_wait();\n', ''),
+            ('copy-wait-removed', CPU_SURFACE,
+             '    gpu_scale_drained_all();   /* RSX_GPU_SCALE: the modeled time of the copy */\n', ''),
+            ('take-packs-before-drain', CPU_SURFACE, take_drain + take_pack, take_pack + take_drain)]:
         assert sources[path].count(line) == 1, name
         changed = dict(sources)
-        changed[path] = sources[path].replace(line, '', 1)
+        changed[path] = sources[path].replace(line, by, 1)
         caught = bool(audit(changed))
         report['audit_controls'].append(dict(name=name, caught=caught))
         print(f'audit control {name}: ' + ('caught' if caught else 'MISSED'))

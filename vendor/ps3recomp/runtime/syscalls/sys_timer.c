@@ -6,9 +6,18 @@
 #include "ps3emu/loadtime_trace.h"   /* #11 load-stage timing (observer) */
 #include "sys_event.h"
 #include "../memory/vm.h"
+#ifdef _WIN32
+#if defined(__has_include)
+#  if __has_include("ms_sync_wait_site.h")
+#    include "ms_sync_wait_site.h"   /* GCM sync wait call site, written by the native game binding */
+#    define LV2_SYNC_WAIT_SITE 1
+#  endif
+#endif
+#endif
 #include <stdlib.h>   /* getenv -- an implicit decl returns int, truncating the pointer */
 #include <string.h>
 #include <stdlib.h>
+#include <stdatomic.h>   /* PS3_TIMEBASE_PIN state of the guest clock */
 #ifdef _WIN32
 #include <intrin.h>   /* __rdtsc, __cpuid */
 #endif
@@ -179,22 +188,80 @@ void lv2_spin_usec(uint64_t usec)
  * polled. Overflow-safe split multiply (rem < qpf, so
  * rem * 79.8e6 < ~8e14 << 2^63).
  * -----------------------------------------------------------------------*/
+/* PS3_TIMEBASE_PIN=1: the guest clock returns LV2_TIMEBASE_PIN_BASE until the
+ * first guest frame. A title that seeds its random generator from the clock
+ * in main (MotorStorm: evo::kernel::GetHiResTime_Ticks) then gets the same
+ * seed in every run. The host frame clock reports each guest frame with
+ * lv2_timebase_frame(). The first read after the first frame anchors the
+ * host clock and prints one line. A later read returns the base plus the host
+ * time since that anchor, so the guest clock moves on during the ride. The
+ * low word of the base is not 0, because GetHiResTime_Ticks reads again
+ * while the low word is 0. Off: the host clock. */
+#define LV2_TIMEBASE_PIN_BASE  (1ull * PS3_TIMEBASE_FREQ)   /* one second of the PS3 time base */
+static _Atomic int      s_timebase_pin    = -1;   /* -1: not read yet, 0: off, 1: on */
+static _Atomic int      s_timebase_frame = 0;    /* 1: the host took the first guest frame */
+static _Atomic uint64_t s_timebase_since = 0;    /* host clock of the first read after that frame */
+
+/* PS3_TIMEBASE_PIN, read once: only the value 1 pins the time base. */
+static int timebase_pinned(void)
+{
+    int state = atomic_load(&s_timebase_pin);
+    if (state >= 0) return state;
+    const char* e = getenv("PS3_TIMEBASE_PIN");
+    state = (e && e[0] == '1' && e[1] == '\0') ? 1 : 0;
+    atomic_store(&s_timebase_pin, state);
+    return state;
+}
+
+/* The host frame clock took a guest frame for present
+ * (cellGcm_take_flip_pending_synced). The first call starts the pinned clock. */
+void lv2_timebase_frame(void)
+{
+    atomic_store(&s_timebase_frame, 1);
+}
+
+/* The pinned clock after the first frame: the host clock of the first read.
+ * That read prints the one line of the switch. */
+static uint64_t timebase_since(uint64_t host)
+{
+    uint64_t since = 0;
+    if (atomic_compare_exchange_strong(&s_timebase_since, &since, host)) {
+        since = host;
+        fprintf(stderr, "[TIMEBASE_PIN] PS3_TIMEBASE_PIN=1 base=%llu\n", (unsigned long long)LV2_TIMEBASE_PIN_BASE);
+    }
+    return since;
+}
+
 uint64_t ppu_timebase_now(void)
 {
+    const int pin = timebase_pinned();
+    if (pin && !atomic_load(&s_timebase_frame)) return LV2_TIMEBASE_PIN_BASE;
 #ifdef _WIN32
     static LONGLONG t0 = 0;
     ensure_qpc_init();
     LARGE_INTEGER now;
     QueryPerformanceCounter(&now);
     if (!t0) t0 = now.QuadPart;   /* benign race: same anchor either way */
-    uint64_t d = (uint64_t)(now.QuadPart - t0);
+    LONGLONG from = t0;
+    uint64_t base = 0;
+    if (pin) {
+        base = LV2_TIMEBASE_PIN_BASE;
+        from = (LONGLONG)timebase_since((uint64_t)now.QuadPart);
+    }
+    uint64_t d = (uint64_t)(now.QuadPart - from);
     uint64_t q = (uint64_t)s_qpc_freq.QuadPart;
-    return (d / q) * PS3_TIMEBASE_FREQ + (d % q) * PS3_TIMEBASE_FREQ / q;
+    return base + (d / q) * PS3_TIMEBASE_FREQ + (d % q) * PS3_TIMEBASE_FREQ / q;
 #else
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t)ts.tv_sec * PS3_TIMEBASE_FREQ +
-           (uint64_t)ts.tv_nsec * PS3_TIMEBASE_FREQ / 1000000000ull;
+    uint64_t ns = (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+    uint64_t base = 0;
+    if (pin) {
+        base = LV2_TIMEBASE_PIN_BASE;
+        ns -= timebase_since(ns);   /* the host time since the first read after the frame */
+    }
+    return base + ns / 1000000000ull * PS3_TIMEBASE_FREQ
+                + ns % 1000000000ull * PS3_TIMEBASE_FREQ / 1000000000ull;
 #endif
 }
 
@@ -223,6 +290,95 @@ static void write_be64(uint32_t addr, uint64_t val)
 #endif
     *p = val;
 }
+
+/* gcm-sync-wait: begin */
+#ifdef _WIN32
+/* ---------------------------------------------------------------------------
+ * GCM sync wait (issue 333)
+ *
+ * GcKernel::SyncPreviousFrameInternal polls ctrl->ref with sys_timer_usleep(30)
+ * from one call site, and a call below PS3RECOMP_SHORT_SLEEP_MIN_US spins.
+ * The wait is on by default; GCM_SYNC_WAIT=0 turns it off. A call that
+ * returns to the bound return address parks instead. It returns when the
+ * renderer publishes a reference (lv2_sync_wake) or after max(usec, 200) us.
+ * The guest loop still reads ctrl->ref and decides.
+ * The binding is ms_sync_wait_site.h: the return address and the three words of
+ * the call site, read from the original ELF when the native world input is
+ * prepared. Without the header, with other words in the loaded guest code, or
+ * for another caller, the old code runs.
+ * ----------------------------------------------------------------------- */
+static HANDLE s_sync_ev = NULL;                  /* auto-reset: one wait per signal */
+static volatile LONG s_sync_seq = 0;             /* references published so far */
+static volatile LONG s_sync_waiters = 0;         /* threads parked, or about to park */
+static PPU_THREAD_LOCAL LONG t_sync_seen = 0;    /* references published at the last wait of this thread */
+
+/* Called by gcm_ref_publish_one after it writes the reference register. */
+void lv2_sync_wake(void)
+{
+    InterlockedIncrement(&s_sync_seq);
+    if (InterlockedCompareExchange(&s_sync_waiters, 0, 0) > 0) {
+        HANDLE ev = (HANDLE)InterlockedCompareExchangePointer((void* volatile*)&s_sync_ev, NULL, NULL);
+        if (ev) SetEvent(ev);
+    }
+}
+
+#ifdef LV2_SYNC_WAIT_SITE
+/* The three words of the call site in the loaded guest code, big-endian. */
+static int lv2_sync_site_loaded(void)
+{
+    if (!vm_base) return 0;
+    static const uint32_t ea[3] = { MS_SYNC_WAIT_EA, MS_SYNC_WAIT_EA + 4u, MS_SYNC_WAIT_EA + 8u };
+    static const uint32_t word[3] = { MS_SYNC_WAIT_W0, MS_SYNC_WAIT_W1, MS_SYNC_WAIT_W2 };
+    for (int i = 0; i < 3; i++) {
+        const uint8_t* q = vm_base + ea[i];
+        const uint32_t v = ((uint32_t)q[0] << 24) | ((uint32_t)q[1] << 16) |
+                          ((uint32_t)q[2] << 8)  | (uint32_t)q[3];
+        if (v != word[i]) return 0;
+    }
+    return 1;
+}
+#endif
+
+/* 1: this call waited, or a publish since the last wait of this thread made
+ * it return at once. 0: switch off, unbound, or another caller. The caller
+ * then runs the old code. */
+static int lv2_sync_wait_call(ppu_context* ctx, uint64_t usec)
+{
+#ifdef LV2_SYNC_WAIT_SITE
+    static int s_state = -1;                     /* 0: off or unbound, 1: on and bound */
+    if (s_state < 0) {
+        const char* e = getenv("GCM_SYNC_WAIT"); /* only the value 0 turns the wait off */
+        s_state = ((!e || e[0] != '0') && lv2_sync_site_loaded()) ? 1 : 0;
+    }
+    if (!s_state || (uint32_t)ctx->lr != MS_SYNC_WAIT_LR) return 0;
+    const LONG seq = InterlockedCompareExchange(&s_sync_seq, 0, 0);
+    if (seq != t_sync_seen) { t_sync_seen = seq; return 1; }
+    HANDLE ev = (HANDLE)InterlockedCompareExchangePointer((void* volatile*)&s_sync_ev, NULL, NULL);
+    if (!ev) {
+        HANDLE made = CreateEventA(NULL, FALSE, FALSE, NULL);
+        if (!made) return 0;
+        ev = (HANDLE)InterlockedCompareExchangePointer((void* volatile*)&s_sync_ev, made, NULL);
+        if (ev) CloseHandle(made); else ev = made;
+    }
+    HANDLE timer = lv2_thread_waitable_timer();
+    if (!timer) return 0;
+    LARGE_INTEGER due;
+    due.QuadPart = -((LONGLONG)(usec < 200u ? 200u : usec) * 10);   /* 100 ns units */
+    if (!SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE)) return 0;
+    t_sync_seen = seq;
+    InterlockedIncrement(&s_sync_waiters);
+    HANDLE handles[2] = { ev, timer };
+    WaitForMultipleObjects(2, handles, FALSE, INFINITE);
+    InterlockedDecrement(&s_sync_waiters);
+    /* A publish ends the wait and leaves the timer armed. Cancel it and take
+     * its signal, so the next lv2_wait_timer_usec of this thread sleeps fully. */
+    CancelWaitableTimer(timer);
+    (void)WaitForSingleObject(timer, 0);
+#endif
+    return 1;
+}
+#endif
+/* gcm-sync-wait: end */
 
 /* ---------------------------------------------------------------------------
  * sys_timer_usleep
@@ -354,6 +510,8 @@ static int64_t sys_timer_usleep_untraced(ppu_context* ctx)
         if (!lv2_wait_timer_usec(usec)) {
             Sleep((DWORD)(usec / 1000));
         }
+    } else if (usec > 0 && lv2_sync_wait_call(ctx, usec)) {
+        /* GCM_SYNC_WAIT: this call waited on the reference publish. */
     } else if (usec > 0) {
         const uint64_t min_block = lv2_short_sleep_min_us();
         if (min_block > 0 && usec >= min_block) {

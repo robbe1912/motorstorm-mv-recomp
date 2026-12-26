@@ -99,6 +99,7 @@ def main():
         "std::uint8_t vm_read8(std::uint64_t address);\n"
         "std::uint32_t vm_read32(std::uint64_t address);\n"
         "std::uint64_t vm_read64(std::uint64_t address);\n"
+        "void vm_write8(std::uint64_t address, std::uint8_t value);\n"
         "void vm_write32(std::uint64_t address, std::uint32_t value);\n"
         "void vm_write64(std::uint64_t address, std::uint64_t value);\n"
         "",
@@ -113,6 +114,8 @@ def main():
     msvc = Path(compiler).name.lower() in {"cl", "cl.exe", "clang-cl", "clang-cl.exe"}
     native = ROOT / "src/motorstorm/frame_time.cpp"
     fixture = ROOT / "scripts/fixtures/death_cam_fixture.cpp"
+    # The plan clock hook of the pad (ps3emu/plan_clock.h).
+    vendor = ROOT / "vendor/ps3recomp/include"
 
     def command(source, exe):
         if msvc:
@@ -124,6 +127,8 @@ def main():
                 "/WX",
                 "/D_CRT_SECURE_NO_WARNINGS",
                 f"/I{out}",
+                f"/I{native.parent}",
+                f"/I{vendor}",
                 "/DMOTORSTORM_FRAME_TIME_FIXTURE",
                 str(source),
                 str(fixture),
@@ -138,6 +143,10 @@ def main():
                 "-Werror",
                 "-I",
                 str(out),
+                "-I",
+                str(native.parent),
+                "-I",
+                str(vendor),
                 "-DMOTORSTORM_FRAME_TIME_FIXTURE",
                 str(source),
                 str(fixture),
@@ -146,7 +155,7 @@ def main():
             ]
         return [compiler, *flags]
 
-    base = dict(env, MS_FRAME_TIME="1", MS_FIXED_STEP="0")
+    base = dict(env, MS_FRAME_TIME="1", MS_FIXED_STEP="0", MS_PHYSICS_HZ="0")
     for name in ("MS_FRAME_TIME_LOG", "MS_DEATH_CAM_LOG", "MS_DEATH_CAM_SLOWMO"):
         base.pop(name, None)
     keep = base

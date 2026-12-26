@@ -3,6 +3,7 @@
 #include "spu_jobmod_identity.h"
 #include "spu_native_leaf.h"
 #include <atomic>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>

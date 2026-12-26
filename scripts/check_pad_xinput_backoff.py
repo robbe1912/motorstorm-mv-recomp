@@ -137,6 +137,11 @@ static const void* const pad_vendor_hook_sink[] = {
     (const void*)loadtime_event,
 };
 
+/* The plan clock hook of the vendor copy (ps3emu/plan_clock.h): the default
+ * of the runtime, no plan. */
+#include "ps3emu/plan_clock.h"
+int motorstorm_plan_clock(struct plan_clock *out) { (void)out; return -1; }
+
 #include "cellPad_under_test.c"
 
 #define CHECK(cond) do { \
@@ -235,7 +240,8 @@ def main():
     # Strip direct platform headers since harness provides the fake Win32/XInput API.
     lines = []
     for line in src.splitlines():
-        if any(tok in line for tok in ("<windows.h>", "<xinput.h>", "win32_compat.h", "ppu_memory.h", "rsx_capture_event.h", "loadtime_trace.h")):
+        if any(tok in line for tok in ("<windows.h>", "<xinput.h>", "win32_compat.h", "ppu_memory.h", "rsx_capture_event.h", "loadtime_trace.h",
+                 "plan_clock.h")):
             continue
         if "#pragma comment(lib" in line:
             continue

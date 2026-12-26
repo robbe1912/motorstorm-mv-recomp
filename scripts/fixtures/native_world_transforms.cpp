@@ -28,7 +28,10 @@ int main(){try{
   parent[0]=0;root[1]=1;rejected=false;
   try{evaluate_world_transforms(h);}catch(const std::invalid_argument&){rejected=true;}
   check(rejected&&_mm_getcsr()==saved,"Wrong root rejection and FP preservation");
-  root[1]=0;const std::uint32_t infinity=0x7f800000u;std::memcpy(&local[0].row[0].value[0],&infinity,4);rejected=false;
+  root[1]=0;local[0].row[0].value[0]=0x1p127f;local[1].row[0].value[0]=2.f;rejected=false;
+  try{evaluate_world_transforms(h);}catch(const std::domain_error&){rejected=true;}
+  check(rejected&&h.transforms_dirty&&_mm_getcsr()==saved,"Finite overflow rejection and FP restoration");
+  const std::uint32_t infinity=0x7f800000u;std::memcpy(&local[0].row[0].value[0],&infinity,4);rejected=false;
   try{evaluate_world_transforms(h);}catch(const std::domain_error&){rejected=true;}
   check(rejected&&_mm_getcsr()==saved,"Non-finite input rejection and FP restoration");
   WorldTransforms empty{0,nullptr,nullptr,nullptr,nullptr,true,true};evaluate_world_transforms(empty);

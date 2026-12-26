@@ -57,6 +57,7 @@ static int wait_for_gpu(void){++retire_calls;return wait_ok;}
 """+function(backend,'wait_for_gpu_required')+'\n'+function(backend,'vp_upload_retire','int')+r"""
 static int retire(void*c){int ok=vp_upload_retire(c);if(ok)retired=1;return ok;}
 static const rsx_gpu_reference_ops ops={NULL,retain,release_pso,retire};
+static void vc_gpu_retired(void){}/*RSX_VC_PERSIST=1 stand-in: the vertex cache is off here*/
 #define s_gpu_pso_refs refs
 #define s_gpu_pso_ops ops
 """+gate+r"""

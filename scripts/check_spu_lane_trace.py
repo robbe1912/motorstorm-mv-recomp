@@ -25,7 +25,7 @@ FIXTURE = ROOT / 'scripts/fixtures/spu_lane_trace.c'
 TREES = ['runtime/spu', 'runtime/platform', 'runtime/memory', 'runtime/diag', 'runtime/ppu', 'libs/spurs', 'include',
          'runtime/ps3_log.h', 'runtime/syscalls/sys_semaphore.c', 'runtime/syscalls/sys_semaphore.h',
          'runtime/syscalls/ppu_wait_profile.h', 'runtime/syscalls/sys_timer.h', 'runtime/syscalls/lv2_syscall_table.h',
-         'runtime/syscalls/spu_ea_alias.c']
+         'runtime/syscalls/sys_ppu_thread.h', 'runtime/syscalls/spu_ea_alias.c']
 NAMES = ['spu_channels.c', 'spu_drain.c', 'spu_lockstep.c', 'spu_coherency.c', 'spu_workload.c', 'spurs_policy.c',
          'spurs_job.c', 'spu_tsp_weak.c', 'spu_vm_pagemap.c', 'spurs_policy_blob_weak.c', 'spu_interp.c',
          'spu_float_simd.c', 'spu_task_lifecycle.c']

@@ -103,13 +103,17 @@ Two opt-in levers combine the 240 Hz grid, mode 8 and the sub-step uncap:
     steps in the window run 8 iterations. The other half steps run 6 or 10
     iterations. The unit changes between 1.04 ms and 1.39 ms. The frame time is
     higher than with the measured step at the same limit: the p50 of the last
-    1800 frames is +3.01 ms and +1.64 ms (two runs per arm). `[INFERENCE]` The
-    cause is that the thread of `HavokUpdate` is not the frame thread. The
-    wrapper writes the multiplier and the step of T1 of one frame together.
-    `HavokUpdate` reads the step of T1 at its start and the multiplier later,
-    so the two values come from two frames. The `tid` field of the `[dt5]` and
-    `[vstep]` lines names the threads of a run. No run counts the calls of
-    `Wheel::calculateForce`.
+    1800 frames is +3.01 ms and +1.64 ms (two runs per arm). The counts do not
+    prove a race between threads. In Deck run `play-20261213T151924Z`, all
+    118 `[dt5]` timer lines and 67 `[vstep]` lines report thread 352.
+    The frame wrapper writes the multiplier before the update. The update
+    reads the previous step of T1. `ApplicationProcessing` steps T1 only
+    after the update, at `0x112DC`. Thus the multiplier and the step can
+    describe different frames on one thread. `--physics-hz 30` rejects
+    vehicle overrides and keeps the original multiplier and cap. It uses
+    the unscaled T1 timestamps for the tick count when their difference
+    gives the recorded step at the selected rate. This avoids cumulative
+    rounding loss in slow motion. No run counts `Wheel::calculateForce`.
   - The 240 Hz grid caps each frame at 12 steps (50.004 ms). Under a sustained
     frame time above 50 ms, the grid drops the excess time and loses wall time.
 - `MS_VEHICLE_SUBSTEP_UNCAP=1` (launcher `--vehicle-substep-uncap 1`, default

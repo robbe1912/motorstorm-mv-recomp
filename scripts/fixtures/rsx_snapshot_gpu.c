@@ -93,6 +93,8 @@ static void gpu_scale_submitted(unsigned slot, unsigned frame) {
   (void)frame;
 }
 static void gpu_scale_drained_all(void) {}
+/* RSX_VC_PERSIST=1 stand-in: the vertex cache is off in this producer. */
+static void vc_gpu_retired(void) {}
 // PRODUCTION_SURFACE
 // PRODUCTION_SUBMIT_RECORDS
 
@@ -397,7 +399,8 @@ static DWORD WINAPI release_gate(void *unused) {
 }
 int main(int argc, char **argv) {
   const char *overlap = getenv("RSX_DRAIN_OVERLAP");
-  CHECK(drain_overlap() == (overlap && overlap[0] == '1' && !overlap[1]));
+  /* On by default: only the exact value 0 turns the overlap off. */
+  CHECK(drain_overlap() == !(overlap && overlap[0] == '0' && !overlap[1]));
   _set_error_mode(_OUT_TO_STDERR);
   _CrtSetReportMode(_CRT_ASSERT, _CRTDBG_MODE_FILE);
   _CrtSetReportFile(_CRT_ASSERT, _CRTDBG_FILE_STDERR);

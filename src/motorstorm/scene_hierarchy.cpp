@@ -5,6 +5,7 @@
 #include "ppu_recomp.h"
 #endif
 #include "world_transforms.h"
+#include "transform_jobs.h"
 #include "native_cpu.h"
 #include <algorithm>
 #include <atomic>
@@ -279,6 +280,8 @@ void motorstorm_scene_evaluate(ppu_context* ctx) {
             if(vm_read8(vm_read32(ctx->gpr[2]+0x4A40))) {
                 const auto begin=std::chrono::steady_clock::now();
                 const auto work=native_scene(static_cast<std::uint32_t>(ctx->gpr[3]));
+                motorstorm::jobs::native_thread.store(motorstorm::jobs::thread_hash());
+                motorstorm::jobs::native_finished.fetch_add(1);
                 const auto ns=std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-begin).count();
                 const auto calls=++runtime.native_calls;
                 runtime.native_nodes+=work.nodes;runtime.native_ns+=ns;

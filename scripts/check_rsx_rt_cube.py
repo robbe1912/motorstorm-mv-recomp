@@ -45,7 +45,8 @@ def rules(source):
     pre = 'if (rt >= 0 && rt_cube_on() && dr->tex[_u].cube && cube_en) {'
     bind = ('srv_write_ex(wslot, s_rt_cube[_c].res, (DXGI_FORMAT)s_rt_cube[_c].dxgi,\n'
             '                                     D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, 1);')
-    old = 'if (rt >= 0) {\n                    dr->tex_rt[_u] = rt;\n                    ID3D12Resource* _src = s_d3d.off_rt[rt].res;'
+    old = ('if (rt >= 0) {\n                    rsx_record_rt_write(&dr->tex_rt[_u], &dr->tex_rt_mask, (unsigned)_u, rt);\n'
+           '                    ID3D12Resource* _src = s_d3d.off_rt[rt].res;')
     if source.count(pre) != 1 or bind not in source or source.find(pre) > source.find(old) or source.find(bind) > source.find(old):
         broken.append('pre-pass: cube path only for a cube unit, before the 2D binding, with a cube view')
     get = function(source, 'static int rt_cube_get(u32 off, int rt0)')
@@ -64,8 +65,8 @@ def rules(source):
     if not refresh.rstrip().endswith('rt_cube_state(e, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);\n}'.rstrip()):
         broken.append('the cube ends in the pixel shader state')
     call = 'if (_c >= 0) rt_cube_refresh(_c, cur_rt, cur_m);'
-    psr = ('                for (int _u = 0; _u < 16; _u++) {\n                    int rt = dr->tex_rt[_u];\n'
-           '                    if (rt >= 0 && rt != cur_rt &&')
+    psr = ('                for (; _rtm; _rtm &= _rtm - 1u) {\n                    const int _u = (int)rsx_ctz32(_rtm);\n'
+           '                    int rt = dr->tex_rt[_u];\n                    if (rt >= 0 && rt != cur_rt &&')
     if source.count(call) != 1 or psr not in source or source.find(call) > source.find(psr):
         broken.append('the draw refreshes before the sampled targets transition')
     return broken

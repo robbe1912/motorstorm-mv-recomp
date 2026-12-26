@@ -7,6 +7,7 @@
  * retirement keeps every table. Pattern follows ps3recomp's
  * rsx_address_tables.h; filtering is decoded as well. */
 #include "rsx_d3d12_guest_sampler.h"
+#include "rsx_bytes.h"
 
 #define GUEST_SAMPLER_TABLES 128   /* 128 tables x 16 = the 2048-sampler heap limit */
 typedef struct GuestSamplerHeap {
@@ -36,6 +37,7 @@ static struct {
     rsx_guest_sampler_regs sampler[16];
     int set[16];
     unsigned mask;
+    unsigned depth_mask;
     rsx_depth_sample_view depth[16];
     GuestSamplerHeap* heap;
     unsigned slot, units, inc;
@@ -199,14 +201,24 @@ static int guest_sampler_bind(const D3D12DrawRecord* dr, unsigned mask)
 {
     D3D12_SAMPLER_DESC desc[16];
     int set[16];
-    for (unsigned u = 0; u < 16; ++u) set[u] = dr->tex[u].set;
+    unsigned dmask = 0;
+    if (rsx_record_masks_on()) {
+        /* RSX_RECORD_MASKS=1: the masks of the record name the set units and
+         * the depth views (issue 333); the flag arrays stay unread. */
+        for (unsigned u = 0; u < 16; ++u) set[u] = (int)((dr->tex_set_mask >> u) & 1u);
+        dmask = mask & dr->depth_view_mask;
+    } else for (unsigned u = 0; u < 16; ++u) {
+        set[u] = dr->tex[u].set;
+        if ((mask & (1u << u)) && dr->depth_view[u].enabled) dmask |= 1u << u;
+    }
     GuestSamplerHeap* h;
     unsigned slot = 0, units;
     UINT inc;
     if (s_sampler_memo.valid && s_sampler_memo.mask == mask &&
-        !memcmp(s_sampler_memo.sampler, dr->sampler, sizeof s_sampler_memo.sampler) &&
-        !memcmp(s_sampler_memo.set, set, sizeof set) &&
-        (!mask || !memcmp(s_sampler_memo.depth, dr->depth_view, sizeof s_sampler_memo.depth))) {
+        rsx_bytes_equal(s_sampler_memo.sampler, dr->sampler, sizeof s_sampler_memo.sampler) &&
+        rsx_bytes_equal(s_sampler_memo.set, set, sizeof set) &&
+        (!mask || (s_sampler_memo.depth_mask == dmask &&
+                   (!dmask || rsx_bytes_equal(s_sampler_memo.depth, dr->depth_view, sizeof s_sampler_memo.depth))))) {
         h = s_sampler_memo.heap; slot = s_sampler_memo.slot;
         units = s_sampler_memo.units; inc = s_sampler_memo.inc;
     } else {
@@ -244,8 +256,10 @@ static int guest_sampler_bind(const D3D12DrawRecord* dr, unsigned mask)
         }
         memcpy(s_sampler_memo.sampler, dr->sampler, sizeof s_sampler_memo.sampler);
         memcpy(s_sampler_memo.set, set, sizeof set);
-        memcpy(s_sampler_memo.depth, dr->depth_view, sizeof s_sampler_memo.depth);
+        s_sampler_memo.depth_mask = dmask;
+        if (dmask) memcpy(s_sampler_memo.depth, dr->depth_view, sizeof s_sampler_memo.depth);
         s_sampler_memo.mask = mask;
+
         s_sampler_memo.heap = h; s_sampler_memo.slot = slot;
         s_sampler_memo.units = units; s_sampler_memo.inc = inc;
         s_sampler_memo.valid = 1;

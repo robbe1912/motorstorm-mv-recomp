@@ -203,9 +203,13 @@ def audit(backend, surface, header):
                     bad.append(f'{name}: submit_record_capacity must follow one count')
     if f'{COUNT}RSX_RETIRE_CAP);\n    submit_record_capacity(context, present);' not in bodies[DECISION[1]]:
         bad.append('submit_record_capacity_full: counts RSX_RETIRE_CAP, then submits')
-    room = re.search(r'rsx_record_batch_room\(&s_d3d\.draw_count, MAX_DRAWS, NULL, (\w+)\)', bodies[DECISION[3]])
+    # The record room ends below the constant slots of the joined draws of the
+    # native pass (issue 333); it submits through the shared path.
+    room = re.search(r'rsx_record_batch_room\(&s_d3d\.draw_count, record_limit, NULL, (\w+)\)', bodies[DECISION[3]])
     if not room or room.group(1) != 'submit_record_capacity_full':
         bad.append('ensure_draw_record_capacity: the record room submits through submit_record_capacity_full')
+    elif 'const u32 record_limit = MAX_DRAWS - s_join_slots;' not in bodies[DECISION[3]]:
+        bad.append('ensure_draw_record_capacity: the record room ends below the constant slots of the joined draws')
     return bad
 
 

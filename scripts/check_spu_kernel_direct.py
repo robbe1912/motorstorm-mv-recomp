@@ -68,7 +68,8 @@ KERNELS = [
          header=SOURCE / 'particle_kernel.h', adapter=SOURCE / 'particle_kernel_adapter.cpp',
          defines=('MOTORSTORM_PARTICLE_FIXTURE',), entry='motorstorm_particle_kernel_entry',
          counters='motorstorm_particle_kernel_counters', original='game_original_particle_commands',
-         register='particle_register_lifted', image=91, mode='MS_NATIVE_PARTICLE_KERNEL',
+          register='particle_register_lifted', image=91, mode='MS_NATIVE_PARTICLE_KERNEL',
+          loops=dict(pk_box_loop='0x0A87C'),
          a=dict(ENTRY=0x12030, RETURN=0x15530, E2=0x12600, A=0x12700, RET_A=0x16000, B=0x12800, RET_B=0x16100,
                 T0=0x13600, T1=0x13400, XCALL=0x13500, RET_XCALL=0x16040, OTHER=0x13700, IRQ=0x600)),
 ]
@@ -172,6 +173,8 @@ def bail_sites(functions, k):
              pc = target and the trampoline of the target. The lifted code goes on there.
     address: An indirect jump. The kernel tests the state at the address of a register and enters
              by address. An address that it does not hold is a stop at that address.
+    loop:    A jump to a hand-written block (k['loops']: function name and block address). The
+             statement tests the state at the block address and enters the hand-written function.
     call:    A call of a function that the kernel does not hold. The kernel stops at the entry of
              the callee, and r0 holds the return address of the call. The lifted code runs from
              there to the return address, as the call bracket of the lifted path does (resume).
@@ -185,7 +188,11 @@ def bail_sites(functions, k):
 
     test = r'%s_INTR\(([^()]*)\)' % X
     stop = r'%s_bail\(s, ([^()]*)\)' % x
-    jump = r'%s_TAIL return (?:(%s_b_([0-9A-F]+))|%s_enter)\(s\);' % (X, x, x)
+    # The target of a tail jump: a lifted block (pk_b_<address>), the address entry, or a
+    # hand-written loop that the kernel table routes from its block address.
+    loops = k.get('loops', {})
+    jump = r'%s_TAIL return (?:(%s_b_([0-9A-F]+))|%s_enter|(%s))\(s\);' % (
+        X, x, x, '|'.join(re.escape(n) for n in loops) or '(?!)')
     statement = r'(?:s->gpr\[\d+\] = spu_link\(0x[0-9A-F]+\); )?(?:if \([^\n{}]*\) )?'
     forms = [  # (name, the full statement)
         ('stop', re.compile(statement + r'\{ %s; return %s; \}' % (test, stop))),
@@ -228,8 +235,12 @@ def bail_sites(functions, k):
             if len(targets) != 1 or not same(stops[0], targets[0]):
                 problems.append('line %d: stop and test name different addresses: %s' % (i + 1, text))
         else:
-            name = re.search(jump, text).group(2)
-            if len(targets) != 1 or (name and not same(targets[0], '0x' + name)):
+            target = re.search(jump, text)
+            name, loop = target.group(2), target.group(3)
+            # A lifted block and its function name share the address; a hand-written loop has
+            # the address of its entry in k['loops'].
+            if len(targets) != 1 or (name and not same(targets[0], '0x' + name)) or \
+                    (loop and not same(targets[0], loops[loop])):
                 problems.append('line %d: jump and test name different addresses: %s' % (i + 1, text))
         previous = text
     return counts, tests, problems

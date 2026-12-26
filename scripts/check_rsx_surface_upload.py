@@ -133,7 +133,7 @@ def mutate(header, old, new):
     return header[:start] + tail.replace(old, new, 1)
 
 
-def wiring(backend):
+def wiring(backend, targets):
     get = function(backend, 'static int off_rt_get(u32 off, u32 w, u32 h, u32 rsx_fmt, u32 guest_pitch)')
     for text in ('u32 gbpp = want_fmt == rsx_surface_dxgi(rsx_fmt) ? rsx_surface_upload_bpp(rsx_fmt) : 0u;',
                  'u32 bpp = gbpp ? rsx_surface_upload_host_bpp(rsx_fmt) : 4u;',
@@ -145,9 +145,9 @@ def wiring(backend):
         assert get.count(text) == 1, f'off_rt_get: {text}'
     assert '* w * bpp' not in get, 'off_rt_get: guest rows sized from the host format'
     frame = function(backend, 'static void render_frame(void)')
-    assert frame.count('off_rt_get(') == 2
-    assert 'off_rt_get(dr->rt_off, dr->rt_w, dr->rt_h, dr->rt_fmt, dr->cpu_pitch[0]);' in frame
-    assert 'off_rt_get(dr->rt_mrt[_m], dr->rt_w, dr->rt_h, dr->rt_fmt, dr->cpu_pitch[_m + 1]);' in frame
+    assert frame.count('batch_color_targets_prepare(') == 1
+    assert targets.count('off_rt_get(') == 1
+    assert 'off_rt_get(off[t], dr->rt_w, dr->rt_h, dr->rt_fmt, dr->cpu_pitch[t]);' in targets
     dxgi = function(backend, 'static DXGI_FORMAT rsx_surface_dxgi(u32 fmt)')
     for case in ('case 0x0B: return DXGI_FORMAT_R16G16B16A16_FLOAT;',
                  'case 0x0C: return DXGI_FORMAT_R32G32B32A32_FLOAT;',
@@ -158,7 +158,7 @@ def wiring(backend):
 
 def main():
     backend = (VIDEO / 'rsx_d3d12_backend.c').read_text(encoding='utf-8')
-    wiring(backend)
+    wiring(backend, (VIDEO / 'rsx_d3d12_batch_targets.inc').read_text(encoding='utf-8'))
     header = (VIDEO / 'rsx_surface_readback.h').read_text(encoding='utf-8')
     assert header.count(UPLOAD) == 1
     with tempfile.TemporaryDirectory(prefix='surface-upload-') as directory:

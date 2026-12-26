@@ -7,6 +7,10 @@
 2. Audits the per-draw, per-bind, per-upload, per-present and per-FIFO-pass
    functions of rsx_d3d12_backend.c and cellGcmSys.c: a raw getenv there must
    sit behind an existing one-time guard. A reintroduced raw read must fail.
+   The body of each audited function must end at a line with one closing
+   brace. The brace count does not know preprocessor branches. It reads past
+   the end of a function when an #ifdef pair holds a brace in each branch.
+   A reintroduced pair of that form must fail.
 No game input; no performance claim."""
 import datetime
 import json
@@ -92,6 +96,24 @@ MUTANTS = {
     'rereads-env': ('        if (atomic_load_explicit(&s->state, memory_order_acquire) == 2) return s->value;\n', ''),
 }
 
+# The one-method packet branch of gcm_rsx_process_fifo_unlocked. Commit d3e3d03d
+# moved the condition into const block2 under the shadow ifdef pair.
+IFDEF_PAIR = (
+    '#ifdef MOTORSTORM_NATIVE_SHADOW_PASS\n'
+    '                        const int block2 = s_fifo_block && !s_gnp.active;\n'
+    '#else\n'
+    '                        const int block2 = s_fifo_block;\n'
+    '#endif\n'
+    '                        if (block2) {\n')
+# The form before that commit: one opening brace in each branch of the pair.
+IFDEF_PAIR_TWO_BRACES = (
+    '#ifdef MOTORSTORM_NATIVE_SHADOW_PASS\n'
+    '                        if (s_fifo_block && !s_gnp.active) {\n'
+    '#else\n'
+    '                        if (s_fifo_block) {\n'
+    '#endif\n')
+OVERRUN = 'the brace count ran past the end of the function'
+
 
 def function_body(text, name):
     m = re.search(r'^[^\n;]*\b' + re.escape(name) + r'\s*\([^;{]*\)\s*\{', text, re.M)
@@ -114,6 +136,15 @@ def function_body(text, name):
     return text[m.start():i]
 
 
+def body_is_whole(body):
+    # The brace count does not know preprocessor branches. When an #ifdef pair
+    # holds an opening brace in each branch, the count reads past the end of the
+    # function: a line with one closing brace at column 0 comes before the last
+    # line, or the last line is not that line.
+    lines = body.split('\n')
+    return lines[-1] == '}' and '}' not in lines[:-1]
+
+
 def audit(sources):
     raw = []
     for fn, funcs in HOT.items():
@@ -122,6 +153,10 @@ def audit(sources):
             body = function_body(text, f)
             if body is None:
                 raw.append(f'{fn}:{f}: function not found')
+                continue
+            if not body_is_whole(body):
+                raw.append(f'{fn}:{f}: the body does not end at a line with one brace: '
+                           f'{OVERRUN} ({len(body.splitlines())} lines)')
                 continue
             lines = body.split('\n')
             for k, line in enumerate(lines):
@@ -164,6 +199,14 @@ def main():
     caught = bool(audit(dict(sources, **{'rsx_d3d12_backend.c': bad})))
     report['audit_mutant_caught'] = caught
     print('audit mutant reintroduced-raw-read: ' + ('caught' if caught else 'MISSED'))
+    ok &= caught
+    gcm = sources['cellGcmSys.c']
+    assert gcm.count(IFDEF_PAIR) == 1
+    findings = audit(dict(sources, **{'cellGcmSys.c': gcm.replace(IFDEF_PAIR, IFDEF_PAIR_TWO_BRACES, 1)}))
+    overrun = [r for r in findings if OVERRUN in r]
+    caught = len(findings) == 1 and len(overrun) == 1 and overrun[0].startswith('cellGcmSys.c:gcm_rsx_process_fifo_unlocked: ')
+    report['audit_mutant_unbalanced_ifdef'] = dict(caught=caught, findings=findings)
+    print('audit mutant unbalanced-ifdef-braces: ' + ('caught: ' + overrun[0] if caught else 'MISSED ' + str(findings)))
     ok &= caught
     if os.name == 'nt':
         print('fixture: POSIX threads/setenv fixture runs on Linux/macOS CI')

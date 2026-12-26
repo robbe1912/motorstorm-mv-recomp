@@ -1,3 +1,7 @@
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+
 #include "spu_context.h"
 #include "spu_lockstep.h"
 #include "spu_native_owned.h"
@@ -78,8 +82,16 @@ struct Prepared {
 
 const char* prepare(spu_context* ctx, Prepared& p) {
     if (!policy().cpu) return "CPU/OS";
-    if (!ctx || ctx->ls != ctx->ls_store || ctx->status != SPU_STATUS_RUNNING)
-        return "context ownership/state";
+    if (!ctx) return "ctx_null";
+    /* A raw SPU points ls at live guest memory (spu_context.h). A private
+     * snapshot would then not hold the live local store. */
+    if (ctx->ls != ctx->ls_store) return "ctx_ls";
+    /* The lifted job runner (spu_run_lifted_job_abi_result) runs lifted code
+     * with the status set by spu_context_init, SPU_STATUS_STOPPED. RUNNING is
+     * set only after a blocking channel wait wakes the context. A halted, a
+     * stopped and a channel-waiting context stay refused. */
+    if (ctx->status != SPU_STATUS_RUNNING && ctx->status != SPU_STATUS_STOPPED)
+        return "ctx_status";
     if (ctx->image_id <= 0 || spu_lookup(0x9d5c, ctx->image_id) != spu_0000_at_00EDE500_spu_func_00009D5C)
         return "registered image";
     for (const auto& owner : ctx->resident_code) {

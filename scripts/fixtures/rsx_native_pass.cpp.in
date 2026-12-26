@@ -1,0 +1,570 @@
+/* Fixture of check_rsx_native_pass.py: the consumer of the native shadow pass
+ * (issue 333). The build inserts the consumer section of
+ * rsx_d3d12_backend.c and the FIFO walk block of cellGcmSys.c into two C
+ * units. This file is the stand-in for the game and for the GPU side.
+ *
+ * 1. The producer hook (src/motorstorm/shadow_pass.cpp, fixture mode) reads
+ *    the span that the lifted RenderList::Render writes. In the native mode
+ *    it leaves one marker word. In the compare mode it leaves the words.
+ * 2. The guest run decodes the words with the production decoder.
+ * 3. The native run hands the marker to gcm_native_pass_marker.
+ * 4. Both runs end in one recording backend. A row holds the draw (indexed,
+ *    primitive, first, count), a digest of the attribute layout, a digest of
+ *    the guest bytes of the vertices of the range and a digest of the
+ *    constant block (512 vertex constants and the raster words).
+ * 5. The rows of the two runs must be equal, in order, and the end states of
+ *    the two runs must be equal field by field.
+ * 6. The compare mode of the consumer runs on the same span: 0 mismatches.
+ *    One dropped guest draw must raise compare_mismatches.
+ * 7. A marker without a published slot and a marker with a slot out of range
+ *    run no draw.
+ *
+ * Usage: native_pass <compare.csv> [<rows.txt>]
+ * rows.txt: one traced shadow draw per line, "<vertices> <state_eq>". Without
+ * the file the fixture generates rows with the counts of the traced frame. */
+#include "motorstorm/native_draw_list.h"
+#include "rsx_commands.h"
+
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <vector>
+
+struct ppu_context {
+    int unused;
+};
+
+/* Entry points of the producer: the lifted originals call them. */
+void native_shadow_pass_scope(ppu_context* ctx);
+void native_shadow_pass_list(ppu_context* ctx);
+
+/* Exports of the producer under MOTORSTORM_SHADOW_PASS_FIXTURE. */
+extern "C" {
+void ms_shadow_pass_fixture_reset(const char* mode_override, uint32_t context_addr,
+                                  uint32_t ctrl_ptr_addr);
+}
+
+/* Exports of the two inserted C units (written by the check). */
+extern "C" {
+rsx_backend* fixture_backend(void);
+u32 fixture_state_compare(const rsx_state* walk, const rsx_state* live, char* names,
+                          size_t names_size, u32* walk_value, u32* live_value);
+void fixture_marker(rsx_state* st, u32 ea, u32 w);
+void fixture_peek(void);
+void fixture_span(rsx_state* st, u32 ea);
+void fixture_draw(rsx_state* st, u32 method, u32 data);
+void fixture_walker_reset(void);
+u64 fixture_walker_rejected(void);
+}
+
+int g_failures = 0;
+
+#define CHECK(cond)                                                                  \
+    do {                                                                             \
+        if (!(cond)) {                                                               \
+            std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);     \
+            ++g_failures;                                                            \
+            return 1;                                                                \
+        }                                                                            \
+    } while (0)
+
+/* 2 MiB. The indices end at 0x90000 + 60000 * 2 = 0xAD4C0. The vertex bytes end at
+ * 0xC0000 + 40000 * 32 = 0x1F8800. The span ends below 0x80000. */
+constexpr uint32_t kGuestBytes = 0x00200000u;
+uint8_t g_guest[kGuestBytes];
+
+/* Addresses inside the guest memory of the fixture. vm_base is byte 0. */
+constexpr uint32_t kCtxAddr = 0x100u;     /* CellGcmContext: begin, end, current */
+constexpr uint32_t kCtrlPtrAddr = 0x110u; /* holds the address of the control block */
+constexpr uint32_t kCtrlAddr = 0x120u;    /* CellGcmControl: put, get, ref */
+constexpr uint32_t kFifoBegin = 0x1000u;
+constexpr uint32_t kFifoEnd = 0x80000u;
+constexpr uint32_t kIndex = 0x90000u;     /* 16-bit indices */
+constexpr uint32_t kVertices = 0xC0000u;  /* vertex bytes: stride 32, position at 0 */
+
+/* What the lifted RenderList::Render does in the fixture. */
+struct ListPlan {
+    const std::vector<uint8_t>* span = nullptr;
+    uint32_t list_calls = 0u;
+};
+ListPlan g_plan;
+
+extern "C" {
+uint8_t* vm_base = g_guest;
+uint32_t ppu_hle_inject_base = 0u;
+
+void ps3_ms(const char* key) { (void)key; }
+
+uint32_t vm_read32(uint64_t addr) {
+    if (addr > static_cast<uint64_t>(kGuestBytes - 4u)) {
+        std::fprintf(stderr, "vm_read32 outside guest memory: 0x%llx\n",
+                     static_cast<unsigned long long>(addr));
+        std::abort();
+    }
+    const uint8_t* p = g_guest + addr;
+    return (static_cast<uint32_t>(p[0]) << 24) | (static_cast<uint32_t>(p[1]) << 16) |
+           (static_cast<uint32_t>(p[2]) << 8) | static_cast<uint32_t>(p[3]);
+}
+
+void vm_write32(uint64_t addr, uint32_t val) {
+    if (addr > static_cast<uint64_t>(kGuestBytes - 4u)) {
+        std::fprintf(stderr, "vm_write32 outside guest memory: 0x%llx\n",
+                     static_cast<unsigned long long>(addr));
+        std::abort();
+    }
+    uint8_t* p = g_guest + addr;
+    p[0] = static_cast<uint8_t>(val >> 24);
+    p[1] = static_cast<uint8_t>(val >> 16);
+    p[2] = static_cast<uint8_t>(val >> 8);
+    p[3] = static_cast<uint8_t>(val);
+}
+} /* extern "C" */
+
+void game_original_shadow_pass_list(ppu_context* ctx) {
+    (void)ctx;
+    ++g_plan.list_calls;
+    const uint32_t cur = vm_read32(kCtxAddr + 8u);
+    if (g_plan.span) {
+        const uint32_t size = static_cast<uint32_t>(g_plan.span->size());
+        std::memcpy(g_guest + cur, g_plan.span->data(), size);
+        vm_write32(kCtxAddr + 8u, cur + size);
+    }
+}
+
+void game_original_shadow_pass_scope(ppu_context* ctx) {
+    /* ShadowMapModule::GenShadowMap calls RenderList::Render. */
+    native_shadow_pass_list(ctx);
+}
+
+namespace {
+
+/* ------------------------------------------------------------------ rows */
+
+struct Row {
+    int indexed;
+    uint32_t prim, first, count;
+    uint32_t index_offset, epoch;
+    u64 layout, constants;
+};
+std::vector<Row> g_rows;
+
+static u64 fnv(u64 h, const void* data, size_t n) {
+    const uint8_t* p = static_cast<const uint8_t*>(data);
+    for (size_t i = 0; i < n; ++i) { h ^= p[i]; h *= 1099511628211ull; }
+    return h;
+}
+
+static uint32_t vm_read16(uint64_t addr) {
+    return (static_cast<uint32_t>(g_guest[addr]) << 8) | g_guest[addr + 1u];
+}
+
+/* The state that a record keeps and a joined draw does not bring: the
+ * attribute layout, eight raster words and the texture units. */
+static u64 layout_hash(const rsx_state* st) {
+    u64 h = fnv(14695981039346656037ull, st->vertex_attribs, sizeof st->vertex_attribs);
+    h = fnv(h, st->vertex_data4f, sizeof st->vertex_data4f);
+    return fnv(h, &st->frequency_divider_op, sizeof st->frequency_divider_op);
+}
+static void raster_words(const rsx_state* st, uint32_t* w) {
+    const uint32_t words[] = {(u32)st->alpha_test_enable, (u32)st->alpha_func, (u32)st->alpha_ref,
+                              (u32)st->cull_face_enable, (u32)st->cull_face, (u32)st->depth_func,
+                              (u32)st->depth_test_enable, (u32)st->depth_mask};
+    std::memcpy(w, words, sizeof words);
+}
+
+/* The record side of the group fast path (np_join_*), as the fixture models
+ * it. A record keeps the state that is not the constant block of the draw
+ * that made it (g_host_*). A joined draw draws with the constants of the walk
+ * state and the kept state of that record. When the kept state differs from
+ * the state of the joined draw, the row shows the kept state, as the GPU
+ * would draw it. The upload gives count vertices. */
+static bool g_host = false;
+static uint32_t g_host_epoch = 0, g_host_words[8];
+static uint8_t g_host_tex[16][36];
+static u64 g_host_layout = 0;
+static u64 g_join_calls = 0, g_join_ok = 0;
+static uint32_t g_join_first = 0, g_join_count = 0;
+
+static void record_draw(void*, u32 primitive, u32 first, u32 count, int indexed, const rsx_state* st) {
+    Row row;
+    row.indexed = indexed; row.prim = primitive; row.first = first; row.count = count;
+    row.index_offset = st->index_array_offset;
+    row.epoch = st->begin_epoch;
+    /* The attribute layout: the 16 attribute descriptors and the 16 inline values. */
+    row.layout = layout_hash(st);
+    /* The constant block with the raster words that a state-equal run shares. */
+    row.constants = fnv(14695981039346656037ull, st->vertex_constants, sizeof st->vertex_constants);
+    uint32_t words[8];
+    raster_words(st, words);
+    row.constants = fnv(row.constants, words, sizeof words);
+    for (int u = 0; u < 16; ++u) row.constants = fnv(row.constants, &st->textures[u], 36);
+    g_rows.push_back(row);
+    /* The record of this draw keeps its state but for the constants. */
+    g_host = true;
+    g_host_epoch = st->begin_epoch;
+    g_host_layout = row.layout;
+    std::memcpy(g_host_words, words, sizeof words);
+    for (int u = 0; u < 16; ++u) std::memcpy(g_host_tex[u], &st->textures[u], 36);
+}
+
+static void record_indexed(void* ud, u32 primitive, u32 first, u32 count) {
+    record_draw(ud, primitive, first, count, 1, static_cast<const rsx_state*>(ud));
+}
+static void record_arrays(void* ud, u32 primitive, u32 first, u32 count) {
+    record_draw(ud, primitive, first, count, 0, static_cast<const rsx_state*>(ud));
+}
+
+extern "C" u32 np_join_upload(const rsx_state*, u32 first, u32 count, u32* rec, u32* buf) {
+    *rec = 0; *buf = 0;
+    g_join_first = first; g_join_count = count;
+    return count;
+}
+extern "C" int np_join_draw(const rsx_state* st, u32 host_epoch, u32, u32, u32 verts) {
+    ++g_join_calls;
+    if (!g_host || g_host_epoch != host_epoch || !verts) return 0;
+    uint32_t words[8];
+    raster_words(st, words);
+    bool same = g_host_layout == layout_hash(st) && std::memcmp(words, g_host_words, sizeof words) == 0;
+    for (int u = 0; same && u < 16; ++u) same = std::memcmp(&st->textures[u], g_host_tex[u], 36) == 0;
+    Row row;
+    row.indexed = 1; row.prim = RSX_PRIMITIVE_TRIANGLES;
+    row.first = g_join_first; row.count = g_join_count;
+    row.index_offset = st->index_array_offset;
+    row.epoch = st->begin_epoch;
+    row.layout = same ? layout_hash(st) : g_host_layout;
+    row.constants = fnv(14695981039346656037ull, st->vertex_constants, sizeof st->vertex_constants);
+    row.constants = fnv(row.constants, same ? words : g_host_words, sizeof words);
+    for (int u = 0; u < 16; ++u)
+        row.constants = same ? fnv(row.constants, &st->textures[u], 36) : fnv(row.constants, g_host_tex[u], 36);
+    g_rows.push_back(row);
+    ++g_join_ok;
+    return 1;
+}
+
+/* The bytes of the vertices of a row: the index words of the range and, for
+ * each index, 12 bytes at the position attribute of the vertex. */
+static u64 vertex_digest(const Row& r) {
+    u64 h = 14695981039346656037ull;
+    for (uint32_t i = 0; i < r.count; ++i) {
+        uint32_t index = r.indexed ? vm_read16(r.index_offset + (r.first + i) * 2u) : r.first + i;
+        if (index >= 40000u) {
+            std::fprintf(stderr, "FAIL vertex_digest: index %u at first %u, word %u of %u, index offset 0x%X\n",
+                         index, r.first, i, r.count, r.index_offset);
+            std::abort();
+        }
+        h = fnv(h, &index, sizeof index);
+        h = fnv(h, g_guest + kVertices + static_cast<size_t>(index) * 32u, 12);
+    }
+    return h;
+}
+
+/* Two guest packets of one FIFO draw (the chunks of a draw above 255 indices,
+ * or the continuation of a stream) are one row of the native run. */
+static std::vector<Row> merged(const std::vector<Row>& rows) {
+    std::vector<Row> out;
+    for (const Row& r : rows) {
+        if (!out.empty() && out.back().indexed == r.indexed && out.back().prim == r.prim &&
+            out.back().epoch == r.epoch && out.back().index_offset == r.index_offset && out.back().layout == r.layout &&
+            out.back().constants == r.constants &&
+            out.back().first + out.back().count == r.first) {
+            out.back().count += r.count;
+        } else {
+            out.push_back(r);
+        }
+    }
+    for (Row& r : out) r.layout = r.layout ^ vertex_digest(r);
+    return out;
+}
+
+/* ------------------------------------------------------------- the span */
+
+static void put(std::vector<uint8_t>& v, uint32_t w) {
+    v.push_back(static_cast<uint8_t>(w >> 24));
+    v.push_back(static_cast<uint8_t>(w >> 16));
+    v.push_back(static_cast<uint8_t>(w >> 8));
+    v.push_back(static_cast<uint8_t>(w));
+}
+/* PS3 FIFO method word: bits 18..28 hold the count of data words that follow (1 to 2047). */
+static void m(std::vector<uint8_t>& v, uint32_t method, uint32_t data) {
+    put(v, (1u << 18) | method);
+    put(v, data);
+}
+static void block(std::vector<uint8_t>& v, uint32_t method, const std::vector<uint32_t>& data) {
+    put(v, (static_cast<uint32_t>(data.size()) << 18) | method);
+    for (uint32_t d : data) put(v, d);
+}
+
+/* The span of the shadow pass of one frame: per state run a constant block,
+ * raster words and texture words, then per row one BEGIN..END with the draw
+ * packets (255 indices per packet at most). */
+static std::vector<uint8_t> build_span(const std::vector<std::pair<uint32_t, uint32_t>>& rows) {
+    std::vector<uint8_t> v;
+    uint32_t first = 0;
+    uint32_t run = 0;
+    for (size_t i = 0; i < rows.size(); ++i) {
+        const uint32_t verts = rows[i].first, state_eq = rows[i].second;
+        if (!state_eq) {
+            m(v, NV4097_SET_TRANSFORM_CONSTANT_LOAD, (run % 60u) * 16u);
+            std::vector<uint32_t> c;
+            for (uint32_t k = 0; k < 12u; ++k)
+                c.push_back(0x3F800000u ^ (run * 2654435761u) ^ (k * 40503u));
+            block(v, NV4097_SET_TRANSFORM_CONSTANT, c);
+            m(v, NV4097_SET_ALPHA_REF, (run * 7u) & 0xFFu);
+            m(v, NV4097_SET_CULL_FACE, run & 1u ? 0x0401u : 0x0402u);
+            if (run % 5u == 0u) {
+                m(v, NV4097_SET_TEXTURE_OFFSET, 0x3000000u + run * 0x10000u);
+                m(v, NV4097_SET_TEXTURE_FORMAT, 0x0000A124u | ((run & 7u) << 20));
+            }
+            ++run;
+        }
+        m(v, NV4097_SET_BEGIN_END, RSX_PRIMITIVE_TRIANGLES);
+        for (uint32_t left = verts; left > 0u;) {
+            const uint32_t n = left > 255u ? 255u : left;
+            m(v, NV4097_DRAW_INDEX_ARRAY, first | ((n - 1u) << 24));
+            first = (first + n) % 60000u;
+            left -= n;
+        }
+        m(v, NV4097_SET_BEGIN_END, 0);
+    }
+    /* The pass ends with the state words of one more run and no draw. Only
+     * the end state replay applies them. */
+    m(v, NV4097_SET_TRANSFORM_CONSTANT_LOAD, (run % 60u) * 16u);
+    std::vector<uint32_t> c;
+    for (uint32_t k = 0u; k < 12u; ++k)
+        c.push_back(0x3F800000u ^ (run * 2654435761u) ^ (k * 40503u));
+    block(v, NV4097_SET_TRANSFORM_CONSTANT, c);
+    m(v, NV4097_SET_ALPHA_REF, (run * 7u) & 0xFFu);
+    return v;
+}
+
+/* ------------------------------------------------------------ the runs */
+
+static void set_context(uint32_t cur) {
+    vm_write32(kCtxAddr + 0u, kFifoBegin);
+    vm_write32(kCtxAddr + 4u, kFifoEnd);
+    vm_write32(kCtxAddr + 8u, cur);
+    vm_write32(kCtrlPtrAddr, kCtrlAddr);
+    vm_write32(kCtrlAddr + 0u, (cur - kFifoBegin) / 4u); /* put in words */
+}
+
+/* The stand-in of gcm_rsx_process_fifo_unlocked over one span: each word goes
+ * to the production decoder; the compare hooks stand where the walk has them. */
+static void decode(rsx_state* st, const std::vector<uint8_t>& span, int compare, uint32_t skip_draw) {
+    uint32_t ea = kFifoBegin;
+    const uint32_t end = ea + static_cast<uint32_t>(span.size());
+    uint32_t draws = 0;
+    while (ea < end) {
+        if (compare) fixture_span(st, ea);
+        const uint32_t w = vm_read32(ea);
+        ea += 4u;
+        const uint32_t type = w >> 29;
+        if (type != 0u && type != 2u) {
+            std::fprintf(stderr, "FAIL the fixture span holds a word of type %u\n", type);
+            std::abort();
+        }
+        const uint32_t count = (w >> 18) & 0x7FFu, method = w & 0x1FFCu;
+        if (count == 0u) {
+            if (w == 0u) continue; /* padding */
+            std::fprintf(stderr, "FAIL the fixture span holds a method word without data\n");
+            std::abort();
+        }
+        for (uint32_t i = 0; i < count; ++i) {
+            const uint32_t meth = type == 0u ? method + i * 4u : method;
+            const uint32_t data = vm_read32(ea);
+            ea += 4u;
+            if (meth == NV4097_DRAW_ARRAYS || meth == NV4097_DRAW_INDEX_ARRAY) {
+                if (compare && draws++ != skip_draw) fixture_draw(st, meth, data);
+            }
+            rsx_process_method(st, meth, data);
+        }
+    }
+    if (compare) fixture_span(st, end);
+}
+
+/* The producer compiles the span through its hook. Returns the marker word,
+ * or 0 when the producer fell back. */
+static uint32_t publish(const char* mode, const std::vector<uint8_t>& span, MsNativePassCounters* c) {
+    ms_shadow_pass_fixture_reset(mode, kCtxAddr, kCtrlPtrAddr);
+    g_plan = ListPlan();
+    g_plan.span = &span;
+    set_context(kFifoBegin);
+    ppu_context ctx{};
+    native_shadow_pass_scope(&ctx);
+    ms_ndl_get_counters(c);
+    return vm_read32(kFifoBegin);
+}
+
+static int run_span(const std::vector<uint8_t>& span, const char* csv) {
+    rsx_state base;
+    rsx_state_init(&base);
+    rsx_set_backend(NULL);
+    /* The state before the pass: three float attributes and the index array. */
+    for (u32 a = 0; a < 3u; ++a) {
+        rsx_process_method(&base, NV4097_SET_VERTEX_DATA_ARRAY_OFFSET + a * 4u, a * 12u);
+        rsx_process_method(&base, NV4097_SET_VERTEX_DATA_ARRAY_FORMAT + a * 4u, 0x2u | (12u << 7));
+    }
+    rsx_process_method(&base, NV4097_SET_INDEX_ARRAY_ADDRESS, kIndex);
+
+    /* The game wrote the words of the span before it called the list. */
+    std::memcpy(g_guest + kFifoBegin, span.data(), span.size());
+
+    /* Guest run. */
+    rsx_state a = base;
+    rsx_backend* be = fixture_backend();
+    g_rows.clear();
+    be->userdata = &a; be->draw_indexed = record_indexed; be->draw_arrays = record_arrays;
+    rsx_set_backend(be);
+    decode(&a, span, 0, 0xFFFFFFFFu);
+    std::vector<Row> guest = merged(g_rows);
+    rsx_set_backend(NULL);
+
+    /* Native run. */
+    MsNativePassCounters c{};
+    const uint32_t marker = publish("native", span, &c);
+    g_plan.span = NULL;
+    CHECK((marker & MS_NDL_MARKER_MASK) == MS_NDL_MARKER_BASE);
+    CHECK(c.native_passes == 1u && c.fallback_passes == 0u);
+    fixture_walker_reset();
+    rsx_state b = base;
+    be->userdata = &b;
+    g_rows.clear();
+    g_host = false; g_join_calls = g_join_ok = 0;
+    rsx_set_backend(be);
+    fixture_marker(&b, kFifoBegin, marker);
+    rsx_set_backend(NULL);
+    std::vector<Row> native = merged(g_rows);
+    /* The group fast path ran: draws after the first of a run joined. */
+    CHECK(g_join_calls > 0u && g_join_ok > 0u);
+    std::fprintf(stderr, "join: calls=%llu joined=%llu rows=%zu\n",
+                 (unsigned long long)g_join_calls, (unsigned long long)g_join_ok, native.size());
+    CHECK(!native.empty() && native.size() == guest.size());
+    for (size_t i = 0; i < guest.size(); ++i) {
+        CHECK(guest[i].indexed == native[i].indexed && guest[i].prim == native[i].prim &&
+              guest[i].first == native[i].first && guest[i].count == native[i].count);
+        CHECK(guest[i].layout == native[i].layout);
+        CHECK(guest[i].constants == native[i].constants);
+    }
+    char names[1024];
+    u32 wv = 0, lv = 0;
+    const u32 fields = fixture_state_compare(&b, &a, names, sizeof names, &wv, &lv);
+    if (fields) std::fprintf(stderr, "FAIL end state: %s walk 0x%08X live 0x%08X\n", names, wv, lv);
+    CHECK(fields == 0u);
+
+    /* Compare mode: the consumer must find no difference. */
+    {
+        const std::string setting = std::string("RSX_NATIVE_SHADOW_COMPARE_CSV=") + csv;
+#ifdef _WIN32
+        _putenv(setting.c_str());
+#else
+        setenv("RSX_NATIVE_SHADOW_COMPARE_CSV", csv, 1);
+#endif
+    }
+    const uint32_t marker2 = publish("compare", span, &c);
+    g_plan.span = NULL;
+    CHECK(marker2 == vm_read32(kFifoBegin) && c.compare_passes == 1u);
+    fixture_walker_reset();
+    rsx_state g = base;
+    be->userdata = &g;
+    g_rows.clear();
+    rsx_set_backend(be);
+    fixture_peek();
+    decode(&g, span, 1, 0xFFFFFFFFu);
+    rsx_set_backend(NULL);
+    ms_ndl_get_counters(&c);
+    CHECK(c.compare_draws > 0u && c.compare_draws <= native.size());
+    CHECK(c.compare_mismatches == 0u && c.compare_end_state_mismatches == 0u);
+
+    /* One dropped guest draw report must raise the counter. */
+    publish("compare", span, &c);
+    g_plan.span = NULL;
+    fixture_walker_reset();
+    rsx_state g2 = base;
+    be->userdata = &g2;
+    rsx_set_backend(be);
+    fixture_peek();
+    decode(&g2, span, 1, native.size() / 2u);
+    rsx_set_backend(NULL);
+    ms_ndl_get_counters(&c);
+    CHECK(c.compare_mismatches > 0u);
+    return 0;
+}
+
+static int marker_cases(const std::vector<uint8_t>& span) {
+    MsNativePassCounters c{};
+    rsx_backend* be = fixture_backend();
+    rsx_state st;
+    rsx_state_init(&st);
+    be->userdata = &st; be->draw_indexed = record_indexed; be->draw_arrays = record_arrays;
+
+    /* No slot is published. */
+    ms_shadow_pass_fixture_reset("native", kCtxAddr, kCtrlPtrAddr);
+    fixture_walker_reset();
+    g_rows.clear();
+    rsx_set_backend(be);
+    fixture_marker(&st, kFifoBegin, MS_NDL_MARKER_BASE | 0u);
+    CHECK(g_rows.empty() && fixture_walker_rejected() == 1u);
+
+    /* Slot 0 is published. A marker with another slot, or with a slot out of
+     * range, runs no draw and leaves slot 0 published. */
+    publish("native", span, &c);
+    g_plan.span = NULL;
+    fixture_walker_reset();
+    g_rows.clear();
+    fixture_marker(&st, kFifoBegin, MS_NDL_MARKER_BASE | MS_NDL_MARKER_SLOT_MASK);
+    fixture_marker(&st, kFifoBegin, MS_NDL_MARKER_BASE | 0x8001u);
+    CHECK(g_rows.empty() && fixture_walker_rejected() == 2u);
+
+    /* The published slot 0 with the right marker runs the draws. */
+    fixture_marker(&st, kFifoBegin, MS_NDL_MARKER_BASE | 0u);
+    CHECK(!g_rows.empty());
+    rsx_set_backend(NULL);
+    return 0;
+}
+
+static std::vector<std::pair<uint32_t, uint32_t>> synthetic_rows() {
+    /* The traced frame A of the Deck run: 1763 draws in 389 state runs. */
+    std::vector<std::pair<uint32_t, uint32_t>> rows;
+    uint64_t x = 0x123456789ABCDEF0ull;
+    auto next = [&x]() { x = x * 6364136223846793005ull + 1442695040888963407ull; return static_cast<uint32_t>(x >> 33); };
+    while (rows.size() < 1763u) {
+        const uint32_t run = 1u + next() % 9u;
+        for (uint32_t k = 0; k < run && rows.size() < 1763u; ++k) {
+            const uint32_t verts = 3u * (1u + (k == 0u ? next() % 235u : next() % 60u));
+            rows.emplace_back(verts, k == 0u ? 0u : 1u);
+        }
+    }
+    return rows;
+}
+
+} /* namespace */
+
+int main(int argc, char** argv) {
+    const char* csv = argc > 1 ? argv[1] : "native_shadow_compare.csv";
+    std::vector<std::pair<uint32_t, uint32_t>> rows;
+    if (argc > 2) {
+        FILE* f = std::fopen(argv[2], "r");
+        if (!f) { std::fprintf(stderr, "FAIL cannot open %s\n", argv[2]); return 2; }
+        unsigned verts = 0, eq = 0;
+        while (std::fscanf(f, "%u %u", &verts, &eq) == 2) rows.emplace_back(verts, eq);
+        std::fclose(f);
+    }
+    if (rows.size() < 100u) rows = synthetic_rows();
+    for (uint32_t i = 0; i < 60000u; ++i) {
+        const uint16_t index = static_cast<uint16_t>(i % 40000u);
+        g_guest[kIndex + i * 2u] = static_cast<uint8_t>(index >> 8);
+        g_guest[kIndex + i * 2u + 1u] = static_cast<uint8_t>(index);
+    }
+    for (uint32_t i = 0; i < 40000u * 32u; ++i) g_guest[kVertices + i] = static_cast<uint8_t>(i * 7u + (i >> 8));
+    const std::vector<uint8_t> span = build_span(rows);
+    std::fprintf(stderr, "span: %zu draws, %zu words\n", rows.size(), span.size() / 4u);
+    int rc = run_span(span, csv);
+    if (rc == 0) rc = marker_cases(span);
+    if (rc == 0 && g_failures == 0) {
+        std::puts("PASS rsx native pass");
+        return 0;
+    }
+    if (rc == 0 && g_failures) return 1;
+    return rc;
+}

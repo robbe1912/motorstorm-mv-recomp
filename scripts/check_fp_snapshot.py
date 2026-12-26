@@ -12,7 +12,7 @@ p.add_argument('--runtime',type=Path,default=repo/'vendor/ps3recomp');p.add_argu
 args=p.parse_args();root=args.runtime.resolve();assert args.compiler,'Set CC or --compiler'
 out=args.output.resolve();out.mkdir(parents=True,exist_ok=True)
 fixture=repo/'scripts/fixtures/fp_snapshot.c';header=root/'libs/video/rsx_fp_snapshot.h';decompiler=root/'libs/video/rsx_fp_decompiler.c'
-manifest={str(x.relative_to(repo)) if x.is_relative_to(repo) else str(x):hashlib.sha256(x.read_bytes()).hexdigest()for x in [fixture,header,decompiler,root/'libs/video/rsx_fp_decompiler.h',root/'include/ps3emu/ps3types.h',Path(__file__)]}
+manifest={str(x.relative_to(repo)) if x.is_relative_to(repo) else str(x):hashlib.sha256(x.read_bytes()).hexdigest()for x in [fixture,header,decompiler,root/'libs/video/rsx_fp_decompiler.h',root/'include/ps3emu/ps3types.h',root/'libs/video/rsx_bytes.h',Path(__file__)]}
 (out/'source-hashes.json').write_text(json.dumps(manifest,indent=2),encoding='utf-8')
 commands=[];run_records=[]
 def build(name,override=None,counts=True):
@@ -36,14 +36,14 @@ def run(exe,folder,arguments=None,expected=None):
 exe,folder=build('actual');run(exe,folder);print('PASS actual FP snapshot decisions and unchanged-path hash count')
 if args.mutants:
     source=header.read_text(encoding='utf-8')
-    mutants=[('eager-hash','    if (memcmp(live, bound, size) == 0)\n        return RSX_FP_SNAPSHOT_KEEP;','    const u64 walked = rsx_fp_structural_hash(live, size, 0);\n    if (memcmp(live, bound, size) == 0)\n        return RSX_FP_SNAPSHOT_KEEP;', 'unchanged snapshot redundantly rehashed'),
+    mutants=[('eager-hash','    if (rsx_bytes_equal(live, bound, size))\n        return RSX_FP_SNAPSHOT_KEEP;','    const u64 walked = rsx_fp_structural_hash(live, size, 0);\n    if (rsx_bytes_equal(live, bound, size))\n        return RSX_FP_SNAPSHOT_KEEP;', 'unchanged snapshot redundantly rehashed'),
              ('blind-reuse','    const int verdict = rsx_fp_structural_hash(live, size, 0) == hash\n        ? RSX_FP_SNAPSHOT_REFRESH : RSX_FP_SNAPSHOT_KEEP;','    const int verdict = RSX_FP_SNAPSHOT_KEEP;', 'inline constant refresh'),
              ('refresh-recycled','        ? RSX_FP_SNAPSHOT_REFRESH : RSX_FP_SNAPSHOT_KEEP;','        ? RSX_FP_SNAPSHOT_REFRESH : RSX_FP_SNAPSHOT_REFRESH;', 'recycled structural program stays bound'),
              ('hash-past-extent','rsx_fp_structural_hash(live, size, 0) == hash','rsx_fp_structural_hash(live, capacity, 0) == hash', 'read past the compared extent'),
              ('hash-short-walk','rsx_fp_structural_hash(live, size, 0) == hash','rsx_fp_structural_hash(live, size > 16 ? size - 16 : 0, 0) == hash', 'inline constant refresh'),
              ('memo-no-store','        memcpy(memo->bytes, live, size);','        (void)0;', 'identical mismatch takes no hash'),
              ('memo-verdict-flipped','        return memo->verdict;','        return memo->verdict == RSX_FP_SNAPSHOT_REFRESH ? RSX_FP_SNAPSHOT_KEEP : RSX_FP_SNAPSHOT_REFRESH;', 'identical mismatch keeps the verdict'),
-             ('memo-prefix-guard','                     memcmp(live, memo->bytes, size) == 0;','                     memcmp(live, memo->bytes, size < 64 ? size : 64) == 0;', 'structural return to the bound refreshes'),
+             ('memo-prefix-guard','                     rsx_bytes_equal(live, memo->bytes, size);','                     rsx_bytes_equal(live, memo->bytes, size < 64 ? size : 64);', 'structural return to the bound refreshes'),
              ('memo-no-identity','                     memo->hash == hash && memo->size == size &&\n','', 'new snapshot identity is a new judgment')]
     for name,before,after,failure in mutants:
         assert source.count(before)==1

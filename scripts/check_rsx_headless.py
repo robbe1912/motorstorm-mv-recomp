@@ -598,6 +598,7 @@ int rsx_fp_decompile_buffered_native_depth(void* a, void* b, void* c, void* d, v
 u32 rsx_fp_program_size(const u32* a, u32 b) { (void)a; (void)b; return 0; }
 u64 rsx_fp_structural_hash(const u32* a, u32 b) { (void)a; (void)b; return 0; }
 u64 rsx_fp_structural_hash_sized(const u32* a, u32 b, u32* c) { (void)a; (void)b; (void)c; return 0; }
+int rsx_fp_same_structure(const u32* a, const u32* b, u32 c) { (void)a; (void)b; (void)c; return 0; }
 u32 rsx_fp_texture_units(const u32* a, u32 b) { (void)a; (void)b; return 0; }
 
 int rsx_texture_argb_is_rgba(u32 f) { (void)f; return 0; }

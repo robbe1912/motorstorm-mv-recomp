@@ -20,6 +20,7 @@ import cpu_surface_report  # noqa: E402 -- the production record reader
 START = "typedef struct CpuSurfaceRequest {"
 STOP = "static void cpu_surface_snapshot_trace("  # the function after cpu_surface_read on main and on the snapshot branch
 TAIL = ("cpu_surface_bind", "cpu_surface_written", "cpu_surface_retire")
+PREPARE = "batch_color_targets_prepare(s_d3d.draw_count < MAX_DRAWS ? s_d3d.draw_count : MAX_DRAWS);"
 RECHECK = "if(cpu_surface_view_load(&v->sequence)!=sequence)return CPU_SURFACE_VIEW_CHANGING;"
 CALL = "if(cpu_surface_fast_request(address,bytes,client_thread))return;"
 SWITCH = "const char *fast=getenv(\"RSX_CPU_SURFACE_FAST\");s_cpu_surface_fast=fast&&fast[0]=='1'&&!fast[1];"
@@ -46,6 +47,15 @@ def function(source, name):
         depth += (source[end] == "{") - (source[end] == "}")
         end += 1
     return source[match.start():end]
+
+
+def translation_unit(text, folder):
+    """The backend as the compiler reads it: a private include of its folder stands in the text."""
+    for name in sorted(set(re.findall(r'^#include "([^"/]+\.inc)"$', text, re.M))):
+        line = '#include "' + name + '"'
+        assert text.count(line) == 1, line
+        text = text.replace(line, "/* " + name + " */\n" + (folder / name).read_text(encoding="utf-8").rstrip("\n"))
+    return text
 
 
 def wiring(source, region, request, init, backend):
@@ -77,6 +87,10 @@ def wiring(source, region, request, init, backend):
         assert body.index("cpu_surface_prefetch_pack(") < body.index("cpu_surface_view_update(r);"), (
             name + " publishes a copy after it packed the bytes"
         )
+    # render_frame binds the targets of a batch through batch_color_targets_prepare
+    # (rsx_d3d12_batch_targets.inc, a private include of the backend: one bind for
+    # each target of each record). check_rsx_batch_targets.py runs that preparation.
+    assert function(backend, "render_frame").count(PREPARE) == 1, "render_frame prepares the batch targets once"
     for hook in ("cpu_surface_bind(", "cpu_surface_written(", "cpu_surface_retire("):
         assert backend.count(hook) >= 1, "the renderer reaches " + hook[:-1] + " through the backend"
     written = function(source, "cpu_surface_written")
@@ -178,6 +192,8 @@ def in_function(text, name, before, after):
 
 
 WIRING_MUTANTS = [
+    ("render-frame-without-batch-targets", {"backend": lambda text: in_function(text, "render_frame", PREPARE, "")}),
+    ("batch-targets-without-bind", {"backend": lambda text: text.replace("cpu_surface_bind(", "cpu_surface_bind_removed(")}),
     ("request-without-fast-path", {"request": lambda text: text.replace(CALL, "")}),
     ("request-queues-first", {"request": lambda text: text.replace(CALL + "\n", "").replace(
         "    request.done=CreateEventA(NULL,FALSE,FALSE,NULL);\n",
@@ -202,7 +218,7 @@ def main():
     source_path = ROOT / "vendor/ps3recomp/libs/video/rsx_cpu_surface.inc"
     source = source_path.read_text(encoding="utf-8")
     backend_path = ROOT / "vendor/ps3recomp/libs/video/rsx_d3d12_backend.c"
-    backend = backend_path.read_text(encoding="utf-8")
+    backend = translation_unit(backend_path.read_text(encoding="utf-8"), backend_path.parent)
     fixture_path = ROOT / "scripts/fixtures/cpu_surface_fast_read.c"
     fixture = fixture_path.read_text(encoding="utf-8")
     prefetch_path = ROOT / "scripts/fixtures/cpu_surface_prefetch.c"

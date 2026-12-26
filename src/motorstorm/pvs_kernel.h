@@ -75,6 +75,7 @@ int motorstorm_pvs_image_is_plain(const spu_context* ctx);
 /* The entries of the binding. pvs_kernel_adapter.cpp holds motorstorm_pvs_enter. */
 void motorstorm_pvs_enter(spu_context* ctx, uint32_t index);
 void motorstorm_pvs_entry_00004030(spu_context* ctx);
+void motorstorm_pvs_entry_000043C0(spu_context* ctx);  /* index 1: the job main */
 
 /* Test interface of the adapter. */
 void motorstorm_pvs_set_mode(uint32_t mode);      /* MOTORSTORM_PVS_*; the default comes from MS_NATIVE_PVS */
@@ -92,6 +93,17 @@ void motorstorm_pvs_exit_counters(uint64_t out[7]);
 /* Sum over the kernel runs: leaves, follows (MotorstormPvsState), then the stops by reason
    (index MOTORSTORM_PVS_STOP_*). */
 void motorstorm_pvs_leaf_counters(uint64_t out[2 + MOTORSTORM_PVS_STOP_COUNT]);
+/* The entries of the adapter. Index 0 is 0x4030, index 1 is 0x43C0. */
+uint32_t motorstorm_pvs_entry_count(void);
+/* Counters of one entry, as the three sums above. */
+void motorstorm_pvs_entry_counters(uint32_t index, uint64_t out[7]);
+void motorstorm_pvs_entry_exit_counters(uint32_t index, uint64_t out[7]);
+void motorstorm_pvs_entry_stop_counters(uint32_t index, uint64_t out[MOTORSTORM_PVS_STOP_COUNT]);
+/* Time of the adapter of one entry, in microseconds: kernel runs that return (RETURN, DONE), stops
+   with reason interrupt, stops with reason lifted, the other stops and the shadow runs, the
+   refusals. Each holds the admission of its calls. wall_us: the clock less the clock of the first
+   timed call. The reference mode has no timed call: the six values stay 0. */
+void motorstorm_pvs_time_counters(uint32_t index, uint64_t out[6]);
 
 #ifdef __cplusplus
 }

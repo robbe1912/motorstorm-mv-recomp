@@ -20,6 +20,7 @@ typedef uint32_t u32; typedef uint64_t u64; typedef int32_t HRESULT;
 #define FAIL(...) do { fprintf(stderr, "FAIL line %d: ", __LINE__); fprintf(stderr, __VA_ARGS__); fprintf(stderr, "\n"); exit(1); } while (0)
 typedef struct { int in_begin_end; } rsx_state;
 static struct { rsx_state* current_rsx_state; u32 draw_count; int initialized; } s_d3d;
+static u32 s_join_slots;   /* constant slots of the joined draws of the native pass (issue 333): none here */
 static int s_cpu_surface_recording, s_present_this_frame = 1;
 /* Scenario inputs. The production checks have side effects; these stand-ins
  * answer what the scenario sets and record the order of their calls. */

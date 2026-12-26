@@ -98,6 +98,121 @@ int main(void)
 '''
 
 
+CLEAR = r'''
+#include <stdio.h>
+#include <string.h>
+#include "rsx_depth_sample.h"
+typedef unsigned char u8; typedef unsigned int u32; typedef unsigned long long u64;
+typedef struct {
+    rsx_depth_sample_view depth_view[16];
+    u32 depth_view_mask;   /* bit u = depth_view[u].enabled (rsx_record_masks.h) */
+    u8 depth_sampled_slot[16];
+    u32 depth_sample_mask;
+    u8 depth_alias_index[16];
+    u32 depth_alias_order[16];
+    u32 depth_alias_mask;
+} D3D12DrawRecord;
+@CLEAR@
+/* The rule the mask test stands for: every entry is zero unless its mask bit is set. */
+static void old_clear(D3D12DrawRecord* dr)
+{
+    memset(dr->depth_view, 0, sizeof(dr->depth_view));
+    dr->depth_view_mask = 0u;   /* no view is enabled after the clear */
+    memset(dr->depth_sampled_slot, 0, sizeof(dr->depth_sampled_slot)); dr->depth_sample_mask = 0u;
+    memset(dr->depth_alias_index, 0, sizeof(dr->depth_alias_index));
+    memset(dr->depth_alias_order, 0, sizeof(dr->depth_alias_order)); dr->depth_alias_mask = 0u;
+}
+static u64 seed = 0x9E3779B97F4A7C15ull;
+static u32 rnd(void) { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; return (u32)(seed >> 32); }
+/* A record the writers can leave: an entry is written only under its mask bit. */
+static void make_record(D3D12DrawRecord* dr)
+{
+    unsigned u, i;
+    memset(dr, 0, sizeof *dr);
+    dr->depth_sample_mask = rnd() & 0xFFFFu;
+    dr->depth_alias_mask = rnd() & 0xFFFFu;
+    /* One record in eight comes straight out of a clear or of a new record. */
+    if (!(rnd() & 7u)) { dr->depth_sample_mask = 0; dr->depth_alias_mask = 0; }
+    dr->depth_view_mask = dr->depth_sample_mask;   /* the writers keep the mask of the views */
+    for (u = 0; u < 16; ++u) {
+        if ((dr->depth_sample_mask >> u) & 1u) {
+            unsigned char* v = (unsigned char*)&dr->depth_view[u];
+            for (i = 0; i < sizeof dr->depth_view[u]; ++i) v[i] = (unsigned char)rnd();
+            dr->depth_sampled_slot[u] = (u8)(1u + rnd() % 8u);
+        }
+        if ((dr->depth_alias_mask >> u) & 1u) {
+            dr->depth_alias_index[u] = (u8)(1u + rnd() % 16u);
+            dr->depth_alias_order[u] = rnd();
+        }
+    }
+}
+int main(void)
+{
+    unsigned failures = 0, t, clean = 0;
+    for (t = 0; t < 4000; ++t) {
+        D3D12DrawRecord a, b;
+        make_record(&a); b = a;
+        if (!a.depth_sample_mask && !a.depth_alias_mask) ++clean;
+        old_clear(&a); native_depth_clear(&b);
+        if (memcmp(&a, &b, sizeof a)) { printf("FAIL masks %u and %u\n", a.depth_sample_mask, a.depth_alias_mask); ++failures; }
+        if (b.depth_sample_mask || b.depth_alias_mask) { puts("FAIL a mask stays set"); ++failures; }
+        if (b.depth_view_mask) { puts("FAIL the mask of the views stays set"); ++failures; }
+    }
+    if (clean < 100) { puts("FAIL no record without depth entries"); ++failures; }
+    printf("failures=%u records=%u clean=%u\n", failures, t, clean);
+    return failures ? 1 : 0;
+}
+'''
+
+BYTES = r'''
+#include <stdio.h>
+#include <string.h>
+#include "rsx_bytes.h"
+typedef unsigned int u32; typedef unsigned long long u64;
+static u64 seed = 0xD1B54A32D192ED03ull;
+static u32 rnd(void) { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; return (u32)(seed >> 32); }
+int main(void)
+{
+    unsigned char a[520], b[520];
+    unsigned failures = 0, t, i, tails = 0;
+    for (t = 0; t < 20000; ++t) {
+        unsigned n = rnd() % 301u, off_a = rnd() % 8u, off_b = rnd() % 8u, equal = rnd() & 1u;
+        int want;
+        for (i = 0; i < sizeof a; ++i) { a[i] = (unsigned char)rnd(); b[i] = (unsigned char)rnd(); }
+        memcpy(b + off_b, a + off_a, n);
+        if (!equal && n) {
+            unsigned at = off_b + rnd() % n;
+            b[at] ^= (unsigned char)(1u + rnd() % 255u);
+            if (at - off_b >= n - n % 8u) ++tails;
+        }
+        want = memcmp(a + off_a, b + off_b, n) == 0;
+        if (rsx_bytes_equal(a + off_a, b + off_b, n) != want) {
+            printf("FAIL oracle n=%u equal=%u\n", n, equal); ++failures;
+        }
+    }
+    if (tails < 100) { puts("FAIL no difference in the tail bytes"); ++failures; }
+    printf("failures=%u cases=%u tail-differences=%u\n", failures, t, tails);
+    return failures ? 1 : 0;
+}
+'''
+
+CLEAR_MUTANTS = [
+    ('and-for-or', 'if (!(dr->depth_sample_mask | dr->depth_alias_mask)) return;',
+     'if (!(dr->depth_sample_mask & dr->depth_alias_mask)) return;', 'a mask stays set'),
+    ('no-slot-clear', '    memset(dr->depth_sampled_slot, 0, sizeof(dr->depth_sampled_slot));\n', '',
+     'masks'),
+    ('no-alias-mask-clear', '    dr->depth_alias_mask = 0;\n', '', 'a mask stays set'),
+    ('no-view-mask-clear', '    dr->depth_view_mask = 0;\n', '', 'the mask of the views stays set'),
+]
+BYTES_MUTANTS = [
+    ('block-skipped', '        if (block) return 0;\n', '        (void)block;\n', 'oracle'),
+    ('last-word-only', '        diff |= wx ^ wy;\n', '        diff = wx ^ wy;\n', 'oracle'),
+    ('tail-skipped', '    for (; i < n; ++i) diff |= (uint64_t)(x[i] ^ y[i]);\n', '', 'oracle'),
+    ('always-equal', '    return diff == 0;\n', '    (void)diff; return 1;\n', 'oracle'),
+]
+
+
+
 def function(source, signature):
     start = source.index(signature)
     end = source.index('\n}\n', start) + 3
@@ -113,7 +228,7 @@ def main():
     # The binding path must use the B8 helper, and the A5 path must sit before
     # every other per-unit binding rule in the SRV fill.
     assert '(_bf == 0x81) ? rsx_remap_b8_to_d3d(dr->tex[_u].ctrl1)' in backend
-    fill = backend[backend.index('dr->tex_rt[_u] = -1;'):]
+    fill = backend[backend.index('rsx_record_rt_write(&dr->tex_rt[_u], &dr->tex_rt_mask, (unsigned)_u, -1);'):]
     assert fill.index('native_depth_bind(dr, (unsigned)_u, wslot)') < fill.index('s_screen_copy'), \
         'depth reads bind before the display-sized screen-copy rule'
     render = backend[backend.index('static void render_frame('):]
@@ -131,21 +246,29 @@ def main():
     with tempfile.TemporaryDirectory(prefix='rsx-native-depth-') as directory:
         out = Path(directory)
 
-        def build(name, text, sources):
+        def build(name, text, sources, first_include=None):
             unit = out / (name + '.c')
             unit.write_text(text, encoding='utf-8')
             exe = out / (name + ('.exe' if os.name == 'nt' else ''))
             files = [str(unit)] + [str(s) for s in sources]
+            first = [('/I' if os.name == 'nt' else '-I') + str(first_include)] if first_include else []
             if os.name == 'nt':
-                command = [env['MV_CLANG'], '/nologo', '/I' + str(INCLUDE), '/I' + str(VIDEO), *files,
+                command = [env['MV_CLANG'], '/nologo', *first, '/I' + str(INCLUDE), '/I' + str(VIDEO), *files,
                            '/Fe' + str(exe), '/Fo' + str(out) + os.sep]
             else:
-                command = [env.get('CC', 'cc'), '-std=c11', '-I' + str(INCLUDE), '-I' + str(VIDEO), *files,
+                command = [env.get('CC', 'cc'), '-std=c11', *first, '-I' + str(INCLUDE), '-I' + str(VIDEO), *files,
                            '-o', str(exe), '-lm']
             compiled = subprocess.run(command, cwd=out, env=env, capture_output=True, text=True, timeout=120)
             if compiled.returncode:
                 raise SystemExit(compiled.stdout + compiled.stderr)
             return subprocess.run([str(exe)], capture_output=True, text=True, timeout=30)
+
+        def run_mutants(prefix, text, mutants, make):
+            for name, before, after, failure in mutants:
+                assert text.count(before) == 1, (prefix, name)
+                result = make('mutant-' + prefix + '-' + name, text.replace(before, after))
+                assert result.returncode != 0 and 'FAIL ' + failure in result.stdout, (name, result.stdout)
+                print('mutant', prefix, name, 'caught:', failure)
 
         def mutant_source(name, before, after):
             assert decompiler.count(before) == 1, name
@@ -159,6 +282,54 @@ def main():
         result = build('remap', remap, [layout_c])
         assert result.returncode == 0 and 'failures=0' in result.stdout, result.stdout + result.stderr
         print('actual B8 remap:', result.stdout.strip())
+        # The depth clear returns at once when both masks are zero. That is sound
+        # while every writer of a depth entry also sets the mask bit of its unit
+        # and no other code writes an entry: the clear is the only writer of zero.
+        assert '    if (!(dr->depth_sample_mask | dr->depth_alias_mask)) return;\n' in \
+            function(inc, 'static void native_depth_clear('), 'the clear returns when both masks are zero'
+        assert 'dr->depth_alias_order[u] = last_user[slot];\n    dr->depth_alias_mask |= 1u << u;' in \
+            function(inc, 'static void depth_alias_prepare('), 'an alias entry sets its mask bit'
+        prepare = function(inc, 'static void native_depth_prepare(')
+        assert 'dr->depth_sampled_slot[u] = (u8)slot;\n            dr->depth_sample_mask |= 1u << u;' in prepare, \
+            'a sampled entry sets its mask bit'
+        assert '            memset(&dr->depth_view[u], 0, sizeof(dr->depth_view[u]));\n' in prepare and \
+            prepare.index('rsx_depth_sample_view_init(&dr->depth_view[u]') < \
+            prepare.index('memset(&dr->depth_view[u], 0, sizeof(dr->depth_view[u]));') < \
+            prepare.index('dr->depth_sample_mask |= 1u << u;'), 'a failed view is zero again before its mask bit'
+        # A depth view and its mask bit change together (rsx_record_masks.h): the
+        # clear zeroes both, a filled view sets the bit, a failed view clears it.
+        assert '    memset(dr->depth_view, 0, sizeof(dr->depth_view));\n    dr->depth_view_mask = 0;\n' in \
+            function(inc, 'static void native_depth_clear('), 'the clear zeroes the views and their mask'
+        assert 'memset(&dr->depth_view[u], 0, sizeof(dr->depth_view[u]));\n' \
+               '                rsx_record_depth_write(&dr->depth_view_mask, u, 0);\n' in prepare and \
+               'dr->depth_sample_mask |= 1u << u;\n            rsx_record_depth_write(&dr->depth_view_mask, u, 1);\n' in prepare, \
+            'a view write keeps the mask bit of its unit'
+        writers = re.findall(r'^.*dr->(?:depth_view|depth_sampled_slot|depth_alias_index|depth_alias_order)'
+                             r'\[[^\]]*\](?:\.\w+)?\s*=[^=].*$', inc + backend, re.M)
+        assert [w.strip() for w in writers] == [
+            'dr->depth_alias_index[u] = (u8)(index + 1);',
+            'dr->depth_alias_order[u] = last_user[slot];',
+            'dr->depth_view[u].debug = native_depth_debug();',
+            'dr->depth_sampled_slot[u] = (u8)slot;'], writers
+        clear = CLEAR.replace('@CLEAR@', function(inc, 'static void native_depth_clear('))
+        result = build('clear', clear, [])
+        assert result.returncode == 0 and 'failures=0' in result.stdout, result.stdout + result.stderr
+        print('depth clear:', result.stdout.strip())
+        run_mutants('clear', clear, CLEAR_MUTANTS, lambda name, text: build(name, text, []))
+        # The word compare of the renderer thread is memcmp: random ranges, odd
+        # lengths, unaligned starts, and a difference in the tail bytes.
+        bytes_header = (VIDEO / 'rsx_bytes.h').read_text(encoding='utf-8')
+
+        def build_bytes(name, header_text):
+            folder = out / (name + '-include')
+            folder.mkdir()
+            (folder / 'rsx_bytes.h').write_text(header_text, encoding='utf-8')
+            return build(name, BYTES, [], first_include=folder)
+
+        result = build_bytes('bytes', bytes_header)
+        assert result.returncode == 0 and 'failures=0' in result.stdout, result.stdout + result.stderr
+        print('word compare:', result.stdout.strip())
+        run_mutants('bytes', bytes_header, BYTES_MUTANTS, build_bytes)
         mutants = [
             ('no-rename', '    if (native_mask) {\n        /* Individual sampler declarations: rewrite only the identifiers the',
              '    if (0) {\n        /* Individual sampler declarations: rewrite only the identifiers the',
@@ -178,7 +349,8 @@ def main():
         result = build('mutant-fixed-b8', old, [layout_c])
         assert result.returncode != 0 and 'FAIL 0xA9FF forces alpha to one' in result.stdout, result.stdout
         print('mutant fixed-b8 caught: 0xA9FF forces alpha to one')
-    print('PASS: native depth HLSL, sampler naming, TXB fallback, B8 remap and live mutants')
+    print('PASS: native depth HLSL, sampler naming, TXB fallback, B8 remap, depth clear rule, '
+          'word compare and live mutants')
 
 
 if __name__ == '__main__':

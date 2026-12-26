@@ -54,6 +54,8 @@ typedef struct MotorstormVehicleBatchStats {
     uint64_t mismatch;
     uint64_t bails;
     uint64_t fallbacks;
+    uint64_t direct_batches;
+    uint64_t direct_jobs;
     double mask1_us;
     double mask7_us;
 } MotorstormVehicleBatchStats;
@@ -74,7 +76,7 @@ int motorstorm_vehicle_patch_spu_vtables(uint8_t* ls, uint32_t vehicle_ls,
 void motorstorm_vehicle_restore_ppu_words(uint8_t* vehicle_bytes,
                                           const MotorstormVehicleSavedWords* saved);
 
-/* Reads the current batch verification counters (used by checks and fixtures). */
+/* Reads the current batch verification and direct counters (used by checks and fixtures). */
 void motorstorm_vehicle_batch_stats(MotorstormVehicleBatchStats* out);
 
 #ifdef __cplusplus

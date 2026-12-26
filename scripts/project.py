@@ -18,7 +18,7 @@ def config():
     p = ROOT / 'config/local.json'
     if not p.exists(): raise SystemExit('Run: python scripts/project.py setup --elf YOUR_ELF --disc YOUR_PS3_GAME --ffmpeg YOUR_FFMPEG')
     result=json.loads(p.read_text())
-    return {k: (ROOT / v).resolve() for k,v in result.items()}
+    return {k: (ROOT / v).resolve() if isinstance(v, str) else v for k,v in result.items()}
 
 def run(args, **kwargs):
     subprocess.run([str(x) for x in args], cwd=ROOT, check=True, **kwargs)
@@ -40,10 +40,12 @@ def ppu_patch_table(c, no_patches=False):
     """The guest instruction patch table that generate --stage ppu applies, or None."""
     # One table for each ELF build (docs/BUILDING.md). The debug build gets its table by
     # SHA256, so a dump saved as EBOOT.elf does not get the retail table.
+    # The key "no_patches": true of config/local.json has the effect of --no-patches for
+    # the generate and the build of that checkout.
     from native_game_binding import PRODUCTION
     debug=hashlib.sha256(c['elf'].read_bytes()).hexdigest()==PRODUCTION.elf_sha256
     patches=ROOT/'scripts/analysis/patches'/(('EBOOT_MSMVdbgUS' if debug else c['elf'].stem)+'.json')
-    return patches if patches.is_file() and not no_patches else None
+    return patches if patches.is_file() and not (no_patches or c.get('no_patches')) else None
 
 def build_environment():
     env=dict(os.environ)
@@ -74,6 +76,7 @@ def main():
     b.add_argument('--ppu-fastmem3',choices=('0','1'),default='1',help='1: PPU fast memory step 3, inline read accessors and alias answer of the gate (default); 0: the path before that step, for a comparison build')
     b.add_argument('--no-spu-simd',action='store_true',help='0 for the SPU_SIMD build switch: scalar bodies of rotqby, rotqbyi, cwd, cwx, fm, shufb and the local store quadword swap, for a comparison build (default: x86 SIMD forms)')
     b.add_argument('--no-spu-float-fast',action='store_true',help='0 for the SPU_FLOAT_FAST build switch: the float helpers fa, fs, fm, fma, fms and fnms keep the path before the fast forms inside a float scope, for a comparison build (default: x86 fast forms)')
+    b.add_argument('--spu-float-trust-scope',choices=('0','1'),default='0',help='1 defines SPU_FLOAT_TRUST_SCOPE=1 for every unit: the SPU float fast forms trust the mode of a float scope and skip the MXCSR probe; 0, the default: no definition, each call probes MXCSR')
     b.add_argument('--optimize-runtime',action='store_true',help='Use checked O2/automatic inlining for the whole ps3recomp runtime; requires --optimize')
     b.add_argument('--optimize-native-game',action='store_true',help='Use checked O2/automatic inlining for the native game sources of src/motorstorm; requires --optimize')
     b.add_argument('--release-crt',action='store_true',help='Link the release CRT in the Debug build (measurement build; default off)')
@@ -112,8 +115,10 @@ def main():
     b.add_argument('--havok-threads',action='store_true',help='Bind the opt-in Havok PPU worker count switch (default off: game count)')
     b.add_argument('--vehicle-step-log',action='store_true',help='Bind the vehicle step rate observers of the [vstep] log (default off)')
     b.add_argument('--native-memory-copy',action='store_true',help='Bind the native copy of the lifted memcpy (default off: the lifted function copies)')
-    b.add_argument('--native-vehicle-batch',action='store_true',help='Bind the native vehicle batch shadow verification hooks (default off)')
+    b.add_argument('--native-vehicle-batch',action='store_true',help='Bind the native vehicle batch execution and verification hooks (default off)')
     b.add_argument('--native-bind-auto',action='store_true',help='Bind the native renderer::Technique::BindAutoParams (default off: the lifted function runs)')
+    b.add_argument('--native-shadow-pass',choices=('0','1'),default='0',help='1 binds the native shadow pass producer hooks of issue 333 and compiles src/motorstorm/shadow_pass.cpp; 0, the default: no binding, no source and no definition change')
+    b.add_argument('--pose-interp',choices=('0','1','2'),default='0',help='1 or 2 binds the nine render pose interpolation hooks of issue 333 and compiles src/motorstorm/pose_interpolation.cpp; 0, the default: no binding, no source and no definition change')
     b.add_argument('--frame-time',action=argparse.BooleanOptionalAction,default=True,help='Bind the measured game step, race countdown and UI step')
     b.add_argument('--capture-jobs',action='store_true',help='Build bounded atomic, SPU execution, scheduler and verified queue-call capture')
     b.add_argument('--allow-stale-lift',action='store_true',help='Allow a stale lift.json for a trial build; record its hashes. Missing manifests warn by default')
@@ -224,11 +229,14 @@ def main():
         vehicle_step_log = args.vehicle_step_log and hashlib.sha256(c['elf'].read_bytes()).hexdigest() == PRODUCTION.elf_sha256
         vehicle_batch = args.native_vehicle_batch and hashlib.sha256(c['elf'].read_bytes()).hexdigest() == PRODUCTION.elf_sha256
         bind_auto = args.native_bind_auto and hashlib.sha256(c['elf'].read_bytes()).hexdigest() == PRODUCTION.elf_sha256
+        shadow_pass = args.native_shadow_pass == '1' and hashlib.sha256(c['elf'].read_bytes()).hexdigest() == PRODUCTION.elf_sha256
+        pose_interpolation = args.pose_interp != '0' and frame_time and hashlib.sha256(c['elf'].read_bytes()).hexdigest() == PRODUCTION.elf_sha256
         command.append(f'-DPORT_OPTIMIZE_RENDERER={"ON" if args.optimize_renderer else "OFF"}')
         command.append(f'-DPORT_OPTIMIZE_GUEST={"ON" if args.optimize_guest else "OFF"}')
         command.append(f'-DPORT_PPU_FM3={args.ppu_fastmem3}')
         command.append(f'-DPORT_SPU_SIMD={0 if args.no_spu_simd else 1}')
         command.append(f'-DPORT_SPU_FLOAT_FAST={0 if args.no_spu_float_fast else 1}')
+        command.append(f'-DPORT_SPU_FLOAT_TRUST_SCOPE={args.spu_float_trust_scope}')
         capture_options = ('PORT_ENABLE_JOB_CAPTURE', 'PORT_QUEUE_CALL_OBSERVATION',
                            'PS3RECOMP_ATOMIC_OBSERVATION', 'PS3RECOMP_EXECUTION_OBSERVATION',
                            'PS3RECOMP_SPURS_SCHEDULER_OBSERVATION')
@@ -263,6 +271,8 @@ def main():
                         f'-DPORT_VEHICLE_STEP_LOG={"ON" if vehicle_step_log else "OFF"}',
                         f'-DPORT_NATIVE_VEHICLE_BATCH={"ON" if vehicle_batch else "OFF"}',
                         f'-DPORT_NATIVE_BIND_AUTO={"ON" if bind_auto else "OFF"}',
+                        f'-DPORT_NATIVE_SHADOW_PASS={"ON" if shadow_pass else "OFF"}',
+                        f'-DPORT_NATIVE_POSE_INTERPOLATION={"ON" if pose_interpolation else "OFF"}',
                         f'-DPORT_TARGET_ELF={c["elf"]}'])
         logs=ROOT/'temp/builds'/datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%S.%fZ')
         logged_run(command,logs/'configure.log',env=env)
@@ -305,9 +315,14 @@ def main():
                           'allow_stale_lift':args.allow_stale_lift,'require_lift_manifest':args.require_lift_manifest,'problems':lift_problems}
         identity['havok_threads']=havok_threads
         identity['vehicle_step_log']=vehicle_step_log
+        identity['physics_clock']=vehicle_step_log and frame_time
+        identity['vehicle_trajectory']=identity['physics_clock']
         identity['memory_copy']=memory_copy
         identity['vehicle_batch']=vehicle_batch
+        identity['vehicle_batch_direct']=vehicle_batch
         identity['native_bind_auto']=bind_auto
+        identity['native_shadow_pass']=shadow_pass
+        identity['pose_interpolation']=pose_interpolation
         identity['renderer_optimization']=json.loads((binary/'renderer-optimization.json').read_text())
         if identity['renderer_optimization']['enabled'] != args.optimize_renderer:
             raise SystemExit('Renderer build configuration did not match the requested mode')
@@ -316,6 +331,7 @@ def main():
         identity['ppu_fastmem3']=args.ppu_fastmem3
         identity['spu_simd']=0 if args.no_spu_simd else 1
         identity['spu_float_fast']=0 if args.no_spu_float_fast else 1
+        identity['spu_float_trust_scope']=int(args.spu_float_trust_scope)
         identity['runtime_optimization']=json.loads((binary/'runtime-optimization.json').read_text())
         if identity['runtime_optimization']['enabled'] != args.optimize_runtime:
             raise SystemExit('Runtime build configuration did not match the requested mode')
@@ -341,7 +357,7 @@ def main():
         if args.native_particle_thresholds:
             identity['native_particle_binding']=json.loads((binary/'native-particle-input/identity.json').read_text())
             identity['native_particle_binding_generator_sha256']=hashlib.sha256((ROOT/'scripts/native_particle_binding.py').read_bytes()).hexdigest()
-        if menu_boot or havok_threads or args.native_world_transforms or args.native_job_wait or args.native_visibility or args.native_pcm_cubic or args.native_particle_random or args.native_particle_collisions or args.native_visibility_batch or args.native_vehicle_update or vehicle_batch or args.native_particle_kernel or args.native_pvs or args.vehicle_step_log or args.depth_observer or bind_auto or args.capture_jobs or memory_copy or frame_time:
+        if menu_boot or havok_threads or args.native_world_transforms or args.native_job_wait or args.native_visibility or args.native_pcm_cubic or args.native_particle_random or args.native_particle_collisions or args.native_visibility_batch or args.native_vehicle_update or vehicle_batch or args.native_particle_kernel or args.native_pvs or args.vehicle_step_log or args.depth_observer or bind_auto or shadow_pass or args.capture_jobs or memory_copy or frame_time:
             identity['native_world_binding']=json.loads((binary/'native-world-binding.json').read_text())
             identity['native_world_sources_sha256']={str(p.relative_to(ROOT)):hashlib.sha256(p.read_bytes()).hexdigest()
                 for p in sorted((ROOT/'src/motorstorm').glob('*')) if p.is_file()}

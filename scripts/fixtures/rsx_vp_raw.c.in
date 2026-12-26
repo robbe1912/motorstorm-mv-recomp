@@ -15,6 +15,7 @@
 #include "rsx_commands.h"
 #include "rsx_primitives.h"
 #include "rsx_env_once.h"
+#include "rsx_record_masks.h"
 #include "rsx_vp_layout.h"
 #include "rsx_index_strip.h"
 #include "rsx_upload_buffer.h"
@@ -81,6 +82,8 @@ static void vp_record_cb(u32 slot, int vs, D3D12DrawRecord* r)
         + ((u64)s_d3d.vp_parity * MAX_DRAWS + slot) * VP_CB_STRIDE;
     memset(b0, B0_FILL, PHASE_DRAW_B0_BYTES);
 }
+static void vp_record_cb_reuse(u32 slot, D3D12DrawRecord* r) { r->cb_slot = slot; vp_record_cb(slot, 0, r); }
+static int vp_draw_merge(D3D12DrawRecord* r, u32 first, u32 count, int indexed, u32 primitive) { (void)r; (void)first; (void)count; (void)indexed; (void)primitive; return 0; }
 static u32 current_rt_off(u32* w, u32* h, u32* m) { *w = *h = 1; memset(m, 0, 12); return 0; }
 static void cpu_surface_capture(D3D12DrawRecord* r) { (void)r; }
 static void rsx_deform_capture(const D3D12DrawRecord* r, u32 first, u32 count, int indexed, u32 primitive, u32 prior_vertices)

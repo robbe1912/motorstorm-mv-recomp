@@ -3,6 +3,10 @@
 
    Entries (one per binding in scripts/native_game_binding.py):
    0. 0x04030  (motorstorm_pvs_entry_00004030)
+   1. 0x043C0  (motorstorm_pvs_entry_000043C0). Hand edit of 2026-12-16 (issue 333): the job
+      main. Lifted 0x4238 calls it after its tag wait. The kernel does not hold 0x4218 and 0x4238
+      (they read and write channels): a run of entry 0 stops at 0x4238, and lifted 0x4238 calls
+      entry 1.
 
    The kernel works on the context of the lifted code: the registers are ctx->gpr and the local
    store is ctx->ls. One C function per lifted function that the kernel holds (vu_b_XXXXXX).
@@ -1184,7 +1188,7 @@ static vu_status vu_leaf_run(spu_context* ctx, MotorstormPvsState* s) {
 /* The entries of the kernel. The lifted drain dispatches the binding wrapper of an entry, and
    the wrapper starts a kernel run. */
 static inline int vu_is_entry(uint32_t a) {
-    return (a == 0x04030u);
+    return (a == 0x04030u) || (a == 0x043C0u);
 }
 
 /* Depth 0 after lifted code ran (vu_leaf_run). The lifted drain loop goes on with the exit state
@@ -23264,14 +23268,15 @@ static vu_status vu_b_016394(spu_context* ctx, MotorstormPvsState* s) {
 static vu_status vu_start(spu_context* ctx, MotorstormPvsState* s, uint32_t entry) {
     switch (entry) {
     case 0x04030u: return vu_b_004030(ctx, s);
+    case 0x043C0u: return vu_b_0043C0(ctx, s);
     default:
         s->bail_pc = entry & 0x3ffffu;   /* not an entry of the kernel: no exit state */
         return VU_NONE;
     }
 }
 
-const MotorstormPvsExtent motorstorm_pvs_extents[1] = {{0x04030u}};
-const uint32_t motorstorm_pvs_extent_count = 1;
+const MotorstormPvsExtent motorstorm_pvs_extents[2] = {{0x04030u}, {0x043C0u}};
+const uint32_t motorstorm_pvs_extent_count = 2;
 
 /* Returns 1: the code left the kernel at depth 0. exit_kind tells how. RETURN, JUMP, INDIRECT and
    DONE: ctx->pc and g_spu_trampoline_fn hold the state of the lifted path at that point. STOP:
@@ -23293,3 +23298,4 @@ int motorstorm_pvs_run(spu_context* ctx, MotorstormPvsState* s, uint32_t index) 
 }
 
 void motorstorm_pvs_entry_00004030(spu_context* ctx) { motorstorm_pvs_enter(ctx, 0u); }
+void motorstorm_pvs_entry_000043C0(spu_context* ctx) { motorstorm_pvs_enter(ctx, 1u); }

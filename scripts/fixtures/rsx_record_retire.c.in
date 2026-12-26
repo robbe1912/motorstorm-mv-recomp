@@ -19,7 +19,9 @@ static struct { int on; unsigned long long ran, fell_back, wait_ticks; } s_rsx_f
 static int drain_overlap(void) { return overlap; }
 static u32 cap;   /* RSX_SUBMIT_DRAWS stand-in; parsing is checked by check_rsx_submit_draws.py */
 static u32 submit_draws_cap(void) { return cap; }
+static u32 s_join_slots;   /* constant slots of the joined draws of the native pass (issue 333): none unless a case sets them */
 static void cpu_surface_flush_recorded(int at_pump) { (void)at_pump; }   /* early CPU-read submission: no queued reads here */
+static void vc_gpu_retired(void) {}   /* RSX_VC_PERSIST=1 stand-in: the vertex cache is off here */
 static HRESULT removed(struct Device* d) { (void)d; int m = mode >= 5 && waits == 2 ? mode - 4 : mode < 5 ? mode : 0; return m==2 ? -1 : m==3 ? 1 : 0; }
 static u64 completed(struct Fence* f) { (void)f; int m = mode >= 5 && waits == 2 ? mode - 4 : mode < 5 ? mode : 0; return m==1 ? s_d3d.fence_values[s_d3d.frame_index]-1 : m==4 ? UINT64_MAX : s_d3d.fence_values[s_d3d.frame_index]; }
 static int wait_for_gpu(void) { ++waits; ++s_d3d.fence_values[s_d3d.frame_index]; return !(mode==9 || (mode==10 && waits==2)); }
@@ -30,6 +32,12 @@ int main(int argc,char**argv) {
  struct DeviceOps dv={removed}; struct Device d={&dv}; struct FenceOps fv={completed}; struct Fence f={&fv};
  s_d3d.device=&d; s_d3d.fence=&f; s_d3d.initialized=1; mode=argc>1?atoi(argv[1]):0; s_d3d.draw_count=MAX_DRAWS;
  for(int i=2;i<argc;++i){ if(!strcmp(argv[i],"frame1")) s_d3d.frame_index=1; if(!strcmp(argv[i],"overlap")) overlap=1; }
+ for(int i=2;i<argc;++i) if(!strcmp(argv[i],"join")) { /* the records stop below the constant slots of the joined draws */
+  s_join_slots=2; s_d3d.draw_count=MAX_DRAWS-2u; ensure_draw_record_capacity();
+  if(waits!=2||renders!=1||s_d3d.draw_count) return 7;             /* at the record limit: submits */
+  s_d3d.draw_count=MAX_DRAWS-3u; ensure_draw_record_capacity();
+  if(waits!=2||renders!=1||s_d3d.draw_count!=MAX_DRAWS-3u) return 8; /* below it: nothing */
+  puts("PASS: the records stop below the constant slots of the joined draws"); return 0; }
  for(int i=2;i<argc;++i) if(!strcmp(argv[i],"cap")) { /* RSX_SUBMIT_DRAWS: submit at the first boundary at or past the cap */
   cap=2; s_d3d.draw_count=1; ensure_draw_record_capacity();
   if(waits||renders||s_d3d.draw_count!=1) return 4;              /* below the cap: nothing submitted */

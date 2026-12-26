@@ -107,6 +107,21 @@ def load_profile(path):
         if n < len(states) - 1:
             if step.get('mask') not in (0x4000, 8, 16, 32, 64, 128) or not 1 <= step.get('polls', 0) <= 8:
                 raise ValueError('Profile uses invalid button/hold')
+    if 'race_restart' in p:
+        plan = p['race_restart']
+        if not isinstance(plan, dict) or type(plan.get('count')) is not int or plan['count'] not in (1, 2):
+            raise ValueError('race_restart requires one or two cycles')
+        if plan.get('pause_by_script', False) not in (False, True):
+            raise ValueError('race_restart pause_by_script must be true or false')
+        if 'gameplay_hold' in p:
+            raise ValueError('A long gameplay_hold blocks the pause button')
+        for key in ('continue', 'restart'):
+            if not isinstance(plan.get(key), dict):
+                raise ValueError('Missing pause screen: ' + key)
+            validate_screen(plan[key], 'Pause ' + key)
+        for key, other in (('continue', 'restart'), ('restart', 'continue')):
+            if any(matches(frame, plan[other]) for frame in references(plan[key])):
+                raise ValueError('Pause references do not distinguish Continue from Restart')
     hold_key = p.get('gameplay_hold')
     if hold_key is not None:
         if not isinstance(hold_key, dict) or type(hold_key.get('mask')) is not int or \
@@ -187,6 +202,13 @@ def replay(run, profile_path, timeout=480, retry_delay=6.0, max_step_retries=3):
                     if fresh and matches(frame, profile['target']):
                         result.update(target_observed=True, frame=str(frame), inputs=index)
                         (run / 'draw-arm.txt').write_text('observed target\n')
+                        if 'race_restart' in profile:
+                            from race_restart import repeat
+                            plan = profile['race_restart']
+                            repeat(run, profile['target'], plan, plan['count'], deadline,
+                                   observe=plan.get('observe', 5),
+                                   pause_press=not plan.get('pause_by_script', False))
+                            result['restarts'] = plan['count']
                         return result
                     handled = False
                     if fresh:
@@ -281,7 +303,7 @@ def replay(run, profile_path, timeout=480, retry_delay=6.0, max_step_retries=3):
                             continue
                 except ValueError as exc:
                     # A concurrently completed frame can invalidate the pre-send screen gate.
-                    if 'Unexpected screen' not in str(exc) and 'new internal frame' not in str(exc):
+                    if result['target_observed'] or ('Unexpected screen' not in str(exc) and 'new internal frame' not in str(exc)):
                         raise
             time.sleep(.05)
         raise TimeoutError(f'Replay stopped at observed step {index}; target not reached, no blind retry')

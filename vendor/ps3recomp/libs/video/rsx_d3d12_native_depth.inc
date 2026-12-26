@@ -29,9 +29,18 @@ static u32 native_depth_debug(void)
     return (u32)mode;
 }
 
+/* The entry fields of a unit are written only together with the mask bit of
+ * that unit (depth_alias_prepare, native_depth_prepare). The record array
+ * starts zeroed, and this function is the only writer of zero into these
+ * fields. Both masks zero therefore means every entry field is already zero.
+ * The test saves a 744 byte store into a record. The clear runs at the record
+ * of a record and again at its batch prepare; a mask is set only after the
+ * prepare of the batch before it resolved a depth entry of that slot. */
 static void native_depth_clear(D3D12DrawRecord* dr)
 {
+    if (!(dr->depth_sample_mask | dr->depth_alias_mask)) return;
     memset(dr->depth_view, 0, sizeof(dr->depth_view));
+    dr->depth_view_mask = 0;
     memset(dr->depth_sampled_slot, 0, sizeof(dr->depth_sampled_slot));
     dr->depth_sample_mask = 0;
     memset(dr->depth_alias_index, 0, sizeof(dr->depth_alias_index));
@@ -316,12 +325,14 @@ static void native_depth_prepare(D3D12DrawRecord* dr, u32 index, u8 written[RSX_
                 r->filter, r->control0, source->width, source->height);
             if (ok < 1) {
                 memset(&dr->depth_view[u], 0, sizeof(dr->depth_view[u]));
+                rsx_record_depth_write(&dr->depth_view_mask, u, 0);
                 native_depth_notice(dr, u, ok < 0 ? "unsupported_view_skip" : "disabled_unit_skip");
                 continue;
             }
             dr->depth_view[u].debug = native_depth_debug();
             dr->depth_sampled_slot[u] = (u8)slot;
             dr->depth_sample_mask |= 1u << u;
+            rsx_record_depth_write(&dr->depth_view_mask, u, 1);
             native_depth_notice(dr, u, dr->depth_view[u].compare ? "native_compare" : "native_depth");
         }
     }

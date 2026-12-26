@@ -96,9 +96,67 @@ class ExecutionProfileTests(unittest.TestCase):
         self.assertEqual(len(paths), 1)
         launch = json.loads(paths[0].read_text())
         final = json.loads(paths[0].with_name('final.json').read_text())
-        for key in ('execution_profile', 'execution_environment', 'build_identity', 'exe_sha256'):
+        for key in ('execution_profile', 'execution_environment', 'build_identity', 'exe_sha256', 'environment'):
             self.assertEqual(launch[key], final[key])
         return launch, self.calls[0][1]['env']
+
+    def test_physics_clock_needs_current_build_and_measured_time(self):
+        with self.assertRaisesRegex(SystemExit, 'matching --vehicle-step-log'):
+            self.launch('--physics-hz', '30')
+        self.record.update(physics_clock=True, vehicle_step_log=True, frame_time=True)
+        self.save_record()
+        with patch.dict(os.environ, {'MS_FRAME_TIME': '1'}):
+            os.environ.pop('MS_FIXED_STEP', None)
+            for args in [('--dynamic-fps', '1'), ('--vehicle-substeps', '8'), ('--vehicle-substep-uncap', '1')]:
+                self.rejected('measured time', '--physics-hz', '30', *args)
+            for conflict in ({'MS_FRAME_TIME': '0'}, {'MS_FIXED_STEP': '60'}):
+                with patch.dict(os.environ, conflict):
+                    self.rejected('measured time', '--physics-hz', '30')
+            os.environ['MS_FIXED_STEP'] = '0'
+            record, env = self.launch('--physics-hz', '30')
+        self.assertEqual(env['MS_PHYSICS_HZ'], '30')
+        self.assertEqual(record['environment']['MS_PHYSICS_HZ'], '30')
+
+    def test_physics_clock_is_opt_in(self):
+        with patch.dict(os.environ, {'MS_PHYSICS_HZ': '30', 'MS_VEHICLE_TRAJECTORY': '1'}):
+            record, env = self.launch()
+        self.assertEqual(env['MS_PHYSICS_HZ'], '0')
+        self.assertEqual(env['MS_VEHICLE_TRAJECTORY'], '0')
+        self.assertEqual(record['environment']['MS_VEHICLE_TRAJECTORY'], '0')
+
+    def test_trajectory_needs_clock_and_complete_build(self):
+        options = ('--vehicle-trajectory', '1')
+        flags = ('physics_clock', 'vehicle_step_log', 'frame_time', 'vehicle_trajectory')
+        self.record.update(dict.fromkeys(flags, True))
+        self.save_record()
+        self.rejected('requires --physics-hz 30', *options)
+        with redirect_stderr(io.StringIO()):
+            self.rejected('^2$', '--vehicle-trajectory', '2')
+        with patch.dict(os.environ, {'MS_FRAME_TIME': '1', 'MS_FIXED_STEP': '0'}):
+            for flag in flags:
+                for value in (None, False, 1, '1'):
+                    with self.subTest(flag=flag, value=value):
+                        if value is None:
+                            self.record.pop(flag)
+                        else:
+                            self.record[flag] = value
+                        self.save_record()
+                        self.rejected('Physics clock|Vehicle trajectory', '--physics-hz', '30', *options)
+                self.record[flag] = True
+            self.save_record()
+            record, env = self.launch('--physics-hz', '30', *options)
+        self.assertEqual(env['MS_VEHICLE_STEP_LOG'], '0')
+        self.assertEqual(env['MS_VEHICLE_TRAJECTORY'], '1')
+        self.assertEqual(record['environment']['MS_VEHICLE_TRAJECTORY'], '1')
+
+    def test_trajectory_with_step_counts(self):
+        self.record.update(physics_clock=True, vehicle_step_log=True, frame_time=True, vehicle_trajectory=True)
+        self.save_record()
+        with patch.dict(os.environ, {'MS_FRAME_TIME': '1', 'MS_FIXED_STEP': '0'}):
+            record, env = self.launch('--physics-hz', '30', '--vehicle-step-log', '1', '--vehicle-trajectory', '1')
+        for key in ('MS_VEHICLE_STEP_LOG', 'MS_VEHICLE_TRAJECTORY'):
+            self.assertEqual(env[key], '1')
+            self.assertEqual(record['environment'][key], '1')
 
     def test_wait_profile_default_clears_inherited_selectors(self):
         with patch.dict(os.environ, {'MS_NATIVE_JOB_WAIT_PROFILE': '1',
@@ -445,6 +503,31 @@ class ExecutionProfileTests(unittest.TestCase):
 
     def test_spu_fingerprint_cache_on_sets_and_records_key(self):
         self.check_spu_fingerprint_cache('1')
+
+    def check_spu_wait_park(self, flag, key, mode):
+        with patch.dict(os.environ, {key: '0'}):
+            record, env = self.launch(flag, mode)
+        expected = '0' if mode == '0' else None
+        self.assertEqual(env.get(key), expected)
+        self.assertEqual(record['environment'].get(key), expected)
+
+    def test_spu_lockline_wait_default_clears_inherited_key(self):
+        self.check_spu_wait_park('--spu-lockline-wait', 'SPU_LOCKLINE_WAIT', '1')
+
+    def test_spu_lockline_wait_off_sets_and_records_key(self):
+        self.check_spu_wait_park('--spu-lockline-wait', 'SPU_LOCKLINE_WAIT', '0')
+
+    def test_spu_getllar_wait_default_clears_inherited_key(self):
+        self.check_spu_wait_park('--spu-getllar-wait', 'SPU_GETLLAR_WAIT', '1')
+
+    def test_spu_getllar_wait_off_sets_and_records_key(self):
+        self.check_spu_wait_park('--spu-getllar-wait', 'SPU_GETLLAR_WAIT', '0')
+
+    def test_gcm_sync_wait_default_clears_inherited_key(self):
+        self.check_spu_wait_park('--gcm-sync-wait', 'GCM_SYNC_WAIT', '1')
+
+    def test_gcm_sync_wait_off_sets_and_records_key(self):
+        self.check_spu_wait_park('--gcm-sync-wait', 'GCM_SYNC_WAIT', '0')
 
     def check_cpu_surface_snapshot_fast(self, mode):
         with patch.dict(os.environ, {'RSX_CPU_SURFACE_SNAPSHOT_FAST': '1'}):
