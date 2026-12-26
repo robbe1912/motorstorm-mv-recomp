@@ -1,4 +1,6 @@
 #include "ppu_recomp.h"
+#include "chosen_step.h"
+#include "step_smooth.h"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -125,8 +127,11 @@ void game_original_game_flow_update(ppu_context *) {
         guestStartUs = load<8>(timerTotal);
 }
 static std::int64_t appWorkUs = 0;
+// The chosen step in the frame.
+static chosen_step::Step chosenSeen;
 void game_original_application_processing(ppu_context *) {
     ++appCalls;
+    chosenSeen = chosen_step::current();
     if (appWorkUs > 0)
         fakeTime += std::chrono::microseconds(appWorkUs);
     // ApplicationProcessing 0x11274 to 0x112DC: g_pGlobalVars through its TOC
@@ -778,6 +783,54 @@ static void checkFixedStep() {
     appWorkUs = 0;
 }
 
+// MS_STEP_SMOOTH=1: T1 takes the even step of step_smooth::Smoother.
+static void checkSmooth() {
+    resetFrame(16667);
+    stepMainTimer = true;
+    callApplication();
+    check(load<4>(modeStepMode) == 1 && !chosenSeen.mode, "smooth: the first call has no step");
+    step_smooth::Smoother model;
+    static const std::int64_t frames[] = {5700, 9100, 4800, 16000, 5700, 6100, 90000, 5700, 5700};
+    std::int64_t wall = 0, before = static_cast<std::int64_t>(load<8>(mainTimerTotal)), step = 0;
+    for (int i = 0; i < 90; ++i) {
+        const std::int64_t us = frames[i % 9];
+        fakeTime += std::chrono::microseconds(us);
+        wall += us;
+        step = model.next(us);
+        callApplication();
+        check(load<8>(mainTimerStep) == static_cast<std::uint64_t>(step), "smooth: T1 takes the even step");
+        check(chosenSeen.mode == mode && chosenSeen.us == step, "smooth: the frame holds its step");
+        check(!chosen_step::current().mode, "smooth: the step ends with the frame");
+        check(decode(secondWords[0]) == secondsWord(static_cast<std::uint64_t>(step)) && oneSecondWord(),
+              "smooth: the 1/30 s words hold the even step");
+        check(load<8>(modeStep) == 16667 && load<4>(modeStepMode) == 1, "smooth: the mode of the game is back");
+    }
+    // The ten frames of 90 ms count as 50.847 ms each, like in HavokUpdate.
+    const std::int64_t game = static_cast<std::int64_t>(load<8>(mainTimerTotal)) - before;
+    check(std::llabs(game + 10 * (90000 - 50847) - wall) < 60000, "smooth: T1 keeps the time of the wall clock");
+    // The time rate of the death cam.
+    store<4>(mode + 0x14, 0x3F000000u);
+    fakeTime += std::chrono::microseconds(5700);
+    step = model.next(5700);
+    callApplication();
+    check(load<8>(mainTimerStep) == static_cast<std::uint64_t>(step / 2) && chosenSeen.us == step,
+          "smooth: T1 steps by half at the time rate 0.5");
+    store<4>(mode + 0x14, 0x3F800000u);
+    // A pause of 3 s: T1 stands, and the first step after it has the usual length.
+    store<1>(mainTimerPaused, 1);
+    for (int i = 0; i < 3; ++i) {
+        fakeTime += std::chrono::microseconds(1000000);
+        callApplication();
+        check(load<8>(mainTimerStep) == 0, "smooth: T1 stands in a pause");
+        check(chosenSeen.us == model.hold(), "smooth: a pause holds the mean step");
+    }
+    store<1>(mainTimerPaused, 0);
+    fakeTime += std::chrono::microseconds(5700);
+    step = model.next(5700);
+    callApplication();
+    check(load<8>(mainTimerStep) == static_cast<std::uint64_t>(step), "smooth: the pause takes no game time");
+}
+
 // The grids of MS_FIXED_STEP. rate is 60 or 240.
 // The float32 of the bits of a word.
 static float bitsFloat(std::uint32_t bits) {
@@ -1014,6 +1067,53 @@ static void checkSubsteps(bool on) {
     }
 }
 
+// The share of the forces of the wheels that reaches the body in a half step:
+// the first sub-step only probes the ground.
+static double forceShare(std::uint32_t count) { return (count - 1.0) / count; }
+
+// MS_VEHICLE_SUBSTEPS=all: the count 8 for each step up to the cap of the game
+// (2 x 16.694 ms), also in slow motion. The body gets the 7/8 of the console.
+static void checkSubstepsAll() {
+    resetFrame(16666);
+    store<4>(modeStepMode, 1);
+    stepMainTimer = true;
+    callApplication();
+    check(!written.count(substepWord), "all sub-steps: the first call of a thread writes no word");
+    struct Row {
+        std::uint64_t frame;
+        std::uint32_t rateBits;
+        bool forced;
+    };
+    static const Row rows[] = {
+        {4167, 0x3F800000u, true},   {5714, 0x3F800000u, true},   {8333, 0x3F800000u, true},
+        {14000, 0x3F800000u, true},  {16667, 0x3F800000u, true},  {28000, 0x3F800000u, true},
+        {33333, 0x3F800000u, true},  {33387, 0x3F800000u, true},  {33391, 0x3F800000u, false},
+        {50000, 0x3F800000u, false}, {100000, 0x3F800000u, false}, {5714, 0x3E4CCCCDu, true},
+        {50000, 0x3F000000u, true},
+    };
+    for (const auto &row : rows) {
+        store<4>(mode + 0x14, row.rateBits);
+        fakeTime += std::chrono::microseconds(row.frame);
+        t1StepUs = row.frame;
+        callApplication();
+        const double rate = bitsFloat(row.rateBits);
+        const auto t1Us = static_cast<std::uint64_t>(rate * static_cast<double>(row.frame));
+        const std::string name = "all sub-steps, " + std::to_string(row.frame) + " us at the rate " + std::to_string(rate) + ": ";
+        const std::uint32_t word = load<4>(substepWord);
+        check(written.count(substepWord), (name + "the wrapper writes the word").c_str());
+        check((word != substepConstant) == row.forced, (name + "forced or the constant of the ELF").c_str());
+        check(forceShare(subStepCount(t1Us, bitsFloat(word))) == 7.0 / 8.0,
+              (name + "the body gets 7/8 of the forces").c_str());
+    }
+    check(forceShare(subStepCount(5714, 479.2f)) == 0.5, "the constant of the ELF gives half of the forces at 175 fps");
+    // A frame of no length (rate 0) writes no infinite multiplier.
+    store<4>(mode + 0x14, 0);
+    fakeTime += std::chrono::microseconds(5714);
+    t1StepUs = 0;
+    callApplication();
+    check(load<4>(substepWord) == substepConstant, "all sub-steps: a step of 0 gets the constant of the ELF");
+}
+
 // MS_FRAME_TIME_LOG=1 with MS_VEHICLE_SUBSTEPS=8: the line holds the rounded
 // multiplier for the forced frames and - for the constant of the ELF.
 static void checkSubstepsLog(const char *capture) {
@@ -1203,6 +1303,8 @@ static int runFixture(int argc, char **argv) {
         checkT1PaceLog(argv[2]);
     else if (!std::strcmp(argv[1], "fixed-step"))
         checkFixedStep();
+    else if (!std::strcmp(argv[1], "smooth"))
+        checkSmooth();
     else if (!std::strcmp(argv[1], "fixed-step-slowmo"))
         checkFixedStep();
     else if (!std::strcmp(argv[1], "grid-60"))
@@ -1215,6 +1317,8 @@ static int runFixture(int argc, char **argv) {
         checkGridInvalid(argv[2]);
     else if (!std::strcmp(argv[1], "substeps"))
         checkSubsteps(true);
+    else if (!std::strcmp(argv[1], "substeps-all"))
+        checkSubstepsAll();
     else if (!std::strcmp(argv[1], "substeps-off"))
         checkSubsteps(false);
     else if (!std::strcmp(argv[1], "substeps-log"))

@@ -103,7 +103,7 @@ def main():
     ap.add_argument('--spurs-wait-priority',choices=('0','1'),default='0',help='Give a free SPU lane first to the workload of the job list that a marker wait of the game needs (default 0)')
     ap.add_argument('--spurs-marker-wake',choices=('0','1','2'),default='0',help='End a marker wait of the game when a job list commits, in place of its 100 us timer step: 1 at each commit of a line of the waited job list, 2 only when the commit completes the waited marker (default 0)')
     ap.add_argument('--spurs-lanes',choices=('0','1','2','3','4','5','6'),default='0',help='Lane count for each SPURS instance that requests more than one lane, in place of the count of the game; 0 keeps the count of the game (default 0)')
-    ap.add_argument('--vehicle-substeps',choices=('0','8'),default=None,help='8: MS_VEHICLE_SUBSTEPS=8 selects the count of the vehicle sub-steps of the console at each step time from 14 to 28 ms (experimental: a run shows 6, 8 or 10 iterations and a higher frame time); 0 keeps the count of the game (default unset)')
+    ap.add_argument('--vehicle-substeps',choices=('0','8','all'),default=None,help='all: the console count (8) at each step time up to 1/30 s, so the vehicles get the forces of the console at each frame rate; use it with MS_STEP_SMOOTH=1. 8: MS_VEHICLE_SUBSTEPS=8 selects the count of the vehicle sub-steps of the console at each step time from 14 to 28 ms (experimental: a run shows 6, 8 or 10 iterations and a higher frame time); 0 keeps the count of the game (default unset)')
     ap.add_argument('--vehicle-batch',choices=('0','verify'),default='0',help='Vehicle batch shadow verification mode: 0 off (default), verify runs native vehicle kernel on host and compares 0x1E20-byte state after SPU wait; requires matching --native-vehicle-batch build')
     ap.add_argument('--dynamic-fps',choices=('0','1'),default=None,help='1: MS_DYNAMIC_FPS=1 selects the 240 Hz grid, vehicle sub-steps 8 (experimental) and vehicle sub-step uncap unless overridden; the launch stops when the environment holds MS_FIXED_STEP; 0 keeps defaults (default unset)')
     ap.add_argument('--vehicle-substep-uncap',choices=('0','1'),default=None,help='1: MS_VEHICLE_SUBSTEP_UNCAP=1 stores +inf in GOT 0xE915B0 so vehicle sub-steps are not capped at 8 below 30 FPS; 0 keeps the cap (default unset)')
@@ -496,6 +496,8 @@ def main():
     if 'MS_VEHICLE_BATCH' in env:record['environment']['MS_VEHICLE_BATCH']=env['MS_VEHICLE_BATCH']
     if 'MS_DYNAMIC_FPS' in env:record['environment']['MS_DYNAMIC_FPS']=env['MS_DYNAMIC_FPS']
     if 'MS_VEHICLE_SUBSTEP_UNCAP' in env:record['environment']['MS_VEHICLE_SUBSTEP_UNCAP']=env['MS_VEHICLE_SUBSTEP_UNCAP']
+    for name in ('MS_SHORT_STEPS','MS_STEP_SMOOTH','MS_RIDER_NEXT_STEP','MS_RIDER_FALL_TIME','MS_RIDER_FALL_LOG','MS_BIKE_FILTER_TIME','MS_RIDER_LEAN_TIME','MS_CAMERA_SHAKE_TIME','MS_VEHICLE_GRAVITY_TIME','MS_AI_TICK','MS_CAMERA_FOLLOW_TIME','MS_CAMERA_PATH_TIME'):
+        if name in env:record['environment'][name]=env[name]
     if 'PPU_WAIT_PROFILE' in env:record['environment']['PPU_WAIT_PROFILE']=env['PPU_WAIT_PROFILE']
     if 'PPU_WAIT_PROFILE_MIN_US' in env:record['environment']['PPU_WAIT_PROFILE_MIN_US']=env['PPU_WAIT_PROFILE_MIN_US']
     if 'PPU_FM_SPINDET' in env:record['environment']['PPU_FM_SPINDET']=env['PPU_FM_SPINDET']

@@ -3,6 +3,8 @@
 // DT6 scales the UI step by the fixed step of the time mode of the main timer.
 // Guest addresses are those of the debug ELF with TOC 0xE8A6C0.
 #include "ppu_recomp.h"
+#include "chosen_step.h"
+#include "step_smooth.h"
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
@@ -96,17 +98,29 @@ const FixedGrid* fixedGrid() {
 }
 
 // MS_VEHICLE_SUBSTEPS=8 sets the count of the vehicle sub-steps of each half
-// step to the count of the console. The default (unset or 0) writes no word.
-// When unset and MS_DYNAMIC_FPS=1, enables the mode.
-bool vehicleSubsteps() {
-    static const bool value = [] {
+// step to the count of the console, for a step of T1 from 14 to 28 ms. The
+// value all does so for each step up to the cap of the game. The default (unset
+// or 0) writes no word. When unset, MS_SHORT_STEPS=1 selects all, and else
+// MS_DYNAMIC_FPS=1 the mode 8.
+enum class Substeps { off, window, all };
+Substeps vehicleSubstepMode() {
+    static const Substeps value = [] {
         const char* mode = std::getenv("MS_VEHICLE_SUBSTEPS");
-        if (mode && std::strcmp(mode, "0") && std::strcmp(mode, "8"))
-            throw std::runtime_error("MS_VEHICLE_SUBSTEPS must be 0 or 8");
-        return mode ? std::strcmp(mode, "0") != 0 : dynamicFps();
+        if (!mode)
+            return step_smooth::readSwitch("MS_SHORT_STEPS") ? Substeps::all
+                   : dynamicFps()                            ? Substeps::window
+                                                             : Substeps::off;
+        if (!std::strcmp(mode, "0"))
+            return Substeps::off;
+        if (!std::strcmp(mode, "8"))
+            return Substeps::window;
+        if (!std::strcmp(mode, "all"))
+            return Substeps::all;
+        throw std::runtime_error("MS_VEHICLE_SUBSTEPS must be 0, 8 or all");
     }();
     return value;
 }
+bool vehicleSubsteps() { return vehicleSubstepMode() != Substeps::off; }
 
 // MS_VEHICLE_SUBSTEP_UNCAP=1 stores +inf (0x7F800000) in GOT 0xE915B0 once,
 // so applyActionPreUpdate never takes the cap branch (count = 8) below
@@ -125,6 +139,7 @@ bool vehicleSubstepUncap() {
 // (0x6EF0(r2)) and caps count at 8 when half > word (0.01669449f).
 constexpr std::uint32_t kSubstepCapWord = 0xE915B0u;
 constexpr std::uint32_t kSubstepCapUncapBits = 0x7F800000u; // +inf
+constexpr float kSubstepCap = 0.0166944899f; // the constant of the ELF
 
 // GOT 0xE915B8. applyActionPreUpdate reads the word with lfs at 0x8A36A4 and
 // computes count = ceil(half x word), with half = the step of T1 x 0.5. No
@@ -413,7 +428,14 @@ void writeFrameWords(std::int64_t frameUs, std::uint32_t mode, float rate) {
     // constant of the ELF.
     if (vehicleSubsteps()) {
         std::uint32_t substep = 0;
-        if (0.014f < t1 && t1 < 0.028f) {
+        // The part of a half step that adds the forces to the body runs
+        // count - 1 times (0x8A32E8): the body gets (count - 1) / count of them.
+        // The console has the count 8 at each step. With the constant of the ELF
+        // the count at 175 fps is 2, and the body gets half of the forces.
+        const bool all = vehicleSubstepMode() == Substeps::all;
+        const float low = all ? 0.0f : 0.014f;
+        const float high = all ? 2.0f * kSubstepCap : 0.028f;
+        if (low < t1 && t1 < high) {
             const float forced = 7.5f / (0.5f * t1);
             std::memcpy(&substep, &forced, sizeof(substep));
         }
@@ -606,7 +628,10 @@ void motorstorm_frame_time(ppu_context* context) {
     static thread_local std::int64_t accumulatorUs = 0;
     const auto now = hostTime();
     const FixedGrid* grid = fixedGrid();
-    if (!grid) {
+    // MS_STEP_SMOOTH=1 (step_smooth.h): T1 gets an even step in place of the time
+    // of the frame before. MS_FIXED_STEP, MS_DYNAMIC_FPS keep their own step.
+    const bool smooth = !grid && step_smooth::enabled();
+    if (!grid && !smooth) {
         if (lastValid) {
             const auto frameUs =
                 std::chrono::duration_cast<std::chrono::microseconds>(now - last).count();
@@ -619,6 +644,45 @@ void motorstorm_frame_time(ppu_context* context) {
             forceFullRate();
         forceMeasuredStep(mode);
         game_original_application_processing(context);
+        if (log)
+            logMainTimer(0, 0);
+        if (deathCamLogging())
+            logDeathCam();
+        return;
+    }
+    if (smooth) {
+        static thread_local step_smooth::Smoother smoother;
+        const auto globals = vm_read32(vm_read32(kGlobalVarsPointerSlot));
+        const bool paused = vm_read8(globals + kMainTimer + kTimerPaused) != 0;
+        const auto frameUs =
+            lastValid ? std::max<std::int64_t>(
+                            0, std::chrono::duration_cast<std::chrono::microseconds>(now - last).count())
+                      : 0;
+        // The death cam cannot hold the game in slow motion.
+        if (deathCamSlowMotionOff())
+            forceFullRate();
+        const float stepRate = rateOf(mode);
+        const auto stepUs = !lastValid ? 0 : paused ? smoother.hold() : smoother.next(frameUs);
+        last = now;
+        lastValid = true;
+        if (stepUs <= 0) {
+            forceMeasuredStep(mode);
+            game_original_application_processing(context);
+        } else {
+            writeFrameWords(paused ? frameUs : stepUs, mode, stepRate);
+            // The step mode 0 gives T1 the step in TimeMode + 0x00 (Timer::Step
+            // 0x673778). A game that ends its pause in this call takes the same
+            // step: a measured one would hold the time of a frame of the pause.
+            const auto savedModeStep = vm_read64(mode + kTimeModeStep);
+            if (vm_read32(mode + kTimeModeStepMode) != kStepModeFixed)
+                vm_write32(mode + kTimeModeStepMode, kStepModeFixed);
+            vm_write64(mode + kTimeModeStep, static_cast<std::uint64_t>(fixedStepUs(stepUs, stepRate)));
+            chosen_step::current() = {mode, stepUs};
+            game_original_application_processing(context);
+            chosen_step::current() = {};
+            vm_write64(mode + kTimeModeStep, savedModeStep);
+            forceMeasuredStep(mode);
+        }
         if (log)
             logMainTimer(0, 0);
         if (deathCamLogging())
@@ -682,7 +746,9 @@ void motorstorm_frame_time(ppu_context* context) {
         vm_write32(mode + kTimeModeStepMode, kStepModeFixed);
     vm_write64(mode + kTimeModeStep,
                static_cast<std::uint64_t>(fixedStepUs(steps * grid->stepUs, stepRate)));
+    chosen_step::current() = {mode, steps * grid->stepUs};
     game_original_application_processing(context);
+    chosen_step::current() = {};
     vm_write64(mode + kTimeModeStep, savedModeStep);
     // Frame pacing at the end of a 1-step frame. Account for the wall time
     // spent inside ApplicationProcessing so we wait only the remaining part

@@ -563,6 +563,9 @@ class ExecutionProfileTests(unittest.TestCase):
     def test_vehicle_substeps_eight(self):
         self.check_vehicle_substeps('8', '8')
 
+    def test_vehicle_substeps_all(self):
+        self.check_vehicle_substeps('all', 'all')
+
     def test_vehicle_substeps_rejects_seven(self):
         with self.assertRaises(SystemExit):
             self.launch('--vehicle-substeps', '7')

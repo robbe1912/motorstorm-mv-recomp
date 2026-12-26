@@ -3087,6 +3087,7 @@ def main():
                 "/WX",
                 "/D_CRT_SECURE_NO_WARNINGS",
                 f"/I{out}",
+                f"/I{native.parent}",
                 *(f"/D{name}" for name in define),
                 str(source),
                 str(fixture),
@@ -3101,6 +3102,8 @@ def main():
                 "-Werror",
                 "-I",
                 str(out),
+                "-I",
+                str(native.parent),
                 *(f"-D{name}" for name in define),
                 str(source),
                 str(fixture),
@@ -3113,6 +3116,7 @@ def main():
     on.pop("MS_FIXED_STEP", None)
     on.pop("MS_VEHICLE_SUBSTEPS", None)
     on.pop("MS_DYNAMIC_FPS", None)
+    on.pop("MS_SHORT_STEPS", None)
     on.pop("MS_VEHICLE_SUBSTEP_UNCAP", None)
     # The death cam switch and log of frame_time.cpp have their own check.
     for name in ("MS_DEATH_CAM_LOG", "MS_DEATH_CAM_SLOWMO"):
@@ -3138,7 +3142,9 @@ def main():
             (
                 ("fixed-step", fixed_on),
                 ("fixed-step-slowmo", dict(fixed_on, MS_DEATH_CAM_SLOWMO="0")),
-                ("grid-60", dict(on, MS_FIXED_STEP="60")),
+                ("smooth", dict(on, MS_STEP_SMOOTH="1")),
+                # The grid keeps its own step.
+                ("grid-60", dict(on, MS_FIXED_STEP="60", MS_STEP_SMOOTH="1")),
                 ("grid-240", dict(on, MS_FIXED_STEP="240")),
                 ("grid-240-log", dict(on, MS_FIXED_STEP="240", MS_FRAME_TIME_LOG="1")),
                 ("grid-invalid", dict(on, MS_FIXED_STEP="61")),
@@ -3150,6 +3156,11 @@ def main():
                 ("t1-no-log", measured),
                 ("t1-pace-log", dict(fixed_on, MS_FRAME_TIME_LOG="1")),
                 ("substeps", dict(on, MS_VEHICLE_SUBSTEPS="8")),
+                ("substeps-all", dict(on, MS_VEHICLE_SUBSTEPS="all")),
+                ("substeps-all", dict(on, MS_SHORT_STEPS="1", MS_STEP_SMOOTH="0")),
+                ("substeps", dict(on, MS_SHORT_STEPS="1", MS_STEP_SMOOTH="0", MS_VEHICLE_SUBSTEPS="8")),
+                ("substeps-off", dict(on, MS_SHORT_STEPS="1", MS_STEP_SMOOTH="0", MS_VEHICLE_SUBSTEPS="0")),
+                ("smooth", dict(on, MS_SHORT_STEPS="1", MS_VEHICLE_SUBSTEPS="0")),
                 ("substeps-off", on),
                 ("substeps-log", dict(on, MS_VEHICLE_SUBSTEPS="8", MS_FRAME_TIME_LOG="1")),
                 ("substep-uncap", dict(on, MS_VEHICLE_SUBSTEP_UNCAP="1")),
@@ -3218,12 +3229,12 @@ def main():
     clock = [str(executable("native", "clock")), "countdown"]
     invalid_env = dict(env, MS_FRAME_TIME="1")
     fake = [str(executable("native", "fake-clock")), "t1-no-log", str(out / "invalid.stderr")]
-    # MS_VEHICLE_SUBSTEPS throws on a value that is not 0 or 8: the run stops
+    # MS_VEHICLE_SUBSTEPS throws on a value that is not 0, 8 or all: the run stops
     # with the name of the switch.
     for name, value, arguments, message in (
         ("MS_FRAME_TIME", "invalid", clock, "must be 0 or 1"),
         ("MS_FRAME_TIME_LOG", "invalid", fake, "must be 0 or 1"),
-        ("MS_VEHICLE_SUBSTEPS", "7", fake, "must be 0 or 8"),
+        ("MS_VEHICLE_SUBSTEPS", "7", fake, "must be 0, 8 or all"),
         ("MS_DYNAMIC_FPS", "2", fake, "must be 0 or 1"),
         ("MS_VEHICLE_SUBSTEP_UNCAP", "2", fake, "must be 0 or 1"),
     ):
@@ -3347,6 +3358,7 @@ def main():
         "t1-log-read-before-original": (
             "fake-clock",
             "    game_original_application_processing(context);\n"
+            "    chosen_step::current() = {};\n"
             "    vm_write64(mode + kTimeModeStep, savedModeStep);\n"
             "    // Frame pacing at the end of a 1-step frame. Account for the wall time\n"
             "    // spent inside ApplicationProcessing so we wait only the remaining part\n"
@@ -3366,6 +3378,7 @@ def main():
             "    if (log)\n"
             "        logMainTimer(steps, droppedUs);\n"
             "    game_original_application_processing(context);\n"
+            "    chosen_step::current() = {};\n"
             "    vm_write64(mode + kTimeModeStep, savedModeStep);\n"
             "    if (pacing) {\n"
             "        const auto workUs = std::max<std::int64_t>(\n"
@@ -3604,13 +3617,43 @@ def main():
         ),
         "substep-low-bound": (
             "fake-clock",
-            "        if (0.014f < t1 && t1 < 0.028f) {",
-            "        if (0.0167f < t1 && t1 < 0.028f) {",
+            "all ? 0.0f : 0.014f;",
+            "all ? 0.0f : 0.0167f;",
         ),
         "substep-high-bound": (
             "fake-clock",
-            "        if (0.014f < t1 && t1 < 0.028f) {",
-            "        if (0.014f < t1 && t1 < 0.0208f) {",
+            "kSubstepCap : 0.028f;",
+            "kSubstepCap : 0.0208f;",
+        ),
+        "substep-all-low": (
+            "fake-clock",
+            "all ? 0.0f : 0.014f;",
+            "all ? 0.0042f : 0.014f;",
+        ),
+        "substep-all-high": (
+            "fake-clock",
+            "all ? 2.0f * kSubstepCap : 0.028f;",
+            "all ? 1.97f * kSubstepCap : 0.028f;",
+        ),
+        "substep-all-above-the-cap": (
+            "fake-clock",
+            "all ? 2.0f * kSubstepCap : 0.028f;",
+            "all ? 60.0f * kSubstepCap : 0.028f;",
+        ),
+        "short-steps-without-substeps": (
+            "fake-clock",
+            'step_smooth::readSwitch("MS_SHORT_STEPS") ?',
+            'step_smooth::readSwitch("MS_STEP_SMOOTH") ?',
+        ),
+        "substep-all-is-the-window": (
+            "fake-clock",
+            "vehicleSubstepMode() == Substeps::all;",
+            "vehicleSubstepMode() == Substeps::off;",
+        ),
+        "substep-window-is-all": (
+            "fake-clock",
+            "vehicleSubstepMode() == Substeps::all;",
+            "vehicleSubsteps();",
         ),
         "substep-numerator-seven": (
             "fake-clock",
@@ -3621,9 +3664,9 @@ def main():
         # the host. The two rows with the time rate 0.5 tell the two apart.
         "substep-host-frame": (
             "fake-clock",
-            "        if (0.014f < t1 && t1 < 0.028f) {\n"
+            "        if (low < t1 && t1 < high) {\n"
             "            const float forced = 7.5f / (0.5f * t1);",
-            "        if (0.014f < frame && frame < 0.028f) {\n"
+            "        if (low < frame && frame < high) {\n"
             "            const float forced = 7.5f / (0.5f * frame);",
         ),
         "substep-other-elf-constant": (
@@ -3644,16 +3687,8 @@ def main():
         ),
         "dynamic-fps-forgets-substep-word": (
             "fake-clock",
-            "        return mode ? std::strcmp(mode, \"0\") != 0 : dynamicFps();\n"
-            "    }();\n"
-            "    return value;\n"
-            "}\n\n"
-            "// MS_VEHICLE_SUBSTEP_UNCAP=1",
-            "        return mode && std::strcmp(mode, \"0\") != 0;\n"
-            "    }();\n"
-            "    return value;\n"
-            "}\n\n"
-            "// MS_VEHICLE_SUBSTEP_UNCAP=1",
+            ": dynamicFps()                            ? Substeps::window",
+            ": dynamicFps()                            ? Substeps::off",
         ),
         "dynamic-fps-forgets-cap-word": (
             "fake-clock",
@@ -3681,13 +3716,13 @@ def main():
         # The limits of the window are open: 14 ms and 28 ms get the constant of the ELF.
         "substep-window-includes-14-ms": (
             "fake-clock",
-            "if (0.014f < t1 && t1 < 0.028f) {",
-            "if (0.014f <= t1 && t1 < 0.028f) {",
+            "if (low < t1 && t1 < high) {",
+            "if (low <= t1 && t1 < high) {",
         ),
         "substep-window-includes-28-ms": (
             "fake-clock",
-            "if (0.014f < t1 && t1 < 0.028f) {",
-            "if (0.014f < t1 && t1 <= 0.028f) {",
+            "if (low < t1 && t1 < high) {",
+            "if (low < t1 && t1 <= high) {",
         ),
         # A paused frame steps T1 by 0 and stores the words with the time of
         # the host frame. Without the store the words hold the frame before
@@ -3707,6 +3742,15 @@ def main():
             "            (void)frameUs;\n"
             "        }\n",
         ),
+        "smooth-over-grid": ("fake-clock", "const bool smooth = !grid && step_smooth::enabled();",
+                             "const bool smooth = step_smooth::enabled();"),
+        "smooth-steps-in-a-pause": ("fake-clock", "paused ? smoother.hold() : smoother.next(frameUs)",
+                                    "smoother.next(frameUs)"),
+        "smooth-keeps-the-chosen-step": ("fake-clock", "            chosen_step::current() = {};\n", ""),
+        "smooth-keeps-the-step-mode": (
+            "fake-clock",
+            "            vm_write64(mode + kTimeModeStep, savedModeStep);\n            forceMeasuredStep(mode);\n",
+            "            vm_write64(mode + kTimeModeStep, savedModeStep);\n"),
         # An invalid MS_FIXED_STEP turns the fixed step off. With the preset
         # the measured step must stay: the explicit value keeps its priority.
         "invalid-fixed-step-leaves-preset-grid": (

@@ -76,11 +76,14 @@ word at each step of T1 from 14 ms to 28 ms. The design gives the count 8 at
 each of these step times. At a time rate below 1.0 the step of T1 is shorter
 than the frame of the host. The switch is off by default and is experimental.
 A run shows that the count is not fixed at 8 and that the frame time is higher
-(see the measured result under "Dynamic FPS preset"). Two limits:
+(see the measured result under "Dynamic FPS preset"). The value `all` does the
+same without the lower limit of 14 ms; the count sets the share of the wheel
+forces that reaches the body (`VEHICLE_STEP_RATE.md`, section 2.5). With
+`MS_STEP_SMOOTH=1` the step is chosen before the frame, so the multiplier and the
+step belong together. Two limits:
 
-- The per-call accumulators `upTorque` and `d` of `calculateForce` run at
-  `2 x FPS` at each step time. At a 16.667 ms step they run at twice the
-  console rate.
+- The per-call value `d` of `calculateForce` runs at `2 x FPS` at each step time.
+  (`upTorque` is no accumulator: each call writes it new.)
 - The physics work of that step doubles: 8 sub-steps in place of 4.
 
 
@@ -147,6 +150,6 @@ open.
 | Change | Option | Default | Files |
 |---|---|---|---|
 | Fixed simulation step with accumulator (pause reset, frame pacing at the end of a frame with one step) for main timer T1 (`GlobalVars + 0x50`) and the five per-frame ticker words; two grids: 1/60 s (cap 4 steps) and 1/240 s (cap 12 steps, no pacing) | `MS_FIXED_STEP` (`0`, `1`, `60` or `240`) | `0` (off; measured step default) | `src/motorstorm/frame_time.cpp`, `scripts/fixtures/frame_time_fixture.cpp`, `scripts/check_frame_time.py` |
-| Vehicle sub-step count of the console at each step of T1 from 14 ms to 28 ms (experimental): the wrapper stores the multiplier in GOT `0xE915B8` | `MS_VEHICLE_SUBSTEPS` (`0` or `8`), launcher `--vehicle-substeps 8` | `0` (off) | `src/motorstorm/frame_time.cpp`, `scripts/fixtures/frame_time_fixture.cpp`, `scripts/check_frame_time.py`, `scripts/run.py` |
+| Vehicle sub-step count of the console at each step of T1 from 14 ms to 28 ms (experimental): the wrapper stores the multiplier in GOT `0xE915B8` | `MS_VEHICLE_SUBSTEPS` (`0`, `8`, or `all` for each step up to 33.4 ms), launcher `--vehicle-substeps 8` | `0` (off) | `src/motorstorm/frame_time.cpp`, `scripts/fixtures/frame_time_fixture.cpp`, `scripts/check_frame_time.py`, `scripts/run.py` |
 | Dynamic FPS preset: selects the 240 Hz grid, vehicle sub-step mode 8 and vehicle sub-step uncap unless overridden | `MS_DYNAMIC_FPS` (`0` or `1`), launcher `--dynamic-fps 1` | `0` (off) | `src/motorstorm/frame_time.cpp`, `scripts/fixtures/frame_time_fixture.cpp`, `scripts/check_frame_time.py`, `scripts/run.py` |
 | Vehicle sub-step uncap below 30 FPS: stores `+inf` (`0x7F800000`) in GOT `0xE915B0` once | `MS_VEHICLE_SUBSTEP_UNCAP` (`0` or `1`), launcher `--vehicle-substep-uncap 1` | `0` (off) | `src/motorstorm/frame_time.cpp`, `scripts/fixtures/frame_time_fixture.cpp`, `scripts/check_frame_time.py`, `scripts/run.py` |

@@ -207,7 +207,9 @@ function(motorstorm_configure_world_transforms target)
         list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/menu_boot.cpp")
     endif()
     if(PORT_NATIVE_FRAME_TIME)
-        list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/frame_time.cpp")
+        list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/frame_time.cpp"
+            "${MOTORSTORM_NATIVE_SOURCE_DIR}/short_steps.cpp"
+            "${MOTORSTORM_NATIVE_SOURCE_DIR}/chosen_step.cpp")
     endif()
     if(PORT_QUEUE_CALL_OBSERVATION)
         list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/job_queue_lifecycle.cpp")
