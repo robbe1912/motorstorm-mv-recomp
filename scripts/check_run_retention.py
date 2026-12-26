@@ -1,4 +1,5 @@
 """Authored retention safety checks; never touches real runs."""
+import datetime
 import hashlib
 import json
 import os
@@ -223,6 +224,28 @@ class RetentionTests(unittest.TestCase):
                     link.rmdir()
                 else:
                     link.unlink()
+
+
+class RunDirectoryTests(unittest.TestCase):
+    """Two launches can read the same tick of the clock."""
+    def test_same_tick_takes_the_next_name(self):
+        tick = datetime.datetime(2026, 1, 2, 3, 4, 5, 678901, tzinfo=datetime.timezone.utc)
+        times = [tick, tick, tick, tick + datetime.timedelta(microseconds=1)]
+        with tempfile.TemporaryDirectory() as tmp:
+            parent = Path(tmp) / 'temp/runs'
+            first = native_launcher.new_run_directory(parent, lambda: times.pop(0))
+            second = native_launcher.new_run_directory(parent, lambda: times.pop(0))
+            self.assertEqual(first.name, '20260102T030405.678901Z')
+            self.assertEqual(second.name, '20260102T030405.678902Z')
+            self.assertEqual(times, [])
+            self.assertEqual(len(list(parent.iterdir())), 2)
+
+    def test_a_clock_that_stands_ends_with_a_message(self):
+        tick = datetime.datetime(2026, 1, 2, tzinfo=datetime.timezone.utc)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(native_launcher.time, 'sleep'):
+            native_launcher.new_run_directory(Path(tmp), lambda: tick)
+            with self.assertRaisesRegex(SystemExit, 'No free run directory'):
+                native_launcher.new_run_directory(Path(tmp), lambda: tick)
 
 
 if __name__ == '__main__':

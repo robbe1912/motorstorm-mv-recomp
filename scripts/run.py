@@ -306,7 +306,7 @@ def main():
     automatic(ROOT, args.menu_replay)
     if psutil.disk_usage(str(ROOT)).free < 16*1024**3:
         raise SystemExit('Insufficient free disk space: need at least 16 GiB before native startup')
-    out=ROOT/'temp/runs'/datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%S.%fZ'); out.mkdir(parents=True)
+    out=new_run_directory(ROOT/'temp/runs')
     env=dict(os.environ)
     env['MS_NATIVE_PCM_CUBIC']=args.native_pcm_cubic
     env['MS_NATIVE_PARTICLE_THRESHOLDS']=args.native_particle_thresholds
@@ -642,5 +642,18 @@ def main():
         (out/'final.json').write_text(json.dumps(record,indent=2));print('Closed:',reason,flush=True)
         from prune_latest_runs import automatic as trim_latest
         trim_latest(ROOT)
+
+def new_run_directory(parent, now=lambda: datetime.datetime.now(datetime.timezone.utc)):
+    """Make the directory of this run, named after the UTC time. Two launches
+    can read the same tick of the clock: the later one takes the next tick."""
+    for _ in range(1000):
+        out=parent/now().strftime('%Y%m%dT%H%M%S.%fZ')
+        try:
+            out.mkdir(parents=True)
+            return out
+        except FileExistsError:
+            time.sleep(0.001)
+    raise SystemExit(f'No free run directory under {parent}; no process launched')
+
 
 if __name__=='__main__':main()
