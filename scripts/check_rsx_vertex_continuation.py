@@ -69,6 +69,16 @@ def unit(backend, baseline=None):
     return '\n\n'.join(parts)
 
 
+BRUSH_MUTANTS = [
+    ('if (at->bytes && at->key == key) {', 'if (i == 0 && at->bytes && at->key == key) {'),
+    ('if (at->used < b->used) b = at;', 'if (at->used > b->used) b = at;'),
+    ('if (!held || b->frame != frame) {', 'if (!held) {'),
+    ('b->raw_bytes != raw_bytes || memcmp(b->raw, guest, raw_bytes)', 'b->raw_bytes != raw_bytes'),
+    ('memcmp(b->raw, guest, raw_bytes)', 'memcmp(b->raw, guest, raw_bytes - 1)'),
+    ('    b->used = ++s_deform_brush_draws;\n', ''),
+]
+
+
 def deform_unit(backend, deform):
     record_start = backend.index('typedef struct {\n    u32 vb_byte_offset;')
     record_end = backend.index('} D3D12DrawRecord;', record_start) + len('} D3D12DrawRecord;')
@@ -209,6 +219,18 @@ def main():
         print('FAIL deform-continuation', deform_row['stdout'], deform_row['stderr'])
     else:
         print(deform_row['stdout'].strip())
+    # Each mutant of the brush cache must fail the brush cases.
+    report['brush_mutants'] = []
+    for index, (old, new) in enumerate(BRUSH_MUTANTS):
+        if deform_src.count(old) != 1:
+            raise SystemExit(f'brush mutant {index}: the text is not in the source once: {old}')
+        mutant_exe = build(f'deform-brush-mutant-{index}', deform_unit(backend, deform_src.replace(old, new)),
+                           extra_sources=(VIDEO / 'rsx_texture_layout.c',))
+        row = run(mutant_exe, [])
+        report['brush_mutants'].append({'old': old, 'new': new, **row})
+        if not row['returncode'] or 'FAIL brush cache' not in row['stderr']:
+            raise SystemExit(f'brush mutant {index} passed the brush cases: {old} -> {new}')
+    print(f'PASS: {len(BRUSH_MUTANTS)} brush cache mutants rejected')
     if args.baseline:
         baseline = args.baseline.read_text(encoding='utf-8').replace('\r\n', '\n')
         report['baseline_sha256'] = hashlib.sha256(args.baseline.read_bytes()).hexdigest()

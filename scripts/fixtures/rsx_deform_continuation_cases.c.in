@@ -400,6 +400,61 @@ static int verify_split(const char* mode, const char* label, const u32* splits, 
     return 0;
 }
 
+static void brush_texture(rsx_texture_state* t, u32 slot, u8 fill)
+{
+    u8 texels[DEFORM_BRUSH_W * DEFORM_BRUSH_H];
+    memset(texels, fill, sizeof texels);
+    *t = state.textures[1];
+    t->offset = DEFORM_BRUSH_OFF + 0x1000u * (slot + 1u);
+    guest_write(cellGcmResolveLocated(1, t->offset), texels, sizeof texels);
+}
+
+#define BRUSH_CHECK(ok, text) \
+    do { if (!(ok)) { fprintf(stderr, "FAIL brush cache: %s\n", text); return 1; } } while (0)
+
+/* The painter keeps RSX_DEFORM_BRUSH_MAX decoded brushes and compares each
+ * one with the guest bytes once a frame. */
+static int brush_cases(void)
+{
+    enum { N = RSX_DEFORM_BRUSH_MAX };
+    rsx_texture_state t[N + 1];
+    const u8* bytes[N];
+    const DeformBrush* b;
+    reset_env(0, DEFORM_RT_OFF);
+    for (u32 i = 0; i <= N; i++) brush_texture(&t[i], i, (u8)(10u + i));
+    for (u32 i = 0; i < N; i++) {
+        b = deform_brush_get(&t[i]);
+        BRUSH_CHECK(b && b->bytes[0] == 10u + i && b->bytes[255] == 10u + i, "decoded bytes");
+        bytes[i] = b->bytes;
+        for (u32 j = 0; j < i; j++) BRUSH_CHECK(bytes[j] != b->bytes, "each brush has its own bytes");
+    }
+    for (u32 round = 0; round < 3u; round++) {   /* the third round is in the next frame */
+        if (round == 2u) s_d3d.frame_count++;
+        for (u32 n = 0; n < N; n++) {
+            const u32 i = round ? n : N - 1u - n;   /* the first round goes backwards */
+            b = deform_brush_get(&t[i]);
+            BRUSH_CHECK(b && b->bytes == bytes[i] && b->bytes[0] == 10u + i, "a held brush was decoded again");
+        }
+    }
+    /* Other bytes at the same address, in the last texel only: the next frame takes them. */
+    u8 last = 77;
+    guest_write(cellGcmResolveLocated(1, t[2].offset) + 255u, &last, 1);
+    s_d3d.frame_count++;
+    b = deform_brush_get(&t[2]);
+    BRUSH_CHECK(b && b->bytes[255] == 77u && b->bytes[254] == 12u, "changed guest bytes");
+    /* One more brush takes the slot unused the longest: brush 0, not 1. */
+    for (u32 i = 1; i < N; i++) (void)deform_brush_get(&t[i]);
+    b = deform_brush_get(&t[N]);
+    BRUSH_CHECK(b && b->bytes[0] == 10u + N, "the new brush");
+    for (u32 i = 1; i < N; i++) {
+        b = deform_brush_get(&t[i]);
+        BRUSH_CHECK(b && b->bytes[0] == 10u + i && (i == 2u || b->bytes == bytes[i]), "the brushes in use stay");
+    }
+    b = deform_brush_get(&t[0]);
+    BRUSH_CHECK(b && b->bytes[0] == 10u, "brush 0 again");
+    return 0;
+}
+
 int main(void)
 {
     init_brush();
@@ -470,6 +525,8 @@ int main(void)
             return 1;
         cases++;
     }
+
+    if (brush_cases() != 0) return 1;
 
     printf("PASS: deform continuation painter parity (%d cases, changed=%u, mip_changed=%u)\n",
            cases, changed, mip_changed);

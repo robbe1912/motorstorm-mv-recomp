@@ -45,6 +45,8 @@
 #ifndef RSX_DEFORM_CHAIN_MAX
 #define RSX_DEFORM_CHAIN_MAX 64u
 #endif
+/* Decoded brush textures of the painter (deform_brush_get). */
+#define RSX_DEFORM_BRUSH_MAX 8u
 /* Upper bound of one fragment program in guest memory (VP_FP_UCODE_MAX). */
 #define RSX_DEFORM_FP_UCODE_MAX 16384u
 
@@ -680,7 +682,7 @@ typedef struct RsxDeformSurface {
     /* RSX_DEFORM_DUMP. Renderer thread only. */
     struct DeformPaint* paints;   /* the painted texels since the last compare */
     u32        paint_n, paint_cap;
-    u64        dumped_key[2];     /* brush cache keys written to the dump      */
+    u64        dumped_key[RSX_DEFORM_BRUSH_MAX]; /* brush cache keys written to the dump      */
     u32        programs[8];
     u32        program_count;
     int        noted_state;
@@ -968,11 +970,29 @@ typedef struct {
     u64 key;             /* the texture words the brush was decoded from             */
     u32 width, height;
     u8* bytes;           /* width * height bytes: blue of each texel, as B8 is stored */
+    u8* raw;             /* the guest bytes that were decoded, in the same block      */
+    size_t raw_bytes;
+    u64 frame;           /* the frame that compared raw with the guest bytes          */
+    u64 used;            /* the draw that used the brush last                         */
     u32 wrap_s, wrap_t;  /* address mode: 1 wrap, 2 mirror, 3 clamp, 4 border, 6 once */
     int linear;
 } DeformBrush;
 
-static DeformBrush s_deform_brush[2];
+/* The cars of one frame paint with several brushes in turn, so each one keeps
+ * its decoded bytes. RSX_DEFORM_BRUSHES=<1..8> (default 8) sets how many. */
+static DeformBrush s_deform_brush[RSX_DEFORM_BRUSH_MAX];
+static u64 s_deform_brush_draws;
+
+static u32 deform_brush_slots(void)
+{
+    static u32 slots;
+    if (!slots) {
+        const char* text = getenv("RSX_DEFORM_BRUSHES");
+        slots = text && text[0] >= '1' && text[0] <= '8' && !text[1] ? (u32)(text[0] - '0')
+                                                                    : RSX_DEFORM_BRUSH_MAX;
+    }
+    return slots;
+}
 
 static u64 deform_brush_key(const rsx_texture_state* t)
 {
@@ -1039,35 +1059,55 @@ static u32 deform_brush_sample(const DeformBrush* b, float u, float v)
 }
 
 /* Renderer thread. The decoded base level of the brush texture, or 0 when
- * the painter cannot sample it. */
+ * the painter cannot sample it. The first use in a frame compares the guest
+ * bytes with those the brush was decoded from: another track can put another
+ * texture at the same address. A new brush takes the slot unused the longest. */
 static const DeformBrush* deform_brush_get(const rsx_texture_state* t)
 {
     extern u32 cellGcmResolveLocated(int local, u32 offset);
     u32 format = (t->format >> 8) & 0xFFu;
     u32 width = (t->image_rect >> 16) & 0xFFFFu, height = t->image_rect & 0xFFFFu;
     if (!width || !height || (t->format & 4u)) return NULL;      /* none, or a cube */
-    u64 key = deform_brush_key(t);
+    const u64 key = deform_brush_key(t), frame = s_d3d.frame_count;
+    const u32 slots = deform_brush_slots();
     DeformBrush* b = &s_deform_brush[0];
-    if (s_deform_brush[1].key == key) b = &s_deform_brush[1];
-    else if (b->key != key) {
+    for (u32 i = 0; i < slots; i++) {
+        DeformBrush* at = &s_deform_brush[i];
+        if (at->bytes && at->key == key) {
+            b = at;
+            break;
+        }
+        if (at->used < b->used) b = at;
+    }
+    const int held = b->bytes && b->key == key;
+    if (!held || b->frame != frame) {
         rsx_tex_layout layout;
         rsx_texture_layout_pitched(format, width, height, t->control3 & 0xFFFFFu, &layout);
         if (layout.compressed || layout.bytes_per_texel != 1 || layout.dst_bytes_per_texel != 1) return NULL;
-        u32 address = cellGcmResolveLocated((t->format & 3u) == 1u, t->offset);
-        u8* bytes = (u8*)malloc((size_t)width * height);
-        if (!bytes) return NULL;
-        memset(bytes, 0, (size_t)width * height);
-        rsx_texture_decode(bytes, width, vm_base + address, width, height, &layout,
-                           rsx_texture_argb_is_rgba());
-        free(b->bytes);
-        b->bytes = bytes;
-        b->key = key;
-        b->width = width;
-        b->height = height;
-        b->wrap_s = t->address & 15u;
-        b->wrap_t = (t->address >> 8) & 15u;
-        b->linear = ((t->filter >> 16) & 7u) == 2u;   /* the stamps minify the brush */
+        const u8* guest = vm_base + cellGcmResolveLocated((t->format & 3u) == 1u, t->offset);
+        const size_t texels = (size_t)width * height;
+        const size_t raw_bytes = (size_t)layout.row_bytes * (height - 1u) + width;
+        if (!held || b->raw_bytes != raw_bytes || memcmp(b->raw, guest, raw_bytes)) {
+            u8* bytes = (u8*)malloc(texels + raw_bytes);
+            if (!bytes) return NULL;
+            memset(bytes, 0, texels);
+            memcpy(bytes + texels, guest, raw_bytes);
+            rsx_texture_decode(bytes, width, bytes + texels, width, height, &layout,
+                               rsx_texture_argb_is_rgba());
+            free(b->bytes);
+            b->bytes = bytes;
+            b->raw = bytes + texels;
+            b->raw_bytes = raw_bytes;
+            b->key = key;
+            b->width = width;
+            b->height = height;
+            b->wrap_s = t->address & 15u;
+            b->wrap_t = (t->address >> 8) & 15u;
+            b->linear = ((t->filter >> 16) & 7u) == 2u;   /* the stamps minify the brush */
+        }
+        b->frame = frame;
     }
+    b->used = ++s_deform_brush_draws;
     return b;
 }
 
@@ -1540,13 +1580,13 @@ static void deform_dump_edges(RsxDeformSurface* s)
 static void deform_dump_frame(RsxDeformSurface* s, u64 frame)
 {
     FILE* f = s_deform_dump_file;
-    for (int slot = 0; slot < 2; slot++) {
+    for (u32 slot = 0; slot < RSX_DEFORM_BRUSH_MAX; slot++) {
         const DeformBrush* b = &s_deform_brush[slot];
         u32 head[6];
         if (!b->key || b->key == s->dumped_key[slot]) continue;
         s->dumped_key[slot] = b->key;
         head[0] = 0x42;
-        head[1] = (u32)slot;
+        head[1] = slot;
         head[2] = b->width;
         head[3] = b->height;
         head[4] = (u32)b->linear;

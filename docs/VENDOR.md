@@ -779,6 +779,13 @@ no copy of the surface and no wait for a recorded draw. The GPU keeps the
 paint draws. The native depth query of the game takes its four bytes
 through `rsx_deform_sample` in `libs/video/rsx_deform_surface.h`.
 
+The painter keeps the decoded brushes of the last eight textures
+(`RSX_DEFORM_BRUSHES=<1..8>` sets the number; 1 is the old single
+brush). The cars of one frame paint with several brushes in turn, so a
+single brush is decoded again for nearly each draw. The first use in a
+frame compares the guest bytes with those the brush was decoded from.
+`scripts/check_rsx_vertex_continuation.py` covers it.
+
 The deformation level 0 sits at a different offset on each track:
 `00A80500` on the first festival race, `00A7AF80` on Coyote Rage (ticket
 #02, "Judgement Day"). A fixed list leaves the buffer off on the other
