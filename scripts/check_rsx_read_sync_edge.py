@@ -230,7 +230,7 @@ static void step(uint32_t address, uint64_t bytes)
         /* Skipped. The reference skips too, or this is the new case. A skipped
          * bind touches the page before the range only, once. */
         CHECK(calls_p == (inside ? 0u : (first ? 1u : 0u)));
-        if (calls_p) CHECK(page_p == first - 1u && bits_p == PPU_FM_K_READ);
+        if (calls_p) CHECK(page_p == first - 1u && bits_p == (PPU_FM_K_READ | PPU_FM_K_WRITE));
     } else {
         /* Marked again: the reference marks again too, with the same calls. */
         CHECK(mark_r == 1 && calls_p == calls_r);
@@ -272,7 +272,7 @@ int main(int argc, char **argv)
     if (edge_mode) CHECK(edge_skips == 1 && old_skips == 0 && full_marks == 1);   /* the new case */
     else CHECK(edge_skips == 0 && old_skips == 0 && full_marks == 2);
     /* 2. The alias table clears the route bits of the page before the range.
-     *    The next bind sets the read bit again: by the edge hook, or by the mark. */
+     *    The next bind sets the route bits again: by the edge hook, or by the mark. */
     window_end(W0 + 15u, PPU_FM_ALIAS_IDENTITY);
     CHECK(!(ppu_fm_kind[W0 + 15u] & PPU_FM_K_READ));
     step(iso, 4u << 12);
@@ -342,14 +342,14 @@ MEMO_EDGE = ('        && (!first || rsx_read_sync_memo_inside(memo, first - 1u)\
              '            || vm_read_sync_mark_edge(first)))\n')
 EDGE_BODY = ('{\n'
              '    if (!first) return;   /* the runtime does not call the hook for page 0 */\n'
-             '    ppu_fm_page_or(first - 1u, (unsigned char)PPU_FM_K_READ);\n'
+             '    ppu_fm_page_or(first - 1u, (unsigned char)(PPU_FM_K_READ | PPU_FM_K_WRITE));\n'
              '}\n')
 MARK_BODY = ('{\n'
-             '    if (first > 0) ppu_fm_page_or(first - 1u, (unsigned char)PPU_FM_K_READ);\n'
+             '    if (first > 0) ppu_fm_page_or(first - 1u, (unsigned char)(PPU_FM_K_READ | PPU_FM_K_WRITE));\n'
              '    for (unsigned p = first; p <= last; p++)\n'
-             '        ppu_fm_page_or(p, (unsigned char)(PPU_FM_K_READ | PPU_FM_K_SYNC));\n'
+             '        ppu_fm_page_or(p, (unsigned char)(PPU_FM_K_READ | PPU_FM_K_WRITE | PPU_FM_K_SYNC));\n'
              '}\n')
-EDGE_LINE = '    if (first > 0) ppu_fm_page_or(first - 1u, (unsigned char)PPU_FM_K_READ);\n'
+EDGE_LINE = '    if (first > 0) ppu_fm_page_or(first - 1u, (unsigned char)(PPU_FM_K_READ | PPU_FM_K_WRITE));\n'
 
 
 def parts():
@@ -402,7 +402,7 @@ def audit(texts):
 AUDIT_MUTANTS = [
     ('installer-removed', 'loader', INSTALLER, '    vm_read_sync_set_mark_hook(ppu_fm_mark_sync);\n'),
     ('installer-outside-fm4', 'loader', '#if PPU_FM4\n' + INSTALLER, INSTALLER),
-    ('edge-sets-sync', 'edge', '(unsigned char)PPU_FM_K_READ);\n}', '(unsigned char)(PPU_FM_K_READ | PPU_FM_K_SYNC));\n}'),
+    ('edge-sets-sync', 'edge', '(unsigned char)(PPU_FM_K_READ | PPU_FM_K_WRITE));\n}', '(unsigned char)(PPU_FM_K_READ | PPU_FM_K_SYNC));\n}'),
     ('edge-sets-first-page', 'edge', 'ppu_fm_page_or(first - 1u,', 'ppu_fm_page_or(first,'),
     ('mark-loses-the-edge', 'mark', EDGE_LINE, ''),
     ('runtime-without-mark-rule', 'sync_c', RUNTIME, RUNTIME.replace('!s_mark_hook||', '')),
@@ -415,7 +415,7 @@ RUNTIME_MUTANTS = [
     # (name, part, anchor, replacement, mode, failure)
     ('edge-call-removed', 'memo', MEMO_EDGE, MEMO_EDGE.replace('            || vm_read_sync_mark_edge(first)))\n', '))\n'),
      'edge', 'edge_skips == 1 && old_skips == 0 && full_marks == 1'),
-    ('edge-marks-whole-range', 'edge', '    ppu_fm_page_or(first - 1u, (unsigned char)PPU_FM_K_READ);',
+    ('edge-marks-whole-range', 'edge', '    ppu_fm_page_or(first - 1u, (unsigned char)(PPU_FM_K_READ | PPU_FM_K_WRITE));',
      '    production_mark_sync(first, first + 4095u);', 'edge',
      'calls_p == (inside ? 0u : (first ? 1u : 0u))'),
     ('edge-sets-first-page', 'edge', 'ppu_fm_page_or(first - 1u,', 'ppu_fm_page_or(first,', 'edge',

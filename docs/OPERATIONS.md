@@ -1300,6 +1300,15 @@ copies when no recorded surface write waits for submission. The default uses
 the renderer queue. Game-free coverage:
 [check_cpu_surface_fast_read.py](../scripts/check_cpu_surface_fast_read.py).
 
+A guest store to a render target lands the pending GPU bytes of that target
+first, then the store. The game reuses the memory of a race target for other
+data. Before this rule, the first later read of that memory wrote the whole old
+target over the new data. PPU scalar stores and file reads follow the rule. Vector stores (`stvx`),
+`dcbz`, SPU DMA puts and writes of host code through a pointer do not.
+`RSX_CPU_SURFACE_WRITE_SYNC=0` turns the rule off, for a comparison only. The
+first 8 stores that needed a copy print `[CPUSURFACE_WRITE]`. The check above
+covers the rule too.
+
 `--eager-surface-submit 0|1` (default `0`) sets `RSX_CPU_SURFACE_EAGER` to
 MotorStorm's 64x64 HDR exposure target (`02A30480`). The main thread reads it
 once per race frame, 10-20 ms after the renderer records the draws that write

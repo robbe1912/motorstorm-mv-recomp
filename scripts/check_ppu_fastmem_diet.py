@@ -166,6 +166,8 @@ READ_SYNC = r'''
 #include <stdint.h>
 static inline void vm_cpu_read_sync(uint64_t address, unsigned bytes)
 { (void)address; (void)bytes; }
+static inline void vm_cpu_write_sync(uint64_t address, unsigned bytes)
+{ (void)address; (void)bytes; }
 #endif
 '''
 

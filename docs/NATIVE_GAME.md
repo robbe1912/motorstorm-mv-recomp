@@ -746,16 +746,17 @@ to the runtime and to each lifted unit.
 The call site computes `(page byte | ppu_fm_slow) & (read mask or write
 mask)`. A nonzero result sends the access to the out-of-line function.
 That function keeps each exact test: the bounds test with the width of
-the access, the ref-poll compare and `vm_cpu_read_sync` for a read of a
-marked page.
+the access, the ref-poll compare, and for an access of a marked page
+`vm_cpu_read_sync` (a read) or `vm_cpu_write_sync` (a store).
 
 `ppu_fm_arm` fills the page byte at boot. It flags each page that is not
 entirely inside `ppu_vm_size`, and the page before the end. The read sync
 and the alias table are the two writers at run time.
 `vm_read_sync_mark_range` calls the hook
 `ppu_fm_mark_sync` after its marks and after its flag. The hook sets
-`PPU_FM_K_READ | PPU_FM_K_SYNC` on the pages of its range and
-`PPU_FM_K_READ` on the page before the range. Each writer changes the
+`PPU_FM_K_READ | PPU_FM_K_WRITE | PPU_FM_K_SYNC` on the pages of its range
+and `PPU_FM_K_READ | PPU_FM_K_WRITE` on the page before the range. Each
+writer changes the
 byte with one atomic operation.
 
 Move 2 puts the answer of the alias window into the page byte. The bit

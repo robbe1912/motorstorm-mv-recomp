@@ -23,6 +23,13 @@ TAIL = ("cpu_surface_bind", "cpu_surface_written", "cpu_surface_retire")
 RECHECK = "if(cpu_surface_view_load(&v->sequence)!=sequence)return CPU_SURFACE_VIEW_CHANGING;"
 CALL = "if(cpu_surface_fast_request(address,bytes,client_thread))return;"
 SWITCH = "const char *fast=getenv(\"RSX_CPU_SURFACE_FAST\");s_cpu_surface_fast=fast&&fast[0]=='1'&&!fast[1];"
+STORE_SWITCH = "s_cpu_surface_write_sync=!(write_sync&&write_sync[0]=='0'&&!write_sync[1]);"
+STORE_INSTALL = "    if(s_cpu_surface_write_sync)vm_write_sync_set_handler(cpu_surface_write_request,NULL);\n"
+STORE_ROUTE = "    if(write){if(cpu_surface_write_clear(address,bytes))return;}\n"
+STORE_SCAN = "        if(state!=CPU_SURFACE_VIEW_CLEAR && state!=CPU_SURFACE_VIEW_READY)return 0;\n"
+STORE_RANGE = "        if(address>=stop || (u64)address+bytes<=first)continue;\n"
+STORE_COPY = "            address,bytes,r->cpu_address,r->off,r->cpu_pitch,r->w,r->h,(unsigned long long)r->gpu_generation);\n        cpu_surface_copy(r);\n"
+STORE_RECORDED = "        if((recorded&1) || cpu_surface_pending_overlaps(address,bytes) || "
 NOTE = "            if(!cpu_surface_view_load(&v->noted))cpu_surface_view_store(&v->noted,1);\n"
 REFRESH_NOTE = "if(view && cpu_surface_view_exchange(&view->noted,0))e->wanted=1;"
 REFRESH_VIEW = "        CpuSurfaceView *view=r?cpu_surface_view_entry(cpu_surface_view_index(r)):NULL;\n"
@@ -58,6 +65,21 @@ def wiring(source, region, request, init, backend):
     ), "the renderer thread keeps its direct path; a client thread tries the fast path before it queues"
     assert init.count(SWITCH) == 1, "only RSX_CPU_SURFACE_FAST=1 enables caller-side reads"
     assert init.count("vm_read_sync_set_handler(cpu_surface_request,NULL);") == 1, "one coherent read handler"
+    # The store side: its own handler, its own scan, and no wait of a recording renderer.
+    assert init.count(STORE_SWITCH) == 1, "only RSX_CPU_SURFACE_WRITE_SYNC=0 turns the store rule off"
+    assert init.count(STORE_INSTALL) == 1 and source.count("vm_write_sync_set_handler(NULL,NULL);") == 1, (
+        "one store handler, installed after the switch and removed at shutdown"
+    )
+    assert request.count(STORE_ROUTE) == 1 and request.count("request.write=write;") == 1, (
+        "a store that is not clear queues as a store"
+    )
+    assert function(source, "cpu_surface_service").count("else if(request->write)cpu_surface_write(") == 1, (
+        "the renderer serves a queued store as a store"
+    )
+    body = function(source, "cpu_surface_write_request")
+    assert body.index("if(s_cpu_surface_recording && ") < body.index("cpu_surface_request(address,bytes,&store);"), (
+        "a store of the recording renderer does not wait for its own batch"
+    )
     assert region.count(RECHECK) == 1, "a client uses a view only when its sequence number did not change"
     assert region.count(PENDING_RECHECK) == 1, (
         "a client reads the recorded targets only between two steps of their sequence number"
@@ -111,6 +133,11 @@ def record_failure(run):
 
 # (name, where, [(before, after), ...])
 MUTANTS = [
+    ("store-copies-nothing", "region", [(STORE_COPY, STORE_COPY.replace("        cpu_surface_copy(r);\n", ""))]),
+    ("store-copies-every-surface", "region", [(STORE_RANGE, "        if(stop<first)continue;\n")]),
+    ("store-ignores-a-pending-surface", "region", [(STORE_SCAN + "    }\n    return cpu_surface_view_load", "        (void)state;\n    }\n    return cpu_surface_view_load")]),
+    ("store-ignores-recorded-draws", "region", [(STORE_RECORDED, "        if((recorded&1) || ")]),
+    ("views-off-without-the-fast-read", "region", [(" && !s_cpu_surface_stale_count && !s_cpu_surface_write_sync)return;", " && !s_cpu_surface_stale_count)return;")]),
     ("serves-superseded-generation", "region",
      [("return ready?CPU_SURFACE_VIEW_READY:CPU_SURFACE_VIEW_PENDING;", "return ready?CPU_SURFACE_VIEW_READY:CPU_SURFACE_VIEW_READY;")]),
     ("serves-during-update", "region",
@@ -187,6 +214,8 @@ WIRING_MUTANTS = [
     ("copy-publishes-before-pack", {"region": lambda text: in_function(
         text, "cpu_surface_copy", "    D3D12_RANGE range={0,(SIZE_T)bytes};void *mapped=NULL;\n",
         "    cpu_surface_view_update(r);\n    D3D12_RANGE range={0,(SIZE_T)bytes};void *mapped=NULL;\n")}),
+    ("store-handler-missing", {"init": lambda text: text.replace(STORE_INSTALL, "")}),
+    ("store-queues-as-a-read", {"request": lambda text: text.replace("request.write=write;", "")}),
     ("pending-change-served", {"region": lambda text: text.replace(PENDING_RECHECK, "")}),
 ]
 

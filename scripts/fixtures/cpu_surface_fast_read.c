@@ -250,6 +250,70 @@ static void stress(void) {
          (unsigned long long)atomic_load(&stress_probes[CPU_SURFACE_VIEW_CLEAR]),
          (unsigned long long)atomic_load(&stress_probes[CPU_SURFACE_VIEW_CHANGING]));
 }
+/* The guest reuses the memory of a surface that the GPU wrote and no CPU read
+ * copied: the case of a freed render target. */
+static void stores(void) {
+  const u32 at = 0x1020;
+  s_cpu_surface_fast = 0; /* the stores need the views without the fast read */
+  s_cpu_surface_write_sync = 1;
+  boot("");
+  cpu_surface_retire(&s_d3d.off_rt[0]);
+  OffRT *r = bind_surface(0, 0x1F00, 0x1000);
+  REQUIRE(cpu_surface_write_clear(at, 4), "a store of a surface without a GPU write is clear");
+  write(r, 0x66, 0);
+  EXPECT_STATE(0, at, 4, CPU_SURFACE_VIEW_PENDING);
+  REQUIRE(!cpu_surface_write_clear(at, 4), "a store of a pending surface waits");
+  REQUIRE(!cpu_surface_write_clear(0x0FFC, 8), "a store that ends in a pending surface waits");
+  REQUIRE(cpu_surface_write_clear(0x0FFC, 4), "a store below a pending surface is clear");
+  REQUIRE(cpu_surface_write_clear(0x1040, 4), "a store above a pending surface is clear");
+  /* A store beside the surface leaves it pending. */
+  cpu_surface_write(0x1040, 4);
+  cpu_surface_write(0x0FFC, 4);
+  REQUIRE(r->cpu_generation != r->gpu_generation, "a store beside a surface copies nothing");
+  /* The store: the GPU bytes land, then the guest writes. */
+  u64 noted = cpu_surface_view_load(&cpu_surface_view_entry(0)->noted);
+  cpu_surface_write(at, 4);
+  REQUIRE(vm_base[at] == 0x66 && vm_base[0x1000] == 0x66, "the pending bytes land before the store");
+  REQUIRE(cpu_surface_view_load(&cpu_surface_view_entry(0)->noted) == noted, "a store asks for no prefetch");
+  memset(vm_base + at, 0xEE, 4);
+  REQUIRE(cpu_surface_write_clear(at + 4, 4), "the next store of the surface is clear");
+  serve(at, 4);
+  REQUIRE(vm_base[at] == 0xEE && vm_base[at + 3] == 0xEE && vm_base[at + 4] == 0x66,
+          "a later read keeps the stored bytes");
+  /* A recorded draw that targets the surface, a view that changes, and an
+   * incomplete table: each makes the store wait. */
+  cpu_surface_pending_add(0x1000, 32, 2);
+  REQUIRE(!cpu_surface_write_clear(at, 4), "a store waits for a recorded draw to its surface");
+  REQUIRE(cpu_surface_write_clear(0x8000, 4), "a store beside the recorded targets is clear");
+  cpu_surface_batch_submitted();
+  u64 state = cpu_surface_view_load(&s_cpu_surface_view_state);
+  cpu_surface_view_store(&s_cpu_surface_view_state, state | CPU_SURFACE_VIEW_UPDATING);
+  REQUIRE(!cpu_surface_write_clear(at, 4), "a store waits while the renderer changes the views");
+  cpu_surface_view_store(&s_cpu_surface_view_state, state | CPU_SURFACE_VIEW_INCOMPLETE);
+  REQUIRE(!cpu_surface_write_clear(at, 4), "a store waits when a surface has no view");
+  cpu_surface_view_store(&s_cpu_surface_view_state, state);
+  /* Retirement writes nothing over a store, and a store of the memory of a
+   * retired surface does not wait although its pages stay marked. */
+  write(r, 0x77, 0);
+  cpu_surface_write(at, 4);
+  memset(vm_base + at, 0xDD, 4);
+  cpu_surface_retire(r);
+  REQUIRE(vm_base[at] == 0xDD && vm_base[at + 4] == 0x77, "retirement keeps the stored bytes");
+  REQUIRE(vm_read_sync_page(at >> 12) == 1 && cpu_surface_write_clear(at, 4),
+          "a store of reused memory does not wait");
+  /* Control: without the store rule, the next read takes the stored bytes away. */
+  r = bind_surface(0, 0x1F00, 0x1000);
+  write(r, 0x88, 0);
+  memset(vm_base + at, 0xCC, 4);
+  serve(at, 4);
+  REQUIRE(vm_base[at] == 0x88, "control: an unordered store is lost");
+  s_cpu_surface_write_sync = 0;
+  s_cpu_surface_fast = 1;
+  cpu_surface_retire(r);
+  boot("1F00");
+  r = bind_surface(0, 0x1F00, 0x1000);
+  EXPECT_STATE(0, at, 4, CPU_SURFACE_VIEW_READY);
+}
 int main(void) {
 #ifdef _WIN32
   _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
@@ -431,7 +495,11 @@ int main(void) {
   client_served(inside, 4, "a surface after a second growth");
   REQUIRE(!cpu_surface_view_slot(70000) && view_count() == 128, "no view beyond the entry limit");
 
-  /* D. The invariant on two threads. */
+  /* D. Stores. The pending bytes of a surface land before a store of its
+   * range, so no later read packs the surface over the stored bytes. */
+  stores();
+
+  /* E. The invariant on two threads. */
   stress();
   puts("PASS: fast CPU surface read serves current bytes only, queues every other read, notes the prefetch");
   return 0;
