@@ -666,6 +666,75 @@ Facts:
 | `SPURS_LANES=8` (eight host lanes) | Trial branch, exe `a451456ce173` and `8862ab5ee11b` | Two runs. The ride did not start: 745 frames at p50 1.70 ms, and 2493 frames with `menu replay failed: Input receipt missing`. Cause: not determined. |
 | `SPURS_LANE_CAP=5` (at most 5 lanes for one workload) | Trial branch, exe `99992aa81ce6` | Three pairs. p50 21.64 ms off against 21.18 ms on, Welch t -0.51. No change. |
 
+### 9.5 Launch preset against the measured set (2026-12-13)
+
+Chain `w7pr`. Frame time is `dt_ms` of `frames.csv`. Valid runs only: one
+run of arm `pr2` did not observe the menu replay target, and the reader
+excludes it. Arm `pr0` is `--preset race` of the launcher at the time of
+the chain. That preset held no RSX switch. Arm `pr2` is `--preset race`
+plus the switch group `RSX` of the chain. That group holds
+`--rsx-switch RSX_DEFORM_TARGETS=00A80500`,
+`--rsx-switch RSX_DEFORM_BUFFER=1` and `--rsx-switch RSX_VP_COMPACT=1`.
+Arm `pr1` is the full set of the chain. Exe `f9b3fdaa8e2c`, build
+`w6-main`, commit `87823f20`.
+
+| Window | Arm | Runs | p50 ms (sd) | p90 ms | Mean ms | Frames over 33 ms |
+|---|---|---:|---:|---:|---:|---:|
+| Last 1800 frames | `pr0` | 3 | 35.35 (1.33) | 41.97 | 34.37 | 64.39 % |
+| Last 1800 frames | `pr1` | 3 | 21.47 (1.78) | 27.96 | 22.12 | 3.17 % |
+| Last 1800 frames | `pr2` | 2 | 19.73 (0.62) | 27.50 | 20.91 | 4.39 % |
+| Ride | `pr0` | 3 | 33.42 (0.99) | 41.93 | 32.78 | 51.82 % |
+| Ride | `pr1` | 3 | 21.28 (0.92) | 30.44 | 22.73 | 6.20 % |
+| Ride | `pr2` | 2 | 20.24 (0.12) | 27.58 | 21.70 | 4.62 % |
+| Race scene | `pr0` | 3 | 31.51 (0.57) | 42.74 | 34.01 | 41.84 % |
+| Race scene | `pr1` | 3 | 23.76 (1.24) | 33.33 | 25.60 | 11.56 % |
+| Race scene | `pr2` | 2 | 22.20 (0.16) | 31.39 | 24.25 | 8.52 % |
+| Ride without the death cam | `pr0` | 3 | 32.64 (0.20) | 42.59 | 32.61 | 47.63 % |
+| Ride without the death cam | `pr1` | 3 | 21.88 (1.09) | 29.17 | 23.53 | 5.65 % |
+| Ride without the death cam | `pr2` | 2 | 20.89 (0.02) | 27.47 | 22.41 | 4.32 % |
+
+Delta of the last 1800 frames against `pr0`: `pr1` p50 -13.88 ms (Welch t
+-10.83), mean -12.25 ms (t -8.89); `pr2` p50 -15.61 ms (t -17.73), mean
+-13.45 ms (t -10.56).
+
+| Arm | Run ids under `temp/runs/` |
+|---|---|
+| `pr0` | `20261213T070209.020399Z`, `20261213T071011.012215Z`, `20261213T071918.806389Z` |
+| `pr1` | `20261213T070741.209113Z`, `20261213T071515.832634Z`, `20261213T072433.637464Z` |
+| `pr2` | `20261213T071241.180635Z`, `20261213T072159.233857Z` |
+
+Excluded: `20261213T070440.866637Z` of arm `pr2`. The run did not observe
+the menu replay target and ended by the duration limit at 171 s.
+
+Facts:
+
+- The launch preset held no RSX switch. `--preset race` now appends the
+  three switches; see `docs/OPERATIONS.md`.
+- Arm `pr2` lacks three options of the full set: `--cpu-surface-stale
+  02A30480`, `--rsx-switch RSX_NO_BATCH_RETIRE=1` and `--spu-inplace-merge
+  1`. Chain `w7lo` measures those three options below.
+- Limit: arm `pr2` has 2 runs; the other arms have 3 runs.
+
+Chain `w7lo` (2026-12-13, `ab_logs/chain_w7_args_lo_clean.log` in the
+private work log) removes each of the three omitted options from the full
+chain set. Method: exe `f9b3fdaa8e2c` of `build/w6-main`, commit
+`87823f20`, valid runs only, window last 1800 frames, `dt_ms` of
+`frames.csv`. Four runs with a perturbed window are
+excluded (`lo21`, `lo31`, `lo41`, `lo51`); `lo12` is replaced by `lo15`.
+One run of `lo4` did not observe the menu replay target and is excluded.
+
+| Arm | Without | n | p50 ms (sd) | p90 ms | mean ms (sd) | over 33 ms (sd) | p50 delta, t | mean delta, t |
+|---|---|---:|---|---:|---|---|---|---|
+| `lo1` | nothing (full set) | 4 | 18.88 (1.13) | 31.48 | 20.84 (0.22) | 7.69 % (3.04) | 0 | 0 |
+| `lo2` | `--cpu-surface-stale 02A30480` | 3 | 19.22 (0.32) | 24.98 | 20.18 (0.36) | 3.24 % (2.20) | +0.34, +0.58 | -0.66, -2.80 |
+| `lo3` | `--rsx-switch RSX_NO_BATCH_RETIRE=1` | 3 | 19.29 (0.63) | 24.53 | 20.32 (0.73) | 3.63 % (1.06) | +0.42, +0.62 | -0.52, -1.19 |
+| `lo4` | `--spu-inplace-merge 1` | 2 | 19.08 (0.54) | 25.34 | 20.02 (0.95) | 4.86 % (2.95) | +0.21, +0.31 | -0.82, -1.21 |
+| `lo5` | all three | 3 | 18.93 (0.41) | 25.21 | 20.10 (0.57) | 4.04 % (2.52) | +0.05, +0.08 | -0.75, -2.15 |
+
+The p50 deltas are inside the noise: +0.05 to +0.42 ms, Welch t +0.08 to +0.62.
+The mean deltas favor the arm without the option: -0.52 to -0.82 ms, Welch t
+-1.19 to -2.80. The preset does not need the three options for the p50.
+
 ## 10. Frame limit
 
 `--fps-limit N` (PR 483) holds the present of each frame until `1 / N` s
