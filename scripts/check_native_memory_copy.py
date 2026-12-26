@@ -257,12 +257,12 @@ REGISTRATION_MUTANTS = (
 # Each mutant changes one rule of the adapter. A rewrite keeps the code free of
 # constant conditions, so each mutant builds on each compiler.
 ADAPTER_MUTANTS = {
-    "overlap ignores the destination end": [
-        ("static_cast<std::uint64_t>(src) < static_cast<std::uint64_t>(dst) + length)",
-         "static_cast<std::uint64_t>(src) < static_cast<std::uint64_t>(dst) + length * 0ull)")],
-    "overlap ignores the source end": [
-        ("static_cast<std::uint64_t>(dst) < static_cast<std::uint64_t>(src) + length",
-         "static_cast<std::uint64_t>(dst) < static_cast<std::uint64_t>(src) + length * 0ull")],
+    # The admission of the two ranges.
+    "overlap in host memory ignored": [
+        ("            if (reason == Reject::None && overlaps(from, to)) reason = Reject::Other;\n", "")],
+    "store range may change the page answer": [
+        ("            if (shift != rule && page != first) return Reject::Other;\n", "")],
+    "page answer test on the source": [("        if (store && allow_alias) {", "        if (allow_alias) {")],
     "no destination wrap test": [
         ("static_cast<std::uint64_t>(dst) + length <= 0x100000000ull",
          "static_cast<std::uint64_t>(dst) + (length & 0xFFull) <= 0x100000000ull")],
@@ -270,35 +270,90 @@ ADAPTER_MUTANTS = {
         ("static_cast<std::uint64_t>(src) + length <= 0x100000000ull",
          "static_cast<std::uint64_t>(src) + (length & 0xFFull) <= 0x100000000ull")],
     "page test skipped": [
-        ("        if (ppu_fm_kind[page]) return false;", "        if (ppu_fm_kind[page] && n == 0) return false;")],
+        ("        if ((ppu_fm_kind[page] & refused) | (ppu_fm_kind[host_page] & refused)) return Reject::Other;",
+         "        if (((ppu_fm_kind[page] & refused) | (ppu_fm_kind[host_page] & refused)) && n == 0)"
+         " return Reject::Other;")],
     "first page only": [
-        ("            last = (static_cast<std::uint64_t>(ea) + n - 1) >> PPU_FM_PAGE_SHIFT; page <= last; ++page)",
-         "            last = ea >> PPU_FM_PAGE_SHIFT; page <= last; ++page)")],
+        ("    const std::uint64_t last = (static_cast<std::uint64_t>(ea) + n - 1) >> PPU_FM_PAGE_SHIFT;",
+         "    const std::uint64_t last = ea >> PPU_FM_PAGE_SHIFT;")],
     "diagnostic route ignored": [
-        ("    if (ppu_fm_slow || ppu_fm_spin_det) return false;", "    if (ppu_fm_slow && ppu_fm_spin_det) return false;")],
+        ("    if (ppu_fm_slow || ppu_fm_spin_det) return Reject::Other;",
+         "    if (ppu_fm_slow && ppu_fm_spin_det) return Reject::Other;")],
     "bounds ignored": [
-        ("    if (ppu_vm_size && static_cast<std::uint64_t>(ea) + n > ppu_vm_size) return false;",
-         "    if (ppu_vm_size && static_cast<std::uint64_t>(ea) + n > ppu_vm_size * 2u) return false;")],
-    "alias window ignored": [
-        ("    if (ea < 0x50000000u && static_cast<std::uint64_t>(ea) + n > 0x45000000u) return false;",
-         "    if (ea < 0x45000000u && static_cast<std::uint64_t>(ea) + n > 0x45000000u) return false;")],
+        ("    if (ppu_vm_size && static_cast<std::uint64_t>(host) + length > ppu_vm_size) return Reject::Other;",
+         "    if (ppu_vm_size && static_cast<std::uint64_t>(host) + length > ppu_vm_size * 2u)"
+         " return Reject::Other;")],
+    # The LV1 alias window: the page answer gives the host address of each run.
+    "alias-ignored": [
+        ("        const std::uint32_t host = static_cast<std::uint32_t>(low - shift);",
+         "        const std::uint32_t host = static_cast<std::uint32_t>(low);")],
+    "mixed-copied": [
+        ("            if (answer == PPU_FM_ALIAS_MIXED) return Reject::AliasMixed;\n", ""),
+        ("            } else if (answer != PPU_FM_ALIAS_IDENTITY) {",
+         "            } else if (answer != PPU_FM_ALIAS_IDENTITY && answer != PPU_FM_ALIAS_MIXED) {")],
+    "window-reject-restored": [
+        ("    if (ppu_fm_slow || ppu_fm_spin_det) return Reject::Other;",
+         "    if (ppu_fm_slow || ppu_fm_spin_det) return Reject::Other;\n"
+         "    if (ea < 0x50000000u && static_cast<std::uint64_t>(ea) + n > 0x45000000u) return Reject::Other;")],
+    "segment-split-dropped": [
+        ("        if (count && items[count - 1].host + items[count - 1].length == host) {",
+         "        if (count) {")],
+    "fw alias admitted": [
+        ("            reason = resolve(in, len, false, false, from);\n"
+         "            if (reason == Reject::None) reason = resolve(out, len, true, false, to);",
+         "            reason = resolve(in, len, false, true, from);\n"
+         "            if (reason == Reject::None) reason = resolve(out, len, true, true, to);")],
+    # The read sync. PPU_FM4 makes no call.
+    "sync-called": [
+        ("            if (reason == Reject::None) copy_segments(from, to, len);\n"
+         "        }\n"
+         "    }\n"
+         "    if (reason == Reject::None) {\n"
+         "        context->gpr[3] = dst;",
+         "            vm_cpu_read_sync(src, len);\n"
+         "            if (reason == Reject::None) copy_segments(from, to, len);\n"
+         "        }\n"
+         "    }\n"
+         "    if (reason == Reject::None) {\n"
+         "        context->gpr[3] = dst;")],
+    "fw-sync-called": [
+        ("            if (reason == Reject::None) copy_segments(from, to, len);\n"
+         "        }\n"
+         "    }\n"
+         "    if (reason == Reject::None) {\n"
+         "        if (count) {",
+         "            vm_cpu_read_sync(in, len);\n"
+         "            if (reason == Reject::None) copy_segments(from, to, len);\n"
+         "        }\n"
+         "    }\n"
+         "    if (reason == Reject::None) {\n"
+         "        if (count) {")],
+    "sync-page-ignored": [
+        ("        if (vm_read_sync_any && (vm_read_sync_page(static_cast<unsigned>(page))\n"
+         "                                || vm_read_sync_page(host_page))) return Reject::SyncPage;",
+         "        if (vm_read_sync_any && (vm_read_sync_page(static_cast<unsigned>(page))\n"
+         "                                || vm_read_sync_page(host_page)) && n == 0) return Reject::SyncPage;")],
+    # The copy of the segments.
+    "copy length short by one": [
+        ("            static_cast<size_t>(length));", "            static_cast<size_t>(length - 1));")],
+    "copy length long by one": [
+        ("            static_cast<size_t>(length));", "            static_cast<size_t>(length + 1));")],
+    # The counters and the report line.
     "result is the source": [("        context->gpr[3] = dst;", "        context->gpr[3] = src;")],
-    "no read sync": [("            vm_cpu_read_sync(src, static_cast<std::uint32_t>(length));\n", "")],
-    "read sync of the destination": [("vm_cpu_read_sync(src, static_cast<std::uint32_t>(length));",
-                                      "vm_cpu_read_sync(dst, static_cast<std::uint32_t>(length));")],
-    "read sync without the count": [("vm_cpu_read_sync(src, static_cast<std::uint32_t>(length));",
-                                     "vm_cpu_read_sync(src, 0u);")],
-    "read sync for zero bytes": [("        if (length) {", "        if (length + 1) {")],
     "native copy not counted": [
-        ("        State::count(current.copies);\n        return;\n    }\n"
-         "    State::count(current.fallbacks);\n    game_original_memcpy(context);",
-         "        return;\n    }\n    State::count(current.fallbacks);\n    game_original_memcpy(context);")],
+        ("        context->gpr[3] = dst;\n        State::count(current.copies);\n        return;\n    }\n"
+         "    State::count_fallback(reason);\n    game_original_memcpy(context);",
+         "        context->gpr[3] = dst;\n        return;\n    }\n"
+         "    State::count_fallback(reason);\n    game_original_memcpy(context);")],
     "fallback counted as native": [
-        ("    State::count(current.fallbacks);\n    game_original_memcpy(context);",
+        ("    State::count_fallback(reason);\n    game_original_memcpy(context);",
          "    State::count(current.copies);\n    game_original_memcpy(context);")],
     "original not called": [("    game_original_memcpy(context);", "    (void)context;")],
-    "zero count falls back": [("        && (length == 0 || ((", "        && (((")],
-    "copy without the switch": [("        enabled = !mode || std::strcmp(mode, \"0\");", "        enabled = true;")],
+    "zero count falls back": [
+        ("        if (length == 0) {\n            reason = Reject::None;",
+         "        if (length == 0) {\n            reason = Reject::Other;")],
+    "copy without the switch": [
+        ("    if (current.enabled && length <= 0xFFFFFFFFull) {", "    if (length <= 0xFFFFFFFFull) {")],
     "other variable": [('std::getenv("MS_NATIVE_MEMORY_COPY")', 'std::getenv("MS_NATIVE_MEMORY_COPY_MODE")')],
     "invalid switch accepted": [("        if (mode && std::strcmp(mode, \"0\") && std::strcmp(mode, \"1\"))",
                                  "        if (mode && !std::strcmp(mode, \"\"))")],
@@ -315,18 +370,46 @@ ADAPTER_MUTANTS = {
     "no exit line": [("        std::atexit(report);\n", "")],
     # The report line of the count. A bounded run ends with a terminate.
     "no report line in the count": [
-        ("        if ((counter.fetch_add(1, std::memory_order_relaxed) & (report_period - 1)) == 0) report();",
+        ("        if (first_of_period(counter.fetch_add(1, std::memory_order_relaxed))) report();",
          "        counter.fetch_add(1, std::memory_order_relaxed);")],
     "report line for each call": [
-        ("& (report_period - 1)) == 0) report();", "& 0) == 0) report();")],
-    "report period 2^20": [("report_period = 1ull << 22;", "report_period = 1ull << 20;")],
-    "exit line on stdout": [('std::fprintf(stderr, "[native-memory-copy] native=%llu reference=%llu\\n"',
-                             'std::fprintf(stdout, "[native-memory-copy] native=%llu reference=%llu\\n"')],
+        ("static bool first_of_period(std::uint64_t count) { return (count & (report_period - 1)) == 0; }",
+         "static bool first_of_period(std::uint64_t count) { return (count & (report_period - 1)) == 0 || count > 0; }")],
+    "report period 2^22": [("report_period = 1ull << 20;", "report_period = 1ull << 22;")],
+    "no report line for the lifted function": [
+        ("        bool line = first_of_period(current.fallbacks.fetch_add(1, std::memory_order_relaxed));",
+         "        bool line = false;\n        current.fallbacks.fetch_add(1, std::memory_order_relaxed);")],
+    "alias mixed report line dropped": [
+        ("            line |= first_of_period(current.alias_mixed.fetch_add(1, std::memory_order_relaxed));",
+         "            current.alias_mixed.fetch_add(1, std::memory_order_relaxed);")],
+    "alias mixed count dropped": [
+        ("            line |= first_of_period(current.alias_mixed.fetch_add(1, std::memory_order_relaxed));",
+         "            (void)0;")],
+    "sync page report line dropped": [
+        ("            line |= first_of_period(current.sync_page.fetch_add(1, std::memory_order_relaxed));",
+         "            current.sync_page.fetch_add(1, std::memory_order_relaxed);")],
+    "sync page count dropped": [
+        ("            line |= first_of_period(current.sync_page.fetch_add(1, std::memory_order_relaxed));",
+         "            (void)0;")],
+    "reason counts swapped": [
+        ("        if (reason == Reject::AliasMixed)\n"
+         "            line |= first_of_period(current.alias_mixed.fetch_add(1, std::memory_order_relaxed));\n"
+         "        else if (reason == Reject::SyncPage)\n"
+         "            line |= first_of_period(current.sync_page.fetch_add(1, std::memory_order_relaxed));",
+         "        if (reason == Reject::SyncPage)\n"
+         "            line |= first_of_period(current.alias_mixed.fetch_add(1, std::memory_order_relaxed));\n"
+         "        else if (reason == Reject::AliasMixed)\n"
+         "            line |= first_of_period(current.sync_page.fetch_add(1, std::memory_order_relaxed));")],
+    "exit line on stdout": [
+        ('        std::fprintf(stderr,\n'
+         '            "[native-memory-copy] native=%llu reference=%llu alias_mixed=%llu sync_page=%llu\\n",',
+         '        std::fprintf(stdout,\n'
+         '            "[native-memory-copy] native=%llu reference=%llu alias_mixed=%llu sync_page=%llu\\n",')],
     "exit line swaps the counts": [
         ("            static_cast<unsigned long long>(state().copies.load()),\n"
-         "            static_cast<unsigned long long>(state().fallbacks.load()));",
+         "            static_cast<unsigned long long>(state().fallbacks.load()),",
          "            static_cast<unsigned long long>(state().fallbacks.load()),\n"
-         "            static_cast<unsigned long long>(state().copies.load()));")],
+         "            static_cast<unsigned long long>(state().copies.load()),")],
     # FwMemcpy: the rule of r3.
     "fw result without the block round": [
         ("context->gpr[3] = static_cast<std::uint32_t>(out + (count & ~15ull));",
@@ -348,20 +431,9 @@ ADAPTER_MUTANTS = {
          "        if (!count) context->gpr[3] = out;\n")],
     "fw zero count copies one byte": [
         ("    const std::uint64_t count = context->gpr[5];", "    const std::uint64_t count = context->gpr[5] | 1ull;")],
-    "fw zero count falls back": [("        && (count == 0 || ((", "        && (((")],
-    "fw read sync for zero bytes": [("        if (count) {", "        if (count + 1) {")],
-    # FwMemcpy: the copy length and the read sync.
-    "fw copy length short by one": [
-        ("std::memmove(vm_base + out, vm_base + in, static_cast<size_t>(count));",
-         "std::memmove(vm_base + out, vm_base + in, static_cast<size_t>(count - 1));")],
-    "fw copy length long by one": [
-        ("std::memmove(vm_base + out, vm_base + in, static_cast<size_t>(count));",
-         "std::memmove(vm_base + out, vm_base + in, static_cast<size_t>(count + 1));")],
-    "fw no read sync": [("            vm_cpu_read_sync(in, static_cast<std::uint32_t>(count));\n", "")],
-    "fw read sync of the destination": [("vm_cpu_read_sync(in, static_cast<std::uint32_t>(count));",
-                                         "vm_cpu_read_sync(out, static_cast<std::uint32_t>(count));")],
-    "fw read sync without the count": [("vm_cpu_read_sync(in, static_cast<std::uint32_t>(count));",
-                                        "vm_cpu_read_sync(in, 0u);")],
+    "fw zero count falls back": [
+        ("        if (count == 0) {\n            reason = Reject::None;",
+         "        if (count == 0) {\n            reason = Reject::Other;")],
     # FwMemcpy: the admission rule.
     "fw no destination wrap test": [
         ("static_cast<std::uint64_t>(out) + count <= 0x100000000ull",
@@ -370,36 +442,59 @@ ADAPTER_MUTANTS = {
         ("static_cast<std::uint64_t>(in) + count <= 0x100000000ull",
          "static_cast<std::uint64_t>(in) + (count & 0xFFull) <= 0x100000000ull")],
     "fw source pages not tested": [
-        ("            && plain(in, static_cast<std::uint32_t>(count), false)\n",
-         "            && plain(in, 1u, false)\n")],
+        ("            reason = resolve(in, len, false, false, from);\n",
+         "            reason = resolve(in, 1u, false, false, from);\n")],
     "fw destination pages not tested": [
-        ("            && plain(out, static_cast<std::uint32_t>(count), true)));\n",
-         "            && plain(out, 1u, true)));\n")],
+        ("            if (reason == Reject::None) reason = resolve(out, len, true, false, to);",
+         "            if (reason == Reject::None) reason = resolve(out, 1u, true, false, to);")],
     "fw copy without the switch": [
-        ("    const bool native = current.enabled && count <= 0xFFFFFFFFull",
-         "    const bool native = count <= 0xFFFFFFFFull")],
+        ("    if (current.enabled && count <= 0xFFFFFFFFull) {", "    if (count <= 0xFFFFFFFFull) {")],
     # FwMemcpy: the counters and the fallback.
     "fw native copy not counted": [
         ("        State::count(current.copies);\n        return;\n    }\n"
-         "    State::count(current.fallbacks);\n    game_original_fw_memcpy(context);",
-         "        return;\n    }\n    State::count(current.fallbacks);\n    game_original_fw_memcpy(context);")],
+         "    State::count_fallback(reason);\n    game_original_fw_memcpy(context);",
+         "        return;\n    }\n    State::count_fallback(reason);\n    game_original_fw_memcpy(context);")],
     "fw fallback counted as native": [
-        ("    State::count(current.fallbacks);\n    game_original_fw_memcpy(context);",
+        ("    State::count_fallback(reason);\n    game_original_fw_memcpy(context);",
          "    State::count(current.copies);\n    game_original_fw_memcpy(context);")],
     "fw original not called": [("    game_original_fw_memcpy(context);", "    (void)context;")],
 }
-# The reserved store line exists only before PPU_FM4. The check builds these
-# mutants with PPU_FM4=0.
+# The build without PPU_FM4. The reserved store line and the call of
+# vm_cpu_read_sync exist only there. The four mutants of the alias window
+# must fail in the two builds.
 LEGACY_ADAPTER_MUTANTS = {
-    "store test off": [("            && plain(dst, static_cast<std::uint32_t>(length), true)));",
-                        "            && plain(dst, static_cast<std::uint32_t>(length), false)));")],
-    "reserved line ignored": [("    if (store && g_spu_coh_armed)", "    if (store && g_spu_coh_armed && n == 0)")],
-    "reserved line on the source": [("    if (store && g_spu_coh_armed)", "    if (g_spu_coh_armed)")],
+    "alias-ignored": ADAPTER_MUTANTS["alias-ignored"],
+    "mixed-copied": ADAPTER_MUTANTS["mixed-copied"],
+    "window-reject-restored": ADAPTER_MUTANTS["window-reject-restored"],
+    "segment-split-dropped": ADAPTER_MUTANTS["segment-split-dropped"],
+    "store range may change the page answer": ADAPTER_MUTANTS["store range may change the page answer"],
+    "overlap in host memory ignored": ADAPTER_MUTANTS["overlap in host memory ignored"],
+    "fw alias admitted": ADAPTER_MUTANTS["fw alias admitted"],
+    "page test skipped": [
+        ("        if (!window && ppu_fm_kind[page]) return Reject::Other;",
+         "        if (!window && ppu_fm_kind[page] && n == 0) return Reject::Other;")],
+    "window kind test added": [
+        ("        if (!window && ppu_fm_kind[page]) return Reject::Other;",
+         "        if (ppu_fm_kind[page]) return Reject::Other;")],
+    "store test off": [
+        ("            if (reason == Reject::None) reason = resolve(dst, len, true, true, to);",
+         "            if (reason == Reject::None) reason = resolve(dst, len, false, true, to);")],
+    "reserved line ignored": [("        if (store && g_spu_coh_armed)", "    if (store && g_spu_coh_armed && n == 0)")],
+    "reserved line on the source": [("        if (store && g_spu_coh_armed)", "        if (g_spu_coh_armed)")],
     "last line skipped": [
-        ("            last = (static_cast<std::uint64_t>(ea) + n - 1) >> PPU_FM_COH_LINE_SHIFT; line <= last; ++line)",
-         "            last = ea >> PPU_FM_COH_LINE_SHIFT; line <= last; ++line)")],
-    "fw store test off": [("            && plain(out, static_cast<std::uint32_t>(count), true)));\n",
-                          "            && plain(out, static_cast<std::uint32_t>(count), false)));\n")],
+        ("                    end = (static_cast<std::uint64_t>(host) + length - 1) >> PPU_FM_COH_LINE_SHIFT;",
+         "                    end = host >> PPU_FM_COH_LINE_SHIFT;")],
+    "fw store test off": [
+        ("            if (reason == Reject::None) reason = resolve(out, len, true, false, to);\n",
+         "            if (reason == Reject::None) reason = resolve(out, len, false, false, to);\n")],
+    "no read sync": [("        vm_cpu_read_sync(from.items[i].host, from.items[i].length);", "        (void)i;")],
+    "read sync of the destination": [
+        ("    for (std::size_t i = 0; i < from.count; ++i)\n"
+         "        vm_cpu_read_sync(from.items[i].host, from.items[i].length);",
+         "    for (std::size_t i = 0; i < to.count; ++i)\n"
+         "        vm_cpu_read_sync(to.items[i].host, to.items[i].length);")],
+    "read sync without the count": [("vm_cpu_read_sync(from.items[i].host, from.items[i].length);",
+                                     "vm_cpu_read_sync(from.items[i].host, 0u);")],
 }
 BUILDS = (
     # name: (adapter mutants, defines after the fixture define)
@@ -408,9 +503,10 @@ BUILDS = (
 )
 
 HEADER_LINE = "[native-memory-copy] enabled=%d profile=%d\n"
-EXIT_LINE = "[native-memory-copy] native=%d reference=%d\n"
-PERIOD = 1 << 22  # counted calls of one counter between two lines of the count
-PERIOD_LINE = re.compile(r"^\[native-memory-copy\] native=(\d+) reference=(\d+)\n$")
+EXIT_LINE = "[native-memory-copy] native=%d reference=%d alias_mixed=%d sync_page=%d\n"
+PERIOD = 1 << 20  # counted calls of one counter between two lines of the count
+PERIOD_LINE = re.compile(
+    r"^\[native-memory-copy\] native=(\d+) reference=(\d+) alias_mixed=(\d+) sync_page=(\d+)\n$")
 RUNS = {
     # name: (fixture mode, environment, exit code of the fixture, message of the exception)
     "switch unset": ("native", {}, 0, None),
@@ -440,14 +536,16 @@ def wrong(mode, values, code, message, run):
         expected = f"message={message}\n"
         return "" if (run.stdout, run.stderr) == (expected, "") else f"{run.stdout!r} {run.stderr!r}"
     if mode == "period":
-        # 4194306 counted calls: one line at the first, one at count PERIOD + 1, one at exit.
+        # 1048578 counted calls: one line at the first, one at count PERIOD + 1, one at exit.
         expected = HEADER_LINE % (1, 1)
-        expected += "".join(EXIT_LINE % (count, 0) for count in (1, PERIOD + 1, PERIOD + 2))
+        expected += "".join(EXIT_LINE % (count, 0, 0, 0) for count in (1, PERIOD + 1, PERIOD + 2))
         return "" if (run.stdout, run.stderr) == ("", expected) else f"{run.stdout!r} {run.stderr!r}"
-    summary = re.search(r"^native=(\d+) reference=(\d+) eligible=(\d+) failed=(\d+)\n$", run.stdout, re.M)
+    summary = re.search(
+        r"^native=(\d+) reference=(\d+) alias_mixed=(\d+) sync_page=(\d+) eligible=(\d+) failed=(\d+)\n$",
+        run.stdout, re.M)
     if not summary:
         return f"no summary line: {run.stdout[-200:]!r}"
-    native, reference, eligible, failures = map(int, summary.groups())
+    native, reference, alias_mixed, sync_page, eligible, failures = map(int, summary.groups())
     # A negative control fails each case of the wrong route and no other case.
     expected_failures = eligible if code else 0
     if failures != expected_failures or (code and "FAIL " not in run.stdout):
@@ -456,27 +554,35 @@ def wrong(mode, values, code, message, run):
     profile = int(values.get(PROFILE_VARIABLE, "0") == "1")
     expected = HEADER_LINE % (enabled, profile)
     if not profile:
-        expected += EXIT_LINE % (0, 0)
+        expected += EXIT_LINE % (0, 0, 0, 0)
         return "" if run.stderr == expected else f"stderr {run.stderr!r}, expected {expected!r}"
-    # With the profile on, a counter writes its line at its first counted call. The
-    # cases stay below the period, so no later line comes from the count. The line
-    # at exit holds the final counts.
+    # With the profile on, each counter writes a line at its first counted call.
+    # The cases stay below the period, so no later line comes from the count.
+    # The line at exit holds the final counts, so each line must be the first
+    # counted call of one counter or of more than one counter, and each counter
+    # must write that line.
     counts = [PERIOD_LINE.match(line) for line in run.stderr.splitlines(True)[1:]]
     if not counts or any(item is None for item in counts):
         return f"lines of the count {run.stderr!r}"
-    counts = [(int(item.group(1)), int(item.group(2))) for item in counts]
-    if counts[-1] != (native, reference):
-        return f"last line {counts[-1]}, expected {(native, reference)}"
+    counts = [tuple(int(item.group(i)) for i in range(1, 5)) for item in counts]
+    final = (native, reference, alias_mixed, sync_page)
+    if counts[-1] != final:
+        return f"last line {counts[-1]}, expected {final}"
     lines = counts[:-1]
-    # One line for the first native copy and one line for the first call of the lifted
-    # function, in the order of the cases. Each line holds both counts at that call.
-    orders = []
-    if native:
-        orders += [[(1, 0), (n, 1)] for n in range(1, native + 1)] if reference else [[(1, 0)]]
-    if reference:
-        orders += [[(0, 1), (1, r)] for r in range(1, reference + 1)] if native else [[(0, 1)]]
-    if lines not in orders and not (not lines and not orders):
-        return f"lines in the count {lines!r}, expected {orders[0]!r} or {orders[-1]!r}"
+    previous = (0, 0, 0, 0)
+    seen = [False, False, False, False]
+    for line in lines:
+        if any(c < p or c > f for c, p, f in zip(line, previous, final)):
+            return f"count line out of order {line!r}"
+        started = [i for i, (p, c) in enumerate(zip(previous, line)) if p == 0 and c == 1]
+        if not started:
+            return f"line without a first counted call {line!r}"
+        for i in started:
+            seen[i] = True
+        previous = line
+    for counter, (count, printed) in enumerate(zip(final, seen)):
+        if count and not printed:
+            return f"counter {counter} wrote no line at its first counted call: {lines!r}"
     return ""
 
 
