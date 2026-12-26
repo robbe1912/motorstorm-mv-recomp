@@ -782,14 +782,23 @@ through `rsx_deform_sample` in `libs/video/rsx_deform_surface.h`.
 The deformation level 0 sits at a different offset on each track:
 `00A80500` on the first festival race, `00A7AF80` on Coyote Rage (ticket
 #02, "Judgement Day"). A fixed list leaves the buffer off on the other
-tracks, and the depth queries wait for GPU copies again. The word `auto`
-in `RSX_DEFORM_TARGETS` (alone, or next to offsets: `00A80500,auto`)
-lists the target of the loaded track. When a draw sets up its colour
-target, the backend lists the offset of the one target with the B8 layout,
-pitch 4096 and a 4096 x 4096 clip, before its first clear or paint. It
-prints `[DEFORM] auto: target <n> at offset <offset>`. The list holds
-`RSX_DEFORM_TARGETS_MAX` (4) offsets; a full list keeps them and prints
-one line. Without `auto` the list is as before.
+tracks, and the depth queries wait for GPU copies again. Mudpool has three
+targets: `00CAA180` with 2048 x 2048 and `00AA1580` and `014B4900` with
+1024 x 1024 texels. The word `auto` in `RSX_DEFORM_TARGETS` (alone, or next
+to offsets: `00A80500,auto`) lists the targets of the loaded track. When a
+draw sets up its colour target, the backend lists the offset of a square B8
+target of 1024, 2048 or 4096 texels whose pitch is its width, before its
+first clear or paint. Level 1 of a target has the pitch of level 0 and is
+not listed. It prints
+`[DEFORM] auto: target <n> at offset <offset>, <width>x<height>`. The list
+holds `RSX_DEFORM_TARGETS_MAX` (8) offsets. A full list gives the place of
+the target without a paint for the longest time; the offsets of the text
+stay. Without `auto` the list is as before.
+
+A new track places its targets over those of the track before: `00AA1580`
+is inside of the 16 MiB of `00A80500`. When a target gets its record, each
+record that shares bytes with it holds no surface any more, and
+`[DEFORM] target <offset> replaces <offset>` tells it.
 
 A texel that two triangles of one draw cover gets the last paint of the
 draw on its byte before the draw. The backend binds the OffRT of the
