@@ -200,6 +200,7 @@ jobs:
           python scripts/check_title_fps.py
           python scripts/check_rsx_surface_upload.py
           python scripts/check_flip_limit.py
+          python scripts/check_window_close.py
           python scripts/check_rt_feedback_copy.py
           python scripts/check_rsx_rt_cube.py
       - name: Actual indexed strip restart regression
@@ -540,6 +541,7 @@ jobs:
           python scripts/check_title_fps.py
           python scripts/check_rsx_surface_upload.py
           python scripts/check_flip_limit.py
+          python scripts/check_window_close.py
           python scripts/check_rt_feedback_copy.py
           python scripts/check_rsx_rt_cube.py
       - name: Actual indexed strip restart regression

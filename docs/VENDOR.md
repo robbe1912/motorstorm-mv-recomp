@@ -6705,3 +6705,11 @@ builds and an unfused mutant.
 Measured on the owner's host (i7-12700K + RTX 4070 SUPER, 175 Hz), with the
 two vector helpers fused in a regenerated tree: race HUD+0..90 s, 8 v 8,
 -0.62 +/- 1.47 fps, p = 0.68 (#533). No visual or physics comparison yet.
+
+### The menu key no longer stops the game window
+
+Game source commit: this branch. `DefWindowProc` opens the window menu for ALT
+and F10 and runs its own message loop until the next key. The render thread
+owns the window, so no frame was drawn. The window procedures of
+`rsx_d3d12_backend.c` and `rsx_null_backend.c` now return 0 for
+`WM_SYSCOMMAND` / `SC_KEYMENU`. Alt+F4 is `SC_CLOSE` and still closes.
