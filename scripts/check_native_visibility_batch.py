@@ -61,6 +61,9 @@ def main():
         "declined-add-operand": ("    return operation == 2 ? spu_sf_mul(a, b) : spu_sf_add(a, b);",
                                  "    return operation == 2 ? spu_sf_mul(a, b) : spu_sf_add(a, b ^ 2u);",
                                  "FAIL: add("),
+        "one-track-layout": ("pvs_fixed_end = 0x27010", "pvs_fixed_end = 0x28930",
+                             "FAIL: batch at the lowest position is supported"),
+        "over-fixed-data": ("pvs_fixed_end = 0x27010", "pvs_fixed_end = 0x27000", "FAIL: batch layout"),
     }
     for name, (before, after, message) in mutants.items():
         if text.count(before) != 1:

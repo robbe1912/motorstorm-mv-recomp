@@ -20,7 +20,8 @@ typedef struct {
 typedef void (*MotorstormVisibilityPublish)(const MotorstormVisibilityFlush*, void*);
 
 // Read-only admission for a nonempty batch guaranteed to stay below the PUT threshold.
-int motorstorm_us_visibility_nonflushing(const uint8_t* ls, unsigned count);
+// The reason why a batch is not run without a publisher, or NULL when it can run.
+const char* motorstorm_us_visibility_refusal(const uint8_t* ls, unsigned count);
 
 // Classify the debug-US layout in an owned 256 KiB local store after input
 // DMA. Return zero without modifying local store on unsupported layouts.

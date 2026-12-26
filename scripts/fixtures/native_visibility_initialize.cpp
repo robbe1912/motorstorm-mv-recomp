@@ -8,7 +8,7 @@ extern "C" int game_visibility_batch_code_matches(const spu_context*) { return 0
 int g_spu_ls_watch_n = -1;
 extern "C" int spu_native_leaf_register(const spu_native_leaf*) { return 0; }
 extern "C" int spu_native_leaf_register_unbudgeted(const spu_native_leaf*) { return 0; }
-extern "C" int motorstorm_us_visibility_nonflushing(const uint8_t*, unsigned) { return 0; }
+extern "C" const char* motorstorm_us_visibility_refusal(const uint8_t*, unsigned) { return "fixture"; }
 extern "C" int motorstorm_us_visibility_classify(uint8_t*, unsigned, uint32_t,
                                                 MotorstormVisibilityPublish, void*) { return 0; }
 extern "C" int motorstorm_us_visibility_occluder_supported(const uint8_t*, unsigned, unsigned) { return 0; }

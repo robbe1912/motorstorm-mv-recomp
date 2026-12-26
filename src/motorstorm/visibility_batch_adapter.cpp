@@ -191,8 +191,7 @@ const char* admission(const spu_context* ctx, unsigned& count) {
         return "stack frame";
     count = spu_preferred_u32(&ctx->gpr[83]);
     if (!game_visibility_batch_code_matches(ctx)) return "code/data identity";
-    if (!motorstorm_us_visibility_nonflushing(ctx->ls, count)) return "flushing batch";
-    return nullptr;
+    return motorstorm_us_visibility_refusal(ctx->ls, count);
 }
 
 void original(spu_context* ctx, const char* reason) {
@@ -277,12 +276,20 @@ bool compare(const spu_context* ctx, unsigned count) {
     // the batch runs, and the caller's own frame is above its stack pointer.
     const std::size_t scratch = ctx->gpr[1]._u32[0] + 0x20u;
     const std::size_t scratch_end = scratch + 0x40u;
-    auto same = [scratch, scratch_end](const spu_context* left, const spu_context* right) {
+    // The size test 0x7B50 of the lifted code pushes a frame of 0x60 bytes. Its
+    // back chain, the stack pointer of the batch, stays below the stack.
+    const uint32_t stack = ctx->gpr[1]._u32[0];
+    const std::size_t chain = stack - 0x60u;
+    const bool chain_written = stage_be32(reference->ls_store + chain) == stack;
+    auto ignored = [=](std::size_t i) {
+        return (i >= scratch && i < scratch_end) || (chain_written && i >= chain && i < chain + 16);
+    };
+    auto same = [ignored](const spu_context* left, const spu_context* right) {
         if (left->pc != right->pc) return false;
         if (std::memcmp(left->gpr, right->gpr, 2 * sizeof(left->gpr[0]))) return false;
         if (std::memcmp(&left->gpr[80], &right->gpr[80], (128 - 80) * sizeof(left->gpr[0]))) return false;
         for (std::size_t i = 0; i < sizeof(left->ls_store); ++i)
-            if (!(i >= scratch && i < scratch_end) && left->ls_store[i] != right->ls_store[i]) return false;
+            if (!ignored(i) && left->ls_store[i] != right->ls_store[i]) return false;
         return true;
     };
     if (!same(reference.get(), candidate.get())) {
@@ -296,7 +303,7 @@ bool compare(const spu_context* ctx, unsigned count) {
         const auto* a = candidate->ls_store;
         const auto* b = reference->ls_store;
         for (std::size_t i = 0; i < sizeof(reference->ls_store); ++i)
-            if (!(i >= scratch && i < scratch_end) && a[i] != b[i]) {
+            if (!ignored(i) && a[i] != b[i]) {
                 std::fprintf(stderr, "NATIVE_VISIBILITY_BATCH_SHADOW_MISMATCH address=0x%zx native=%02x reference=%02x stack=0x%08x\n",
                              i, a[i], b[i], ctx->gpr[1]._u32[0]);
                 return false;
@@ -304,7 +311,10 @@ bool compare(const spu_context* ctx, unsigned count) {
         std::fputs("NATIVE_VISIBILITY_BATCH_SHADOW_MISMATCH pc\n", stderr);
         return false;
     }
-    ++batch_state().compared;
+    const auto compared = ++batch_state().compared;
+    if (compared == 1 || compared % 16384 == 0)
+        std::fprintf(stderr, "[native-visibility-batch] SHADOW compared=%llu fallbacks=%llu\n",
+                     compared, batch_state().fallbacks.load());
     return true;
 }
 

@@ -103,6 +103,7 @@ enum {
     pvs_secondary_depth = 0x17be0, pvs_auxiliary_depth = 0x19be0,
     pvs_occluders = 0x1bbe0, pvs_occluder_count = 0x266e0,
     pvs_occluder_indices = 0x266f0, pvs_object_base = 0x27000,
+    pvs_fixed_end = 0x27010, pvs_buffer_end = 0x3b000,
     pvs_unit = 0x3f800000, pvs_refinement = 0x3f800001
 };
 
@@ -352,8 +353,10 @@ static int vis_validate(const uint8_t* ls, unsigned count, const VisibilityRange
     for (unsigned i = 0; i < length; ++i) {
         VisibilityRange current = ranges[i];
         if (!current.size) continue;
-        if ((current.address & 15) || current.address < 0x28930 ||
-            current.address > 0x3b000 || current.size > 0x3b000 - current.address) return 0;
+        // The job places its buffers after its fixed data. The first address differs
+        // from track to track. Coyote Rage has the first one at 0x27C20.
+        if ((current.address & 15) || current.address < pvs_fixed_end ||
+            current.address > pvs_buffer_end || current.size > pvs_buffer_end - current.address) return 0;
         for (unsigned j = 0; j < i; ++j)
             if (!vis_disjoint(current, ranges[j])) return 0;
     }
@@ -406,9 +409,11 @@ static int vis_layout(const uint8_t* ls, unsigned count, int can_publish, Visibi
     return 1;
 }
 
-int motorstorm_us_visibility_nonflushing(const uint8_t* ls, unsigned count) {
+const char* motorstorm_us_visibility_refusal(const uint8_t* ls, unsigned count) {
     VisibilityRange ranges[8];
-    return count && vis_layout(ls, count, 0, ranges);
+    if (!count) return "empty batch";
+    if (vis_layout(ls, count, 0, ranges)) return NULL;
+    return count < 4096 && count >= 4096 - ls_word(ls, pvs_primary_count) ? "flushing batch" : "batch layout";
 }
 
 int motorstorm_us_visibility_classify(uint8_t* ls, unsigned count, uint32_t output_high,

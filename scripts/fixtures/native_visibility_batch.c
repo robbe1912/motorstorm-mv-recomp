@@ -279,6 +279,44 @@ static void differential(void) {
     puts("PASS 400 random batches: the scoped fast forms give the bits of the scalar path");
 }
 
+static void refused(unsigned count, const char* reason) {
+    const char* actual = motorstorm_us_visibility_refusal(ls, count);
+    require(actual && !strcmp(actual, reason), reason);
+}
+
+/* The job places its buffers after its fixed data, at an address that differs
+   from track to track. The lowest one gives the same results; a buffer over
+   the fixed data is refused. */
+static void buffer_position(void) {
+    enum { end = 0x3b000, lowest = 0x27010, distance = stats - lowest };
+    static const unsigned pointers[] = {0x16880, 0x16890, 0x168a0, 0x168b0, 0x16b30, 0x16b40, 0x16b50, 0x16b60};
+    static uint8_t expected[sizeof(ls)];
+    for (unsigned seed = 1; seed <= 100; ++seed) {
+        configure();
+        randomize(seed);
+        require(classify(0), "batch at the first position");
+        memcpy(expected, ls, sizeof(ls));
+        configure();
+        randomize(seed);
+        memmove(ls + lowest, ls + stats, end - stats);
+        for (unsigned i = 0; i < 8; ++i) {
+            write_word(pointers[i], read_word(ls, pointers[i]) - distance);
+            memcpy(expected + pointers[i], ls + pointers[i], 4);
+        }
+        require(!motorstorm_us_visibility_refusal(ls, 4), "batch at the lowest position is supported");
+        require(classify(0), "batch at the lowest position");
+        require(!memcmp(ls, expected, lowest) && !memcmp(ls + lowest, expected + stats, end - stats),
+                "results do not depend on the position of the buffers");
+    }
+    write_word(0x16880, lowest - 16);
+    refused(4, "batch layout");
+    configure();
+    refused(0, "empty batch");
+    write_word(0x16870, 4095);
+    refused(4, "flushing batch");
+    puts("PASS 100 random batches at the lowest buffer position, named refusals");
+}
+
 int main(void) {
     occluder_geometry(0);
     occluder_geometry(0x40000000);
@@ -290,6 +328,7 @@ int main(void) {
     spu_sf_simd_leave(scope);
     op_differential();
     differential();
+    buffer_position();
 
     configure();
     reject(257);

@@ -1913,12 +1913,18 @@ code and compare each batch. Use `--native-visibility-batch 0` for a
 reference run with the same executable.
 The batch runs after input DMA for a recognized image and caller. It leaves
 the original epilogue and completion in place. A batch that may reach a
-16 KiB output PUT uses the original interpreter path.
+16 KiB output PUT uses the original interpreter path (reason `flushing batch`).
+The other refusals of the batch check have the reasons `empty batch` (no
+record) and `batch layout` (a buffer outside `0x27010..0x3AFFF`, an overlap or
+a count above its limit). The job places its buffers after its fixed data, at an
+address that differs from track to track.
 The batch build binds the lifted function `0x88F8` of SPU image 210. Mode 1
 prints `[native-visibility-batch] completed=N compared=0 fallbacks=0` at the
 first native run and then each 1024 runs. An unsupported state prints
 `[native-visibility-batch] ORIGINAL fallback=N reason=<reason>` (the first 8,
-then each 4096) and runs the original. Shadow mode aborts on
+then each 4096) and runs the original. Shadow mode prints
+`[native-visibility-batch] SHADOW compared=N` at the first comparison and then
+each 16384. Shadow mode aborts on
 `NATIVE_VISIBILITY_BATCH_SHADOW_MISMATCH`.
 In the same race run the batch completed 145,408 native runs with
 `fallbacks=4684` (reason `flushing batch`), so 96.9 % of its calls ran the
