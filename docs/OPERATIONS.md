@@ -1260,6 +1260,12 @@ launcher clears inherited `RSX_VC_*` selections and records them. Game-free
 coverage: [check_rsx_vertex_cache.py](../scripts/check_rsx_vertex_cache.py);
 see `docs/VENDOR.md` for the runtime source and measured result.
 
+`RSX_STRIP_NATIVE=1` draws a non-indexed triangle strip of 8 or more vertices
+as a D3D12 strip: each vertex is stored once and the GPU assembles the
+triangles. The default stores three vertices per triangle. Shorter strips, fans
+and indexed strips stay expanded lists. Game-free coverage:
+[check_rsx_strip_native.py](../scripts/check_rsx_strip_native.py).
+
 `RSX_VC_CACHE_GPU_UPLOAD=1` (with the vertex cache on) creates the two arenas
 in the GPU upload heap (Resizable BAR) instead of the upload heap. They stay
 CPU-written and persistently mapped, but sit in video memory, so the GPU no

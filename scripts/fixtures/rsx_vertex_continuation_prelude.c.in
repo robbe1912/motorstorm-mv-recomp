@@ -14,6 +14,7 @@
 #define MAX_DRAWS 4
 #define VP_VERT_STRIDE 256u
 #define RSX_TOPOLOGY_TRIANGLES 3u
+#define RSX_TOPOLOGY_TRIANGLE_STRIP 4u
 /* D3D-only record fields do not participate in this CPU-byte fixture. */
 typedef struct { int unused; } rsx_guest_sampler_regs;
 typedef struct { int unused; } rsx_depth_sample_view;

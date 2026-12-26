@@ -6705,3 +6705,18 @@ builds and an unfused mutant.
 Measured on the owner's host (i7-12700K + RTX 4070 SUPER, 175 Hz), with the
 two vector helpers fused in a regenerated tree: race HUD+0..90 s, 8 v 8,
 -0.62 +/- 1.47 fps, p = 0.68 (#533). No visual or physics comparison yet.
+
+### Long non-indexed strips draw as strips
+
+Game source commit: this branch. `rsx_d3d12_backend.c` gains
+`RSX_STRIP_NATIVE=1` (off by default). A non-indexed TRIANGLE_STRIP of
+`RSX_STRIP_NATIVE_MIN` (8) or more vertices keeps its vertices: the record has
+the strip topology and `count` vertices in place of `(count - 2) * 3`. The
+vertex cache stores such a strip as its own kind. The replay sets the topology
+when it changes between records. A D3D12 strip gives each triangle the same
+vertices in the same order as the expanded list. A strip record never joins a
+TRIANGLES continuation.
+
+`scripts/check_rsx_strip_native.py` draws a scene of strips, a fan and a list
+headless with the switch off and on, with and without the vertex cache, and
+compares the pixels. It rejects 5 mutants.

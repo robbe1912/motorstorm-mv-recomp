@@ -79,6 +79,8 @@ static int rsx_env_once(const char* name) { (void)name; return 0; }
 static u32 rsx_primitive_topology(u32 p) { (void)p; return RSX_TOPOLOGY_TRIANGLES; }
 static int vp_raw_on(void) { return 0; }
 static int vp_idxbuf_on(void) { return 0; }
+#define RSX_STRIP_NATIVE_MIN 8u
+static int strip_native_on(void) { return 0; }
 static u32 upload_quads_vp(const rsx_state* s, u32 f, u32 c) { (void)s; (void)f; (void)c; return 0; }
 static u32 upload_quads_from_rsx(u32 f, u32 c) { (void)f; (void)c; return 0; }
 static u32 upload_strip_vp(const rsx_state* s, u32 f, u32 c, int fan) { (void)s; (void)f; (void)c; (void)fan; return 0; }

@@ -12,7 +12,10 @@ def expand(source, template):
     end = source.index('} D3D12DrawRecord;', start) + len('} D3D12DrawRecord;')
     first = source.index('static void d3d12_draw_arrays(')
     last = source.index('static void d3d12_bind_texture(', first)
-    helper = source.find('static int vp_triangle_can_merge(')
+    # The RSX_STRIP_NATIVE switch reader (when present) stands before the merge test.
+    helper = source.find('/* RSX_STRIP_NATIVE=1:')
+    if helper < 0:
+        helper = source.find('static int vp_triangle_can_merge(')
     functions = source[helper if helper >= 0 else first:last]
     layout = ''
     if 'vp_layout_begin(' in functions:

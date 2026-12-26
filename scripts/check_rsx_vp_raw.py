@@ -78,7 +78,10 @@ def expand(source, template):
             raise RuntimeError('anchor changed: #define ' + name)
         limits += found.group(0) + '\n'
     record = source[source.index('typedef struct {'):source.index('} D3D12DrawRecord;') + len('} D3D12DrawRecord;')]
-    callbacks_at = source.index('static int vp_triangle_can_merge(')
+    # The RSX_STRIP_NATIVE switch reader (when present) stands before the merge test.
+    callbacks_at = source.find('/* RSX_STRIP_NATIVE=1:')
+    if callbacks_at < 0:
+        callbacks_at = source.index('static int vp_triangle_can_merge(')
     layout = ''.join(function(source, signature) for signature in ('static void vp_vs_unref(', 'static void vp_layout_begin('))
     profile_at = source.index('/* RSX_VERTEX_PROFILE=1:')
     parts = {
