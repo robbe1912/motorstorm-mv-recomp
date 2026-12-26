@@ -11,6 +11,14 @@ The setup, the workflow and the current limits are in
 [runtime changes](RUNTIME_CHANGES.md). The sections below stay the
 record of both hashes and the measured result of each change.
 
+## Screen capture after a draw drain (#430)
+
+Carry `5e13b906cd` from `fix/430-screen-drains` on `combined` at `adbfef708c`.
+The Deck capture missed four presents when the last batch had no draws.
+Two new recordings each contained all 240 presents. One included two
+presents with draws only in earlier batches. This changes capture selection,
+not game speed.
+
 ## Sprint base of the frame-time work (2026-11-26)
 
 Each sprint branch of the frame-time work starts from fork branch

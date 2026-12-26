@@ -96,6 +96,24 @@ int main(int argc, char** argv)
         index == 1 && s.done == 1 && !s.burst_remaining, "remaining burst only on screen");
     check(!rsx_capture_schedule_next(&s, 6, 1, 1, &index) &&
         s.index == 2, "screen and burst bounds preserved");
+    /* Deck: all draws drain before the batch that presents the image. */
+    rsx_capture_schedule_init(&s, 4045, 2, 1);
+    CHECK(rsx_capture_schedule_screen_only(&s, "1"));
+    CHECK(!rsx_capture_schedule_next(&s, 4040, 1, 0, &index));
+    CHECK(!rsx_capture_schedule_next(&s, 4041, 0, 1, &index));
+    CHECK(!rsx_capture_schedule_next(&s, 4043, 1, 0, &index));
+    CHECK(!rsx_capture_schedule_next(&s, 4044, 0, 0, &index));
+    CHECK(rsx_capture_schedule_next(&s, 4045, 0, 1, &index) == RSX_CAPTURE_SCHEDULED && index == 0);
+    CHECK(!rsx_capture_schedule_next(&s, 4046, 0, 1, &index));
+    CHECK(rsx_capture_schedule_arm(&s, 1));
+    CHECK(!rsx_capture_schedule_next(&s, 4047, 1, 0, &index));
+    CHECK(!rsx_capture_schedule_next(&s, 4048, 1, 0, &index));
+    CHECK(rsx_capture_schedule_next(&s, 4049, 0, 1, &index) ==
+          (RSX_CAPTURE_SCHEDULED | RSX_CAPTURE_BURST) && index == 1);
+    rsx_capture_schedule_init(&s, 1, 2, 1);
+    CHECK(rsx_capture_schedule_next(&s, 1, 1, 0, &index) == RSX_CAPTURE_SCHEDULED);
+    CHECK(!rsx_capture_schedule_next(&s, 2, 0, 1, &index));
+    CHECK(rsx_capture_schedule_next(&s, 3, 1, 1, &index) == RSX_CAPTURE_SCHEDULED && index == 1);
     printf("screen_checks=%d failures=%d\n", screen_checks, screen_failures);
     if (screen_failures) return 1;
     puts("PASS: cross-TU input event latch, sparse schedule, late finite once-only burst, presented/empty filtering, overlap, unique indices, overflow");

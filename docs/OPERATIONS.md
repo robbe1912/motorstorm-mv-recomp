@@ -39,8 +39,9 @@ Owned child limits: 600s, available physical ≥4GiB, available commit ≥12GiB 
 
 Menu/replay captures select `RSX_CAP_SCREEN_ONLY=1` and record it in launch
 identity. A periodic sample due during an offscreen capacity drain stays due
-until a nonempty presenting batch; it spends neither the scheduled nor burst
-budget on the drain. Raw diagnostic capture remains the backend default
+until a present with draws since the previous present. The draws can all be
+in earlier batches. Neither a drain nor a present without any new draws
+spends the scheduled or burst budget. Raw diagnostic capture remains the backend default
 (unset or `RSX_CAP_SCREEN_ONLY=0`). This changes capture selection only, not
 rendering, submission order or guest presentation. A presenting manifest still
 requires successful-Present/error checks and semantic image inspection.

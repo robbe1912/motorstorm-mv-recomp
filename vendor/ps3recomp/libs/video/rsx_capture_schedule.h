@@ -13,6 +13,7 @@ typedef struct rsx_capture_schedule {
     uint32_t burst_remaining;
     int burst_seen;
     int screen_only;
+    int pending_draws;
 } rsx_capture_schedule;
 
 static inline void rsx_capture_schedule_init(rsx_capture_schedule* s,
@@ -47,9 +48,14 @@ static inline int rsx_capture_schedule_arm(rsx_capture_schedule* s, uint32_t cou
 static inline unsigned rsx_capture_schedule_next(rsx_capture_schedule* s,
     uint64_t frame, int has_draws, int presenting, uint32_t* index)
 {
+    /* A drain can submit all draws before a separate present batch. */
+    if (s->screen_only) {
+        s->pending_draws |= has_draws;
+        if (!presenting) return 0;
+        has_draws = s->pending_draws;
+        s->pending_draws = 0;
+    }
     if (!has_draws) return 0;
-    /* A due screen sample stays due across offscreen capacity drains. */
-    if (s->screen_only && !presenting) return 0;
     unsigned reason = 0;
     if (s->done < s->count && frame >= (uint64_t)s->start + (uint64_t)s->done * s->stride)
         reason |= RSX_CAPTURE_SCHEDULED;
