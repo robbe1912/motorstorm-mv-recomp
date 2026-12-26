@@ -16,10 +16,10 @@ SPU_DIR = ROOT / 'vendor/ps3recomp/runtime/spu'
 # (name, header_file, old_text, new_text, expected_failing_ops)
 MUTANTS = [
     ('fa-per-lane-fix-lost', 'spu_helpers.h',
-     'spu__fa_fix(spu__sf_ld(r), -st, spu__sf_ld(a), spu__sf_ld(b))',
+     'spu__fa_fix(spu__sf_ld(a), spu__sf_ld(b))',
      'spu__sf_ld(r)', ('fa',)),
     ('fma-per-lane-fix-lost', 'spu_helpers.h',
-     'spu__fma_fix(spu__sf_ld(r), -st, spu__sf_ld(a), spu__sf_ld(b), spu__sf_ld(c))',
+     'spu__fma_fix(spu__sf_ld(a), spu__sf_ld(b), spu__sf_ld(c))',
      'spu__sf_ld(r)', ('fma',)),
     ('sf-top-off-by-one', 'spu_float.h',
      '#if defined(__clang__) || defined(__GNUC__)\n    return 63u-(unsigned)__builtin_clzll(m);',
@@ -79,6 +79,9 @@ MUTANTS = [
      'static inline u128 spu_rotqbybi(u128 a, u128 b) { return spu__x86_st(_mm_shuffle_epi8(spu__x86_ld(a), spu__x86_rot_mask((int)b._u32[0]))); }',
      ('rotqbybi',)),
 ]
+
+# The integer path per lane serves only the builds without the fast forms.
+SCALAR_MUTANTS = ('sf-top-off-by-one',)
 
 
 def parse_output(text):
@@ -174,9 +177,9 @@ def main():
         for sib in ('spu_float.h', 'spu_float_simd.h', 'spu_helpers.h'):
             if sib != fname:
                 shutil.copy2(SPU_DIR / sib, mhdr / sib)
+        defs, isa = variants[-1][1:3] if mname in SCALAR_MUTANTS else variants[0][1:3]
         _, summary, rc = build_and_run(
-            cc, msvc, mroot, 'mut',
-            ['SPU_SIMD=1', 'SPU_FLOAT_FAST=1'], ['-mssse3'],
+            cc, msvc, mroot, 'mut', defs, isa,
             extra_include=mroot, expect_pass=False,
         )
         failed_ops = {k: v for k, v in summary.items() if k not in ('result', 'cases', 'failures') and v > 0}

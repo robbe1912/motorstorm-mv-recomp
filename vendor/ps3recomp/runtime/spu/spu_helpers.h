@@ -274,17 +274,12 @@ static inline __m128i spu__sf_ld(u128 a) { __m128i v; memcpy(&v, &a, 16); return
 static inline u128 spu__sf_st(__m128i v) { u128 r; memcpy(&r, &v, 16); return r; }
 #endif
 #if SPU_SF_FAST
-/* Cold per-lane fixup after spu_sf_fast_binary returned -bad: valid lanes are
- * already exact in rv; recompute only the failing lane(s). Returning __m128i
- * avoids Win64 sret stack slots and keeps the caller's hot path in registers. */
-static __attribute__((noinline, cold, unused)) __m128i spu__fm_fix(__m128i rv, int bad, __m128i av, __m128i bv) {
-    u128 r = spu__sf_st(rv), a = spu__sf_st(av), b = spu__sf_st(bv);
-#if SPU_SIMD_X86
-    if (bad == 15) { spu_fm_simd(r._u32, a._u32, b._u32); return spu__sf_ld(r); }
-#endif
-    for (int i = 0; i < 4; i++) if (bad & (1 << i)) r._u32[i] = spu_sf_mul(a._u32[i], b._u32[i]);
-    return spu__sf_ld(r);
-}
+/* Out-of-line fixup after spu_sf_fast_binary returned -bad: spu_sf_wide_mul has
+ * the exact value of all four lanes, so the marked lanes need no selection. It
+ * runs in the mode of the scope, which the fast form has just proved. Returning
+ * __m128i avoids Win64 sret stack slots and keeps the caller's hot path in
+ * registers. */
+static __attribute__((noinline, cold, unused)) __m128i spu__fm_fix(__m128i av, __m128i bv) { return spu_sf_wide_mul(av, bv); }
 /* The earlier path of spu_fm, out of line and cold: the integer form where it
  * exists, else the scoped host form. It stays as the fallback. */
 static __attribute__((noinline, cold, unused)) __m128i spu__fm_rest(__m128i av, __m128i bv) {
@@ -297,7 +292,7 @@ static __attribute__((noinline, cold, unused)) __m128i spu__fm_rest(__m128i av, 
     for(int i=0;i<4;i++) r._u32[i]=spu_sf_mul(a._u32[i],b._u32[i]);
     return spu__sf_ld(r);
 }
-#define SPU_FM_CALL(r, a, b) do { int st_ = SPU_FM_FAST((r)._u32, (a)._u32, (b)._u32); if (__builtin_expect(st_ != 1, 0)) (r) = spu__sf_st(st_ < 0 ? spu__fm_fix(spu__sf_ld(r), -st_, spu__sf_ld(a), spu__sf_ld(b)) : spu__fm_rest(spu__sf_ld(a), spu__sf_ld(b))); } while (0)
+#define SPU_FM_CALL(r, a, b) do { int st_ = SPU_FM_FAST((r)._u32, (a)._u32, (b)._u32); if (__builtin_expect(st_ != 1, 0)) (r) = spu__sf_st(st_ < 0 ? spu__fm_fix(spu__sf_ld(a), spu__sf_ld(b)) : spu__fm_rest(spu__sf_ld(a), spu__sf_ld(b))); } while (0)
 #else
 static inline u128 spu__fm_rest(u128 a, u128 b) { u128 r; for(int i=0;i<4;i++) r._u32[i]=spu_sf_mul(a._u32[i],b._u32[i]); return r; }
 #define SPU_FM_CALL(r, a, b) do { if (!SPU_FM_FAST((r)._u32, (a)._u32, (b)._u32)) (r) = spu__fm_rest((a), (b)); } while (0)
@@ -433,24 +428,15 @@ static inline u128 spu_rotqbii(u128 a, int sh) { sh&=7; if(!sh) return a;
 #endif
 /* ---- single-precision float (4 lanes) ---- */
 #if SPU_SF_FAST
-/* Cold per-lane fixup when spu_sf_fast_binary returns -bad: valid lanes are
- * already exact in rv, so recompute only the lanes marked in bad. */
-static __attribute__((noinline, cold, unused)) __m128i spu__fa_fix(__m128i rv, int bad, __m128i av, __m128i bv) {
-    u128 r = spu__sf_st(rv), a = spu__sf_st(av), b = spu__sf_st(bv);
-    for (int i = 0; i < 4; i++) if (bad & (1 << i)) r._u32[i] = spu_sf_add(a._u32[i], b._u32[i]);
-    return spu__sf_ld(r);
-}
-static __attribute__((noinline, cold, unused)) __m128i spu__fs_fix(__m128i rv, int bad, __m128i av, __m128i bv) {
-    u128 r = spu__sf_st(rv), a = spu__sf_st(av), b = spu__sf_st(bv);
-    for (int i = 0; i < 4; i++) if (bad & (1 << i)) r._u32[i] = spu_sf_add(a._u32[i], b._u32[i] ^ 0x80000000u);
-    return spu__sf_ld(r);
-}
+/* Out-of-line fixup when spu_sf_fast_binary returns -bad: all four lanes exact. */
+static __attribute__((noinline, cold, unused)) __m128i spu__fa_fix(__m128i av, __m128i bv) { return spu_sf_wide_sum(av, bv); }
+static __attribute__((noinline, cold, unused)) __m128i spu__fs_fix(__m128i av, __m128i bv) { return spu_sf_wide_sum(av, _mm_xor_si128(bv, _mm_set1_epi32((int)0x80000000u))); }
 /* The earlier path of a helper, out of line and cold: the compiler must not
  * inline it into the lifted code after the fast form. */
 static __attribute__((noinline, cold, unused)) __m128i spu__fa_slow(__m128i av, __m128i bv) { u128 a=spu__sf_st(av), b=spu__sf_st(bv), r; if(spu_sf_simd_binary(r._u32,a._u32,b._u32,0)) return spu__sf_ld(r); for(int i=0;i<4;i++) r._u32[i]=spu_sf_add(a._u32[i],b._u32[i]); return spu__sf_ld(r); }
 static __attribute__((noinline, cold, unused)) __m128i spu__fs_slow(__m128i av, __m128i bv) { u128 a=spu__sf_st(av), b=spu__sf_st(bv), r; if(spu_sf_simd_binary(r._u32,a._u32,b._u32,1)) return spu__sf_ld(r); for(int i=0;i<4;i++) r._u32[i]=spu_sf_add(a._u32[i],b._u32[i]^0x80000000u); return spu__sf_ld(r); }
-static inline u128 spu_fa(u128 a, u128 b) { u128 r; int st = spu_sf_fast_binary(r._u32, a._u32, b._u32, 0); if (__builtin_expect(st == 1, 1)) return r; return spu__sf_st(st < 0 ? spu__fa_fix(spu__sf_ld(r), -st, spu__sf_ld(a), spu__sf_ld(b)) : spu__fa_slow(spu__sf_ld(a), spu__sf_ld(b))); }
-static inline u128 spu_fs(u128 a, u128 b) { u128 r; int st = spu_sf_fast_binary(r._u32, a._u32, b._u32, 1); if (__builtin_expect(st == 1, 1)) return r; return spu__sf_st(st < 0 ? spu__fs_fix(spu__sf_ld(r), -st, spu__sf_ld(a), spu__sf_ld(b)) : spu__fs_slow(spu__sf_ld(a), spu__sf_ld(b))); }
+static inline u128 spu_fa(u128 a, u128 b) { u128 r; int st = spu_sf_fast_binary(r._u32, a._u32, b._u32, 0); if (__builtin_expect(st == 1, 1)) return r; return spu__sf_st(st < 0 ? spu__fa_fix(spu__sf_ld(a), spu__sf_ld(b)) : spu__fa_slow(spu__sf_ld(a), spu__sf_ld(b))); }
+static inline u128 spu_fs(u128 a, u128 b) { u128 r; int st = spu_sf_fast_binary(r._u32, a._u32, b._u32, 1); if (__builtin_expect(st == 1, 1)) return r; return spu__sf_st(st < 0 ? spu__fs_fix(spu__sf_ld(a), spu__sf_ld(b)) : spu__fs_slow(spu__sf_ld(a), spu__sf_ld(b))); }
 #else
 static inline u128 spu_fa(u128 a, u128 b) { u128 r; if(spu_sf_simd_binary(r._u32,a._u32,b._u32,0)) return r; for(int i=0;i<4;i++) r._u32[i]=spu_sf_add(a._u32[i],b._u32[i]); return r; }
 static inline u128 spu_fs(u128 a, u128 b) { u128 r; if(spu_sf_simd_binary(r._u32,a._u32,b._u32,1)) return r; for(int i=0;i<4;i++) r._u32[i]=spu_sf_add(a._u32[i],b._u32[i]^0x80000000u); return r; }
@@ -696,31 +682,18 @@ SPU_SF_HOST_FN u128 spu_cuflt(u128 a, int i8) { SPU_SF_HOST_ARITHMETIC u128 r; u
 #endif
 static inline u128 spu_fm(u128 a, u128 b) { u128 r; SPU_FM_CALL(r, a, b); return r; }
 #if SPU_SF_FAST
-/* Cold per-lane fixup when spu_sf_fast_fused returns -bad: valid lanes are
- * already exact in rv, so recompute only the lanes marked in bad. */
-static __attribute__((noinline, cold, unused)) __m128i spu__fma_fix(__m128i rv, int bad, __m128i av, __m128i bv, __m128i cv) {
-    u128 r = spu__sf_st(rv), a = spu__sf_st(av), b = spu__sf_st(bv), c = spu__sf_st(cv);
-    for (int i = 0; i < 4; i++) if (bad & (1 << i)) r._u32[i] = spu_sf_madd(a._u32[i], b._u32[i], c._u32[i], 0);
-    return spu__sf_ld(r);
-}
-static __attribute__((noinline, cold, unused)) __m128i spu__fms_fix(__m128i rv, int bad, __m128i av, __m128i bv, __m128i cv) {
-    u128 r = spu__sf_st(rv), a = spu__sf_st(av), b = spu__sf_st(bv), c = spu__sf_st(cv);
-    for (int i = 0; i < 4; i++) if (bad & (1 << i)) r._u32[i] = spu_sf_madd(a._u32[i], b._u32[i], c._u32[i] ^ 0x80000000u, 0);
-    return spu__sf_ld(r);
-}
-static __attribute__((noinline, cold, unused)) __m128i spu__fnms_fix(__m128i rv, int bad, __m128i av, __m128i bv, __m128i cv) {
-    u128 r = spu__sf_st(rv), a = spu__sf_st(av), b = spu__sf_st(bv), c = spu__sf_st(cv);
-    for (int i = 0; i < 4; i++) if (bad & (1 << i)) r._u32[i] = spu_sf_madd(a._u32[i], b._u32[i], c._u32[i], 0x80000000u);
-    return spu__sf_ld(r);
-}
+/* Out-of-line fixup when spu_sf_fast_fused returns -bad: all four lanes exact. */
+static __attribute__((noinline, cold, unused)) __m128i spu__fma_fix(__m128i av, __m128i bv, __m128i cv) { return spu_sf_wide_madd(av, bv, cv); }
+static __attribute__((noinline, cold, unused)) __m128i spu__fms_fix(__m128i av, __m128i bv, __m128i cv) { return spu_sf_wide_madd(av, bv, _mm_xor_si128(cv, _mm_set1_epi32((int)0x80000000u))); }
+static __attribute__((noinline, cold, unused)) __m128i spu__fnms_fix(__m128i av, __m128i bv, __m128i cv) { return spu_sf_wide_madd(_mm_xor_si128(av, _mm_set1_epi32((int)0x80000000u)), bv, cv); }
 /* The earlier path of the fused family, out of line and cold: the scoped host
  * form with the CPUID admission, else the exact integer helper. */
 static __attribute__((noinline, cold, unused)) __m128i spu__fma_slow(__m128i av, __m128i bv, __m128i cv) { u128 a=spu__sf_st(av), b=spu__sf_st(bv), c=spu__sf_st(cv), r; if(spu_sf_simd_fused(r._u32,a._u32,b._u32,c._u32,0,0)) return spu__sf_ld(r); for(int i=0;i<4;i++) r._u32[i]=spu_sf_madd(a._u32[i],b._u32[i],c._u32[i],0); return spu__sf_ld(r); }
 static __attribute__((noinline, cold, unused)) __m128i spu__fms_slow(__m128i av, __m128i bv, __m128i cv) { u128 a=spu__sf_st(av), b=spu__sf_st(bv), c=spu__sf_st(cv), r; if(spu_sf_simd_fused(r._u32,a._u32,b._u32,c._u32,0,0x80000000u)) return spu__sf_ld(r); for(int i=0;i<4;i++) r._u32[i]=spu_sf_madd(a._u32[i],b._u32[i],c._u32[i]^0x80000000u,0); return spu__sf_ld(r); }
 static __attribute__((noinline, cold, unused)) __m128i spu__fnms_slow(__m128i av, __m128i bv, __m128i cv) { u128 a=spu__sf_st(av), b=spu__sf_st(bv), c=spu__sf_st(cv), r; if(spu_sf_simd_fused(r._u32,a._u32,b._u32,c._u32,0x80000000u,0)) return spu__sf_ld(r); for(int i=0;i<4;i++) r._u32[i]=spu_sf_madd(a._u32[i],b._u32[i],c._u32[i],0x80000000u); return spu__sf_ld(r); }
-static inline u128 spu_fma(u128 a, u128 b, u128 c)  { u128 r; int st = spu_sf_fast_fused(r._u32, a._u32, b._u32, c._u32, 0, 0); if (__builtin_expect(st == 1, 1)) return r; return spu__sf_st(st < 0 ? spu__fma_fix(spu__sf_ld(r), -st, spu__sf_ld(a), spu__sf_ld(b), spu__sf_ld(c)) : spu__fma_slow(spu__sf_ld(a), spu__sf_ld(b), spu__sf_ld(c))); }
-static inline u128 spu_fms(u128 a, u128 b, u128 c)  { u128 r; int st = spu_sf_fast_fused(r._u32, a._u32, b._u32, c._u32, 0, 0x80000000u); if (__builtin_expect(st == 1, 1)) return r; return spu__sf_st(st < 0 ? spu__fms_fix(spu__sf_ld(r), -st, spu__sf_ld(a), spu__sf_ld(b), spu__sf_ld(c)) : spu__fms_slow(spu__sf_ld(a), spu__sf_ld(b), spu__sf_ld(c))); }
-static inline u128 spu_fnms(u128 a, u128 b, u128 c) { u128 r; int st = spu_sf_fast_fused(r._u32, a._u32, b._u32, c._u32, 0x80000000u, 0); if (__builtin_expect(st == 1, 1)) return r; return spu__sf_st(st < 0 ? spu__fnms_fix(spu__sf_ld(r), -st, spu__sf_ld(a), spu__sf_ld(b), spu__sf_ld(c)) : spu__fnms_slow(spu__sf_ld(a), spu__sf_ld(b), spu__sf_ld(c))); }
+static inline u128 spu_fma(u128 a, u128 b, u128 c)  { u128 r; int st = spu_sf_fast_fused(r._u32, a._u32, b._u32, c._u32, 0, 0); if (__builtin_expect(st == 1, 1)) return r; return spu__sf_st(st < 0 ? spu__fma_fix(spu__sf_ld(a), spu__sf_ld(b), spu__sf_ld(c)) : spu__fma_slow(spu__sf_ld(a), spu__sf_ld(b), spu__sf_ld(c))); }
+static inline u128 spu_fms(u128 a, u128 b, u128 c)  { u128 r; int st = spu_sf_fast_fused(r._u32, a._u32, b._u32, c._u32, 0, 0x80000000u); if (__builtin_expect(st == 1, 1)) return r; return spu__sf_st(st < 0 ? spu__fms_fix(spu__sf_ld(a), spu__sf_ld(b), spu__sf_ld(c)) : spu__fms_slow(spu__sf_ld(a), spu__sf_ld(b), spu__sf_ld(c))); }
+static inline u128 spu_fnms(u128 a, u128 b, u128 c) { u128 r; int st = spu_sf_fast_fused(r._u32, a._u32, b._u32, c._u32, 0x80000000u, 0); if (__builtin_expect(st == 1, 1)) return r; return spu__sf_st(st < 0 ? spu__fnms_fix(spu__sf_ld(a), spu__sf_ld(b), spu__sf_ld(c)) : spu__fnms_slow(spu__sf_ld(a), spu__sf_ld(b), spu__sf_ld(c))); }
 #else
 static inline u128 spu_fma(u128 a, u128 b, u128 c)  { u128 r; if(spu_sf_simd_fused(r._u32,a._u32,b._u32,c._u32,0,0)) return r; for(int i=0;i<4;i++) r._u32[i]=spu_sf_madd(a._u32[i],b._u32[i],c._u32[i],0); return r; }
 static inline u128 spu_fms(u128 a, u128 b, u128 c)  { u128 r; if(spu_sf_simd_fused(r._u32,a._u32,b._u32,c._u32,0,0x80000000u)) return r; for(int i=0;i<4;i++) r._u32[i]=spu_sf_madd(a._u32[i],b._u32[i],c._u32[i]^0x80000000u,0); return r; }

@@ -124,7 +124,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--ffmpeg` | flag | scripts/project.py:68 |  | `docs/BUILDING.md` |
 | `--fixture` | flag | scripts/check_spu_task_pool.py:122 |  |  |
 | `--flip-min-interval-us` | flag | scripts/run.py:124 | `With --prompt-flip or --fps-limit: shortest gap in us between two flip completions at the take, 0..100000; 0 lifts the 59.94 Hz cap at the take (default unset: one vblank period)` | `docs/OPERATIONS.md` |
-| `--fork` | flag | scripts/check_spu_float_fast.py:199 | `Checkout of the fork to check next to the vendor tree` |  |
+| `--fork` | flag | scripts/check_spu_float_fast.py:211 | `Checkout of the fork to check next to the vendor tree` |  |
 | `--format` | flag | scripts/analysis/cpu_surface_report.py:201 |  | `docs/CPU_SURFACE_REPORT.md` |
 | `--fps-limit` | flag | scripts/run.py:122 | `Limit to 1..240 guest frames a second: an early flip waits until 1/N s passed since the previous present (0 = off, the default)` | `docs/OPERATIONS.md` |
 | `--fps-limit-grid` | flag | scripts/run.py:123 | `With --fps-limit: hold flips to a deadline grid of 1/N s, so the wake and take latency after each deadline does not lengthen the period (a frame later than 1/8 period restarts the grid)` | `docs/OPERATIONS.md` |
@@ -181,7 +181,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--modes` | flag | scripts/check_spu_dma_fast.py:317 | `modes of the fixture (its argument)` |  |
 | `--module-lift` | flag | scripts/spu/lift_flash_codec_at_base.py:98 | `original module lift spu_recomp.c (extern stub source)` | `docs/BUILDING.md` |
 | `--modules` | flag | scripts/spu/lift_ms1_debug_dsp.py:211 | `Comma-separated names of the modules that the dump holds (default: every module)` | `docs/BUILDING.md` |
-| `--mutant` | flag | scripts/check_spu_float_fast.py:202 | `Comma separated names: only these mutants, with no build of the forms` |  |
+| `--mutant` | flag | scripts/check_spu_float_fast.py:214 | `Comma separated names: only these mutants, with no build of the forms` |  |
 | `--mutants` | flag | scripts/check_fp_snapshot.py:10 |  | `docs/OPERATIONS.md` |
 | `--native-bind-auto` | flag | scripts/native_game_binding.py:535 | `Bind the native renderer::Technique::BindAutoParams` | `docs/NATIVE_GAME.md` |
 | `--native-compressor-block` | flag | scripts/project.py:105 | `Build the native leaf of the mstream compressor block loop of SPU image 20 (default off)` | `docs/NATIVE_GAME.md` |

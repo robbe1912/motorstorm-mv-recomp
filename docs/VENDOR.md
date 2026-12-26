@@ -11,6 +11,16 @@ The setup, the workflow and the current limits are in
 [runtime changes](RUNTIME_CHANGES.md). The sections below stay the
 record of both hashes and the measured result of each change.
 
+## Ideas and code from K2XPC
+
+[K2XPC](https://github.com/dodoflump/K2XPC) is a port of Killzone 2 by
+dodoflump. The author permits reuse with credit (K2XPC issue #49). The
+repository has no licence file. Adapted here:
+
+- `spu_sf_wide_*` in `vendor/ps3recomp/runtime/spu/spu_float_simd.h`: SPU
+  float operations outside the host range, four lanes at a time in doubles
+  (from `ext_fma` in `runtime/include/kz/spu_ops.h`, commit `f6c74677`).
+
 ## Sprint base of the frame-time work (2026-11-26)
 
 Each sprint branch of the frame-time work starts from fork branch
