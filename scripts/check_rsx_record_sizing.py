@@ -29,7 +29,7 @@ CEILING_LINES = {
     'static u8 s_phase_small[RSX_DRAWS_LIMIT];',
     'static PhaseDrawRow s_draw_rows[RSX_DRAWS_LIMIT];',
     '#define RSX_GPU_REFERENCES_MAX (RSX_DRAWS_LIMIT + 1)',
-    '{ static u8 whole[RSX_DRAWS_LIMIT * 2]; static u32 mark; static void* heap;',
+    '{ static u8 whole[RSX_DRAWS_LIMIT * RSX_BATCH_RING_MAX]; static u32 mark; static void* heap;',
     'static DrawSRV s_draw_srv[RSX_DRAWS_LIMIT][16];',
     'static u32 s_draw_srv_base[RSX_DRAWS_LIMIT];',
     'static u32 s_srv_table_hash[RSX_DRAWS_LIMIT * 2];',

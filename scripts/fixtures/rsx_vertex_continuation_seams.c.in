@@ -8,6 +8,7 @@ static struct {
     struct { u32 off,raw,w,h,fmt,ctrl1,mips,depth; int cube,set; } cur_texs[16];
 } s_d3d;
 static unsigned allocations,retirements,drains;
+static u32 vp_segments(void) { return 2u; }   /* RSX_BATCHES_IN_FLIGHT off */
 static int selected_vs;
 static u32 submitted_vertices,submitted_stride;
 static u8 submitted[2048];

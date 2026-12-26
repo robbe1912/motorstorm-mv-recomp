@@ -78,7 +78,7 @@ def main():
             run(actual, [mode], 'PSO GPU retirement failed', expected_exit=77)
         # Missing hold reproduces the original cache-eviction defect. A failed
         # retirement must never free the recorded command list's borrowed PSOs.
-        hold = 'rsx_gpu_reference_hold(&s_gpu_pso_refs, pso, &s_gpu_pso_ops)'
+        hold = 'rsx_gpu_reference_hold(gpu_pso_refs(), pso, &s_gpu_pso_ops)'
         assert hold in adapter
         run(build('omitted-hold', adapter.replace(hold, '((void)pso, 1)')),
             failure='recorded PSO survives cache eviction')

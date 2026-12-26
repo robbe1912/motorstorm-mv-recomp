@@ -17,6 +17,7 @@ static int mode, waits, renders, last_render_wait, overlap, s_present_this_frame
 /* RSX_NO_BATCH_RETIRE stand-in: the unit static, off. */
 static struct { int on; unsigned long long ran, fell_back, wait_ticks; } s_rsx_flip_no_batch_retire;
 static int drain_overlap(void) { return overlap; }
+#define batch_ring_on() 0   /* RSX_BATCHES_IN_FLIGHT off: check_rsx_batch_ring.py has the ring */
 static u32 cap;   /* RSX_SUBMIT_DRAWS stand-in; parsing is checked by check_rsx_submit_draws.py */
 static u32 submit_draws_cap(void) { return cap; }
 static void cpu_surface_flush_recorded(int at_pump) { (void)at_pump; }   /* early CPU-read submission: no queued reads here */

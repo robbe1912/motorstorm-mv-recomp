@@ -25,6 +25,7 @@ typedef struct { void (*DrawInstanced)(CommandList*, u32, u32, u32, u32); } Comm
 struct CommandList { CommandVtbl *lpVtbl; };
 static struct { Device *device; Fence *fence; u64 fence_values[2]; u32 frame_index; CommandList *cmd_list; } s_d3d;
 static rsx_gpu_references s_gpu_pso_refs;
+static rsx_gpu_references* gpu_pso_refs(void) { return &s_gpu_pso_refs; }   /* RSX_BATCHES_IN_FLIGHT off */
 static unsigned waits, draws, failures;
 static ID3D12PipelineState *bound;
 static int failure_mode;

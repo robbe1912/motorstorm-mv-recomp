@@ -116,11 +116,11 @@ def main():
         build_run('retirement', retire_template.replace('@RETIRE_FUNCTION@', retire_body))
         mutant = out / 'parity-mutant-include'
         mutant.mkdir()
-        needle = '(unsigned char*)next.memory + (size_t)new_bytes,'
+        needle = '(unsigned char*)next.memory + (size_t)new_bytes * i,'
         if header.count(needle) != 1:
             raise RuntimeError('Parity relocation control anchor changed')
         (mutant / 'rsx_upload_buffer.h').write_text(header.replace(needle,
-            '(unsigned char*)next.memory + (size_t)old_bytes,'), encoding='utf-8')
+            '(unsigned char*)next.memory + (size_t)old_bytes * i,'), encoding='utf-8')
         build_run('parity-mutant', buffer, extra_include=mutant, expected=1, diagnostic='== 0x62')
         unchecked = 'static int vp_upload_retire(void* context) { (void)context; wait_for_gpu(); return 1; }'
         build_run('retirement-mutant', retire_template.replace('@RETIRE_FUNCTION@', unchecked),

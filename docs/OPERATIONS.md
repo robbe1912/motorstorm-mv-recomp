@@ -1608,6 +1608,13 @@ runs without the switch have a median of 85.5 to 91.0 ms and p95 of 130 to
 the switch with each frame-time result. See the measured result in
 [VENDOR.md](VENDOR.md), section "Early submission for pending CPU reads".
 
+`--rsx-switch RSX_BATCHES_IN_FLIGHT=N` lets the renderer submit a batch while
+earlier ones still run. `N` is 1 (the default), 2 or 3. With 1 a submission
+waits for the batch before it. The switch needs `--drain-overlap 1` and does
+not work with `RSX_GPU_SCALE`; the runtime reports either case once and uses 1.
+Each step above 1 adds one more segment to the vertex and constant upload
+buffers. See [VENDOR.md](VENDOR.md), section "Batches in flight".
+
 `--rsx-switch RSX_DRAWS=N` sets the draw-record capacity of one batch
 (default 2048, the build value `PORT_RSX_MAX_DRAWS`). A full batch submits
 through the capacity path. With the default, a race frame fills the batch two

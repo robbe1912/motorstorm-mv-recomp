@@ -16,7 +16,9 @@ def main():
     out=ROOT/'temp/checks'/f'texture-budget-{time.time_ns()}';out.mkdir(parents=True)
     backend=(VENDOR/'libs/video/rsx_d3d12_backend.c').read_text()
     # Both actual call sites unpin only after the checked descriptor/PSO gate.
-    assert backend.count('    texture_retention_begin_batch();')==2
+    # The third is the batch ring, where a slot keeps its last batch instead.
+    assert backend.count('    texture_retention_begin_batch();')==3
+    assert backend.count('        batch_ring_begin();\n        texture_retention_begin_batch();')==1
     assert not re.search(r'(?<![A-Za-z_])wait_for_gpu\(\);',backend),'Use checked retirement or wait_for_gpu_required at every call site'
     assert backend.count('    gpu_pso_retire();\n    texture_retention_begin_batch();')==2
     gate=function(backend,'gpu_pso_retire')
@@ -46,9 +48,10 @@ typedef struct {unsigned(*Release)(Resource*);} ResourceOps;
 struct Resource {ResourceOps*lpVtbl;};
 static unsigned release(Resource*r){(void)r;if(!retired){fprintf(stderr,"UNRETIRED RELEASE\n");abort();}++resource_releases;return 0;}
 static ResourceOps resource_ops={release};static Resource resources[6];
-typedef struct{Resource*res,*up;u64 allocation_bytes,last_use;int used;}VPTexSlot;
+typedef struct{Resource*res,*up;u64 allocation_bytes,last_use;int used;u64 last_batch;}VPTexSlot;
 static struct{Device*device;Fence*fence;unsigned frame_index;u64 fence_values[1];VPTexSlot vp_tex[3];unsigned vp_tex_capacity;u64 vp_tex_use_serial,vp_tex_bytes,vp_tex_peak_over_budget,vp_tex_evictions,vp_tex_resource_failures;}s_d3d;
 static int texture_retention_on(void){return 1;}
+static u64 batch_ring_last(void){return 0;}static int batch_ring_busy(u64 b){(void)b;return 0;}static void batch_ring_settle(void){abort();}
 #include "rsx_gpu_references.h"
 static rsx_gpu_references refs;
 static void retain(void*c,void*p){(void)c;(void)p;}
@@ -128,7 +131,7 @@ int main(int argc,char**argv){
     for value in ['', '-1','+1','1.5','nan','inf','4097','999999999999999999999999999999999999']:
         p=run([exe,'budget'],'budget-invalid',value);assert p.returncode!=0 and 'invalid RSX_TEXTURE_CACHE_MIB' in p.stderr
     mutants={'drop-accounting':text.replace('s_d3d.vp_tex_bytes -= t->allocation_bytes;','/* byte accounting omitted */'),
-        'ignore-pins':text.replace('if (!t->used && t->allocation_bytes)','if (t->allocation_bytes)'),
+        'ignore-pins':text.replace('if (!t->used && t->allocation_bytes &&','if (t->allocation_bytes &&'),
         'leak-upload':text.replace('if (t->up) t->up->lpVtbl->Release(t->up);','/* upload leaked */'),
         'wrong-lru':text.replace('victim < 0 || age > oldest_age','victim < 0')}
     for name,content in mutants.items():
