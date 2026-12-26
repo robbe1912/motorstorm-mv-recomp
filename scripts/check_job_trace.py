@@ -12,6 +12,12 @@ Parts:
    build has the private inputs that show a missing symbol at link.
 5. The launcher creates the event file before the game starts, with the size of
    the reader layout. The reader reads the events of one slot with one read.
+6. A file with a game thread of two roles: the thread kicks a lane between two
+   waits, and its later events carry the kernel role. The reader selects the
+   waits by kind and reports them. The reader that selects by role (the state
+   before the fix) reports none: the negative control.
+7. A compiled fixture of the lane hook: a kick keeps the role of its thread.
+   The hook of the first version fails the fixture.
 No game runs.
 
 Run: python scripts/check_job_trace.py
@@ -21,8 +27,10 @@ from pathlib import Path
 import ast
 import contextlib
 import io
+import os
 import re
 import struct
+import subprocess
 import sys
 import tempfile
 import types
@@ -42,6 +50,24 @@ ROW_0 = '   0      240.0       70.0       0.0        40.0'
 ROW_1 = '   1      280.0        0.0      50.0         0.0'
 ROW_2 = '   2      310.0       10.0       0.0         0.0'
 CMAKE = (ROOT / "src/motorstorm/native_world.cmake").read_text(encoding="utf-8")
+HOOK = ROOT / "src/motorstorm/job_trace.h"
+ROLE_FIXTURE = ROOT / "scripts/fixtures/job_trace_role.cpp"
+# argv[1] of the fixture: one line "kind role lane" per event of the thread.
+ROLE_CASES = {
+    "game": [f"{reader.WAIT_START} {reader.ROLE_PPU} 0", f"{reader.LANE_KICK} {reader.ROLE_PPU} 0",
+             f"{reader.WAIT_END} {reader.ROLE_PPU} 0"],
+    "coordinator": [f"{reader.LANE_PASS} {reader.ROLE_KERNEL} 0", f"{reader.LANE_KICK} {reader.ROLE_KERNEL} 0"],
+    "lane": [f"{reader.LANE_RUN_BEGIN} {reader.ROLE_LANE + 3} 3", f"{reader.LANE_KICK} {reader.ROLE_LANE + 3} 0",
+             f"{reader.LANE_POLL} {reader.ROLE_LANE + 3} 3"],
+}
+# The lane hook before the fix: a kick gives its thread the coordinator role.
+KICK_CHANGES_ROLE = (
+    "if (kind != kLaneKick) set_role(kind == kLanePass ? kRoleKernel : kRoleLane + lane, lane);",
+    "set_role(kind == kLanePass || kind == kLaneKick ? kRoleKernel : kRoleLane + lane, lane);")
+# The reader before the fix: the role of the thread selects the waits.
+ROLE_FILTER = ("    for event in trace.events:\n        kind = event.kind\n",
+               "    for event in trace.events:\n        kind, role, _ = decode(event.code)\n"
+               "        if role != ROLE_PPU:\n            continue\n")
 
 
 def event(t, kind, role, value=0, lane=0, flag=0):
@@ -68,15 +94,28 @@ SLOTS = [
         event(1800, reader.LANE_RUN_BEGIN, reader.ROLE_LANE + 2, WID << 16, 2),
         event(1900, reader.LANE_RUN_END, reader.ROLE_LANE + 2, 0, 2)]),
 ]
+# The game thread (slot 0) kicks a lane between two waits. The lane hook of the
+# first version gives the thread the kernel role at the kick: the header role
+# of the slot and its later events carry role 2. The last wait has no wait_end.
+MIXED = [
+    (0, 6, 0, reader.ROLE_KERNEL, 0, 11, 1, [
+        event(100, reader.WAIT_START, reader.ROLE_PPU, OTHER_CALLER),
+        event(200, reader.WAIT_END, reader.ROLE_PPU, 100),
+        event(300, reader.LANE_KICK, reader.ROLE_KERNEL, 0),
+        event(1000, reader.WAIT_START, reader.ROLE_KERNEL, CALLER),
+        event(5000, reader.WAIT_END, reader.ROLE_KERNEL, 4000),
+        event(6000, reader.WAIT_START, reader.ROLE_KERNEL, CALLER)]),
+    *SLOTS[1:],
+]
 
 
-def write_trace(path, mode="wb"):
+def write_trace(path, mode="wb", slots=SLOTS):
     capacity = 1 << BITS
     with Path(path).open(mode) as file:
         header = bytearray(4096)
         struct.pack_into("<IIIIQI", header, 0, reader.MAGIC, 1, 16, 32, FREQUENCY, BITS)
         file.write(header)
-        for slot, count, dropped, role, lane, thread, state, events in SLOTS:
+        for slot, count, dropped, role, lane, thread, state, events in slots:
             file.seek(64 + slot * 64)
             file.write(struct.pack("<QQIIII", count, dropped, role, lane, thread, state))
             base = 4096 + slot * capacity * 16
@@ -106,6 +145,43 @@ def render(module, path, *argv):
     return out.getvalue()
 
 
+def toolchain():
+    environment = os.environ.copy()
+    if os.name == "nt":
+        sys.path.insert(0, str(ROOT / "scripts"))
+        try:
+            import project
+        finally:
+            sys.path.remove(str(ROOT / "scripts"))
+        environment.update(project.build_environment())
+    compiler = environment.get("MV_CLANG") or environment.get("CXX") or "c++"
+    name = Path(compiler).name.lower()
+    return environment, compiler, name in {"cl", "cl.exe", "clang-cl", "clang-cl.exe"}
+
+
+def build_role_fixture(out, environment, compiler, msvc, include):
+    """Compile scripts/fixtures/job_trace_role.cpp. `include` holds the directories
+    of job_trace.h in search order: the copy of a mutant comes first."""
+    exe = out / ("job_trace_role.exe" if os.name == "nt" else "job_trace_role")
+    if msvc:
+        command = [compiler, "/nologo", "/std:c++17", "/W4", "/WX",
+                   f"/Fo{out}{os.sep}", f"/Fe:{exe}", *(f"/I{directory}" for directory in include)]
+    else:
+        command = [compiler, "-std=c++17", "-Wall", "-Wextra", "-Werror", "-pthread", "-o", str(exe),
+                   *(item for directory in include for item in ("-I", str(directory)))]
+    built = subprocess.run([*command, str(ROLE_FIXTURE)], env=environment, capture_output=True, text=True)
+    (out / "build.log").write_text(built.stdout + built.stderr, encoding="utf-8")
+    assert built.returncode == 0, built.stdout + built.stderr
+    return exe
+
+
+def failed_role_cases(exe, environment):
+    """Return the names of the role cases with another output."""
+    return [name for name, lines in ROLE_CASES.items()
+            if subprocess.run([str(exe), name], env=environment, capture_output=True, text=True,
+                              timeout=30).stdout.splitlines() != lines]
+
+
 def referenced_originals(cmake):
     """`game_original_*` symbols of the sources in the `elseif(PORT_JOB_TRACE)` branch."""
     match = re.search(r"elseif\(PORT_JOB_TRACE\)(.*?)\n    endif\(\)", cmake, re.S)
@@ -124,6 +200,8 @@ class JobTrace(unittest.TestCase):
         cls.temp = tempfile.TemporaryDirectory()
         cls.path = Path(cls.temp.name) / "job_trace.bin"
         write_trace(cls.path)
+        cls.mixed_path = Path(cls.temp.name) / "mixed.bin"
+        write_trace(cls.mixed_path, slots=MIXED)
         cls.lines = reader.render(reader.Trace(cls.path), CALLER)
         cls.text = "\n".join(cls.lines) + "\n"
 
@@ -157,6 +235,28 @@ class JobTrace(unittest.TestCase):
         self.assertEqual(len(reader.wait_reports(reader.Trace(self.path), CALLER, 0)), 1)
         self.assertEqual(len(reader.wait_reports(reader.Trace(self.path), CALLER, last=1)), 1)
         self.assertEqual(reader.wait_reports(reader.Trace(self.path), CALLER, last=0)[0]["duration"], 4000)
+
+    def test_mixed_role_thread_keeps_its_waits(self):
+        # The kinds select the waits. The wait after the kick carries the kernel
+        # role and gets the report of the same wait in the plain file.
+        trace = reader.Trace(self.mixed_path)
+        reports = reader.wait_reports(trace, CALLER)
+        # Negative control: the open wait at 6000 has no wait_end and gives no report.
+        self.assertEqual([report["duration"] for report in reports], [4000])
+        self.assertEqual(reader.format_report(1, reports[0], trace.frequency),
+                         reader.format_report(1, reader.wait_reports(reader.Trace(self.path), CALLER)[0], FREQUENCY))
+        self.assertEqual(len(reader.wait_reports(trace, OTHER_CALLER)), 1)
+        lines = reader.render(trace, CALLER)
+        self.assertIn("waits_of_caller=1", lines)
+        self.assertIn("kick=1", lines)
+
+    def test_mutant_role_filter(self):
+        # Negative control: the reader that selects the waits by role (before the
+        # fix) reports no wait of the caller on the mixed file. On the plain file
+        # it prints the reference output: that file cannot show the defect.
+        old = load(mutant(SOURCE, *ROLE_FILTER), "mutant_role")
+        self.assertEqual(render(old, self.path), self.text)
+        self.assertIn("waits_of_caller=0", render(old, self.mixed_path))
 
     def test_mutant_wrong_kind_decode(self):
         changed = mutant(SOURCE, "COMMIT, ADD_JOB = 1, 2, 3, 4, 5, 6", "COMMIT, ADD_JOB = 1, 2, 3, 4, 6, 5")
@@ -268,6 +368,33 @@ class JobTraceLauncher(unittest.TestCase):
                          "if args.capture_jobs:job_trace_create(out)")
         with self.assertRaises(AssertionError):
             self.assert_file_before_the_game(changed)
+
+
+class JobTraceHook(unittest.TestCase):
+    """The lane hook keeps the role of a thread at a kick. The fixture compiles
+    job_trace.h and prints the code word of each event of one thread."""
+
+    def build(self, header=None):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        out = Path(temp.name)
+        include = [HOOK.parent]
+        if header is not None:
+            (out / "mutant").mkdir()
+            (out / "mutant" / HOOK.name).write_text(header, encoding="utf-8")
+            include.insert(0, out / "mutant")
+        environment, compiler, msvc = toolchain()
+        return build_role_fixture(out, environment, compiler, msvc, include), environment
+
+    def test_kick_keeps_the_role_of_the_thread(self):
+        exe, environment = self.build()
+        self.assertEqual(failed_role_cases(exe, environment), [])
+
+    def test_mutant_kick_changes_the_role(self):
+        # The hook of the first version gives each kicking thread the role of
+        # the coordinator thread. The game thread then loses its waits.
+        exe, environment = self.build(mutant(HOOK.read_text(encoding="utf-8"), *KICK_CHANGES_ROLE))
+        self.assertEqual(failed_role_cases(exe, environment), ["game", "lane"])
 
 
 if __name__ == "__main__":

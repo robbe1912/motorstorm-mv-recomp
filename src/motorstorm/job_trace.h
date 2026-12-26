@@ -275,11 +275,14 @@ __attribute__((weak))
 void (*spurs_lane_trace_hook)(unsigned, unsigned, unsigned, unsigned) = 0;
 }
 
-// Hook of the SPURS lane trace (libs/spurs/spurs_lane_trace.h). A lane event
-// of the coordinator thread (pass, kick) has role 2. Every other lane event
-// has role 16 + lane and names the lane in code bits 16..23.
+// Hook of the SPURS lane trace (libs/spurs/spurs_lane_trace.h). A pass event
+// of the coordinator thread has role 2. Every other lane event has role
+// 16 + lane and names the lane in code bits 16..23. A kick comes from the
+// thread that published a job: a game thread, a lane thread or the coordinator
+// thread. That thread keeps its role, so the waits of a game thread stay
+// events of a PPU thread.
 inline void lane_hook(unsigned lane, unsigned kind, unsigned wid, unsigned value) noexcept {
-    set_role(kind == kLanePass || kind == kLaneKick ? kRoleKernel : kRoleLane + lane, lane);
+    if (kind != kLaneKick) set_role(kind == kLanePass ? kRoleKernel : kRoleLane + lane, lane);
     event(kind, value | (wid << 16), lane);
 }
 

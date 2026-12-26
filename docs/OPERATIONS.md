@@ -1978,6 +1978,10 @@ Event kinds and values:
   and `poll`: the events of the SPURS lanes and the SPURS coordinator thread
   of the fork runtime (`libs/spurs/spurs_lane_trace.h`).
 
+Bits 8 to 15 of the code word hold the role of the thread: 1 for a game thread,
+2 for the SPURS coordinator thread and 16 + lane for a lane thread. A `kick`
+comes from the thread that published a job. That thread keeps its role.
+
 The event path does no I/O. The hook adds a small cost to each lane run.
 
 Read the file offline:
@@ -1990,8 +1994,11 @@ commits, the kernel runs and one row per SPURS lane with its idle time, its
 run time with the waited workload, its run time with another workload and its
 vehicle kernel time. `--caller` takes the guest return address in hexadecimal
 (`0x8AC670` is the vehicle job list wait). `--last N` keeps the last N waits.
-`python scripts/check_job_trace.py` writes a small synthetic file and checks
-the reader on it.
+The kinds `wait_start` and `wait_end` select the waits. The role of the thread
+does not select them.
+`python scripts/check_job_trace.py` writes two small synthetic files and checks
+the reader on them. It also compiles a fixture of the lane hook and checks the
+role of each thread.
 
 Admission uses the selected executable's adjacent identity. New builds record
 `native_job_wait_profile` alongside `native_job_wait`. Preserved earlier builds

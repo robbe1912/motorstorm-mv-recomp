@@ -153,13 +153,15 @@ def lane_table(events, end, wid):
 
 
 def wait_reports(trace, caller, last=0):
-    """One report per completed wait of the caller, in time order."""
+    """One report per completed wait of the caller, in time order.
+
+    The kinds of the events select the waits, not the role of the thread. A
+    game thread that kicked a lane had the kernel role in its later events
+    (traces written before the kick kept the role of its thread)."""
     reports = []
     begin = None
     for event in trace.events:
-        kind, role, _ = decode(event.code)
-        if role != ROLE_PPU:
-            continue
+        kind = event.kind
         if kind == WAIT_START and caller in (None, event.value):
             begin = event
         elif kind == WAIT_END and begin is not None:
