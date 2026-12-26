@@ -411,6 +411,8 @@ uint32_t ppu_hle_inject_base = 0x20000000u;
 
 static u16 s_io_address_table[65536];
 static u16 s_ea_address_table[65536];
+/* Raised by each change of the two tables. */
+static _Atomic u32 s_io_map_generation;
 
 #define GCM_OFFSET_TABLE_PAGES   4096u                 /* 4 GiB / 1 MiB       */
 #define GCM_OFFSET_TABLE_IO_ADDR (VM_HLE_INJECT_BASE + 0x3000u)           /* ea >> 20  -> io>>20 */
@@ -607,6 +609,7 @@ static void populate_offset_table(u32 ea, u32 io, u32 size)
         s_io_address_table[ea_page + i] = (u16)(io_page + i);
         s_ea_address_table[io_page + i] = (u16)(ea_page + i);
     }
+    atomic_fetch_add_explicit(&s_io_map_generation, 1u, memory_order_release);
 }
 
 /* Clear offset table entries for an IO mapping */
@@ -620,6 +623,7 @@ static void clear_offset_table(u32 ea, u32 io, u32 size)
         s_io_address_table[ea_page + i] = 0xFFFF;
         s_ea_address_table[io_page + i] = 0xFFFF;
     }
+    atomic_fetch_add_explicit(&s_io_map_generation, 1u, memory_order_release);
 }
 
 /* Find an IO mapping by EA */
@@ -2284,9 +2288,22 @@ static void gcm_rsx_process_fifo_unlocked(void)
     /* A local copy: a function call in the loop would make the compiler load
      * the static for each word. */
     const int tr_on = s_tr_on;
-     const char* why = "caught-up";
+    const char* why = "caught-up";
     gcm_fc_direct_line();   /* issue 333: the line of a flip before this pass */
-     while (s_fifo_getoff != put && budget-- > 0) {
+    /* RSX_FIFO_RUN: the packets of one 4 KiB page in one call, until a word
+     * that needs the code below. Not with a debug switch, which reads each
+     * word, and not while the native shadow pass compares guest draws. */
+    const int run_on = !s_any_dbg && !tr_on && !s_tconst_fifo && s_fifo_block && rsx_fifo_run_on();
+    if (run_on) {
+        static u32 map_seen;
+        const u32 map_now = atomic_load_explicit(&s_io_map_generation, memory_order_acquire);
+        if (map_seen != map_now) { map_seen = map_now; rsx_fifo_run_reset(0); }
+        /* Marker words and direct requests both raise the flip count. */
+        static u32 flip_seen;
+        const u32 flip_now = s_flip_request_count;
+        if (flip_seen != flip_now) { flip_seen = flip_now; rsx_fifo_run_reset(1); }
+    }
+    while (s_fifo_getoff != put && budget-- > 0) {
         u32 ea = gcm_io2ea(s_fifo_getoff);
         if (!ea) {
             /* An absent mapping does not authorize a new entry point.
@@ -2301,6 +2318,19 @@ static void gcm_rsx_process_fifo_unlocked(void)
             }
             why = "no-io-mapping";
             break;
+        }
+#ifdef MOTORSTORM_NATIVE_SHADOW_PASS
+        const int run_here = run_on && !(s_gnp.active | s_gnp.armed);
+#else
+        const int run_here = run_on;
+#endif
+        if (run_here) {
+            const u32 start = s_fifo_getoff, end = (start | 0xFFFu) + 1u;
+            budget++;
+            s_fifo_getoff = rsx_fifo_run(&s_state, vm_read_pointer(ea, end - start), start, end, put,
+                                         &budget, &s_fifo_getoff);
+            if (s_fifo_getoff != start) continue;
+            budget--;
         }
         u32 w = vm_read32(ea);
         if (tr_on) {
@@ -2317,6 +2347,7 @@ static void gcm_rsx_process_fifo_unlocked(void)
         if ((w & MS_NDL_MARKER_MASK) == MS_NDL_MARKER_BASE) {
             s_fifo_getoff += 4;
             gcm_native_pass_marker(&s_state, ea, w);
+            rsx_fifo_run_reset(0);   /* the pass wrote registers */
             continue;
         }
 #endif
@@ -2422,6 +2453,8 @@ static void gcm_rsx_process_fifo_unlocked(void)
             u32 count  = (w >> 18) & 0x7FF;
             u32 method = w & 0x1FFCu;
             u32 subch  = (w >> 13) & 7;
+            if (subch) g_rsx_transfer_generation++;
+            if (run_on && subch < 2u) rsx_fifo_run_forget(method, type == 0 ? count : 1u);
             /* TCONST_FIFO=1: how the title actually streams vertex constants.
              * NV4097_SET_TRANSFORM_CONSTANT is a 32-register window; if a block
              * arrives NON-INCREMENTING then every dword carries the same method
@@ -2509,6 +2542,21 @@ static void gcm_rsx_process_fifo_unlocked(void)
                                 else
                                     gcm_fifo_read(base_ea, words, count);
                                 if (rsx_transform_constant_packet(&s_state, method, words, count)) {
+                                    s_fifo_getoff += 4u + count * 4u;
+                                    continue;
+                                }
+                            }
+                            /* Vertex program packet: the same for the microcode words. */
+                            if (!compare && method >= NV4097_SET_TRANSFORM_PROGRAM &&
+                                method < NV4097_SET_TRANSFORM_PROGRAM + NV4097_SET_TRANSFORM_PROGRAM_DWORDS * 4u &&
+                                count <= NV4097_SET_TRANSFORM_PROGRAM_DWORDS) {
+                                u32 words[NV4097_SET_TRANSFORM_PROGRAM_DWORDS];
+                                if (!s_fifo_block)
+                                    for (u32 i = 0; i < count; i++)
+                                        words[i] = vm_read32(base_ea + i * 4u);
+                                else
+                                    gcm_fifo_read(base_ea, words, count);
+                                if (rsx_transform_program_packet(&s_state, method, words, count)) {
                                     s_fifo_getoff += 4u + count * 4u;
                                     continue;
                                 }

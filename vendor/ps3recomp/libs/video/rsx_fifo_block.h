@@ -46,4 +46,14 @@ u32 rsx_method_none_kind(void);
 u32 rsx_process_block(rsx_state* state, u32 method, u32 step, const unsigned char* words, u32 count,
                       u32* none);
 
+/* RSX_FIFO_RUN (rsx_fifo_run.inc): the packets of one guest page in one call,
+ * without those that change nothing. */
+int rsx_fifo_run_on(void);
+u32 rsx_fifo_run(rsx_state* state, const unsigned char* p, u32 off, u32 end, u32 put, int* budget, u32* getoff);
+/* The register file of the run forgets these registers, or all of them. */
+void rsx_fifo_run_forget(u32 method, u32 words);
+void rsx_fifo_run_reset(int flip);
+/* See rsx_commands.c. */
+extern u32 g_rsx_state_generation, g_rsx_transfer_generation;
+
 #endif

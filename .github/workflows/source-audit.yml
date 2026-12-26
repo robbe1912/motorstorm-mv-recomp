@@ -525,6 +525,12 @@ jobs:
         run: python scripts/check_rsx_batch_targets.py
       - name: Transform constant packet against the per-word decoder path
         run: python scripts/check_rsx_const_packets.py
+      - name: Vertex program packet against the per-word decoder path
+        run: python scripts/check_rsx_program_packets.py
+      - name: FIFO runs of one page against the per-word decoder path
+        run: python scripts/check_rsx_fifo_run.py
+      - name: Reused draw records against records prepared in full
+        run: python scripts/check_rsx_draw_repeat.py
       - name: Native shadow pass consumer, FIFO walk and compare mode
         run: python scripts/check_rsx_native_pass.py
       - name: Depth admission, explicit clears and compatible fallbacks (WARP)

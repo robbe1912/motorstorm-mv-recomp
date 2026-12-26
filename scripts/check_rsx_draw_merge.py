@@ -195,14 +195,14 @@ MUTANTS = [
     ('reuse-live-program', 'merge', 'if (pv->vs_idx != dr->vs_idx || !pv->cb_stable) return 0;',
      'if (pv->vs_idx != dr->vs_idx) return 0;'),
     ('merge-odd-vertex-count', 'merge', 'if (tail_verts % 3u || dr->vertex_count % 3u) return merge_refused(dr, MR_TRIPLES);', ''),
-    ('merge-other-samplers', 'merge', 'if (memcmp(pv->sampler, dr->sampler, sizeof dr->sampler)) ', 'if (0) '),
+    ('merge-other-samplers', 'merge', 'if (!repeat && memcmp(pv->sampler, dr->sampler, sizeof dr->sampler)) ', 'if (0) '),
     ('merge-other-depth-stencil', 'merge', 'pv->blend_key != dr->blend_key || pv->ds_key != dr->ds_key ||',
      'pv->blend_key != dr->blend_key ||'),
     ('merge-across-viewport-change', 'merge', 'pv->zeta_off != dr->zeta_off || pv->vp_x != dr->vp_x || pv->vp_y != dr->vp_y ||',
      'pv->zeta_off != dr->zeta_off ||'),
     ('reuse-other-alpha-ref', 'merge', 'dr->alpha_ref_raw != pv->alpha_ref_raw || dr->rt_fmt != pv->rt_fmt ||',
      'dr->rt_fmt != pv->rt_fmt ||'),
-    ('merge-other-alpha-ctl', 'merge', 'if (pv->fp_ctrl != dr->fp_ctrl || pv->alpha_ctl != dr->alpha_ctl) ', 'if (pv->fp_ctrl != dr->fp_ctrl) '),
+    ('merge-other-alpha-ctl', 'merge', 'if (!repeat && (pv->fp_ctrl != dr->fp_ctrl || pv->alpha_ctl != dr->alpha_ctl)) ', 'if (pv->fp_ctrl != dr->fp_ctrl) '),
     ('reuse-other-fog', 'merge', 'dr->fog_mode != pv->fog_mode || dr->fog_p0 != pv->fog_p0 || dr->fog_p1 != pv->fog_p1 ||', ''),
     ('reuse-other-depth-lane', 'merge',
      '    if (pv->vp_epilogue[0] != epilogue[0] || pv->vp_epilogue[1] != epilogue[1]) return 0;\n', ''),
@@ -215,16 +215,16 @@ MUTANTS = [
      'if (primitive != RSX_PRIMITIVE_TRIANGLES || !draw_merge_on() || !s_d3d.draw_count) return 0;'),
     ('reuse-switch-ignored', 'merge', 'if (cb_reuse_on() && st && pv && pv->is_vp && !pv->is_clear &&',
      'if (st && pv && pv->is_vp && !pv->is_clear &&'),
-    ('merge-other-textures', 'merge', 'if (memcmp(pv->tex, dr->tex, sizeof dr->tex)) ', 'if (memcmp(pv->tex, dr->tex, 1u)) '),
+    ('merge-other-textures', 'merge', 'if (!repeat && memcmp(pv->tex, dr->tex, sizeof dr->tex)) ', 'if (memcmp(pv->tex, dr->tex, 1u)) '),
     ('merge-other-cpu-surface', 'merge',
      'memcmp(pv->cpu_address, dr->cpu_address, sizeof dr->cpu_address) ||\n'
      '        memcmp(pv->cpu_pitch, dr->cpu_pitch, sizeof dr->cpu_pitch) ||\n',
      '0 ||\n'),
     ('merge-other-raster-state', 'merge', 'pv->cull != dr->cull || pv->bias_key != dr->bias_key || pv->cmask != dr->cmask ||',
      'pv->cull != dr->cull ||'),
-    ('merge-other-stencil-reference', 'merge', 'pv->stencil_ref != dr->stencil_ref) return merge_refused(dr, MR_RASTER);', '0) return merge_refused(dr, MR_RASTER);'),
+    ('merge-other-stencil-reference', 'merge', 'pv->stencil_ref != dr->stencil_ref)) return merge_refused(dr, MR_RASTER);', '0)) return merge_refused(dr, MR_RASTER);'),
     ('merge-other-targets', 'merge', 'pv->rt_off != dr->rt_off || memcmp(pv->rt_mrt, dr->rt_mrt, sizeof dr->rt_mrt) ||', '0 ||'),
-    ('merge-other-program-control', 'merge', 'if (pv->fp_ctrl != dr->fp_ctrl || pv->alpha_ctl != dr->alpha_ctl) ', 'if (pv->alpha_ctl != dr->alpha_ctl) '),
+    ('merge-other-program-control', 'merge', 'if (!repeat && (pv->fp_ctrl != dr->fp_ctrl || pv->alpha_ctl != dr->alpha_ctl)) ', 'if (pv->alpha_ctl != dr->alpha_ctl) '),
     ('reuse-other-program', 'merge', 'if (dr->fp_addr != pv->fp_addr || dr->fp_snap != pv->fp_snap ||', 'if (0 ||'),
     ('merge-other-textured-flag', 'merge', 'pv->textured != dr->textured) return merge_refused(dr, MR_LAYOUT);', '0) return merge_refused(dr, MR_LAYOUT);'),
     ('merge-into-clear', 'merge', '!st || !pv->is_vp || pv->is_clear || pv->topology != RSX_TOPOLOGY_TRIANGLES ||',
@@ -284,8 +284,8 @@ MUTANTS = [
      ('count-rule-4-as-rule-3', 'merge', '        return merge_refused(dr, MR_CONTIGUOUS);', '        return merge_refused(dr, MR_LAYOUT);'),
     ('count-rule-11-as-rule-10', 'merge', '!vp_cb_equal(pv, dr, st, dr->vs_idx)) return merge_refused(dr, MR_CONSTANTS);',
      '!vp_cb_equal(pv, dr, st, dr->vs_idx)) return merge_refused(dr, MR_FEEDBACK);'),
-    ('count-rule-8-lost', 'merge', 'if (memcmp(pv->tex, dr->tex, sizeof dr->tex)) return merge_refused(dr, MR_RESOURCES);',
-     'if (memcmp(pv->tex, dr->tex, sizeof dr->tex)) return 0;'),
+    ('count-rule-8-lost', 'merge', 'if (!repeat && memcmp(pv->tex, dr->tex, sizeof dr->tex)) return merge_refused(dr, MR_RESOURCES);',
+     'if (!repeat && memcmp(pv->tex, dr->tex, sizeof dr->tex)) return 0;'),
     ('count-rule-1-lost', 'merge', 'pv->index_count || dr->index_count) return merge_refused(dr, MR_RECORD);',
      'pv->index_count || dr->index_count) return 0;'),
     ('count-rule-2-as-rule-1', 'merge', 'if (tail_verts % 3u || dr->vertex_count % 3u) return merge_refused(dr, MR_TRIPLES);',
@@ -293,8 +293,8 @@ MUTANTS = [
     ('count-rule-9-as-rule-8', 'merge', 'memcmp(pv->cpu_pitch, dr->cpu_pitch, sizeof dr->cpu_pitch) ||\n',
      'memcmp(pv->cpu_pitch, dr->cpu_pitch, sizeof dr->cpu_pitch)) return merge_refused(dr, MR_RESOURCES);\n        if (0 ||\n'),
     ('count-sampler-as-cpu-surface', 'merge',
-     'if (memcmp(pv->sampler, dr->sampler, sizeof dr->sampler)) return merge_refused(dr, MR_RESOURCES);',
-     'if (memcmp(pv->sampler, dr->sampler, sizeof dr->sampler)) return merge_refused(dr, MR_CPU_SURFACE);'),
+     'if (!repeat && memcmp(pv->sampler, dr->sampler, sizeof dr->sampler)) return merge_refused(dr, MR_RESOURCES);',
+     'if (!repeat && memcmp(pv->sampler, dr->sampler, sizeof dr->sampler)) return merge_refused(dr, MR_CPU_SURFACE);'),
     ('count-rule-index-shifted', 'merge', 'pass_of(dr)->refused[rule - 1]++;', 'pass_of(dr)->refused[rule % RSX_MERGE_RULES]++;'),
     ('count-in-first-pass', 'merge', '    if (pass_profile_on()) pass_of(dr)->refused[rule - 1]++;',
      '    if (pass_profile_on()) s_pass[0].refused[rule - 1]++;'),
@@ -316,11 +316,13 @@ INDEXED_SITE = (
     '            dr->vp_w = s_d3d.current_rsx_state->viewport_w;\n'
     '            dr->vp_h = s_d3d.current_rsx_state->viewport_h;\n'
     '        } else { dr->vp_x = dr->vp_y = dr->vp_w = dr->vp_h = 0; }\n'
+    '        draw_repeat_keep(dr);\n'
+    '    repeated_2: ;\n'
     '        cpu_surface_capture(dr);\n'
     '        if (vp_draw_merge(dr, first, count, 1, primitive)) { vp_vs_unref(dr->vs_idx); return; }\n'
     '        rsx_deform_capture(dr, first, count, 1, primitive, 0);\n')
 VIEWPORT = (INDEXED_SITE[INDEXED_SITE.index('        if (s_d3d.current_rsx_state) {\n'):
-            INDEXED_SITE.index('        cpu_surface_capture(dr);\n')])
+            INDEXED_SITE.index('        draw_repeat_keep(dr);\n')])
 AUDIT_MUTANTS = [
     # The order of build 3: the viewport came after the merge test.
     ('viewport-behind-the-merge-test', [(INDEXED_SITE, INDEXED_SITE.replace(VIEWPORT, '') + VIEWPORT)]),

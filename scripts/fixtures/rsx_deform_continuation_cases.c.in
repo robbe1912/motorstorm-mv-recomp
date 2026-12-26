@@ -106,6 +106,9 @@ static u32 current_rt_off(u32* w, u32* h, u32* mrt)
     memset(mrt, 0, 12);
     return s_test_rt_off;
 }
+/* RSX_DRAW_REPEAT=0: each record is prepared in full (check_rsx_draw_repeat.py). */
+static int draw_repeat_take(D3D12DrawRecord* r, int vs_idx) { (void)r; (void)vs_idx; return 0; }
+static void draw_repeat_keep(D3D12DrawRecord* r) { (void)r; }
 static void cpu_surface_capture(D3D12DrawRecord* dr)
 {
     dr->cpu_address[0] = s_test_rt_addr;

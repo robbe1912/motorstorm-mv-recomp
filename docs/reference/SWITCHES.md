@@ -16,8 +16,8 @@ name as one complete token, in repository path order. A mention only helps you
 navigate. It can belong to another command that uses the same flag name, and it does
 not establish that the page documents the switch, its default, or its effect.
 
-Scan result: 1217 switch names in 4 tables.
-513 rows have a complete mention. 704 rows have none.
+Scan result: 1220 switch names in 4 tables.
+515 rows have a complete mention. 705 rows have none.
 
 Exclusions of the scan:
 
@@ -108,7 +108,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--dat` | flag | scripts/analysis/audit_ms1_asset_names.py:18 |  | `docs/BUILDING.md` |
 | `--days` | flag | scripts/prune_runs.py:221 |  |  |
 | `--dead-m` | flag | scripts/fid_compare.py:500 | `dead bands of the jitter tables in m` | `docs/NATIVE_GAME.md` |
-| `--deck-csv` | flag | scripts/check_rsx_native_pass.py:336 | `rsx_draws.csv of the Deck run` |  |
+| `--deck-csv` | flag | scripts/check_rsx_native_pass.py:337 | `rsx_draws.csv of the Deck run` |  |
 | `--deg` | flag | scripts/fid_compare.py:499 | `limit of an orientation difference in degrees` | `docs/NATIVE_GAME.md` |
 | `--depth-observer` | flag | scripts/native_game_binding.py:768 |  | `docs/NATIVE_GAME.md` |
 | `--device` | flag | scripts/check_rsx_clip.py:41 | `Explicit test device; WARP supports CI, hardware has no fallback` | `docs/BUILDING.md` |
@@ -147,7 +147,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--generated` | flag | scripts/check_character_tick.py:435 | `lifted tree, the directory that holds ppu_recomp.h` | `docs/NATIVE_GAME.md` |
 | `--gpu` | flag | scripts/check_rsx_surface_fence.py:10 |  | `docs/NATIVE_GAME.md` |
 | `--gpu-clock` | flag | scripts/run.py:95 | `SteamOS only, opt-in: hold the GPU at this manual clock for the game session (steamosctl, 100..2000). The automatic performance level returns on every exit path. Refused without steamosctl` | `docs/OPERATIONS.md` |
-| `--hardware` | flag | scripts/check_rsx_headless.py:939 | `Use default hardware adapter instead of WARP.` |  |
+| `--hardware` | flag | scripts/check_rsx_headless.py:940 | `Use default hardware adapter instead of WARP.` |  |
 | `--harness` | flag | scripts/check_spurs_wait_priority.py:280 |  |  |
 | `--havok-threads` | flag | scripts/native_game_binding.py:772 |  | `docs/BUILDING.md` |
 | `--header` | flag | scripts/check_bike_observer.py:66 | `Observer header; use a private old copy to demonstrate the original failure` |  |
@@ -383,7 +383,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--visibility` | flag | scripts/native_game_binding.py:765 |  |  |
 | `--visibility-batch` | flag | scripts/native_game_binding.py:766 |  |  |
 | `--vsync` | flag | scripts/run.py:94 | `Host D3D12 Present sync: 1 waits for vertical blank (default); 0 disables vsync and enables tearing when supported` | `docs/OPERATIONS.md` |
-| `--warp` | flag | scripts/check_rsx_headless.py:938 | `Use the D3D12 WARP software adapter (default on Windows).` | `docs/VENDOR.md` |
+| `--warp` | flag | scripts/check_rsx_headless.py:939 | `Use the D3D12 WARP software adapter (default on Windows).` | `docs/VENDOR.md` |
 | `--warp-only` | flag | scripts/check_rsx_depth_admission.py:13 |  |  |
 | `--width` | flag | scripts/check_spu_csflt.py:17 | `width of the exhaustive sweeps: every magnitude below 2^width (default 32, every int32 value; without --quick the complete sweep runs at the scales 155 and 255)` | `docs/VENDOR.md` |
 | `--window` | flag | scripts/analysis/cpu_surface_report.py:199 | `explicit half-open observation window in integer QPC ticks` | `docs/CPU_SURFACE_REPORT.md` |
@@ -404,8 +404,8 @@ read consumes. A row gives the earliest read of the name in its file.
 
 | Name | Kind | First read | Help | First mention |
 |---|---|---|---|---|
-| `A2O_DBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:3112 |  |  |
-| `A2O_FAILDBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:3209 |  |  |
+| `A2O_DBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:3160 |  |  |
+| `A2O_FAILDBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:3257 |  |  |
 | `ADEC_WHO` | env | vendor/ps3recomp/libs/codec/cellAdec.c:204 |  |  |
 | `ALLOCPROBE` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp:3064 |  |  |
 | `AUDIO_MUTE` | env | vendor/ps3recomp/libs/audio/cellAudio.c:317 |  |  |
@@ -413,40 +413,40 @@ read consumes. A row gives the earliest read of the name in its file.
 | `AUDIO_RATE` | env | vendor/ps3recomp/libs/audio/cellAudio.c:599 |  |  |
 | `AUDIO_WAV` | env | vendor/ps3recomp/libs/audio/cellAudio.c:595 |  |  |
 | `BCTRL_RING` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp:1085 |  |  |
-| `BLENDDBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3771 |  |  |
+| `BLENDDBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3804 |  |  |
 | `CAP_BIKE_ARM_FILE` | env | src/diagnostics/bike_capture.h:77 |  | `docs/OPERATIONS.md` |
 | `CAP_BIKE_DIR` | env | src/diagnostics/bike_capture.h:73 |  |  |
 | `CAP_HAVOK_DIR` | env | src/diagnostics/havok_capture.h:43 |  |  |
-| `CELLMARK_BLINKDBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2731 |  |  |
-| `CELLMARK_DUMP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:12867 |  |  |
-| `CELLMARK_DUMP_DIR` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:2943 |  |  |
-| `CELLMARK_DUMP_EVERY` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:9946 |  |  |
-| `CELLMARK_DUMP_MINDRAWS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:9922 |  |  |
-| `CELLMARK_DUMP_SKIP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:12873 |  |  |
+| `CELLMARK_BLINKDBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2779 |  |  |
+| `CELLMARK_DUMP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:12951 |  |  |
+| `CELLMARK_DUMP_DIR` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:2944 |  |  |
+| `CELLMARK_DUMP_EVERY` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:10021 |  |  |
+| `CELLMARK_DUMP_MINDRAWS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:9997 |  |  |
+| `CELLMARK_DUMP_SKIP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:12957 |  |  |
 | `CELLMARK_HOLD` | env | vendor/ps3recomp/libs/system/sysPrxForUser.c:181 |  |  |
-| `CELLMARK_IGPU` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:1762 |  |  |
-| `CLEAR_RGB` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:10563 |  |  |
-| `CMASK_FORCE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:4666 |  |  |
-| `CUBEDBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:5430 |  |  |
-| `CUBEKEYDBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:4405 |  |  |
-| `CULL_FLIP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:4635 |  |  |
-| `CULL_OFF` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:4628 |  |  |
+| `CELLMARK_IGPU` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:1763 |  |  |
+| `CLEAR_RGB` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:10638 |  |  |
+| `CMASK_FORCE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:4704 |  |  |
+| `CUBEDBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:5468 |  |  |
+| `CUBEKEYDBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:4443 |  |  |
+| `CULL_FLIP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:4673 |  |  |
+| `CULL_OFF` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:4666 |  |  |
 | `CWENTRY` | env | vendor/ps3recomp/runtime/syscalls/sys_cond.c:181 |  |  |
-| `D3D12_DBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:1700 |  | `docs/OPERATIONS.md` |
-| `D3D12_IQ` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:9012 |  |  |
-| `DBG_CENTER` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:6048 |  |  |
-| `DBG_LOCK` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:6053 |  |  |
-| `DBG_ZOOM` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:6045 |  |  |
-| `DEPTH_OFF` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:4708 |  |  |
-| `DRAWARGS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:9485 |  |  |
-| `DRAW_KEEP_BLEND` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:8477 |  |  |
-| `DRAW_KEEP_NOCLEAR` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:8471 |  |  |
-| `DRAW_KEEP_TEX` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:8463 |  |  |
-| `DRAW_LAST_TEX` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:8505 |  |  |
-| `DRAW_LIMIT` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:8440 |  |  |
-| `DRAW_SKIP_TEX` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:8447 |  |  |
-| `EMPTYTEX` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:8599 |  |  |
-| `FLIP_DBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:900 |  |  |
+| `D3D12_DBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:1701 |  | `docs/OPERATIONS.md` |
+| `D3D12_IQ` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:9086 |  |  |
+| `DBG_CENTER` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:6087 |  |  |
+| `DBG_LOCK` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:6092 |  |  |
+| `DBG_ZOOM` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:6084 |  |  |
+| `DEPTH_OFF` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:4746 |  |  |
+| `DRAWARGS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:9559 |  |  |
+| `DRAW_KEEP_BLEND` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:8537 |  |  |
+| `DRAW_KEEP_NOCLEAR` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:8531 |  |  |
+| `DRAW_KEEP_TEX` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:8523 |  |  |
+| `DRAW_LAST_TEX` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:8565 |  |  |
+| `DRAW_LIMIT` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:8500 |  |  |
+| `DRAW_SKIP_TEX` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:8507 |  |  |
+| `EMPTYTEX` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:8660 |  |  |
+| `FLIP_DBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:904 |  |  |
 | `FLIP_LAT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:167 |  | `docs/VENDOR.md` |
 | `FLOW_FORCE_RTCFG` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp:3188 |  |  |
 | `FLOW_FSDBG` | env | vendor/ps3recomp/runtime/syscalls/sys_fs.c:571 |  | `docs/OPERATIONS.md` |
@@ -455,18 +455,18 @@ read consumes. A row gives the earliest read of the name in its file.
 | `FLOW_SPURSKERNEL` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:547 |  |  |
 | `FLOW_TITLEFIX` | env | vendor/ps3recomp/runtime/syscalls/sys_fs.c:353 |  |  |
 | `FLOW_TITLEOPEN` | env | vendor/ps3recomp/runtime/syscalls/sys_fs.c:339 |  |  |
-| `FPK_DBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:5905 |  |  |
+| `FPK_DBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:5943 |  |  |
 | `FPS_STATS` | env | vendor/ps3recomp/libs/video/rsx_fps_stats.c:117 |  |  |
 | `FPS_STATS_CSV` | env | vendor/ps3recomp/libs/video/rsx_fps_stats.c:183 |  |  |
-| `FP_DUMP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:4469 |  |  |
-| `FP_FORCE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:4569 |  |  |
+| `FP_DUMP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:4507 |  |  |
+| `FP_FORCE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:4607 |  |  |
 | `FP_KDBG` | env | vendor/ps3recomp/libs/video/rsx_fp_decompiler.c:1441 |  |  |
-| `FP_KILL` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:4549 |  |  |
-| `FP_LIST` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:4453 |  |  |
-| `FP_OFF` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:4296 |  |  |
-| `FP_ONE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:4526 |  |  |
-| `FP_PICK` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3204 |  | `docs/NATIVE_WORKFLOW.md` |
-| `FRAME_BUDGET` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:9776 |  |  |
+| `FP_KILL` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:4587 |  |  |
+| `FP_LIST` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:4491 |  |  |
+| `FP_OFF` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:4334 |  |  |
+| `FP_ONE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:4564 |  |  |
+| `FP_PICK` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3205 |  | `docs/NATIVE_WORKFLOW.md` |
+| `FRAME_BUDGET` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:9850 |  |  |
 | `FS_CALLER` | env | vendor/ps3recomp/runtime/ppu/ppu_fs.cpp:303 |  |  |
 | `FS_FSTAT_CAP` | env | vendor/ps3recomp/runtime/ppu/ppu_fs.cpp:746 |  | `docs/VENDOR.md` |
 | `FS_FSTAT_CAP_PATH` | env | vendor/ps3recomp/runtime/ppu/ppu_fs.cpp:747 |  |  |
@@ -474,42 +474,43 @@ read consumes. A row gives the earliest read of the name in its file.
 | `FS_READ_PATH` | env | vendor/ps3recomp/runtime/ppu/ppu_fs.cpp:536 |  |  |
 | `FS_STACK` | env | vendor/ps3recomp/runtime/ppu/ppu_fs.cpp:308 |  |  |
 | `FS_ZERO_FILE` | env | vendor/ps3recomp/runtime/ppu/ppu_fs.cpp:210 |  |  |
-| `GCM2D_DBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1725 |  |  |
-| `GCM2D_TRACE` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1618 |  |  |
-| `GCM_COMPOSITE_ROT` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:7835 |  |  |
-| `GCM_COMPOSITE_RT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2369 |  |  |
-| `GCM_CTXDBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2191 |  |  |
-| `GCM_DEFAULT_CTX_REPOINT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:3876 |  |  |
-| `GCM_DRAINDBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2207 |  |  |
-| `GCM_FIFO_KICK` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1922 |  |  |
-| `GCM_FIFO_SNAP` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2242 |  |  |
-| `GCM_FLIPCB_ONTICK` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:456 |  |  |
-| `GCM_FLIPCOUNT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2338 |  |  |
-| `GCM_FLIP_BT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2861 |  |  |
+| `GCM2D_DBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1729 |  |  |
+| `GCM2D_TRACE` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1622 |  |  |
+| `GCM_COMPOSITE_ROT` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:7879 |  |  |
+| `GCM_COMPOSITE_RT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2400 |  |  |
+| `GCM_CTXDBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2195 |  |  |
+| `GCM_DEFAULT_CTX_REPOINT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:3924 |  |  |
+| `GCM_DRAINDBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2211 |  |  |
+| `GCM_FIFO_COUNT` | env | vendor/ps3recomp/libs/video/rsx_fifo_run.inc:90 |  |  |
+| `GCM_FIFO_KICK` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1926 |  |  |
+| `GCM_FIFO_SNAP` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2246 |  |  |
+| `GCM_FLIPCB_ONTICK` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:458 |  |  |
+| `GCM_FLIPCOUNT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2369 |  |  |
+| `GCM_FLIP_BT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2909 |  |  |
 | `GCM_FLIP_LIMIT_FPS` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:227 |  | `docs/OPERATIONS.md` |
 | `GCM_FLIP_LIMIT_GRID` | env | src/main.cpp:243 |  | `docs/OPERATIONS.md` |
-| `GCM_FLIP_MIN_INTERVAL_US` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1148 |  | `docs/OPERATIONS.md` |
-| `GCM_FLIP_NEEDS_FIFO` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:999 |  |  |
-| `GCM_GET_EQ_PUT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2695 |  |  |
-| `GCM_GUEST_FB` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:7986 |  |  |
-| `GCM_OBJDBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2267 |  |  |
-| `GCM_PUMP_DBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1026 |  |  |
-| `GCM_RATE` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2143 |  |  |
-| `GCM_RECDBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1820 |  | `docs/VENDOR.md` |
-| `GCM_REFLOG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1840 |  |  |
+| `GCM_FLIP_MIN_INTERVAL_US` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1152 |  | `docs/OPERATIONS.md` |
+| `GCM_FLIP_NEEDS_FIFO` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1003 |  |  |
+| `GCM_GET_EQ_PUT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2743 |  |  |
+| `GCM_GUEST_FB` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:8030 |  |  |
+| `GCM_OBJDBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2271 |  |  |
+| `GCM_PUMP_DBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1030 |  |  |
+| `GCM_RATE` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2147 |  |  |
+| `GCM_RECDBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1824 |  | `docs/VENDOR.md` |
+| `GCM_REFLOG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1844 |  |  |
 | `GCM_REFPOLL` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp:2263 |  |  |
-| `GCM_REFPUB` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1876 |  |  |
-| `GCM_SCANREF` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2220 |  |  |
-| `GCM_SEMA_ACQUIRE` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2472 |  |  |
-| `GCM_SUBCH1_2D` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2268 |  |  |
-| `GCM_SUBCH7` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2266 |  |  |
-| `GCM_SUBCH_GATE` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2269 |  |  |
+| `GCM_REFPUB` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1880 |  |  |
+| `GCM_SCANREF` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2224 |  |  |
+| `GCM_SEMA_ACQUIRE` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2505 |  |  |
+| `GCM_SUBCH1_2D` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2272 |  |  |
+| `GCM_SUBCH7` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2270 |  |  |
+| `GCM_SUBCH_GATE` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2273 |  |  |
 | `GCM_SYNC_WAIT` | env | vendor/ps3recomp/runtime/syscalls/sys_timer.c:350 |  | `docs/NATIVE_GAME.md` |
-| `GCM_VAL_WATCH` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2270 |  |  |
+| `GCM_VAL_WATCH` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2274 |  |  |
 | `GUEST_THROTTLE_US` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp:3982 |  |  |
 | `HLE_BT_EVERY` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:635 |  | `docs/VENDOR.md` |
-| `IDXDBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:11137 |  |  |
-| `IDX_DBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3442 |  | `docs/VENDOR.md` |
+| `IDXDBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:11212 |  |  |
+| `IDX_DBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3477 |  | `docs/VENDOR.md` |
 | `LBP_HLE_JOBDONE` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:4720 |  |  |
 | `LBP_NO_TASKSET` | env | vendor/ps3recomp/runtime/spu/spu_workload.c:1175 |  |  |
 | `LBP_NO_TASKSET_LS` | env | vendor/ps3recomp/runtime/spu/spu_workload.c:976 |  |  |
@@ -556,14 +557,14 @@ read consumes. A row gives the earliest read of the name in its file.
 | `LD_UVDBG` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:6953 |  |  |
 | `LOADTIME_TRACE` | env | vendor/ps3recomp/runtime/diag/loadtime_trace.c:71 |  |  |
 | `LOADTIME_TRACE_FILE` | env | vendor/ps3recomp/runtime/diag/loadtime_trace.c:77 |  |  |
-| `LOAD_DBG` | env | vendor/ps3recomp/libs/video/rsx_commands.c:615 |  |  |
+| `LOAD_DBG` | env | vendor/ps3recomp/libs/video/rsx_commands.c:685 |  |  |
 | `LOCALAPPDATA` | env | vendor/ps3recomp/libs/video/rsx_shader_disk_backend.h:23 |  |  |
 | `LV2_ERRDBG` | env | vendor/ps3recomp/runtime/syscalls/lv2_register.c:2603 |  |  |
 | `LWM_COUNT` | env | vendor/ps3recomp/runtime/ppu/ppu_sysprx.cpp:118 |  |  |
 | `MAINSPIN_WATCH` | env | vendor/ps3recomp/runtime/syscalls/threadstate_probe.c:96 |  |  |
-| `MEMPEEK` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:9731 |  |  |
-| `MOVIE_BIND` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:12563 |  |  |
-| `MOVIE_FIND` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:5468 |  |  |
+| `MEMPEEK` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:9805 |  |  |
+| `MOVIE_BIND` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:12647 |  |  |
+| `MOVIE_FIND` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:5506 |  |  |
 | `MSGDIALOG_ANSWER` | env | vendor/ps3recomp/libs/system/cellMsgDialog.c:218 |  |  |
 | `MSGDIALOG_AUTODISMISS_MS` | env | vendor/ps3recomp/libs/system/cellMsgDialog.c:73 |  |  |
 | `MSGDIALOG_NOBUTTON_WAITS` | env | vendor/ps3recomp/libs/system/cellMsgDialog.c:171 |  |  |
@@ -637,12 +638,12 @@ read consumes. A row gives the earliest read of the name in its file.
 | `MS_VEHICLE_SUBSTEP_UNCAP` | env | src/motorstorm/frame_time.cpp:134 |  | `docs/OPERATIONS.md` |
 | `MS_VEHICLE_TRAJECTORY` | env | src/motorstorm/vehicle_step_log.cpp:120 |  | `docs/OPERATIONS.md` |
 | `MS_VEHICLE_WORKERS` | env | src/motorstorm/vehicle_batch_adapter.cpp:641 |  | `docs/NATIVE_GAME.md` |
-| `MVPDBG` | env | vendor/ps3recomp/libs/video/rsx_commands.c:717 |  |  |
-| `MVP_BASE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:11434 |  |  |
-| `NO_ALPHATEST` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3939 |  | `docs/VENDOR.md` |
-| `NV3089_DBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1533 |  |  |
-| `NV3089_GATE` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1453 |  |  |
-| `NV309E_BLIT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1510 |  |  |
+| `MVPDBG` | env | vendor/ps3recomp/libs/video/rsx_commands.c:789 |  |  |
+| `MVP_BASE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:11509 |  |  |
+| `NO_ALPHATEST` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3972 |  | `docs/VENDOR.md` |
+| `NV3089_DBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1537 |  |  |
+| `NV3089_GATE` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1457 |  |  |
+| `NV309E_BLIT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:1514 |  |  |
 | `PAD_ALWAYS_CHANGE` | env | vendor/ps3recomp/libs/input/cellPad.c:1067 |  |  |
 | `PAD_AUTOPRESS` | env | vendor/ps3recomp/libs/input/cellPad.c:730 |  |  |
 | `PAD_FILE` | env | vendor/ps3recomp/libs/input/cellPad.c:887 |  | `docs/NATIVE_GAME.md` |
@@ -651,7 +652,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `PAD_SCRIPT_CLOCK` | env | vendor/ps3recomp/libs/input/cellPad.c:565 |  | `docs/NATIVE_GAME.md` |
 | `PAD_STICK` | env | vendor/ps3recomp/libs/input/cellPad.c:952 |  |  |
 | `PAD_SWEEP` | env | vendor/ps3recomp/libs/input/cellPad.c:967 |  |  |
-| `PERF` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:755 |  | `docs/OPERATIONS.md` |
+| `PERF` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:756 |  | `docs/OPERATIONS.md` |
 | `PM_JOBPARAMS` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:3061 |  |  |
 | `POKE7` | env | vendor/ps3recomp/runtime/syscalls/sys_semaphore.c:132 |  |  |
 | `POKESEM` | env | vendor/ps3recomp/runtime/syscalls/sys_semaphore.c:94 |  |  |
@@ -808,7 +809,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `PS3_VFS_ROOT` | env | src/main.cpp:546 |  |  |
 | `PS3_WAITBT` | env | vendor/ps3recomp/runtime/syscalls/sys_event.c:334 |  |  |
 | `PS3_WAIT_OBJ` | env | vendor/ps3recomp/runtime/syscalls/sys_timer.c:465 |  |  |
-| `PSOMISSDBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:4379 |  |  |
+| `PSOMISSDBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:4417 |  |  |
 | `PT` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp:2181 |  |  |
 | `RD_PROBE_MAINSPIN` | env | vendor/ps3recomp/runtime/syscalls/threadstate_probe.c:229 |  |  |
 | `RD_PROBE_THREADSTATES` | env | vendor/ps3recomp/runtime/syscalls/sys_ppu_thread.c:456 |  | `docs/VENDOR.md` |
@@ -816,7 +817,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `RD_SPU_FRAME_MBOX` | env | vendor/ps3recomp/runtime/syscalls/lv2_register.c:883 |  |  |
 | `RD_SPU_INTERP` | env | vendor/ps3recomp/runtime/syscalls/lv2_register.c:821 |  |  |
 | `RD_SPU_INTERP_ASYNC` | env | vendor/ps3recomp/runtime/syscalls/lv2_register.c:1103 |  |  |
-| `REMAPDBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:4816 |  |  |
+| `REMAPDBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:4854 |  |  |
 | `RESV_DIAG` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp:1119 |  |  |
 | `RSX_A010_CAPTURE_ONCE` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:9641 |  |  |
 | `RSX_A010_EAGER_DUMP` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:7353 |  |  |
@@ -824,16 +825,16 @@ read consumes. A row gives the earliest read of the name in its file.
 | `RSX_A010_PROBE` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:5048 |  |  |
 | `RSX_A010_SURFACE_DUMP` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:5049 |  |  |
 | `RSX_A010_SURFACE_EVERY` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:9625 |  |  |
-| `RSX_ACCUM_FRAME` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:10640 |  |  |
-| `RSX_BIND_REUSE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:774 |  |  |
-| `RSX_CAP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:10123 |  | `docs/NATIVE_WORKFLOW.md` |
-| `RSX_CAP_ARM_FILE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:10124 |  |  |
-| `RSX_CAP_BACKBUFFER_ONLY` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:10140 |  |  |
-| `RSX_CAP_BURST` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:10146 |  |  |
-| `RSX_CAP_DIR` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3122 |  | `docs/OPERATIONS.md` |
-| `RSX_CAP_PAD_MASK` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:10147 |  |  |
-| `RSX_CAP_SCREEN_ONLY` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:10136 |  | `docs/OPERATIONS.md` |
-| `RSX_CB_REUSE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:6192 |  | `docs/OPERATIONS.md` |
+| `RSX_ACCUM_FRAME` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:10715 |  |  |
+| `RSX_BIND_REUSE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:775 |  |  |
+| `RSX_CAP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:10198 |  | `docs/NATIVE_WORKFLOW.md` |
+| `RSX_CAP_ARM_FILE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:10199 |  |  |
+| `RSX_CAP_BACKBUFFER_ONLY` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:10215 |  |  |
+| `RSX_CAP_BURST` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:10221 |  |  |
+| `RSX_CAP_DIR` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3123 |  | `docs/OPERATIONS.md` |
+| `RSX_CAP_PAD_MASK` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:10222 |  |  |
+| `RSX_CAP_SCREEN_ONLY` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:10211 |  | `docs/OPERATIONS.md` |
+| `RSX_CB_REUSE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:6233 |  | `docs/OPERATIONS.md` |
 | `RSX_CONST_LOG` | env | vendor/ps3recomp/libs/video/rsx_dispatch.c:350 |  |  |
 | `RSX_COPY_INTO_WRITER_BATCH` | env | vendor/ps3recomp/libs/video/rsx_cpu_surface.inc:1436 |  | `docs/VENDOR.md` |
 | `RSX_CPU_SURFACE_EAGER` | env | vendor/ps3recomp/libs/video/rsx_cpu_surface.inc:1444 |  | `docs/OPERATIONS.md` |
@@ -846,18 +847,18 @@ read consumes. A row gives the earliest read of the name in its file.
 | `RSX_CPU_SURFACE_PROMPT` | env | vendor/ps3recomp/libs/video/rsx_cpu_surface.inc:1427 |  |  |
 | `RSX_CPU_SURFACE_SNAPSHOT_FAST` | env | vendor/ps3recomp/libs/video/rsx_cpu_surface.inc:1432 |  | `docs/VENDOR.md` |
 | `RSX_CPU_SURFACE_STALE` | env | vendor/ps3recomp/libs/video/rsx_cpu_surface.inc:787 |  | `docs/OPERATIONS.md` |
-| `RSX_CUBE_TEX` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3927 |  | `docs/VENDOR.md` |
-| `RSX_D3D12_WARP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:1736 |  | `docs/VENDOR.md` |
+| `RSX_CUBE_TEX` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3960 |  | `docs/VENDOR.md` |
+| `RSX_D3D12_WARP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:1737 |  | `docs/VENDOR.md` |
 | `RSX_D3D_DEBUG` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:877 |  |  |
-| `RSX_DBG_CB` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:6021 |  |  |
-| `RSX_DBG_PICK` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:11449 |  |  |
-| `RSX_DBG_RECENTER` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:11495 |  |  |
-| `RSX_DBG_SCALE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3441 |  | `docs/VENDOR.md` |
-| `RSX_DBG_SHIFT` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:11511 |  |  |
-| `RSX_DBG_TRACK` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3442 |  | `docs/VENDOR.md` |
-| `RSX_DBG_VP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3556 |  |  |
-| `RSX_DBG_VTX` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3441 |  | `docs/VENDOR.md` |
-| `RSX_DECODE_TABLE` | env | vendor/ps3recomp/libs/video/rsx_commands.c:427 |  | `docs/OPERATIONS.md` |
+| `RSX_DBG_CB` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:6060 |  |  |
+| `RSX_DBG_PICK` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:11524 |  |  |
+| `RSX_DBG_RECENTER` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:11570 |  |  |
+| `RSX_DBG_SCALE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3476 |  | `docs/VENDOR.md` |
+| `RSX_DBG_SHIFT` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:11586 |  |  |
+| `RSX_DBG_TRACK` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3477 |  | `docs/VENDOR.md` |
+| `RSX_DBG_VP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3589 |  |  |
+| `RSX_DBG_VTX` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3476 |  | `docs/VENDOR.md` |
+| `RSX_DECODE_TABLE` | env | vendor/ps3recomp/libs/video/rsx_commands.c:438 |  | `docs/OPERATIONS.md` |
 | `RSX_DEFORM_BUFFER` | env | vendor/ps3recomp/libs/video/rsx_deform_surface.inc:205 |  | `docs/OPERATIONS.md` |
 | `RSX_DEFORM_CAPTURE` | env | vendor/ps3recomp/libs/video/rsx_deform_surface.inc:203 |  | `docs/OPERATIONS.md` |
 | `RSX_DEFORM_CHAIN` | env | vendor/ps3recomp/libs/video/rsx_deform_surface.inc:204 |  | `docs/VENDOR.md` |
@@ -870,125 +871,127 @@ read consumes. A row gives the earliest read of the name in its file.
 | `RSX_DEFORM_TARGETS` | env | vendor/ps3recomp/libs/video/rsx_deform_surface.inc:199 |  | `docs/OPERATIONS.md` |
 | `RSX_DEPTH_ALIAS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_native_depth.inc:61 |  |  |
 | `RSX_DEPTH_DEBUG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_native_depth.inc:23 |  |  |
-| `RSX_DEPTH_READ_KEEP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_native_depth.inc:368 |  | `docs/OPERATIONS.md` |
+| `RSX_DEPTH_READ_KEEP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_native_depth.inc:370 |  | `docs/OPERATIONS.md` |
 | `RSX_DEPTH_TEXTURE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_native_depth.inc:13 |  |  |
-| `RSX_DRAIN_OVERLAP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:10405 |  | `docs/OPERATIONS.md` |
+| `RSX_DRAIN_OVERLAP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:10480 |  | `docs/OPERATIONS.md` |
 | `RSX_DRAWS` | env | vendor/ps3recomp/libs/video/rsx_record_capacity.h:50 |  | `docs/OPERATIONS.md` |
 | `RSX_DRAW_CSV` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:5960 |  |  |
 | `RSX_DRAW_CSV_A010_ONLY` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:5952 |  |  |
 | `RSX_DRAW_CSV_FROM` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:5939 |  |  |
 | `RSX_DRAW_CSV_GATE` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:5945 |  |  |
-| `RSX_DRAW_MERGE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:6198 |  | `docs/OPERATIONS.md` |
+| `RSX_DRAW_MERGE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:6239 |  | `docs/OPERATIONS.md` |
+| `RSX_DRAW_REPEAT` | env | vendor/ps3recomp/libs/video/rsx_draw_repeat.inc:41 |  | `docs/VENDOR.md` |
 | `RSX_DUMP` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:9610 |  |  |
 | `RSX_DUMP_EVERY` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:9609 |  |  |
 | `RSX_FENCE_NONBLOCK` | env | vendor/ps3recomp/libs/video/rsx_cpu_surface.inc:1438 |  | `docs/VENDOR.md` |
-| `RSX_FIFO_BLOCK` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2276 |  | `docs/OPERATIONS.md` |
-| `RSX_FOG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:5830 |  |  |
-| `RSX_FOG_LAYOUT` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:5831 |  |  |
+| `RSX_FIFO_BLOCK` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2280 |  | `docs/OPERATIONS.md` |
+| `RSX_FIFO_RUN` | env | vendor/ps3recomp/libs/video/rsx_fifo_run.inc:91 |  | `docs/VENDOR.md` |
+| `RSX_FOG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:5868 |  |  |
+| `RSX_FOG_LAYOUT` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:5869 |  |  |
 | `RSX_FP_CONSTANT_MODE` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:7682 |  |  |
 | `RSX_FP_CTRL_AUTO` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:4227 |  |  |
 | `RSX_FP_DEPTH_EXPORT` | env | vendor/ps3recomp/libs/video/rsx_fp_decompiler.c:500 |  | `docs/OPERATIONS.md` |
 | `RSX_FXC_THREADS` | env | vendor/ps3recomp/libs/video/rsx_shader_pool_backend.h:28 |  | `docs/SHADER_PIPELINE_CACHE.md` |
-| `RSX_GPU_SCALE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:2588 |  | `docs/VENDOR.md` |
-| `RSX_HEADLESS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:1608 |  | `docs/VENDOR.md` |
+| `RSX_GPU_SCALE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:2589 |  | `docs/VENDOR.md` |
+| `RSX_HEADLESS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:1609 |  | `docs/VENDOR.md` |
 | `RSX_HEAD_HINT` | env | vendor/ps3recomp/libs/video/rsx_cpu_surface.inc:1434 |  | `docs/VENDOR.md` |
 | `RSX_LIVE_DRAW` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:1246 |  |  |
-| `RSX_LIVE_FEED_DBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2273 |  |  |
-| `RSX_METHOD_STATS` | env | vendor/ps3recomp/libs/video/rsx_commands.c:367 |  |  |
+| `RSX_LIVE_FEED_DBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2277 |  |  |
+| `RSX_METHOD_STATS` | env | vendor/ps3recomp/libs/video/rsx_commands.c:378 |  |  |
 | `RSX_MOVEMENT_PROBE_INTERVAL_MS` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:9087 |  |  |
 | `RSX_MOVEMENT_PROOF` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:9067 |  |  |
 | `RSX_MOVEMENT_PROOF_DELAY_MS` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:9086 |  |  |
 | `RSX_MOVIE_COMPOSITE_UI` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:5552 |  |  |
 | `RSX_MOVIE_TRACK` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:8028 |  |  |
-| `RSX_NATIVE_JOIN` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:14169 |  | `docs/OPERATIONS.md` |
-| `RSX_NATIVE_SHADOW_COMPARE_CSV` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:14514 |  |  |
+| `RSX_NATIVE_JOIN` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:14273 |  | `docs/OPERATIONS.md` |
+| `RSX_NATIVE_SHADOW_COMPARE_CSV` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:14618 |  |  |
 | `RSX_NO_BATCH_RETIRE` | env | vendor/ps3recomp/libs/video/rsx_cpu_surface.inc:1437 |  | `docs/OPERATIONS.md` |
 | `RSX_NO_RESTART` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:4798 |  |  |
 | `RSX_NO_SHADER_DISK_CACHE` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:3494 |  |  |
 | `RSX_NO_TEX_REFRESH` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:2452 |  |  |
 | `RSX_NO_ZETA_TRACK` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:3211 |  |  |
 | `RSX_PARITY_DIAG` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:8947 |  |  |
-| `RSX_PASS_CSV` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:1373 |  | `docs/OPERATIONS.md` |
-| `RSX_PASS_PROFILE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:1280 |  | `docs/OPERATIONS.md` |
-| `RSX_PHASE_CSV` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:808 |  | `docs/VENDOR.md` |
-| `RSX_PHASE_DRAW_ARM_FILE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:823 |  | `docs/OPERATIONS.md` |
-| `RSX_PHASE_GPU_DRAWS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:821 |  | `docs/VENDOR.md` |
-| `RSX_PHASE_STATS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:807 |  | `docs/VENDOR.md` |
-| `RSX_PSO_SINGLE_LOOKUP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:768 |  | `docs/SHADER_PIPELINE_CACHE.md` |
+| `RSX_PASS_CSV` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:1374 |  | `docs/OPERATIONS.md` |
+| `RSX_PASS_PROFILE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:1281 |  | `docs/OPERATIONS.md` |
+| `RSX_PHASE_CSV` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:809 |  | `docs/VENDOR.md` |
+| `RSX_PHASE_DRAW_ARM_FILE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:824 |  | `docs/OPERATIONS.md` |
+| `RSX_PHASE_GPU_DRAWS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:822 |  | `docs/VENDOR.md` |
+| `RSX_PHASE_STATS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:808 |  | `docs/VENDOR.md` |
+| `RSX_PSO_SINGLE_LOOKUP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:769 |  | `docs/SHADER_PIPELINE_CACHE.md` |
 | `RSX_RECORD_MASKS` | env | vendor/ps3recomp/libs/video/rsx_record_masks.h:48 |  | `docs/OPERATIONS.md` |
 | `RSX_RECORD_MASKS_CHECK` | env | vendor/ps3recomp/libs/video/rsx_record_masks.h:55 |  | `docs/OPERATIONS.md` |
 | `RSX_RECORD_PREFETCH` | env | vendor/ps3recomp/libs/video/rsx_record_masks.h:62 |  | `docs/OPERATIONS.md` |
 | `RSX_RETIRE_STATS` | env | vendor/ps3recomp/libs/video/rsx_retire_stats.h:56 |  | `docs/VENDOR.md` |
-| `RSX_RT_CUBE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:7520 |  | `docs/VENDOR.md` |
-| `RSX_RT_FEEDBACK_COPY` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:7417 |  | `docs/VENDOR.md` |
+| `RSX_RT_CUBE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:7564 |  | `docs/VENDOR.md` |
+| `RSX_RT_FEEDBACK_COPY` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:7461 |  | `docs/VENDOR.md` |
 | `RSX_SCHEDULE_DIAG` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:598 |  |  |
-| `RSX_SEG_INDIRECT` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:6507 |  | `docs/OPERATIONS.md` |
-| `RSX_SEG_MERGE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:6344 |  | `docs/OPERATIONS.md` |
+| `RSX_SEG_INDIRECT` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:6550 |  | `docs/OPERATIONS.md` |
+| `RSX_SEG_MERGE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:6385 |  | `docs/OPERATIONS.md` |
 | `RSX_SERVICE_AT_BOUNDARY` | env | vendor/ps3recomp/libs/video/rsx_cpu_surface.inc:1435 |  | `docs/VENDOR.md` |
 | `RSX_SHADER_CACHE_DIR` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:3499 |  |  |
 | `RSX_SHADER_CACHE_STATS` | env | vendor/ps3recomp/libs/video/rsx_shader_disk_backend.h:65 |  |  |
 | `RSX_SHADER_DISK_CACHE` | env | vendor/ps3recomp/libs/video/rsx_shader_disk_backend.h:18 |  | `docs/SHADER_PIPELINE_CACHE.md` |
-| `RSX_SRV_REUSE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:762 |  |  |
-| `RSX_SUBMIT_DRAWS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:10422 |  | `docs/OPERATIONS.md` |
+| `RSX_SRV_REUSE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:763 |  |  |
+| `RSX_SUBMIT_DRAWS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:10497 |  | `docs/OPERATIONS.md` |
 | `RSX_TARGET_TRACE` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:5415 |  |  |
-| `RSX_TEX3D` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3897 |  |  |
-| `RSX_TEX3D_BC` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3908 |  | `docs/OPERATIONS.md` |
+| `RSX_TEX3D` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3930 |  |  |
+| `RSX_TEX3D_BC` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3941 |  | `docs/OPERATIONS.md` |
 | `RSX_TEXTURE_CACHE_MIB` | env | vendor/ps3recomp/libs/video/rsx_d3d12_texture_residency.h:10 |  |  |
-| `RSX_TEXTURE_PROFILE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:4889 |  | `docs/OPERATIONS.md` |
-| `RSX_TEXTURE_RETENTION` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:4931 |  | `docs/VENDOR.md` |
-| `RSX_TEX_HINT` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:361 |  |  |
-| `RSX_TEX_HINT_VERIFY` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:5113 |  |  |
-| `RSX_TEX_MIPS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:4949 |  | `docs/OPERATIONS.md` |
+| `RSX_TEXTURE_PROFILE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:4927 |  | `docs/OPERATIONS.md` |
+| `RSX_TEXTURE_RETENTION` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:4969 |  | `docs/VENDOR.md` |
+| `RSX_TEX_HINT` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:362 |  |  |
+| `RSX_TEX_HINT_VERIFY` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:5151 |  |  |
+| `RSX_TEX_MIPS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:4987 |  | `docs/OPERATIONS.md` |
 | `RSX_TEX_WATCH` | env | vendor/ps3recomp/libs/video/rsx_texture_watch.h:46 |  | `docs/OPERATIONS.md` |
-| `RSX_TEX_WATCH_STATS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:5786 |  | `docs/OPERATIONS.md` |
+| `RSX_TEX_WATCH_STATS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:5824 |  | `docs/OPERATIONS.md` |
 | `RSX_TEX_WATCH_VERIFY` | env | vendor/ps3recomp/libs/video/rsx_texture_watch.h:49 |  | `docs/OPERATIONS.md` |
-| `RSX_TRACE` | env | vendor/ps3recomp/libs/video/rsx_commands.c:468 |  |  |
+| `RSX_TRACE` | env | vendor/ps3recomp/libs/video/rsx_commands.c:489 |  |  |
 | `RSX_VALIDATION_CAPTURE` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:9181 |  |  |
 | `RSX_VALIDATION_DIR` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:8948 |  |  |
-| `RSX_VCACHE_EVERY` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:13630 |  | `docs/OPERATIONS.md` |
-| `RSX_VC_CACHE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:13606 |  | `docs/OPERATIONS.md` |
-| `RSX_VC_CACHE_GPU_UPLOAD` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:13566 |  | `docs/OPERATIONS.md` |
-| `RSX_VC_CACHE_MB` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:13609 |  | `docs/OPERATIONS.md` |
-| `RSX_VC_CACHE_STATS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:13629 |  | `docs/OPERATIONS.md` |
-| `RSX_VC_CACHE_VERIFY` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:13628 |  | `docs/OPERATIONS.md` |
-| `RSX_VC_PERSIST` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:13614 |  | `docs/OPERATIONS.md` |
+| `RSX_VCACHE_EVERY` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:13732 |  | `docs/OPERATIONS.md` |
+| `RSX_VC_CACHE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:13708 |  | `docs/OPERATIONS.md` |
+| `RSX_VC_CACHE_GPU_UPLOAD` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:13668 |  | `docs/OPERATIONS.md` |
+| `RSX_VC_CACHE_MB` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:13711 |  | `docs/OPERATIONS.md` |
+| `RSX_VC_CACHE_STATS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:13731 |  | `docs/OPERATIONS.md` |
+| `RSX_VC_CACHE_VERIFY` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:13730 |  | `docs/OPERATIONS.md` |
+| `RSX_VC_PERSIST` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:13716 |  | `docs/OPERATIONS.md` |
 | `RSX_VERTEX_DIAG_DIR` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:7745 |  |  |
 | `RSX_VERTEX_MODE` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:7708 |  |  |
 | `RSX_VERTEX_PATH` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:7709 |  |  |
-| `RSX_VERTEX_PROFILE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:10813 |  | `docs/OPERATIONS.md` |
+| `RSX_VERTEX_PROFILE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:10888 |  | `docs/OPERATIONS.md` |
 | `RSX_VERTEX_STATE_TRACE` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:7994 |  |  |
-| `RSX_VP_COMPACT` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3443 |  | `docs/OPERATIONS.md` |
-| `RSX_VP_CONST_EXTENT` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:5968 |  | `docs/VENDOR.md` |
-| `RSX_VP_IDXBUF` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:2780 |  |  |
-| `RSX_VP_RAW` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:2796 |  | `docs/OPERATIONS.md` |
-| `RSX_VSYNC` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:1642 |  | `docs/VENDOR.md` |
+| `RSX_VP_COMPACT` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3478 |  | `docs/OPERATIONS.md` |
+| `RSX_VP_CONST_EXTENT` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:6007 |  | `docs/VENDOR.md` |
+| `RSX_VP_IDXBUF` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:2781 |  |  |
+| `RSX_VP_RAW` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:2797 |  | `docs/OPERATIONS.md` |
+| `RSX_VSYNC` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:1643 |  | `docs/VENDOR.md` |
 | `RSX_VTEX_TRACE` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:2649 |  |  |
-| `RSX_VTXDBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:12689 |  |  |
-| `RSX_WIN_X` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:1561 |  |  |
-| `RSX_WIN_Y` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:1562 |  |  |
-| `RTT_DUMP` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2660 |  |  |
-| `RTT_PASS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:8406 |  |  |
-| `RTT_SAVEA` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:10085 |  |  |
-| `RTT_SAVERT` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:9846 |  |  |
-| `RTT_SAVERT_AFTER` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:9856 |  |  |
-| `RTT_SAVERT_SKIP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:9849 |  |  |
-| `RTT_VIEWRT` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:8409 |  |  |
-| `RT_CLEARDBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:9245 |  |  |
-| `RT_DISPLAY_BY_SIZE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:6146 |  |  |
-| `RT_FORCE_RGBA8` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:6796 |  | `docs/VENDOR.md` |
-| `RT_OFFDBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:6126 |  |  |
-| `RT_REBIND` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:9507 |  |  |
-| `RT_SEQDBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:6121 |  |  |
-| `SCREENCOPY_DUMP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:7704 |  |  |
-| `SCREENTEX` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:8643 |  |  |
-| `SCREEN_AS_TEX` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:7660 |  |  |
+| `RSX_VTXDBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:12773 |  |  |
+| `RSX_WIN_X` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:1562 |  |  |
+| `RSX_WIN_Y` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:1563 |  |  |
+| `RTT_DUMP` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2708 |  |  |
+| `RTT_PASS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:8466 |  |  |
+| `RTT_SAVEA` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:10160 |  |  |
+| `RTT_SAVERT` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:9921 |  |  |
+| `RTT_SAVERT_AFTER` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:9931 |  |  |
+| `RTT_SAVERT_SKIP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:9924 |  |  |
+| `RTT_VIEWRT` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:8469 |  |  |
+| `RT_CLEARDBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:9319 |  |  |
+| `RT_DISPLAY_BY_SIZE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:6185 |  |  |
+| `RT_FORCE_RGBA8` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:6839 |  | `docs/VENDOR.md` |
+| `RT_OFFDBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:6165 |  |  |
+| `RT_REBIND` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:9581 |  |  |
+| `RT_SEQDBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:6160 |  |  |
+| `SCREENCOPY_DUMP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:7748 |  |  |
+| `SCREENTEX` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:8704 |  |  |
+| `SCREEN_AS_TEX` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:7704 |  |  |
 | `SEMAPHORE_WAIT_TRACE` | env | vendor/ps3recomp/runtime/syscalls/sys_semaphore.c:370 |  | `docs/OPERATIONS.md` |
 | `SEMCHAIN` | env | vendor/ps3recomp/runtime/syscalls/sys_semaphore.c:605 |  | `docs/VENDOR.md` |
 | `SEMTID` | env | vendor/ps3recomp/runtime/syscalls/sys_semaphore.c:588 |  | `docs/VENDOR.md` |
 | `SEM_BADID` | env | vendor/ps3recomp/runtime/syscalls/sys_semaphore.c:208 |  |  |
 | `SEM_ERRDBG` | env | vendor/ps3recomp/runtime/syscalls/sys_semaphore.c:560 |  |  |
 | `SEM_WAITDBG` | env | vendor/ps3recomp/runtime/syscalls/sys_semaphore.c:576 |  | `docs/research/GRAPHICS_AUDIO.md` |
-| `SEQ_DBG` | env | vendor/ps3recomp/libs/video/rsx_commands.c:469 |  |  |
+| `SEQ_DBG` | env | vendor/ps3recomp/libs/video/rsx_commands.c:534 |  |  |
 | `SPURS_EF_FORCE` | env | vendor/ps3recomp/libs/spurs/cellSpurs.c:2539 |  |  |
 | `SPURS_EF_OBJ_DELIVER` | env | vendor/ps3recomp/libs/spurs/cellSpurs.c:444 |  |  |
 | `SPURS_EF_SPU_REPLY` | env | vendor/ps3recomp/runtime/spu/spu_channels.c:3281 |  |  |
@@ -1162,59 +1165,59 @@ read consumes. A row gives the earliest read of the name in its file.
 | `SPU_WORKDESC_HDR` | env | vendor/ps3recomp/runtime/syscalls/lv2_register.c:867 |  |  |
 | `SPU_WORKER_TRACE` | env | vendor/ps3recomp/runtime/spu/spu_lifted_job.h:314 |  |  |
 | `SPU_WP` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp:2182 |  | `docs/OPERATIONS.md` |
-| `SUBVP_DBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:724 |  |  |
-| `SUBVP_RTT` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:656 |  |  |
-| `SURFDBG` | env | vendor/ps3recomp/libs/video/rsx_commands.c:155 |  |  |
+| `SUBVP_DBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:725 |  |  |
+| `SUBVP_RTT` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:657 |  |  |
+| `SURFDBG` | env | vendor/ps3recomp/libs/video/rsx_commands.c:166 |  |  |
 | `SYNC_QTRACE` | env | vendor/ps3recomp/libs/sync/cellSync.c:476 |  |  |
 | `SYNC_TRACE` | env | vendor/ps3recomp/libs/sync/cellSync.c:62 |  |  |
 | `SYNC_WATCH` | env | vendor/ps3recomp/libs/sync/cellSync.c:71 |  |  |
 | `SYS_HEAP_DBG` | env | vendor/ps3recomp/libs/system/sysPrxForUser.c:897 |  |  |
 | `SYS_RSX_DBG` | env | vendor/ps3recomp/libs/video/sys_rsx.c:141 |  |  |
 | `SYS_RSX_DMACTL_OFF` | env | vendor/ps3recomp/libs/video/sys_rsx.c:294 |  |  |
-| `TCONST_ALL` | env | vendor/ps3recomp/libs/video/rsx_commands.c:588 |  |  |
-| `TCONST_DBG` | env | vendor/ps3recomp/libs/video/rsx_commands.c:469 |  |  |
-| `TCONST_FIFO` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2264 |  |  |
-| `TCONST_MAX` | env | vendor/ps3recomp/libs/video/rsx_commands.c:586 |  |  |
-| `TEXFMTDBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:12656 |  |  |
-| `TEXUP_DBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3089 |  |  |
-| `TEX_AVGDBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:5633 |  |  |
-| `TEX_BINDDBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:7115 |  |  |
-| `TEX_BUDGET` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:5025 |  |  |
-| `TEX_HILITE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:5676 |  |  |
-| `TEX_MARKEMPTY` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:5704 |  |  |
-| `TEX_NOCACHE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:5142 |  |  |
-| `TEX_OFF_BIAS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:5203 |  |  |
-| `TEX_PROBE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:12621 |  |  |
+| `TCONST_ALL` | env | vendor/ps3recomp/libs/video/rsx_commands.c:658 |  |  |
+| `TCONST_DBG` | env | vendor/ps3recomp/libs/video/rsx_commands.c:534 |  |  |
+| `TCONST_FIFO` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:2268 |  |  |
+| `TCONST_MAX` | env | vendor/ps3recomp/libs/video/rsx_commands.c:656 |  |  |
+| `TEXFMTDBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:12740 |  |  |
+| `TEXUP_DBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3090 |  |  |
+| `TEX_AVGDBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:5671 |  |  |
+| `TEX_BINDDBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:7159 |  |  |
+| `TEX_BUDGET` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:5063 |  |  |
+| `TEX_HILITE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:5714 |  |  |
+| `TEX_MARKEMPTY` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:5742 |  |  |
+| `TEX_NOCACHE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:5180 |  |  |
+| `TEX_OFF_BIAS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:5241 |  |  |
+| `TEX_PROBE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:12705 |  |  |
 | `TEX_RAWDBG` | env | vendor/ps3recomp/libs/video/rsx_texture_capture.h:39 |  |  |
 | `TEX_RAWDBG_DIR` | env | vendor/ps3recomp/libs/video/rsx_texture_capture.h:41 |  |  |
-| `TEX_REMAP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:5228 |  |  |
-| `TEX_REMAP_ID` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:4811 |  |  |
-| `TEX_RESOLVE_AUTO` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:12609 |  |  |
+| `TEX_REMAP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:5266 |  |  |
+| `TEX_REMAP_ID` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:4849 |  |  |
+| `TEX_RESOLVE_AUTO` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:12693 |  |  |
 | `TEX_RGBA` | env | vendor/ps3recomp/libs/video/rsx_texture_layout.c:164 |  |  |
-| `TEX_SAVE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:5547 |  |  |
-| `TEX_SRCDBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:5266 |  |  |
+| `TEX_SAVE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:5585 |  |  |
+| `TEX_SRCDBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:5304 |  |  |
 | `TTY_BT` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp:4058 |  |  |
 | `TTY_NO_DEDUPE` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp:4023 |  |  |
-| `VDATA_DBG` | env | vendor/ps3recomp/libs/video/rsx_commands.c:1088 |  |  |
+| `VDATA_DBG` | env | vendor/ps3recomp/libs/video/rsx_commands.c:1160 |  |  |
 | `VDEC_TRACE` | env | vendor/ps3recomp/libs/codec/cellVdec.c:191 |  | `docs/research/GRAPHICS_AUDIO.md` |
-| `VP_ATTRS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:10919 |  |  |
-| `VP_ATTRS_DUMP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:10947 |  |  |
-| `VP_ATTRS_FP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:10924 |  |  |
-| `VP_BYPASS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3441 |  | `docs/VENDOR.md` |
-| `VP_DUMP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3280 |  |  |
-| `VP_FIXPROJ` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:6065 |  | `docs/VENDOR.md` |
-| `VP_MVP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:6008 |  |  |
-| `VP_NOFIXPROJ` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:6064 |  | `docs/VENDOR.md` |
-| `VP_NOFREQ` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:13369 |  | `docs/VENDOR.md` |
-| `VP_PROBE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:9527 |  |  |
-| `VP_START_OFF` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3465 |  |  |
-| `VP_SUBMIT` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:9091 |  |  |
-| `VP_TESTTRI` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3441 |  | `docs/VENDOR.md` |
-| `VP_W_ONE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3577 |  |  |
-| `VRAMSCAN` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:9749 |  |  |
-| `VRAMSCAN_BASE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:9753 |  |  |
-| `VTX_DUMP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3442 |  | `docs/VENDOR.md` |
-| `VTX_POS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3442 |  | `docs/VENDOR.md` |
+| `VP_ATTRS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:10994 |  |  |
+| `VP_ATTRS_DUMP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:11022 |  |  |
+| `VP_ATTRS_FP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:10999 |  |  |
+| `VP_BYPASS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3476 |  | `docs/VENDOR.md` |
+| `VP_DUMP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3281 |  |  |
+| `VP_FIXPROJ` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:6104 |  | `docs/VENDOR.md` |
+| `VP_MVP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:6047 |  |  |
+| `VP_NOFIXPROJ` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:6103 |  | `docs/VENDOR.md` |
+| `VP_NOFREQ` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:13471 |  | `docs/VENDOR.md` |
+| `VP_PROBE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:9601 |  |  |
+| `VP_START_OFF` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3499 |  |  |
+| `VP_SUBMIT` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:9165 |  |  |
+| `VP_TESTTRI` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3476 |  | `docs/VENDOR.md` |
+| `VP_W_ONE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3610 |  |  |
+| `VRAMSCAN` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:9823 |  |  |
+| `VRAMSCAN_BASE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:9827 |  |  |
+| `VTX_DUMP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3477 |  | `docs/VENDOR.md` |
+| `VTX_POS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3477 |  | `docs/VENDOR.md` |
 | `VTX_TYPEDBG` | env | vendor/ps3recomp/libs/video/rsx_vertex_fetch.c:314 |  |  |
 | `WAITBT_EVERY` | env | vendor/ps3recomp/runtime/syscalls/sys_event.c:365 |  |  |
 | `WWS_KICK` | env | vendor/ps3recomp/libs/audio/cellAudio.c:624 |  |  |
@@ -1240,7 +1243,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `YDKJ_GUARD_INST` | env | vendor/ps3recomp/runtime/syscalls/lv2_register.c:952 |  |  |
 | `YDKJ_GUESTINIT` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:377 |  |  |
 | `YDKJ_GUESTINIT_CRI` | env | vendor/ps3recomp/runtime/ppu/ppu_hle.cpp:383 |  |  |
-| `YDKJ_HANDLERFIX` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:472 |  |  |
+| `YDKJ_HANDLERFIX` | env | vendor/ps3recomp/libs/video/cellGcmSys.c:474 |  |  |
 | `YDKJ_HLE_DRAW` | env | vendor/ps3recomp/runtime/syscalls/sys_event.c:455 |  |  |
 | `YDKJ_INJECT_PAD` | env | vendor/ps3recomp/libs/input/cellPad.c:660 |  |  |
 | `YDKJ_INSTDUMP` | env | vendor/ps3recomp/runtime/syscalls/lv2_register.c:928 |  |  |

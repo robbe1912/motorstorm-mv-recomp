@@ -562,6 +562,7 @@ SMOKE_HARNESS = r"""
 
 /* Minimal runtime stubs for linking vendor/ps3recomp/libs/video/rsx_d3d12_backend.obj */
 uint8_t* vm_base = NULL;
+u32 g_rsx_state_generation = 1, g_rsx_transfer_generation;   /* rsx_commands.c */
 static rsx_backend* g_registered_backend = NULL;
 static int g_fps_stats_presents = 0;
 

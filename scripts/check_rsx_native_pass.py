@@ -56,6 +56,7 @@ W_END = '/* ---- Native shadow pass in the FIFO walk (issue 333): end ----------
 MARKER_IF = 'if ((w & MS_NDL_MARKER_MASK) == MS_NDL_MARKER_BASE) {'
 MARKER_BODY = ('            s_fifo_getoff += 4;\n'
                '            gcm_native_pass_marker(&s_state, ea, w);\n'
+               '            rsx_fifo_run_reset(0);   /* the pass wrote registers */\n'
                '            continue;\n')
 WALKER_PINS = (
     'if (!pass) check = 1;',

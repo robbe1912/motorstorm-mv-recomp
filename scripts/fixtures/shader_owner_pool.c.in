@@ -45,6 +45,7 @@ static void* vp_get_fp_pso(int vs_idx,u32 fp,u32 blend,...)
  if(device_calls<16)observed[device_calls++]=fp;else failures++;
  blob->lpVtbl->Release(blob);if(error)error->lpVtbl->Release(error);return (void*)1;
 }
+static int s_pso_plain;   /* RSX_DRAW_REPEAT: 0 after a repair of the constants */
 @OWNER_DRAW@
 @PREPARE_DRAW@
 static DWORD WINAPI wrong_owner(LPVOID arg){shader_compile_draw((D3D12DrawRecord*)arg);return 0;}

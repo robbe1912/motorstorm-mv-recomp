@@ -834,6 +834,58 @@ Measured results on the Steam Deck (A/B of build 3, exe `e035c0c57278`):
 Not verified on a GPU before the Deck run of build 4: `ExecuteIndirect` on
 the upload heap argument ring through vkd3d-proton.
 
+## Render thread: vertex programs and vertex cache lookups
+
+Not in the fork yet: `vendor/ps3recomp/libs/video/rsx_commands.c`,
+`rsx_commands.h`, `cellGcmSys.c`, `rsx_d3d12_backend.c` and
+`rsx_d3d12_native_depth.inc`.
+
+The title uploads its vertex programs again for most draws. Four parts:
+
+- `rsx_transform_program_packet` applies the microcode words of one inline
+  array packet in one copy. The state after it equals the state after
+  `rsx_process_method` per word, and both paths step one epoch counter.
+- `vp_program_identity` keeps the bytes of 64 recent programs. A program with
+  the same bytes keeps its extent and its hash.
+- A fragment program snapshot keeps the mask of its texture units. The depth
+  pass read the whole program again for each draw.
+- An entry of the vertex cache names the entry of the draw that came next in
+  the frame before, and `vc_follow` loads that entry ahead of its draw.
+
+The `[D3D12] draw_arrays` line for each 1000th call is gone.
+
+Proof: [check_rsx_program_packets.py](../scripts/check_rsx_program_packets.py)
+(11 compiled mutants),
+[check_rsx_vp_get_memo.py](../scripts/check_rsx_vp_get_memo.py) and
+[check_rsx_fp_snap_cache.py](../scripts/check_rsx_fp_snap_cache.py).
+
+## Render thread: repeated state and repeated draws (#333, #563)
+
+Not in the fork yet: `vendor/ps3recomp/libs/video/rsx_fifo_run.inc`,
+`rsx_draw_repeat.inc`, `rsx_commands.c`, `rsx_fifo_block.h`, `cellGcmSys.c`,
+`rsx_d3d12_backend.c` and `rsx_d3d12_sampler_tables.inc`.
+
+The title sets most of its state again for each draw. Two switches, both off
+by default:
+
+- `RSX_FIFO_RUN=1`: the drain passes the packets of one 4 KiB page in one
+  call. A register file holds the last word of each plain register. A packet
+  that writes the same words again is dropped before the decoder. The file
+  empties at a flip, at a change of the IO map and after a native pass.
+- `RSX_DRAW_REPEAT=1`: a counter rises with each word that can change a
+  prepared field of a draw record. A draw with the counter of the draw before
+  copies the prepared fields. The merge test, the pins, the descriptor table
+  and the pipeline lookup of the batch use the same id. A transfer packet
+  makes the next draw compare its fragment program bytes again. This switch
+  needs `RSX_FIFO_RUN`: without it the equal words raise the counter too.
+
+Mode 2 of each switch does the full work, compares it with the short path and
+prints `[fiforun]` and `[drawrepeat]` lines with the counts.
+
+Proof: [check_rsx_fifo_run.py](../scripts/check_rsx_fifo_run.py) (9 compiled
+mutants) and [check_rsx_draw_repeat.py](../scripts/check_rsx_draw_repeat.py)
+(12 compiled mutants, and the field list from the three record sites).
+
 ## Transform constant packets (#333)
 
 Branch `perf/direct-vehicle-batches` of this repository, not in the fork

@@ -78,6 +78,8 @@ static u32 cellGcmResolveLocated(int local, u32 offset)
     return offset == 0x2000u ? 0x1000u : 0xFFFFFFFFu;
 }
 static int vp_raw_on(void) { return g_raw; }
+/* RSX_DRAW_REPEAT=0: no record has an id (check_rsx_draw_repeat.py). */
+static int draw_repeat_same(const D3D12DrawRecord* a, const D3D12DrawRecord* b) { (void)a; (void)b; return 0; }
 static void guest_sampler_record(D3D12DrawRecord* dr) { memcpy(dr->sampler, g_sampler, sizeof dr->sampler); }
 static void native_depth_clear(D3D12DrawRecord* dr) { dr->depth_sample_mask = 0; dr->depth_alias_mask = 0; }
 static unsigned guest_sampler_record_mask(const D3D12DrawRecord* dr) { (void)dr; return g_mask; }

@@ -1,0 +1,143 @@
+/* Production record, rsx_draw_repeat.inc and draw_repeat_pso with an authored
+ * state source. check_rsx_draw_repeat.py fills the marked parts; SHARED lists
+ * the fields that the three record sites of the backend prepare.
+ * argv[1]: ok | silent   silent = the state changes and no counter rises */
+#include "rsx_commands.h"
+#include "rsx_primitives.h"
+#include "rsx_depth_sample.h"
+#include "rsx_fifo_block.h"
+#include <stddef.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef struct { u32 address, filter, control0, border; } rsx_guest_sampler_regs;
+typedef struct ID3D12PipelineState ID3D12PipelineState;
+@RECORD@
+@PSO_CACHE@
+#define DRAWS 64
+static struct { const rsx_state* current_rsx_state; u32 draw_count; D3D12DrawRecord draws[DRAWS]; } s_d3d;
+static struct { u32 stride; } s_vp_layout;
+static DrawPSOCache s_draw_pso[DRAWS];
+static u32 s_fp_snap_batch = 1;
+static unsigned long long s_vp_fp_evictions;
+u32 g_rsx_state_generation = 1, g_rsx_transfer_generation;
+
+static rsx_state g_state;
+static u32 g_version;   /* the state of the title: equal versions, equal fields */
+static u32 g_bytes;     /* the bytes of the fragment program */
+static u32 vp_fp_snap_for(u32 addr) { return (addr & 0xFFu) * 1000u + g_bytes + s_fp_snap_batch * 7u; }
+
+static void fill(void* at, size_t bytes, u32 field)
+{
+    u32 x = g_version * 2654435761u + field * 40503u + 1u;
+    for (size_t i = 0; i < bytes; i++) { x = x * 1664525u + 1013904223u; ((unsigned char*)at)[i] = (unsigned char)(x >> 24); }
+}
+static void guest_sampler_record(D3D12DrawRecord* dr) { if (!dr->state_id) fill(dr->sampler, sizeof dr->sampler, 999u); }
+@REPEAT@
+@PSO@
+#define SHARED(X) @SHARED@
+/* What the record site does without the kept record. */
+static void prepare(D3D12DrawRecord* dr, int vs_idx)
+{
+    u32 field = 0;
+#define X(name) fill(&dr->name, sizeof dr->name, ++field);
+    SHARED(X)
+#undef X
+    dr->fp_snap = vp_fp_snap_for(dr->fp_addr);
+    dr->begin_epoch = g_state.begin_epoch;
+    dr->tex_slot = -1;
+    dr->vs_idx = vs_idx;
+    dr->vb_stride = s_vp_layout.stride;
+    dr->is_clear = 0;
+    dr->seg_first = dr->seg_count = dr->seg_verts = 0;
+}
+static const char* differs(const D3D12DrawRecord* a, const D3D12DrawRecord* b, int own)
+{
+#define X(name) if (memcmp(&a->name, &b->name, sizeof a->name)) return #name;
+    SHARED(X) X(fp_snap) X(sampler)
+    if (own) { X(begin_epoch) X(tex_slot) X(vs_idx) X(vb_stride) X(is_clear) X(is_vp) X(seg_first) X(seg_count) X(seg_verts) }
+#undef X
+    return NULL;
+}
+static u32 g_rng = 12345u;
+static u32 rnd(u32 n) { g_rng = g_rng * 1664525u + 1013904223u; return (g_rng >> 8) % n; }
+#define FAIL(...) do { printf("FAIL " __VA_ARGS__); printf("\n"); return 1; } while (0)
+
+static int records(int silent)
+{
+    static D3D12DrawRecord want;
+    u32 reused = 0, total = 200000u;
+    s_d3d.current_rsx_state = &g_state;
+    for (u32 n = 0; n < total; n++) {
+        if (s_d3d.draw_count == DRAWS || !rnd(40)) {   /* the batch ends */
+            s_d3d.draw_count = 0;
+            s_fp_snap_batch++;
+            draw_repeat_batch();
+        }
+        if (!rnd(4)) { g_version = rnd(6); if (!silent || n < 1000u) g_rsx_state_generation++; }
+        if (!rnd(6)) { g_rsx_transfer_generation++; if (rnd(2)) g_bytes = rnd(5); }
+        g_state.begin_epoch++;
+        s_vp_layout.stride = 16u * (1u + rnd(8));
+        const int vs_idx = (int)rnd(9);
+        D3D12DrawRecord* dr = &s_d3d.draws[s_d3d.draw_count];
+        memset(dr, 0xCD, sizeof *dr);   /* record slots persist across batches */
+        dr->is_vp = 1;
+        const unsigned long long hits = s_repeat_hits;
+        if (!draw_repeat_take(dr, vs_idx)) { prepare(dr, vs_idx); draw_repeat_keep(dr); }
+        else if (dr->tex_rt_mask || dr->tex_rt[0] != -1 || dr->tex_rt[15] != -1) FAIL("draw %u: old target units", n);
+        reused += s_repeat_hits != hits;
+        memset(&want, 0, sizeof want);
+        want.is_vp = 1;
+        prepare(&want, vs_idx);
+        guest_sampler_record(&want);
+        const char* name = differs(dr, &want, 1);
+        if (name) FAIL("draw %u: field %s", n, name);
+        if (!dr->state_id) FAIL("draw %u: no id", n);
+        if (s_d3d.draw_count && draw_repeat_same(dr, dr - 1) && (name = differs(dr, dr - 1, 0)))
+            FAIL("draw %u: equal ids, field %s", n, name);
+        if (hits != s_repeat_hits && s_d3d.draw_count && dr[-1].fp_snap == dr->fp_snap && !draw_repeat_same(dr, dr - 1))
+            FAIL("draw %u: a reused record has another id", n);
+        s_d3d.draw_count++;
+    }
+    if (reused < total / 3u) FAIL("only %u of %u records reused", reused, total);
+    printf("records %u reused %u wrong %llu\n", total, reused, s_repeat_wrong);
+    return 0;
+}
+/* The pipeline of the record before is taken only when each input is equal. */
+static int pipelines(void)
+{
+    for (int c = -1; c < 15; c++) {
+        memset(s_d3d.draws, 0, sizeof s_d3d.draws);
+        memset(s_draw_pso, 0, sizeof s_draw_pso);
+        D3D12DrawRecord *pv = &s_d3d.draws[4], *dr = &s_d3d.draws[5];
+        DrawPSOCache* from = &s_draw_pso[4];
+        pv->state_id = dr->state_id = 3u; pv->is_vp = dr->is_vp = 1;
+        pv->vs_idx = dr->vs_idx = 2; pv->fp_const_n = dr->fp_const_n = 6u;
+        pv->depth_sample_mask = dr->depth_sample_mask = 4u; pv->depth_sampled_slot[2] = dr->depth_sampled_slot[2] = 1;
+        from->resolved = from->plain = 1; from->evict_gen = s_vp_fp_evictions = 9u;
+        switch (c) {
+        case 0: dr->state_id = 4u; break;
+        case 1: dr->state_id = pv->state_id = 0; break;
+        case 2: dr->is_vp = 0; break;
+        case 3: dr->vs_idx = 1; break;
+        case 4: dr->fp_const_n = 5u; break;
+        case 5: pv->is_clear = 1; break;
+        case 6: from->resolved = 0; break;
+        case 7: from->plain = 0; break;
+        case 8: s_vp_fp_evictions++; break;
+        case 9: dr->tex_rt_mask = 1u; break;
+        case 10: dr->tex_rt[7] = 2; break;
+        case 11: dr->depth_sample_mask = 6u; break;
+        case 12: dr->depth_alias_mask = 1u; break;
+        case 13: dr->depth_sampled_slot[2] = 3; break;
+        case 14: if (draw_repeat_pso(0)) FAIL("pipeline before record 0"); continue;
+        }
+        if (draw_repeat_pso(5u) != (c < 0)) FAIL("pipeline case %d", c);
+    }
+    return 0;
+}
+int main(int argc, char** argv)
+{
+    return records(argc > 1 && !strcmp(argv[1], "silent")) || pipelines();
+}

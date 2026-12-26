@@ -141,6 +141,7 @@ static void srv_write(u32 heap_slot, ID3D12Resource* res, DXGI_FORMAT fmt, UINT 
 @HELPERS@
 /* The detection block of the pre-pass, where the record loop holds it. */
 static void detect(D3D12DrawRecord* dr, int* fb, unsigned* fb_units) {
+    const int _repeat = 0;   /* RSX_DRAW_REPEAT=0 */
 @DETECT@
     *fb = _fb;
     *fb_units = _fb_units;

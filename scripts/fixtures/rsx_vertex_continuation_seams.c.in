@@ -59,6 +59,9 @@ static u32 vp_fp_snap_for(u32 addr) { return addr; }
 static u32 current_rt_off(u32* width,u32* height,u32* mrt) {
     *width=64;*height=64;memset(mrt,0,3*sizeof *mrt);return state.surface_color_offset[0];
 }
+/* RSX_DRAW_REPEAT=0: each record is prepared in full (check_rsx_draw_repeat.py). */
+static int draw_repeat_take(D3D12DrawRecord* r, int vs_idx) { (void)r; (void)vs_idx; return 0; }
+static void draw_repeat_keep(D3D12DrawRecord* r) { (void)r; }
 static void cpu_surface_capture(D3D12DrawRecord* dr) { (void)dr; }
 static void vp_record_cb(u32 index,int vs,D3D12DrawRecord* dr) { (void)index;(void)vs;(void)dr; }
 static void vp_record_cb_reuse(u32 index,D3D12DrawRecord* dr) { dr->cb_slot = index; vp_record_cb(index,0,dr); }

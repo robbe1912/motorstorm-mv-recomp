@@ -82,8 +82,11 @@ int rsx_live_draw_resolve_blit(u32 a, u32 b, u32 c, u32 d, u32 e, u32 f, u32 g, 
 void rsx_state_init(rsx_state* state) { (void)state; }
 int rsx_process_method(rsx_state* state, u32 method, u32 data) { (void)state; (void)method; (void)data; return 0; }
 /* Refused: the FIFO runs the per-word path (the stub above). */
+int rsx_transform_program_packet(rsx_state* state, u32 method, const u32* words, u32 count)
+{ (void)state; (void)method; (void)words; (void)count; return 0; }
 int rsx_transform_constant_packet(rsx_state* state, u32 method, const u32* words, u32 count)
 { (void)state; (void)method; (void)words; (void)count; return 0; }
+#include "rsx_fifo_run_off.h"
 /* The FIFO block decode (issue 333) with the decoder stub above, in the form
  * of rsx_fifo_harness.h. The kind table has one slot for each method
  * (RSX_METHOD_SLOTS of the decoder is 8192). All slots are K_LADDER (0), the

@@ -28,7 +28,7 @@ static int wait_for_gpu(void) { ++waits; return 1; }   /* main: returns whether 
 /* The fields of the production D3D12DrawRecord the sampler owner reads. The
  * fixture writes each flag through its writer, so the masks name the flags
  * in the arm that reads them (RSX_RECORD_MASKS=1). */
-typedef struct { struct { int set; } tex[16]; u32 tex_set_mask; rsx_guest_sampler_regs sampler[16]; rsx_depth_sample_view depth_view[16]; u32 depth_view_mask; u32 fp_snap; } D3D12DrawRecord;
+typedef struct { struct { int set; } tex[16]; u32 tex_set_mask; rsx_guest_sampler_regs sampler[16]; rsx_depth_sample_view depth_view[16]; u32 depth_view_mask; u32 fp_snap; u32 state_id; } D3D12DrawRecord;
 /* The memory of the table owners: a freed block keeps its bytes, so a bind that
  * uses an owner after its shutdown fails a check instead of crashing. */
 #define MAX_OWNERS 64

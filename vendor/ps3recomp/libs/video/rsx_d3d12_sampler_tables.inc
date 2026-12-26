@@ -97,6 +97,7 @@ static unsigned long long guest_sampler_hash(const D3D12_SAMPLER_DESC* desc)
  * guest issued it, like blend_key/ds_key. */
 static void guest_sampler_record(D3D12DrawRecord* dr)
 {
+    if (dr->state_id) return;   /* RSX_DRAW_REPEAT: the record has them */
     const rsx_state* st = s_d3d.current_rsx_state;
     for (unsigned u = 0; u < 16; ++u) {
         rsx_guest_sampler_regs* r = &dr->sampler[u];
