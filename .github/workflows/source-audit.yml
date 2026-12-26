@@ -71,6 +71,8 @@ jobs:
         run: python scripts/check_rsx_texture_watch.py
       - name: Vertex upload cache by guest write watch
         run: python scripts/check_rsx_vertex_cache.py
+      - name: Vertex cache arenas in the GPU upload heap (RSX_VC_CACHE_GPU_UPLOAD)
+        run: python scripts/check_rsx_vc_cache_gpu_upload.py
       - name: Vertex cache continuation with captured bytes
         run: python scripts/check_rsx_vertex_continuation.py
       - name: Vertex fetch SIMD form and bounds
@@ -201,12 +203,15 @@ jobs:
           python scripts/check_rsx_surface_upload.py
           python scripts/check_flip_limit.py
           python scripts/check_rt_feedback_copy.py
+          python scripts/check_rsx_rt_cube.py
       - name: Actual indexed strip restart regression
         run: python scripts/check_rsx_restart.py
       - name: Lifter jump tables with spilled bases and lwax
         run: python scripts/check_ppu_spilled_jumptables.py
       - name: Lifter whole-vector VMX float arithmetic
         run: python scripts/check_ppu_vmx_float.py
+      - name: Lifter PPU float results that match the console
+        run: python scripts/check_ppu_fp_console.py
       - name: Lifter whole-vector vperm, vmaxfp and vminfp
         run: python scripts/check_ppu_vmx_perm.py
       - name: Recorded PSO ownership and checked teardown
@@ -225,6 +230,10 @@ jobs:
         run: python scripts/check_rsx_read_sync_edge.py
       - name: Native depth textures, packed depth reads and B8 remap
         run: python scripts/check_rsx_native_depth.py
+      - name: Fragment depth export from R1.z (RSX_FP_DEPTH_EXPORT)
+        run: python scripts/check_rsx_fp_depth_export.py
+      - name: Depth reads keep the shader resource state (RSX_DEPTH_READ_KEEP)
+        run: python scripts/check_rsx_depth_read_keep.py
       - name: Depth alias clear ownership
         run: python scripts/check_graphics_review.py
       - name: Actual indexed vertex reuse regression
@@ -451,6 +460,10 @@ jobs:
         run: python scripts/check_rsx_read_sync_edge.py
       - name: Native depth textures, packed depth reads and B8 remap
         run: python scripts/check_rsx_native_depth.py
+      - name: Fragment depth export from R1.z (RSX_FP_DEPTH_EXPORT)
+        run: python scripts/check_rsx_fp_depth_export.py --warp-only
+      - name: Depth reads keep the shader resource state (RSX_DEPTH_READ_KEEP)
+        run: python scripts/check_rsx_depth_read_keep.py
       - name: Depth alias clear ownership
         run: python scripts/check_graphics_review.py
       - name: Evicted recorded pipelines execute (WARP)
@@ -530,12 +543,15 @@ jobs:
           python scripts/check_rsx_surface_upload.py
           python scripts/check_flip_limit.py
           python scripts/check_rt_feedback_copy.py
+          python scripts/check_rsx_rt_cube.py
       - name: Actual indexed strip restart regression
         run: python scripts/check_rsx_restart.py
       - name: Lifter jump tables with spilled bases and lwax
         run: python scripts/check_ppu_spilled_jumptables.py
       - name: Lifter whole-vector VMX float arithmetic
         run: python scripts/check_ppu_vmx_float.py
+      - name: Lifter PPU float results that match the console
+        run: python scripts/check_ppu_fp_console.py
       - name: Lifter whole-vector vperm, vmaxfp and vminfp
         run: python scripts/check_ppu_vmx_perm.py
       - name: Actual indexed vertex reuse regression
@@ -597,6 +613,8 @@ jobs:
         run: python scripts/check_rsx_texture_watch.py
       - name: Vertex upload cache by guest write watch
         run: python scripts/check_rsx_vertex_cache.py
+      - name: Vertex cache arenas in the GPU upload heap (RSX_VC_CACHE_GPU_UPLOAD)
+        run: python scripts/check_rsx_vc_cache_gpu_upload.py
       - name: Vertex cache continuation with captured bytes
         run: python scripts/check_rsx_vertex_continuation.py
       - name: Vertex fetch SIMD form and bounds

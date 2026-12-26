@@ -1,4 +1,5 @@
-"""Compile the production GCM_FLIP_LIMIT_FPS hold decision against an authored frame clock."""
+"""Compile the production GCM_FLIP_LIMIT_FPS hold decision (and its GCM_FLIP_LIMIT_GRID deadline grid)
+against an authored frame clock."""
 import os
 import re
 import subprocess
@@ -9,8 +10,12 @@ from check_rsx_submit_draws import VIDEO, compile_c, function
 
 ROOT = Path(__file__).resolve().parents[1]
 FPS = 'GCM_FLIP_LIMIT_FPS'
+GRID = 'GCM_FLIP_LIMIT_GRID'
 REPORT = 'GCM_FLIP_LIMIT_FPS must be a decimal 1..240'
 LAUNCH_RANGE = 'Frame limit must be 0 (off) or 1..240'
+MIN_INTERVAL = 'GCM_FLIP_MIN_INTERVAL_US'
+INTERVAL_RANGE = 'Flip minimum interval must be 0..100000 us'
+INTERVAL_NEEDS = '--flip-min-interval-us needs --prompt-flip or --fps-limit'
 # Production parts. Each one is found in its file by the anchor.
 PARSER = 'unsigned cellGcm_flip_limit_fps(void)'
 LIMIT_ON = 'static int gcm_flip_limit_on(void)'
@@ -22,6 +27,7 @@ REQUESTED = 'static int gcm_flip_limit_requested(void)'
 BEAT = 'static int gcm_flip_beat_waits_for_take(u64 now)'
 PEEK = 'int cellGcm_peek_flip_pending_synced(void)'
 TAKE = 'int cellGcm_take_flip_pending_synced(void)'
+INTERVAL = 'static u64 gcm_flip_min_interval_ns(void)'
 LIMIT_NAME = ' * Present limit\n'
 LIMIT_END = '/* One fast-cadence iteration of the frame loop'
 PRESENT = 'static void present_guest_frame(void)'
@@ -300,6 +306,46 @@ static void state_no_block(void) {
     expect_u64("the drain ran in each iteration", (u64)drains, (u64)(i + 2));
 }
 
+/* GCM_FLIP_LIMIT_FPS=60. All times are whole ms, which the POSIX frame clock
+ * reads exactly. A present taken 18 ms after the previous one, less than one
+ * eighth of a period late (18.75 ms), moves the grid by one period (to
+ * 116.667 ms) with GCM_FLIP_LIMIT_GRID=1 and restarts it at the take (118 ms)
+ * without. A frame at 134 ms is due on the grid (133.333 ms) and early
+ * without (134.667 ms). */
+static void grid_start(unsigned fps) {
+    at(100 * MS); frame_ready(1); iterate(fps);
+    expect_u64("the first flip presents at once", (u64)presented(), 1);
+    at(101 * MS); frame_ready(1); iterate(fps);
+    expect_u64("an early flip waits", (u64)presented(), 1);
+    at(118 * MS); iterate(fps);
+    expect_u64("the held flip presents after its period", (u64)presented(), 2);
+    at(119 * MS); frame_ready(1); iterate(fps);
+    expect_u64("the next flip waits", (u64)presented(), 2);
+}
+static void state_grid(void) {
+    unsigned fps = cellGcm_flip_limit_fps();
+    grid_start(fps);
+    at(134 * MS); iterate(fps);
+    expect_u64("the grid: due at 133.333 ms, presents at 134 ms", (u64)presented(), 3);
+    /* 160 ms is 26.7 ms after the deadline of 133.333 ms: more than one
+     * eighth of a period, so the grid restarts at the take; no catch-up. */
+    at(160 * MS); frame_ready(1); iterate(fps);
+    expect_u64("a late flip presents at once", (u64)presented(), 4);
+    at(161 * MS); frame_ready(1); iterate(fps);
+    at(176 * MS); iterate(fps);
+    expect_u64("after a late frame the grid starts at its take: 176 ms is early", (u64)presented(), 4);
+    at(177 * MS); iterate(fps);
+    expect_u64("177 ms is due (176.667 ms)", (u64)presented(), 5);
+}
+static void state_nogrid(void) {
+    unsigned fps = cellGcm_flip_limit_fps();
+    grid_start(fps);
+    at(134 * MS); iterate(fps);
+    expect_u64("without the grid the period starts at the take of 118 ms: 134 ms is early", (u64)presented(), 2);
+    at(135 * MS); iterate(fps);
+    expect_u64("due at 134.667 ms", (u64)presented(), 3);
+}
+
 int main(int argc, char** argv) {
     static const struct { const char* name; void (*run)(void); } states[] = {
         {"off", state_nolimit}, {"zero", state_nolimit}, {"empty", state_nolimit},
@@ -312,6 +358,7 @@ int main(int argc, char** argv) {
         {"beat_none", state_beat_none}, {"beat_take", state_beat_take}, {"beat_limit", state_beat_limit},
         {"beat_unrequested", state_beat_unrequested}, {"beat_taken", state_beat_taken},
         {"no_block", state_no_block},
+        {"grid", state_grid}, {"nogrid", state_nogrid}, {"grid_rejected", state_nogrid},
     };
     if (argc != 2) return 2;
     for (unsigned i = 0; i < sizeof(states) / sizeof(states[0]); i++)
@@ -339,9 +386,12 @@ STATES = (
     ('beat_none', {}), ('beat_take', {'GCM_FLIP_AT_TAKE': '1'}), ('beat_limit', {FPS: '30'}),
     ('beat_unrequested', {FPS: '30'}), ('beat_taken', {FPS: '30'}),
     ('no_block', {FPS: '30'}),
+    ('grid', {FPS: '60', GRID: '1'}), ('nogrid', {FPS: '60'}),
+    ('grid_rejected', [{FPS: '60', GRID: value} for value in ('10', '1 ', ' 1', '', '0', '2', 'true', 'on')]),
 )
 # The run log line of the first hold: state: frames a second.
-HELD = {'hold30': 30, 'hold60': 60, 'hold120': 120, 'first': 30, 'pause': 30, 'no_block': 30}
+HELD = {'hold30': 30, 'hold60': 60, 'hold120': 120, 'first': 30, 'pause': 30, 'no_block': 30,
+        'grid': 60, 'nogrid': 60, 'grid_rejected': 60}
 # name, part, original, replacement, state that must fail
 MUTANTS = (
     ('limit on by default', 'PARSER', '    fps = 0;\n', '    fps = 30;\n', 'off'),
@@ -370,6 +420,14 @@ MUTANTS = (
      'fps = n ? (int)n : 30;   /* 0 stays off */', 'zero'),
     ('peek ignores the drain hold', 'PEEK', 'return get == put || (gcm_flip_hold_enabled() && s_flip_hold);',
      'return get == put;', 'peek_limit'),
+    ('grid on by default', 'LIMIT', "on = e && e[0] == '1' && !e[1];", "on = !e || (e[0] == '1' && !e[1]);", 'nogrid'),
+    ('grid value not exact', 'LIMIT', "on = e && e[0] == '1' && !e[1];", "on = e && e[0] == '1';", 'grid_rejected'),
+    ('grid off', 'ITERATION', 'if (flip_limit_grid_on() && s_flip_limit_presents &&',
+     'if (0 && flip_limit_grid_on() && s_flip_limit_presents &&', 'grid'),
+    ('grid tolerance of a period', 'ITERATION', 'now - s_flip_limit_present_ns < period + period / 8)',
+     'now - s_flip_limit_present_ns < period + period)', 'grid'),
+    ('grid never restarts', 'ITERATION', '                s_flip_limit_present_ns = now;',
+     '                s_flip_limit_present_ns = s_flip_limit_presents ? s_flip_limit_present_ns + period : now;', 'grid'),
 )
 
 
@@ -401,14 +459,14 @@ def parts():
         'LIMIT_ON': function(gcm, LIMIT_ON), 'SWITCH': function(gcm, SWITCH),
         'PROMPT': function(gcm, PROMPT), 'AT_TAKE': function(gcm, AT_TAKE),
         'REQUESTED': function(gcm, REQUESTED), 'BEAT': function(gcm, BEAT),
-        'PEEK': function(gcm, PEEK), 'TAKE': function(gcm, TAKE),
+        'PEEK': function(gcm, PEEK), 'TAKE': function(gcm, TAKE), 'INTERVAL': function(gcm, INTERVAL),
         'LIMIT': main[start:main.index(LIMIT_END)], 'PRESENT': function(main, PRESENT),
         'ITERATION': function(main, ITERATION),
     }
 
 
 def build(found, out, name):
-    order = ('VBLANK', 'FALLBACK', 'PARSER', 'LIMIT_ON', 'SWITCH', 'PROMPT', 'AT_TAKE', 'HOLD_ENABLED',
+    order = ('VBLANK', 'INTERVAL', 'FALLBACK', 'PARSER', 'LIMIT_ON', 'SWITCH', 'PROMPT', 'AT_TAKE', 'HOLD_ENABLED',
              'REQUESTED', 'BEAT', 'PEEK', 'TAKE')
     host = ('LIMIT', 'PRESENT', 'ITERATION')
     unit = out / (name + '.c')
@@ -460,7 +518,8 @@ def check_launcher():
     """The launcher option sets and records the switch, and only the option does."""
     text = (ROOT / 'scripts/run.py').read_text(encoding='utf-8')
     marks = ("ap.add_argument('--fps-limit',", 'if not 0<=args.fps_limit<=240:', 'for key in list(env):',
-             "if args.fps_limit:env['GCM_FLIP_LIMIT_FPS']=str(args.fps_limit)", "'GCM_FLIP_LIMIT_FPS','PERF'")
+             "if args.fps_limit:env['GCM_FLIP_LIMIT_FPS']=str(args.fps_limit)",
+             "if args.fps_limit_grid:env['GCM_FLIP_LIMIT_GRID']='1'", "'GCM_FLIP_LIMIT_FPS','GCM_FLIP_LIMIT_GRID','PERF'")
     places = [text.index(mark) for mark in marks]
     assert places == sorted(places), 'launcher: the strip must come before the set, the record last'
     import check_runtime_profile as profiles
@@ -473,7 +532,7 @@ def check_launcher():
         try:
             with patch.dict(os.environ, inherited or {}):
                 record, env = made.launch(*options)
-            return record['environment'].get(FPS), env.get(FPS)
+            return record['environment'].get(FPS), env.get(FPS), record['environment'].get(GRID), env.get(GRID)
         finally:
             made.doCleanups()
     def rejected(*options):
@@ -482,21 +541,56 @@ def check_launcher():
             made.rejected(re.escape(LAUNCH_RANGE), *options)
         finally:
             made.doCleanups()
+    off = (None, None, None, None)
     results = (
-        ('default', launch(), (None, None)),
-        ('inherited value cleared', launch(inherited={FPS: '30'}), (None, None)),
-        ('--fps-limit 0', launch('--fps-limit', '0'), (None, None)),
-        ('--fps-limit 30', launch('--fps-limit', '30'), ('30', '30')),
-        ('--fps-limit 1', launch('--fps-limit', '1'), ('1', '1')),
-        ('--fps-limit 240', launch('--fps-limit', '240'), ('240', '240')),
-        ('--fps-limit 30 over an inherited value', launch('--fps-limit', '30', inherited={FPS: '240'}), ('30', '30')),
+        ('default', launch(), off),
+        ('inherited value cleared', launch(inherited={FPS: '30'}), off),
+        ('inherited grid cleared', launch('--fps-limit', '30', inherited={GRID: '1'}), ('30', '30', None, None)),
+        ('--fps-limit 0', launch('--fps-limit', '0'), off),
+        ('--fps-limit 30', launch('--fps-limit', '30'), ('30', '30', None, None)),
+        ('--fps-limit 1', launch('--fps-limit', '1'), ('1', '1', None, None)),
+        ('--fps-limit 240', launch('--fps-limit', '240'), ('240', '240', None, None)),
+        ('--fps-limit 30 over an inherited value', launch('--fps-limit', '30', inherited={FPS: '240'}), ('30', '30', None, None)),
+        ('--fps-limit 60 --fps-limit-grid', launch('--fps-limit', '60', '--fps-limit-grid'), ('60', '60', '1', '1')),
     )
     for name, got, want in results:
         if got != want:
             raise RuntimeError(f'launcher {name}: record, env = {got}; want {want}')
     for value in ('241', '1000', '-1'):
         rejected('--fps-limit', value)
-    return len(results) + 3
+    made = case()
+    try:
+        made.rejected(re.escape('--fps-limit-grid needs --fps-limit'), '--fps-limit-grid')
+    finally:
+        made.doCleanups()
+    def interval(*options, inherited=None):
+        made = case()
+        try:
+            with patch.dict(os.environ, inherited or {}):
+                record, env = made.launch(*options)
+            return record['environment'].get(MIN_INTERVAL), env.get(MIN_INTERVAL)
+        finally:
+            made.doCleanups()
+    def refused(pattern, *options):
+        made = case()
+        try:
+            made.rejected(re.escape(pattern), *options)
+        finally:
+            made.doCleanups()
+    intervals = (
+        ('interval default', interval('--prompt-flip'), (None, None)),
+        ('interval inherited value cleared', interval('--prompt-flip', inherited={MIN_INTERVAL: '0'}), (None, None)),
+        ('--flip-min-interval-us 0', interval('--prompt-flip', '--flip-min-interval-us', '0'), ('0', '0')),
+        ('--flip-min-interval-us 100000', interval('--prompt-flip', '--flip-min-interval-us', '100000'), ('100000', '100000')),
+        ('--flip-min-interval-us 0 with the limit', interval('--fps-limit', '30', '--flip-min-interval-us', '0'), ('0', '0')),
+    )
+    for name, got, want in intervals:
+        if got != want:
+            raise RuntimeError(f'launcher {name}: record, env = {got}; want {want}')
+    for value in ('100001', '-1'):
+        refused(INTERVAL_RANGE, '--prompt-flip', '--flip-min-interval-us', value)
+    refused(INTERVAL_NEEDS, '--flip-min-interval-us', '0')
+    return len(results) + len(intervals) + 7
 
 
 def check_fixture(out):
@@ -518,7 +612,7 @@ def main():
         states = check_states(Path(directory))
         check_fixture(Path(directory))
     launches = check_launcher()
-    print(f'PASS: GCM_FLIP_LIMIT_FPS holds only the present of an early flip; {states} states, '
+    print(f'PASS: GCM_FLIP_LIMIT_FPS holds only the present of an early flip (GCM_FLIP_LIMIT_GRID: deadline grid); {states} states, '
           f'{len(MUTANTS)} mutants exposed; the flip fixture in mode both with the limit only; '
           f'launcher: {launches} launches')
 

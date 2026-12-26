@@ -4,7 +4,10 @@
 vaddfp, vsubfp, vmaddfp and vnmsubfp used to be emitted as four byte-swapped
 scalar lanes each. They now call the ppu_vx_* helpers of the source preamble,
 which do the same single-precision operations on the whole vector with SSE2
-(and keep the per-lane loops without it). This check compiles the lifter's
+(and keep the per-lane loops without it). vmaddfp and vnmsubfp are fused, as
+on the PPU: the per-lane reference is fmaf(a, c, b) and -fmaf(a, c, -b) (a NaN
+not negated); scripts/check_ppu_fp_console.py checks them against an exact
+oracle. This check compiles the lifter's
 actual output for hand-assembled instructions next to the previous output and
 compares every vector register bit for bit:
 
@@ -13,7 +16,8 @@ compares every vector register bit for bit:
 - every MXCSR rounding mode, with and without flush-to-zero and
   denormals-are-zero (16 modes);
 - distinct registers and each way the destination can alias a source;
-- the SSE2 helpers and the per-lane fallback (PPU_VX_SCALAR);
+- the SSE2 helpers with and without FMA3 (/arch:AVX2, -mavx2 -mfma) and the
+  per-lane fallback (PPU_VX_SCALAR);
 - the lifted code's flags (clang -O1, no contraction, no strict aliasing) and -O2.
 
 Lanes where both operands of one operation are NaN are compared too, but which
@@ -44,14 +48,15 @@ sys.path.insert(0, str(SDK / 'tools'))
 import ppu_disasm                                   # noqa: E402
 import ppu_lifter                                   # noqa: E402
 
-# The emission before the helpers, per op (operands in encoding order vD,vA,vB,vC).
+# The per-lane reference, per op (operands in encoding order vD,vA,vB,vC).
 PREVIOUS = {
     'vmaddfp': ('{{ float a[4],b[4],c[4],d[4]; ppu_vldf4(&ctx->vr[{a}],a); '
                 'ppu_vldf4(&ctx->vr[{b}],b); ppu_vldf4(&ctx->vr[{c}],c); '
-                'for(int i=0;i<4;i++) d[i]=a[i]*c[i]+b[i]; ppu_vstf4(&ctx->vr[{d}],d); }}'),
+                'for(int i=0;i<4;i++) d[i]=fmaf(a[i],c[i],b[i]); ppu_vstf4(&ctx->vr[{d}],d); }}'),
     'vnmsubfp': ('{{ float a[4],b[4],c[4],d[4]; ppu_vldf4(&ctx->vr[{a}],a); '
                  'ppu_vldf4(&ctx->vr[{b}],b); ppu_vldf4(&ctx->vr[{c}],c); '
-                 'for(int i=0;i<4;i++) d[i]=b[i]-a[i]*c[i]; ppu_vstf4(&ctx->vr[{d}],d); }}'),
+                 'for(int i=0;i<4;i++) {{ float t=fmaf(a[i],c[i],-b[i]); d[i]=(t!=t)?t:-t; }} '
+                 'ppu_vstf4(&ctx->vr[{d}],d); }}'),
     'vaddfp': ('{{ float a[4],b[4],d[4]; ppu_vldf4(&ctx->vr[{a}],a); ppu_vldf4(&ctx->vr[{b}],b); '
                'for(int i=0;i<4;i++) d[i]=a[i]+b[i]; ppu_vstf4(&ctx->vr[{d}],d); }}'),
     'vsubfp': ('{{ float a[4],b[4],d[4]; ppu_vldf4(&ctx->vr[{a}],a); ppu_vldf4(&ctx->vr[{b}],b); '
@@ -199,19 +204,19 @@ def main():
     preamble = '\n'.join(lifter._preamble_lines())
     failures = []
 
-    def build_and_run(name, source, opt='O1', define=None, strict_nan=False):
+    def build_and_run(name, source, opt='O1', define=None, strict_nan=False, fma=False):
         cpp = out / f'{name}.cpp'
         cpp.write_text(source, encoding='utf-8')
         exe = out / (name + ('.exe' if os.name == 'nt' else ''))
         inc = [out, SDK / 'include']
         if msvc:
             cmd = [cc, '/nologo', '/TP', '/std:c++17', '/EHsc', f'/clang:-{opt}', '/Ob1', '/clang:-fno-strict-aliasing',
-                   '/clang:-ffp-contract=off', '/w', '/D_CRT_SECURE_NO_WARNINGS',
+                   '/clang:-ffp-contract=off', '/w', '/D_CRT_SECURE_NO_WARNINGS', *(['/arch:AVX2'] if fma else []),
                    *(['/D' + define] if define else []), *['/I' + str(x) for x in inc],
                    str(cpp), '/Fe' + str(exe), '/Fo' + str(out) + os.sep]
         else:
             cmd = [cc, '-std=c++17', f'-{opt}', '-fno-strict-aliasing', '-ffp-contract=off', '-w',
-                   *(['-D' + define] if define else []), *['-I' + str(x) for x in inc], str(cpp), '-o', str(exe)]
+                   *(['-mavx2', '-mfma'] if fma else []), *(['-D' + define] if define else []), *['-I' + str(x) for x in inc], str(cpp), '-o', str(exe)]
         r = subprocess.run([str(x) for x in cmd], capture_output=True, text=True, errors='replace', timeout=300)
         if r.returncode:
             print(r.stdout[-3000:], r.stderr[-3000:])
@@ -229,9 +234,12 @@ def main():
     # Only lanes where both operands are NaN may differ, and they are reported:
     # the compiler picks which NaN either form returns. --strict-nan fails them
     # at -O1 too (clang-cl 23 at the lift's flags agrees in every lane).
-    for name, opt, define, strict in [('sse2', 'O1', None, args.strict_nan), ('sse2-O2', 'O2', None, False),
-                                      ('scalar', 'O1', 'PPU_VX_SCALAR', True)]:
-        rc, lines = build_and_run(name, translation_unit(preamble, lift), opt, define, strict)
+    for name, opt, define, strict, fma in [('sse2', 'O1', None, args.strict_nan, False),
+                                           ('sse2-O2', 'O2', None, False, False),
+                                           ('fma3', 'O1', None, args.strict_nan, True),
+                                           ('fma3-O2', 'O2', None, False, True),
+                                           ('scalar', 'O1', 'PPU_VX_SCALAR', True, False)]:
+        rc, lines = build_and_run(name, translation_unit(preamble, lift), opt, define, strict, fma)
         status = 'ok  ' if rc == 0 else 'FAIL'
         print(f'{status} {name}: {lines[-1] if lines else "no output"}')
         if rc:
@@ -244,11 +252,13 @@ def main():
         return text.replace(old, new)
     helper_mutants = [
         ('madd-multiplies-the-addend', 'vmaddfp',
-         '_mm_add_ps(_mm_mul_ps(ppu_vx_ld(a), ppu_vx_ld(c)), ppu_vx_ld(b))',
-         '_mm_add_ps(_mm_mul_ps(ppu_vx_ld(a), ppu_vx_ld(b)), ppu_vx_ld(c))'),
+         '_mm_fmadd_ps(ppu_vx_ld(a), ppu_vx_ld(c), ppu_vx_ld(b))',
+         '_mm_fmadd_ps(ppu_vx_ld(a), ppu_vx_ld(b), ppu_vx_ld(c))'),
+        ('madd-unfused', 'vmaddfp',
+         '_mm_fmadd_ps(ppu_vx_ld(a), ppu_vx_ld(c), ppu_vx_ld(b))',
+         '_mm_add_ps(_mm_mul_ps(ppu_vx_ld(a), ppu_vx_ld(c)), ppu_vx_ld(b))'),
         ('nmsub-sign', 'vnmsubfp',
-         '_mm_sub_ps(ppu_vx_ld(b), _mm_mul_ps(ppu_vx_ld(a), ppu_vx_ld(c)))',
-         '_mm_sub_ps(_mm_mul_ps(ppu_vx_ld(a), ppu_vx_ld(c)), ppu_vx_ld(b))'),
+         '_mm_andnot_ps(nan, neg)', '_mm_andnot_ps(nan, r)'),
         ('sub-order', 'vsubfp',
          '_mm_sub_ps(ppu_vx_ld(a), ppu_vx_ld(b))', '_mm_sub_ps(ppu_vx_ld(b), ppu_vx_ld(a))'),
         ('load-swaps-halves-only', 'vaddfp',
@@ -260,14 +270,14 @@ def main():
     ]
     for name, op, old, new in helper_mutants:
         source = translation_unit(swap_ld(preamble, old, new), lift)
-        rc, lines = build_and_run('mutant-' + name, source)
+        rc, lines = build_and_run('mutant-' + name, source, fma=True)
         hit = any(f'DIFFER {op} ' in x for x in lines)
         print(f'{"ok  " if rc and hit else "FAIL"} mutant {name} differs in {op}: {lines[-1] if lines else ""}')
         if not (rc and hit):
             failures.append('mutant ' + name)
     # The emission must keep the encoding order: vB is the addend, vC the multiplicand.
     swapped = lambda op, regs: lift(op, (regs[0], regs[1], regs[3], regs[2]) if op in ('vmaddfp', 'vnmsubfp') else regs)
-    rc, lines = build_and_run('mutant-emission-b-c', translation_unit(preamble, swapped))
+    rc, lines = build_and_run('mutant-emission-b-c', translation_unit(preamble, swapped), fma=True)
     hit = all(any(f'DIFFER {op} ' in x for x in lines) for op in ('vmaddfp', 'vnmsubfp'))
     print(f'{"ok  " if rc and hit else "FAIL"} mutant emission with vB and vC swapped differs: {lines[-1] if lines else ""}')
     if not (rc and hit):
@@ -276,7 +286,7 @@ def main():
     if failures:
         print('FAILED: ' + ', '.join(failures))
         return 1
-    print('PASS: whole-vector vaddfp/vsubfp/vmaddfp/vnmsubfp give the per-lane bits outside NaN-choice lanes; 6 mutants rejected')
+    print('PASS: whole-vector vaddfp/vsubfp/vmaddfp/vnmsubfp give the per-lane bits outside NaN-choice lanes; 7 mutants rejected')
     return 0
 
 

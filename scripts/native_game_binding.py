@@ -58,22 +58,22 @@ HAVOK_THREADS = Contract(PRODUCTION.elf_sha256,
 # Each wrapper counts one call and then runs the lifted function.
 # The lifted bodies of the tree build/generated/ppu5-mainlift-20261204.
 VEHICLE_STEP_HAVOK_UPDATE = Contract(PRODUCTION.elf_sha256,
-    '2806fc60f3259cf074c07e3594b86e7c7314aca0fe9d1eea14cad8a12269133f',
+    '0568fc562eb761b591ad6dbd6a75bd6a495f8a8c3d0d7d4b71de4ebabd1ef2a5',
     'func_004F0BF0', 'game_original_havok_update', 'motorstorm_observe_havok_update')
 VEHICLE_STEP_SYSTEM_UPDATE = Contract(PRODUCTION.elf_sha256,
-    'e685eca04f973ceadc1ea44403e2aaa45d560ccc2319b091887a2c85a2aaca38',
+    '65f37d10d31738e52984aab5e4108e9cc43ea04671acb670795f4e06b1419dab',
     'func_004F05D0', 'game_original_havok_system_update', 'motorstorm_observe_havok_system_update')
 VEHICLE_STEP_PRE_UPDATE = Contract(PRODUCTION.elf_sha256,
-    'bd1ba5adabd555690e007f543ea1cd8be17f9453d6209b7664a0fb382a4024f4',
+    '2a3cad3dc9b47ffe723d6fa135f0f92b25a4f6af2a507c3360974a1afaa111d8',
     'func_008A34BC', 'game_original_action_pre_update', 'motorstorm_observe_action_pre_update')
 VEHICLE_STEP_POST_POST_UPDATE = Contract(PRODUCTION.elf_sha256,
-    '4d4adb808d7a001c168528b10f1b95274df1c72025b64ee0dbc16e884b18b261',
+    'f42db138711d9a27ff00d4218949ae9cb9fcfb9f1c6b613cb0c1f83d35d1bd27',
     'func_008A3CEC', 'game_original_action_post_post_update', 'motorstorm_observe_action_post_post_update')
 VEHICLE_STEP_CAR_ACTION = Contract(PRODUCTION.elf_sha256,
-    '6821016593f54f09ef57dfe4da0169da1d359fbd44453a97c663b01aa5f6a50a',
+    '41f2f6cf9c93332e11fffb1f82b90524582ed27b32e93eb22175a0b23eb1f152',
     'func_00655258', 'game_original_apply_car_action', 'motorstorm_observe_apply_car_action')
 VEHICLE_STEP_BIKE_ACTION = Contract(PRODUCTION.elf_sha256,
-    'b8a763810be6b30ca011505f1eedd67e87bcc523b908a9db4e9db5fc2a0f504c',
+    '8170e84c8028fc4ec03216e4595880dc9d5dc384048560caf36fa090eb875151',
     'func_00655B2C', 'game_original_apply_bike_action', 'motorstorm_observe_apply_bike_action')
 VEHICLE_STEP_OBSERVERS = (VEHICLE_STEP_HAVOK_UPDATE, VEHICLE_STEP_SYSTEM_UPDATE,
     VEHICLE_STEP_PRE_UPDATE, VEHICLE_STEP_POST_POST_UPDATE, VEHICLE_STEP_CAR_ACTION,
@@ -89,7 +89,7 @@ FW_MEMCPY = Contract(PRODUCTION.elf_sha256,
 # Slice S2: renderer::Technique::BindAutoParams 0x7BC040 and its eight lifted
 # companion functions in units 003 and 006 (tree build/generated/ppu5-mainlift-20261204).
 BIND_AUTO = Contract(PRODUCTION.elf_sha256,
-    '2252b6a2a2252d4ff359e4ec1bb8363ed01ad0fc376ebaad3d22cc3fa410739f',
+    '203a15257df7bc7443579bc982db81a7ae062158da9554f641ee1e8a3b174590',
     'func_007BC040', 'game_original_bind_auto', 'native_bind_auto',
     companions=(
         ('func_007BBB24', '685e709d92854eb8233556bdd2726ea262facb525805d7b4d351ada1e8ac1aa4'),
@@ -104,10 +104,10 @@ BIND_AUTO = Contract(PRODUCTION.elf_sha256,
 # DT4 and DT5 of issue #341: the main game timer, the countdown and the 1/60 s UI
 # step use measured time.
 FRAME_COUNTDOWN = Contract(PRODUCTION.elf_sha256,
-    'e2454e8f4b4b2b7f9ff00474193212f87895a363c44a423ffa2581ecb3111bd9',
+    '54378b3d16dbea3295edb165dbd3359f02b592c6645e4109fa6ae9e61de047b2',
     'func_00390BD4', 'game_original_game_flow_update', 'motorstorm_countdown_time')
 FRAME_TIME = Contract(PRODUCTION.elf_sha256,
-    '566e49a0ddc80d11dc9b6e1517e456a8d4b2855a9535469a33aa61c2b57e0833',
+    'f8053fc18bfb9a8a0a86290504c1db792dad89a624878263bde18fd606544470',
     'func_00011238', 'game_original_application_processing', 'motorstorm_frame_time')
 # Slice S1 of the render path: Technique::BindVaryingParams 0x7B9A08. The lifted
 # callees stay lifted calls from the native entry.
@@ -116,7 +116,7 @@ BIND_VARYING = Contract(PRODUCTION.elf_sha256,
     'func_007B9A08', 'game_original_bind_varying', 'native_bind_varying')
 # Direct lifted callers bypass registry-only observation.
 DEPTH_OBSERVER = Contract(PRODUCTION.elf_sha256,
-    'c1569b155b7ff33025877349e330a5a8c8b9c2adc0f62b946d2bcbd5408f6064',
+    '310998279275fac817eb1dd146513e5c2c56ec8f941398e32af8a5c6950feec1',
     'func_0029C684', 'game_original_deformation_depth', 'motorstorm_observe_deformation_depth',
     byte_observer='motorstorm_observe_depth_byte')
 VISIBILITY = Contract(PRODUCTION.elf_sha256,

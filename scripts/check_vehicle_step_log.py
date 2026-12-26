@@ -37,18 +37,18 @@ VENDOR = ROOT / "vendor/ps3recomp/include"
 # (symbol, original, native, sha256 of the lifted body)
 FUNCTIONS = (
     ("func_004F0BF0", "game_original_havok_update", "motorstorm_observe_havok_update",
-     "2806fc60f3259cf074c07e3594b86e7c7314aca0fe9d1eea14cad8a12269133f"),
+     "0568fc562eb761b591ad6dbd6a75bd6a495f8a8c3d0d7d4b71de4ebabd1ef2a5"),
     ("func_004F05D0", "game_original_havok_system_update", "motorstorm_observe_havok_system_update",
-     "e685eca04f973ceadc1ea44403e2aaa45d560ccc2319b091887a2c85a2aaca38"),
+     "65f37d10d31738e52984aab5e4108e9cc43ea04671acb670795f4e06b1419dab"),
     ("func_008A34BC", "game_original_action_pre_update", "motorstorm_observe_action_pre_update",
-     "bd1ba5adabd555690e007f543ea1cd8be17f9453d6209b7664a0fb382a4024f4"),
+     "2a3cad3dc9b47ffe723d6fa135f0f92b25a4f6af2a507c3360974a1afaa111d8"),
     ("func_008A3CEC", "game_original_action_post_post_update",
      "motorstorm_observe_action_post_post_update",
-     "4d4adb808d7a001c168528b10f1b95274df1c72025b64ee0dbc16e884b18b261"),
+     "f42db138711d9a27ff00d4218949ae9cb9fcfb9f1c6b613cb0c1f83d35d1bd27"),
     ("func_00655258", "game_original_apply_car_action", "motorstorm_observe_apply_car_action",
-     "6821016593f54f09ef57dfe4da0169da1d359fbd44453a97c663b01aa5f6a50a"),
+     "41f2f6cf9c93332e11fffb1f82b90524582ed27b32e93eb22175a0b23eb1f152"),
     ("func_00655B2C", "game_original_apply_bike_action", "motorstorm_observe_apply_bike_action",
-     "b8a763810be6b30ca011505f1eedd67e87bcc523b908a9db4e9db5fc2a0f504c"),
+     "8170e84c8028fc4ec03216e4595880dc9d5dc384048560caf36fa090eb875151"),
 )
 VARIABLE = "MS_VEHICLE_STEP_LOG"
 MESSAGE = "MS_VEHICLE_STEP_LOG must be 0 or 1"

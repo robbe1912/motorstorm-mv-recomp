@@ -174,12 +174,14 @@ void rsx_texture_decode(void* dst, u32 dst_pitch,
                         const u8* src, u32 w, u32 h,
                         const rsx_tex_layout* tl, int argb_as_rgba);
 
-/* Base level of an uncompressed 3D volume (SET_TEXTURE_FORMAT dimension 3).
- * `tl` is rsx_texture_layout() for the same w/h/format. Slice z lands at
+/* Base level of a 3D volume (SET_TEXTURE_FORMAT dimension 3). `tl` is
+ * rsx_texture_layout() for the same w/h/format. Slice z lands at
  * dst + z * dst_slice_pitch, rows dst_pitch apart, texels decoded exactly as
  * rsx_texture_decode does. A swizzled source uses rsx_swizzle_offset_3d over
- * all three axes; a linear one stores tightly packed slices of h rows.
- * Returns 0, or -1 for a compressed layout or missing input. */
+ * all three axes; a linear one stores tightly packed slices of h rows. A
+ * block-compressed one comes out as plain block rows per slice (dst_pitch
+ * apart): out of VTC order when width and height are powers of two, else
+ * slice after slice. Returns 0, or -1 for missing input. */
 int rsx_texture_decode_volume(void* dst, u32 dst_pitch, u32 dst_slice_pitch,
                               const u8* src, u32 w, u32 h, u32 d,
                               const rsx_tex_layout* tl, int argb_as_rgba);

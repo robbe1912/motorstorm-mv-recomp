@@ -929,10 +929,57 @@ The launcher sets `GCM_FLIP_LIMIT_FPS=N` and records it in `launch.json`.
 frame clock writes `[FPSLIMIT] fps=<N> prompt=1` to `native.err` at the first
 held flip. A value outside 1 to 240 keeps the limit off.
 
-`python scripts/check_flip_limit.py` checks the hold, the beat rule and the
-launcher lines.
+The hold ends at the first loop pass after the deadline, and the next period
+starts at that take. The wake, the drain and the take after each deadline
+therefore lengthen every period: `--fps-limit 60` presents about 59 frames a
+second in a race. `scripts/run.py --fps-limit-grid` (`GCM_FLIP_LIMIT_GRID=1`)
+keeps the deadlines on a grid: a frame taken less than one eighth of a period
+after its deadline moves the reference by one period, not to its take. A
+later frame restarts the grid at its take, so a slow frame is never followed
+by a catch-up. The grid needs `--fps-limit`; the launcher refuses it alone.
+Any other value than `1` keeps the grid off.
+
+`python scripts/check_flip_limit.py` checks the hold, the grid, the beat rule
+and the launcher lines.
 
 Measured result: none. No run yet.
+
+### Minimum flip interval at the take (issue 430)
+
+With `GCM_FLIP_AT_TAKE` (`--prompt-flip`, or `--fps-limit`) the frame clock
+completes a flip when it takes the frame for present, but only when one vblank
+period (16.683 ms, 59.94 Hz) has passed since the last completion. A frame
+that is ready earlier waits for the next vblank beat.
+
+`scripts/run.py --flip-min-interval-us N` sets that gap to N microseconds,
+from 0 to 100000. `0` completes each taken frame at once: the take no longer
+waits for the 59.94 Hz cap. The vblank beat still completes a flip that is
+never taken, after the fallback. Without the option the gap stays one vblank
+period. The option needs `--prompt-flip` or `--fps-limit`.
+
+The launcher sets `GCM_FLIP_MIN_INTERVAL_US=N` and records it in
+`launch.json`. The runtime reads it once and writes
+`[cellGcmSys] GCM_FLIP_MIN_INTERVAL_US=<N>: taken frames complete at least <N> us apart`
+to `native.err`. A value that is not a decimal from 0 to 100000 keeps one
+vblank period and writes a line that names the value.
+
+Above 30 FPS the game takes the vehicle frame delta from real time (issue
+#481). Use `--flip-min-interval-us 0` with `--dynamic-fps 1`; see
+`MS_DYNAMIC_FPS` above.
+
+`python scripts/check_gcm_flip_prompt.py` checks the gap in modes
+`take-uncapped` (0), `take-interval` (33367) and `take-bad` (`0x`) with three
+mutants. `python scripts/check_flip_limit.py` checks the launcher lines.
+
+Measured result (2026-12-13, race, 10 runs per arm, alternating, i7-12700K and
+RTX 4070 SUPER, mean FPS over 90 s from the race HUD). Build: main `13fdf931`
+with PR #524 and PR #530 and the local race harness of the fork. Both arms
+set `GCM_FLIP_AT_TAKE=1`; the new arm adds `GCM_FLIP_MIN_INTERVAL_US=0` and
+`MS_DYNAMIC_FPS=1`. 49.29 to 56.06 FPS, +6.77 +- 1.09 FPS, p = 0.0001. The
+three 30 s slices gain +4.03, +8.96 and +7.32 FPS. `MS_DYNAMIC_FPS=1` alone
+at the 59.94 Hz cap gave +0.10 FPS (6 and 5 runs, p = 0.95), so the gain is
+the lifted cap. In one driven race with both switches at about 58 FPS the
+tyre grip felt like the console; one race is a feel check, not a fall rate.
 
 ## Capture discipline
 
@@ -1140,6 +1187,20 @@ own width; that rule has no hardware cross-check yet. Game-free coverage:
 [check_rsx_texture_mips.py](../scripts/check_rsx_texture_mips.py); D3D12
 readback and per-level sampling: `check_rsx_texture_gpu.py` phase `mips-only`.
 
+`--rsx-switch RSX_TEX3D_BC=1` samples block-compressed (DXT1/23/45) 3D
+textures as volumes. With power-of-two width and height the RSX stores such a
+volume in NVIDIA's VTC layout (`NV_texture_compression_vtc`): slices in
+groups of four, the group's blocks at one position next to each other, the
+`depth % 4` remainder a narrower last group; any other size is slice after
+slice. `rsx_texture_decode_volume` writes it out slice by slice and the unit
+becomes a `Texture3D`. Unset or `0`, these units keep the 2D path, which reads
+the first slice's worth of bytes (in VTC order, a mix of four slices). The
+race needs it for the boost fire trail: `ParticleFire_PS` samples a 128x64 DXT1
+volume (`particleDiffuseMap3D`) whose first slices are black, so without it no
+flames show under and behind the vehicle at high boost, and the exhaust flame
+keeps its cold colour. On the race base with its 60 fps limit it measured +0.09 fps (4 v 4 races, p=0.23), uncapped +3.98 fps (8 v 8, p=0.12, run-to-run spread about 5 fps): no cost measured. Those races hold the handbrake, so only the other vehicles' boost effects are drawn. Game-free coverage: the DXT cases of
+[check_rsx_texture_volume.py](../scripts/check_rsx_texture_volume.py).
+
 `--texture-watch 0|1|verify` (default `0`, needs `--texture-retention 1`)
 sets `PS3RECOMP_VM_WRITE_WATCH=1` and `RSX_TEX_WATCH=1`: a held texture whose
 guest pages have not been written since its last hash or upload is reused
@@ -1164,6 +1225,27 @@ and compared, and a difference is counted as `BAD=` in the stats line.
 launcher clears inherited `RSX_VC_*` selections and records them. Game-free
 coverage: [check_rsx_vertex_cache.py](../scripts/check_rsx_vertex_cache.py);
 see `docs/VENDOR.md` for the runtime source and measured result.
+
+`RSX_VC_CACHE_GPU_UPLOAD=1` (with the vertex cache on) creates the two arenas
+in the GPU upload heap (Resizable BAR) instead of the upload heap. They stay
+CPU-written and persistently mapped, but sit in video memory, so the GPU no
+longer reads the cached static meshes across PCIe on every draw; entries are
+written once, so the dearer CPU writes are paid on a miss only. The
+`[VCACHE] on` line then says `in video memory`, and each arena takes
+`RSX_VC_CACHE_MB` MiB of video memory. Without device support (no Resizable
+BAR, older runtime) or when the allocation fails, the upload heap stays, with
+a note. `RSX_VC_CACHE_VERIFY` reads the arenas back, which is slow from video
+memory. The per-frame vertex ring stays in the upload heap: with it, the VP
+constant banks and the arenas all in the GPU upload heap a race measured
+7.2 fps slower (p=0.03). Measured result (2026-12-16, i7-12700K + RTX 4070
+SUPER, Resizable BAR on, 8 v 8 race A/B with `RSX_DEPTH_READ_KEEP=1`, mean fps
+over the 90 s after the race HUD): +1.17 fps (p=0.0015); the first 30 s, with
+the pack in view, +3.28 fps (p=0.0001); the last 60 s sit at the 60 Hz cap.
+An earlier 4 v 4 build of the same placement measured +1.53 and +3.69.
+Uncapped (`GCM_FLIP_MIN_INTERVAL_US=0`, `MS_DYNAMIC_FPS=1`, 4 v 4): +15.87 fps
+(69.90 to 85.77, p=0.030), +14.0 to +17.9 in each 30 s slice.
+Game-free coverage:
+[check_rsx_vc_cache_gpu_upload.py](../scripts/check_rsx_vc_cache_gpu_upload.py).
 
 `--surface-prefetch 0|1` (default `0`) sets `RSX_CPU_SURFACE_PREFETCH` to
 MotorStorm's three race feedback surfaces: the 2048x2048 deformation surface
@@ -1506,6 +1588,38 @@ read back of a CPU surface by up to `N` draws. Reads stay coherent.
 force. Game-free coverage:
 [check_rsx_record_capacity.py](../scripts/check_rsx_record_capacity.py) and
 [check_rsx_record_sizing.py](../scripts/check_rsx_record_sizing.py).
+
+`--rsx-switch RSX_FP_DEPTH_EXPORT=1` lets a fragment program replace the
+fragment's depth. A program whose `SHADER_CONTROL` word has the depth-export
+bits (`0x0E`) writes `SV_DEPTH` from R1.z, the fp32 register, with either
+colour-export width. The race needs it for the wheel dust clouds: a
+two-instruction program copies the scene depth into the depth buffer of the
+320x180 dust pass (`TEX R1.xyw` of the depth buffer read as A8R8G8B8, `DP3
+R1.z` with 255/256, 255/65536 and 1/65536). Without the export that buffer
+keeps the copy quad's constant 0.5, every dust sprite (depth about 0.99) fails
+the `LEQUAL` test, and only the small full-resolution dirt specks remain.
+About nine large material programs of the race also set the bits. Unset or
+`0`, every program compiles byte for byte as before. On the race base with its
+60 fps limit it measured -0.03 fps (4 v 4 races, p=0.49), uncapped -0.15 fps
+(5 v 5, p=0.97; uncapped races vary by about 4.5 fps) on an i7-12700K with an
+RTX 4070 SUPER.
+Game-free coverage:
+[check_rsx_fp_depth_export.py](../scripts/check_rsx_fp_depth_export.py).
+`--rsx-switch RSX_DEPTH_READ_KEEP=1` keeps a sampled depth attachment a pixel
+shader resource while consecutive records read it. Without it (the default)
+every record that samples a depth attachment makes two transitions,
+`DEPTH_WRITE` to `PIXEL_SHADER_RESOURCE` and back; in a race nearly every
+main-scene draw samples the shadow map, so a frame made about 800 of them.
+With the switch a run of readers makes one pair. The attachment returns to
+`DEPTH_WRITE` before a record that does not read it, binds it as its DSV,
+clears, or converts a depth alias, and after the record loop, so every batch
+still ends with all attachments in `DEPTH_WRITE`. A D3D12 debug-layer race
+reported no errors. Measured result (2026-12-16, i7-12700K + RTX 4070 SUPER,
+7 v 7 race A/Bs, mean fps over the 90 s after the race HUD): +2.45 fps
+(p=0.047; first 30 s +2.83, p=0.014) and, with the time warp ended at the
+race loading screen, +1.53 fps (p=0.008; first 30 s +2.03, p=0.005).
+Game-free coverage:
+[check_rsx_depth_read_keep.py](../scripts/check_rsx_depth_read_keep.py).
 
 `--spurs-marker-wake 0|1|2` (default `0`) selects `SPURS_MARKER_WAKE=1` or `2`.
 A marker wait of the game reads the counters of its job list 64 times, then
