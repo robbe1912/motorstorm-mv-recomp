@@ -382,27 +382,27 @@ ADAPTER_MUTANTS = {
          "    ctx->lr = lr;",
          "    ctx->gpr[0] = lr;")],
     "spin detector alone keeps the native entry": [
-        ("    if (ppu_fm_slow || ppu_fm_spin_det) {\n        current.account(true, false, false);",
-         "    if (ppu_fm_slow) {\n        current.account(true, false, false);")],
+        ("    if (ppu_fm_slow || ppu_fm_spin_det) {\n        current.account(Reason::diag, false, false);",
+         "    if (ppu_fm_slow) {\n        current.account(Reason::diag, false, false);")],
     "native call counted as a fallback": [
-        ("    current.account(false, false, false);\n}",
-         "    current.account(true, false, false);\n}")],
+        ("    current.account(Reason::none, false, false, overflow);\n}",
+         "    current.account(Reason::diag, false, false, overflow);\n}")],
     "mode 0 does not call the lifted function": [
-        ("        current.account(true, false, false);\n"
+        ("        current.account(Reason::off, false, false);\n"
          "        game_original_bind_varying(ctx);\n"
          "        return;\n"
          "    }\n"
          "    if (current.mode == Mode::shadow) {",
-         "        current.account(true, false, false);\n"
+         "        current.account(Reason::off, false, false);\n"
          "        return;\n"
          "    }\n"
          "    if (current.mode == Mode::shadow) {")],
     "shadow result is the native result": [
         ("    /* The lifted result is the result of the call. */\n"
          "    *ctx = lifted;\n"
-         "    return {stopped, differs};",
+         "    return {stopped ? Reason::stop : Reason::none, differs};",
          "    /* The lifted result is the result of the call. */\n"
-         "    return {stopped, differs};")],
+         "    return {stopped ? Reason::stop : Reason::none, differs};")],
     "shadow compares a body that stopped": [
         ("    if (!stopped) {\n"
          "        const bool reg_ok = same_contract(*ctx, lifted);",
@@ -438,14 +438,18 @@ ADAPTER_MUTANTS = {
         ("        if (field == 0xFF) {\n            called = false;",
          "        if (field == 0xFE) {\n            called = false;")],
     "mismatch not counted": [
-        ("current.account(outcome.fallback, !outcome.fallback, outcome.mismatch);",
-         "current.account(outcome.fallback, !outcome.fallback, false);")],
+        ("current.account(outcome.reason, outcome.reason == Reason::none, outcome.mismatch);",
+         "current.account(outcome.reason, outcome.reason == Reason::none, false);")],
     "shadow fit test ignores the limit": [
-        ("        if (!buf || static_cast<std::uint64_t>(buf->cursor) + bytes > buf->limit) {\n"
+        ("        if (!buf || static_cast<std::uint64_t>(buf->cursor) + bytes > buf->limit\n"
+         "            || buf->cursor < buf->pointer\n"
+         "            || static_cast<std::uint64_t>(buf->cursor - buf->pointer) + bytes > buf->bytes) {\n"
          "            stopped = true;\n"
          "            return;\n"
          "        }",
-         "        if (!buf || static_cast<std::uint64_t>(buf->cursor) + bytes > buf->limit) {\n"
+         "        if (!buf || static_cast<std::uint64_t>(buf->cursor) + bytes > buf->limit\n"
+         "            || buf->cursor < buf->pointer\n"
+         "            || static_cast<std::uint64_t>(buf->cursor - buf->pointer) + bytes > buf->bytes) {\n"
          "            return;\n"
          "        }")],
     "descriptor and slot words swapped": [
@@ -497,7 +501,7 @@ ADAPTER_MUTANTS = {
     "f2 shadow ignores diagnostic route": [
         ("    if (ppu_fm_slow || ppu_fm_spin_det) {\n"
          "        game_original_bind_varying(ctx);\n"
-         "        return {true, false};\n"
+         "        return {Reason::diag, false};\n"
          "    }\n",
          "")],
     "f2 shadow ignores coherent stack page": [
@@ -507,12 +511,14 @@ ADAPTER_MUTANTS = {
          "        if (page_kind(page) != 0) return false;\n",
          "")],
     "f3 shadow ignores overlapping buffers": [
-        ("            for (std::size_t j = i + 1; keep && j != region_count; ++j)\n"
-         "                if (overlaps(regions[i], regions[j])) keep = false;\n",
+        ("        for (std::size_t i = 0; reject == Reason::none && i != region_count; ++i)\n"
+         "            for (std::size_t j = i + 1; reject == Reason::none && j != region_count; ++j)\n"
+         "                if (overlaps(regions[i], regions[j])) reject = Reason::overlap;\n",
          "")],
     "f3 shadow ignores alias page": [
-        ("            if (!valid_range(regions[i]) || range_has_alias(regions[i])) keep = false;",
-         "            if (!valid_range(regions[i])) keep = false;")],
+        ("        for (std::size_t i = 0; reject == Reason::none && i != region_count; ++i)\n"
+         "            if (range_has_alias(regions[i])) reject = Reason::alias;\n",
+         "")],
     "f4 native omits r0 epilogue": [
         ("    ctx->gpr[0] = lr;\n"
          "    ctx->lr = lr;",
@@ -571,36 +577,129 @@ ADAPTER_MUTANTS = {
          "                if (stopped) return 0;\n"
          "            }\n"
          "        }")],
+    # Window-clamp, overflow, and fallback-reason counter mutants.
+    "shadow cap rejects suffix above shadow_cap": [
+        ("    const std::uint32_t room = buffer.limit - buffer.pointer;\n"
+         "    buffer.bytes = room <= shadow_cap ? room : shadow_cap;\n"
+         "    return true;",
+         "    const std::uint32_t room = buffer.limit - buffer.pointer;\n"
+         "    if (room > shadow_cap) {\n"
+         "        buffer.bytes = 0u;\n"
+         "        return false;\n"
+         "    }\n"
+         "    buffer.bytes = room;\n"
+         "    return true;")],
+    "valid_range accepts empty suffix": [
+        ("    return range.bytes != 0\n"
+         "        && static_cast<std::uint64_t>(range.base) + range.bytes <= 0x100000000ull;",
+         "    return static_cast<std::uint64_t>(range.base) + range.bytes <= 0x100000000ull;")],
+    "shadow accepts a pointer above the limit": [
+        ("    if (buffer.pointer > buffer.limit) return false;\n", "")],
+    "shadow ignores post-call shadow_overflow": [
+        ("    if (saved.main.lifted_pointer - saved.main.pointer > saved.main.bytes\n"
+         "        || (separate_last && saved.last.lifted_pointer - saved.last.pointer > saved.last.bytes)) {\n"
+         "        return {Reason::shadow_overflow, false};\n"
+         "    }\n",
+         "")],
+    "mode 1 omits overflow count": [
+        ("    current.account(Reason::none, false, false, overflow);",
+         "    current.account(Reason::none, false, false, false);")],
+    "mode 1 counts overflow as fallback": [
+        ("    current.account(Reason::none, false, false, overflow);",
+         "    current.account(overflow ? Reason::shadow_overflow : Reason::none, false, false, overflow);")],
+    "mode 1 overflow threshold zero": [
+        ("return after_limit == before_limit && after >= before && after - before > shadow_cap;",
+         "return after_limit == before_limit && after >= before && after - before > 0u;")],
+    "mode 1 overflow ignores limit replacement": [
+        ("return after_limit == before_limit && after >= before && after - before > shadow_cap;",
+         "return after >= before && after - before > shadow_cap;")],
+    "mode 1 overflow ignores a pointer moved back": [
+        ("return after_limit == before_limit && after >= before && after - before > shadow_cap;",
+         "return after_limit == before_limit && after - before > shadow_cap;")],
+    "mode 0 reason miscounted as diag": [
+        ("    if (current.mode == Mode::off) {\n"
+         "        current.account(Reason::off, false, false);",
+         "    if (current.mode == Mode::off) {\n"
+         "        current.account(Reason::diag, false, false);")],
+    "shadow diag reason miscounted as off": [
+        ("        return {Reason::diag, false};",
+         "        return {Reason::off, false};")],
+    "meta reason miscounted as post": [
+        ("            if (!valid_range(regions[i])) reject = Reason::meta;",
+         "            if (!valid_range(regions[i])) reject = Reason::post;")],
+    "stack reason miscounted as meta": [
+        ("                reject = Reason::stack;\n            }",
+         "                reject = Reason::meta;\n            }")],
+    "alias reason miscounted as overlap": [
+        ("            if (range_has_alias(regions[i])) reject = Reason::alias;",
+         "            if (range_has_alias(regions[i])) reject = Reason::overlap;")],
+    "overlap reason miscounted as alias": [
+        ("                if (overlaps(regions[i], regions[j])) reject = Reason::overlap;",
+         "                if (overlaps(regions[i], regions[j])) reject = Reason::alias;")],
+    "post reason miscounted as stop": [
+        ("        return {Reason::post, false};",
+         "        return {Reason::stop, false};")],
+    "shadow_overflow reason miscounted as post": [
+        ("        return {Reason::shadow_overflow, false};",
+         "        return {Reason::post, false};")],
+    "stop reason miscounted as shadow_overflow": [
+        ("    return {stopped ? Reason::stop : Reason::none, differs};",
+         "    return {stopped ? Reason::shadow_overflow : Reason::none, differs};")],
 }
 
 # A case line of the reference, the native and the shadow modes. The field
 # compared= is printed in the shadow mode only.
 RUN_LINE = re.compile(r"^(ok|FAIL) (.*) route=(lifted|native)(?: compared=([01]))?$")
 SUMMARY = re.compile(r"^(PASS|FAIL) (reference|native|shadow|cap|mismatch) cases=(\d+) (native|compared)=(\d+) failed=(\d+)$")
-COUNTER = re.compile(r"^\[native-bind-varying\] completed=(\d+) fallbacks=(\d+) shadow=(\d+) mismatch=(\d+)$")
+COUNTER = re.compile(
+    r"^\[native-bind-varying\] completed=(\d+) compared=(\d+) mismatches=(\d+) fallbacks=(\d+) overflow=(\d+)"
+    r" roff=(\d+) rdiag=(\d+) rmeta=(\d+) rstack=(\d+) ralias=(\d+) roverlap=(\d+) rpost=(\d+)"
+    r" rshadow_overflow=(\d+) rstop=(\d+)$"
+)
 TIME = re.compile(r"^time (lifted|native) calls=(\d+) median_us=([0-9.]+) low_us=([0-9.]+) high_us=([0-9.]+)$")
 RATIO = re.compile(r"^time lifted/native ratio=([0-9.]+) elements=(\d+)$")
-CASES = 40
-SHADOW_FALLBACKS = 17
-SHADOW_FALLBACKS_LEGACY = 19
+CASES = 45
+SHADOW_FALLBACKS = 21
+SHADOW_FALLBACKS_LEGACY = 23
 MISMATCH_CASES = 9
 WARM, TIMED = 3, 20
+COUNTER_NAMES = (
+    "completed", "compared", "mismatches", "fallbacks", "overflow", "roff", "rdiag", "rmeta",
+    "rstack", "ralias", "roverlap", "rpost", "rshadow_overflow", "rstop",
+)
+# One case for each counter of the fallback paths. Alone, in the given mode,
+# the case must count one call: one fallback of that reason, or one overflow.
+REASON_CASES = {
+    "overflow": ("native", "command writes beyond shadow cap"),
+    "roff": ("reference", "one element"),
+    "rdiag": ("shadow", "diagnostic route on"),
+    "rmeta": ("shadow", "write pointer above the limit"),
+    "rstack": ("shadow", "coherent page on the guest stack"),
+    "ralias": ("shadow", "alias page of the command buffer"),
+    "roverlap": ("shadow", "overlapping command buffers"),
+    "rpost": ("shadow", "reserve metadata replaced during lifted call"),
+    "rshadow_overflow": ("shadow", "command writes beyond shadow cap"),
+    "rstop": ("shadow", "command buffer full in a lifted call"),
+}
 
 
 def counters(stderr, strict=True, expect_mismatch=0):
-    """The counter lines of the adapter: (completed, fallbacks, shadow, mismatch)."""
+    """The counter lines of the adapter:
+    (completed, compared, mismatches, fallbacks, overflow,
+     roff, rdiag, rmeta, rstack, ralias, roverlap, rpost, rshadow_overflow, rstop)."""
     lines = stderr.splitlines()
     rows = [tuple(map(int, item.groups())) for item in map(COUNTER.match, lines) if item]
     mismatch_lines = sum("mismatch at" in line for line in lines)
     if expect_mismatch == 0:
-        if not strict and (mismatch_lines or any(row[1] + row[2] > row[0] for row in rows)):
+        if not strict and (mismatch_lines or any(row[1] + row[3] > row[0] or sum(row[5:]) != row[3] for row in rows)):
             raise AssertionError("counter lines show a mismatch")
         assert mismatch_lines == 0, f"mismatch line: {stderr!r}"
     else:
         assert mismatch_lines == expect_mismatch, f"expected {expect_mismatch} mismatch lines, got {mismatch_lines}: {stderr!r}"
     assert rows and stderr.count(f"{TAG} enabled=") == 1, f"stderr {stderr!r}"
     for row in rows:
-        assert row[1] + row[2] <= row[0], f"inconsistent counter line: {row}"
+        assert row[1] + row[3] <= row[0], f"inconsistent counter line: {row}"
+        assert sum(row[5:]) == row[3], f"reason sum differs from fallbacks: {row}"
     return rows
 
 
@@ -640,31 +739,38 @@ def wrong(mode, run, strict=True, legacy=False):
         if mode != "shadow" and any(item.group(4) for item in routes):
             return "the compared field is printed outside the shadow mode"
         if mode == "reference":
-            correct = last == (CASES, CASES, 0, 0) and native == 0
+            expected = (CASES, 0, 0, CASES, 0, CASES, 0, 0, 0, 0, 0, 0, 0, 0)
+            correct = last == expected and native == 0
         elif mode == "native":
-            correct = last == (CASES, 2, 0, 0) and native == CASES - 2
+            expected = (CASES, 0, 0, 2, 1, 0, 2, 0, 0, 0, 0, 0, 0, 0)
+            correct = last == expected and native == CASES - 2
         else:
             shadow_fallbacks = SHADOW_FALLBACKS_LEGACY if legacy else SHADOW_FALLBACKS
             shadow_compared = CASES - shadow_fallbacks
-            correct = last == (CASES, shadow_fallbacks, shadow_compared, 0) and compared == shadow_compared
+            ralias = 3 if legacy else 1
+            expected = (CASES, shadow_compared, 0, shadow_fallbacks, 0, 0, 2, 2, 2, ralias, 1, 6, 1, 6)
+            correct = last == expected and compared == shadow_compared
         if not correct:
             return f"counters {last} routes native={native} compared={compared}"
     elif mode == "cap":
         assert summary is not None
-        correct = last == (1, 1, 0, 0) and int(summary.group(3)) == 1 and int(summary.group(5)) == 0
+        expected = (2, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0)
+        correct = last == expected and int(summary.group(3)) == 2 and int(summary.group(5)) == 1
         if not correct:
             return f"cap counters {last}"
     elif mode == "mismatch":
         assert summary is not None
+        expected = (MISMATCH_CASES, MISMATCH_CASES, MISMATCH_CASES, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
         correct = (
-            last == (MISMATCH_CASES, 0, MISMATCH_CASES, MISMATCH_CASES)
+            last == expected
             and int(summary.group(3)) == MISMATCH_CASES
             and int(summary.group(5)) == MISMATCH_CASES
         )
         if not correct:
             return f"mismatch counters {last}"
     elif mode == "report":
-        correct = [row[0] for row in rows] == [1, 2, 4, 5] and last == (5, 1, 0, 0)
+        expected = (5, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0)
+        correct = [row[0] for row in rows] == [1, 2, 4, 5] and last == expected
         if not correct:
             return f"report counters {rows}"
     elif mode == "time":
@@ -674,7 +780,8 @@ def wrong(mode, run, strict=True, legacy=False):
                 or any(int(item.group(2)) != TIMED for item in times.values())
                 or lines[3] not in ("PASS time model", "PASS time lifted")):
             return f"time lines {lines!r}"
-        if last != (WARM + TIMED, 0, 0, 0):
+        expected = (WARM + TIMED, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+        if last != expected:
             return f"time counters {last}"
     else:
         return f"unknown mode {mode}"
@@ -697,6 +804,33 @@ def failing_cases(exe, modes, legacy=False):
         reason = wrong(mode, run_fixture(exe, mode, {}), legacy=legacy)
         if reason:
             failed.append(f"{mode}: {reason}")
+    return failed
+
+
+def failing_reason_cases(exe):
+    """Each counter of the fallback paths has one case. Alone, the case must
+    pass and count one call of that counter and no other fallback."""
+    failed = []
+    for name, (mode, case) in REASON_CASES.items():
+        run = run_fixture(exe, mode, {"FIXTURE_CASE": case})
+        lines = run.stdout.splitlines()
+        summary = SUMMARY.fullmatch(lines[-1]) if lines else None
+        expected_line = f"ok {case} route={'native' if mode == 'native' else 'lifted'}"
+        if mode == "shadow":
+            expected_line += " compared=0"
+        if (run.returncode != 0 or len(lines) != 2 or lines[0] != expected_line
+                or not summary or summary.group(1) != "PASS" or summary.group(2) != mode
+                or int(summary.group(3)) != 1 or int(summary.group(6)) != 0):
+            failed.append(f"{name}: {mode} {case}: {run.stdout[-300:]} {run.stderr[-300:]}")
+            continue
+        last = counters(run.stderr)[-1]
+        expected = [0] * len(COUNTER_NAMES)
+        expected[0] = 1
+        expected[COUNTER_NAMES.index(name)] = 1
+        if name != "overflow":
+            expected[COUNTER_NAMES.index("fallbacks")] = 1
+        if last != tuple(expected):
+            failed.append(f"{name}: {mode} {case}: counters {last}")
     return failed
 
 
@@ -867,9 +1001,13 @@ def main():
         )
         legacy = label == "legacy"
         build(compiler, msvc, environment, directory, exe, include, [HOOK, fixture_obj], options_set, warnings=True)
-        failed = failing_cases(exe, modes, legacy=legacy) + failing_controls(exe, legacy=legacy)
+        failed = (
+            failing_cases(exe, modes, legacy=legacy)
+            + failing_controls(exe, legacy=legacy)
+            + failing_reason_cases(exe)
+        )
         assert not failed, f"{label}: " + "; ".join(failed)
-        print(f"PASS {label} modes={len(modes)}")
+        print(f"PASS {label} modes={len(modes)} reasons={len(REASON_CASES)}")
         survivors = []
         for name, replacements in ADAPTER_MUTANTS.items():
             mutant = directory / "mutant.cpp"

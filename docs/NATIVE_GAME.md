@@ -1048,28 +1048,40 @@ the lifted `func_00C8D710` through the guest call path.
 
 Shadow mode. `MS_NATIVE_BIND_VARYING=shadow` runs the lifted function once on
 live guest memory and keeps its result without rollback or live replay. Before
-the lifted call, the adapter checks that diagnostic routes are off, both
-command buffers stay within the 64 KB cap, the thread stack scratch is plain,
-and the shadow regions do not overlap or use alias pages. After the lifted
-call, it verifies that the context pointers, buffer limits, buffer pointer
-bounds, and binding vector metadata did not change, then captures all
+the lifted call, the adapter checks that diagnostic routes are off, the write
+pointer of each command buffer is at or below its limit with a non-empty free
+suffix, the thread stack scratch is plain, and the shadow regions do not
+overlap or use alias pages. For each command buffer, the adapter clamps the
+captured window to `min(limit - pointer, 64 KiB)` instead of rejecting buffers
+whose free suffix exceeds 64 KiB. `GcKernel` resets its command buffer to a
+free suffix of `0x37FFFC` bytes at each frame start, so the old cap rejected
+every call of the race. After the
+lifted call, it verifies that the context pointers, buffer limits, buffer
+pointer bounds, and binding vector metadata did not change, and that the write
+pointer did not move past the captured window. It then captures all
 lifted-output snapshots before candidate execution. The native candidate runs
 into private host buffers and validated thread-private stack scratch, causing
 zero writes and zero coherent notifications on live shared memory. It compares
 `r0`, `r1`, `r2`, `r13` to `r31`, `lr`, `ctr`, `xer`, `cr`, `fpr[0..31]`,
 `vr[0..31]`, `fpscr`, `vscr`, `cia`, `thread_id`, and reservation state, plus
-the command buffers, write pointers, and stream records. Calls that fail
-pre-call admission, trigger reserve metadata replacement, or run out of room
-count as fallbacks and return the lifted result without comparison.
+the captured command windows, write pointers, and stream records. Calls that
+fail pre-call admission, trigger reserve metadata replacement, move the write
+pointer past the 64 KiB captured window, or stop during isolated replay count
+as fallbacks under their reason counter and keep the lifted result without
+comparison. In mode `1`, a call whose write pointer moves past 64 KiB keeps
+the native result and increments `overflow`. No game run of the bounded window
+fix exists yet.
 
 Switches. `MS_NATIVE_BIND_VARYING` selects the mode: unset or `0` keeps the
 lifted function, `1` uses the native entry, and `shadow` runs the isolated
 comparison. Any other value throws
 `MS_NATIVE_BIND_VARYING must be 0, 1 or shadow`. The adapter reads the mode at
 its first call and writes `[native-bind-varying] enabled=<mode>` to
-`native.err`. It writes `[native-bind-varying] completed=<n> fallbacks=<n>
-shadow=<n> mismatch=<n>` at call 1, at powers of two, and at exit. A
-difference in `shadow` mode logs `[native-bind-varying] mismatch at call=<n> ...`.
+`native.err`. It writes `[native-bind-varying] completed=<n> compared=<n>
+mismatches=<n> fallbacks=<n> overflow=<n> roff=<n> rdiag=<n> rmeta=<n>
+rstack=<n> ralias=<n> roverlap=<n> rpost=<n> rshadow_overflow=<n> rstop=<n>`
+at call 1, at powers of two, and at exit. A difference in `shadow` mode logs
+`[native-bind-varying] mismatch at call=<n> ...`.
 
 Build. `python scripts/project.py build --native-bind-varying` sets
 `PORT_NATIVE_BIND_VARYING=ON` only for the verified production ELF. The build

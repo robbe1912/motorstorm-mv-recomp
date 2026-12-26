@@ -29,13 +29,17 @@
  *    the lifted epilogue does.
  *
  * MS_NATIVE_BIND_VARYING selects the mode. Without a value, or with 0, the
- * lifted function runs. With 1 the native entry runs. With shadow the lifted
- * function runs once on live guest memory, then the native candidate runs on
- * isolated host storage with thread-private stack scratch and zero writes to
- * live shared memory. Calls with diagnostic routes, overlapping or aliased
- * shadow regions, unsafe stack scratch, buffers above the cap, or changed
- * reserve metadata count as fallbacks and keep the lifted result without
- * replaying live memory.
+ * lifted function runs. With 1 the native entry runs and counts calls whose
+ * command buffer write pointer advances past shadow_cap as overflow while
+ * keeping the native result. With shadow the lifted function runs once on live
+ * guest memory, then the native candidate runs on isolated host storage with
+ * thread-private stack scratch and zero writes to live shared memory. Each
+ * command buffer captures a bounded window of min(limit - pointer, shadow_cap)
+ * bytes. Calls with diagnostic routes, invalid metadata, unsafe stack scratch,
+ * aliased or overlapping shadow regions, changed post-call metadata, writes
+ * past the captured window, or isolated replay stops count as fallbacks under
+ * their reason counter and keep the lifted result without replaying live
+ * memory.
  */
 #ifdef MOTORSTORM_BIND_VARYING_FIXTURE
 #include "native_bind_varying_api.h"
@@ -69,12 +73,27 @@ constexpr std::uint32_t shadow_stack_above = 0x18u;     // caller linkage save a
 enum class Mode { off, native, shadow };
 const char* const mode_text[] = {"0", "1", "shadow"};
 
+enum class Reason : std::uint8_t {
+    none = 0,
+    off,
+    diag,
+    meta,
+    stack,
+    alias,
+    overlap,
+    post,
+    shadow_overflow,
+    stop,
+    count
+};
+
 struct State;
 State& state();
 
 struct State {
     Mode mode = Mode::off;
-    std::atomic<std::uint64_t> completed{0}, fallbacks{0}, shadow{0}, mismatch{0};
+    std::atomic<std::uint64_t> completed{0}, compared{0}, mismatches{0}, fallbacks{0}, overflow{0};
+    std::atomic<std::uint64_t> reasons[static_cast<std::size_t>(Reason::count)]{};
 
     State() {
         const char* value = std::getenv("MS_NATIVE_BIND_VARYING");
@@ -90,21 +109,41 @@ struct State {
     /* The counter line comes at the first call and at each power of two of the
      * call count. A bounded run ends with a terminate, so the line at exit
      * alone does not show the counts. */
-    void account(bool fallback, bool compared, bool differs) {
-        if (fallback) fallbacks.fetch_add(1, std::memory_order_relaxed);
-        if (compared) shadow.fetch_add(1, std::memory_order_relaxed);
-        if (differs) mismatch.fetch_add(1, std::memory_order_relaxed);
+    void account(Reason reason, bool was_compared, bool differs, bool mode1_overflow = false) {
+        if (reason != Reason::none) {
+            fallbacks.fetch_add(1, std::memory_order_relaxed);
+            reasons[static_cast<std::size_t>(reason)].fetch_add(1, std::memory_order_relaxed);
+        }
+        if (was_compared) compared.fetch_add(1, std::memory_order_relaxed);
+        if (differs) mismatches.fetch_add(1, std::memory_order_relaxed);
+        if (mode1_overflow) overflow.fetch_add(1, std::memory_order_relaxed);
         const std::uint64_t calls = completed.fetch_add(1, std::memory_order_relaxed) + 1;
         if ((calls & (calls - 1)) == 0) report();
     }
 
     static void report() {
         const State& current = state();
-        std::fprintf(stderr, "[native-bind-varying] completed=%llu fallbacks=%llu shadow=%llu mismatch=%llu\n",
+        const auto reason_of = [&](Reason r) {
+            return static_cast<unsigned long long>(current.reasons[static_cast<std::size_t>(r)].load());
+        };
+        std::fprintf(stderr,
+            "[native-bind-varying] completed=%llu compared=%llu mismatches=%llu fallbacks=%llu overflow=%llu"
+            " roff=%llu rdiag=%llu rmeta=%llu rstack=%llu ralias=%llu roverlap=%llu rpost=%llu"
+            " rshadow_overflow=%llu rstop=%llu\n",
             static_cast<unsigned long long>(current.completed.load()),
+            static_cast<unsigned long long>(current.compared.load()),
+            static_cast<unsigned long long>(current.mismatches.load()),
             static_cast<unsigned long long>(current.fallbacks.load()),
-            static_cast<unsigned long long>(current.shadow.load()),
-            static_cast<unsigned long long>(current.mismatch.load()));
+            static_cast<unsigned long long>(current.overflow.load()),
+            reason_of(Reason::off),
+            reason_of(Reason::diag),
+            reason_of(Reason::meta),
+            reason_of(Reason::stack),
+            reason_of(Reason::alias),
+            reason_of(Reason::overlap),
+            reason_of(Reason::post),
+            reason_of(Reason::shadow_overflow),
+            reason_of(Reason::stop));
     }
 };
 State& state() { static State value; return value; }
@@ -315,9 +354,11 @@ struct ShadowMemory {
             if (ea == saved->last.context + 8u) return saved->last.cursor;
             if (ea == saved->last.context + 4u) return saved->last.limit;
         }
-        if (ea >= saved->main.pointer && ea - saved->main.pointer + 4u <= saved->main.bytes)
+        if (ea >= saved->main.pointer
+            && static_cast<std::uint64_t>(ea - saved->main.pointer) + 4u <= saved->main.bytes)
             return load_be32(saved->main.candidate.get() + (ea - saved->main.pointer));
-        if (separate_last && ea >= saved->last.pointer && ea - saved->last.pointer + 4u <= saved->last.bytes)
+        if (separate_last && ea >= saved->last.pointer
+            && static_cast<std::uint64_t>(ea - saved->last.pointer) + 4u <= saved->last.bytes)
             return load_be32(saved->last.candidate.get() + (ea - saved->last.pointer));
         std::uint8_t bytes[4]{};
         bool hit = false;
@@ -339,11 +380,13 @@ struct ShadowMemory {
         }
         if (ea == saved->main.context + 8u) { saved->main.cursor = value; return; }
         if (separate_last && ea == saved->last.context + 8u) { saved->last.cursor = value; return; }
-        if (ea >= saved->main.pointer && ea - saved->main.pointer + 4u <= saved->main.bytes) {
+        if (ea >= saved->main.pointer
+            && static_cast<std::uint64_t>(ea - saved->main.pointer) + 4u <= saved->main.bytes) {
             store_be32(saved->main.candidate.get() + (ea - saved->main.pointer), value);
             return;
         }
-        if (separate_last && ea >= saved->last.pointer && ea - saved->last.pointer + 4u <= saved->last.bytes) {
+        if (separate_last && ea >= saved->last.pointer
+            && static_cast<std::uint64_t>(ea - saved->last.pointer) + 4u <= saved->last.bytes) {
             store_be32(saved->last.candidate.get() + (ea - saved->last.pointer), value);
             return;
         }
@@ -358,7 +401,9 @@ struct ShadowMemory {
                       void (*target)(ppu_context*), bool& stopped) const {
         Buffer* buf = buffer_for_context(commands);
         const std::uint32_t bytes = 8u * command_count;
-        if (!buf || static_cast<std::uint64_t>(buf->cursor) + bytes > buf->limit) {
+        if (!buf || static_cast<std::uint64_t>(buf->cursor) + bytes > buf->limit
+            || buf->cursor < buf->pointer
+            || static_cast<std::uint64_t>(buf->cursor - buf->pointer) + bytes > buf->bytes) {
             stopped = true;
             return;
         }
@@ -567,19 +612,27 @@ bool same_contract(const ppu_context& left, const ppu_context& right) {
     return true;
 }
 
-struct Outcome { bool fallback, mismatch; };
+struct Outcome { Reason reason; bool mismatch; };
 
-/* Read the pre-call context word, write pointer, and limit. Reject wraps,
- * empty suffixes, and buffers above shadow_cap. */
+/* Read the pre-call context word, write pointer, and limit. Reject wraps and
+ * inverted pointers, and clamp the captured window to shadow_cap. An empty
+ * suffix leaves bytes == 0 and fails valid_range. */
 bool keep_buffer_meta(Buffer& buffer, std::uint32_t word) {
     buffer.context = ppu_fm_read32(word);
     if (buffer.context > 0xFFFFFFF4u) return false;
     buffer.pointer = ppu_fm_read32(buffer.context + 8u);
     buffer.limit = ppu_fm_read32(buffer.context + 4u);
-    buffer.bytes = buffer.pointer <= buffer.limit && buffer.limit - buffer.pointer <= shadow_cap
-        ? buffer.limit - buffer.pointer
-        : 0u;
-    return buffer.bytes != 0;
+    if (buffer.pointer > buffer.limit) return false;
+    const std::uint32_t room = buffer.limit - buffer.pointer;
+    buffer.bytes = room <= shadow_cap ? room : shadow_cap;
+    return true;
+}
+
+bool buffer_overflowed(std::uint32_t context, std::uint32_t before, std::uint32_t before_limit) {
+    if (context > 0xFFFFFFF4u) return false;
+    const std::uint32_t after_limit = ppu_fm_read32(context + 4u);
+    const std::uint32_t after = ppu_fm_read32(context + 8u);
+    return after_limit == before_limit && after >= before && after - before > shadow_cap;
 }
 
 /* Verify that a reserve handler did not replace the buffer limit or move the
@@ -606,7 +659,7 @@ void copy_after(Buffer& buffer) {
 Outcome run_shadow(ppu_context* ctx) {
     if (ppu_fm_slow || ppu_fm_spin_det) {
         game_original_bind_varying(ctx);
-        return {true, false};
+        return {Reason::diag, false};
     }
     const ppu_context entry = *ctx;
     const std::uint64_t toc = entry.gpr[2];
@@ -619,19 +672,24 @@ Outcome run_shadow(ppu_context* ctx) {
     const std::uint32_t varying_end = ppu_fm_read32(varying + 8u);
     Shadow& saved = shadow();
 
-    bool keep = render <= 0xFFFFFFFFu - record_offset - record_bytes
-        && keep_buffer_meta(saved.main, main_ctx_ea);
+    Reason reject = Reason::none;
+    if (render > 0xFFFFFFFFu - record_offset - record_bytes
+        || !keep_buffer_meta(saved.main, main_ctx_ea)) {
+        reject = Reason::meta;
+    }
     const std::uint32_t last_context_val = ppu_fm_read32(last_ctx_ea);
-    const bool separate_last = keep && saved.main.context != last_context_val;
-    if (separate_last) keep = keep_buffer_meta(saved.last, last_ctx_ea);
+    const bool separate_last = reject == Reason::none && saved.main.context != last_context_val;
+    if (separate_last && !keep_buffer_meta(saved.last, last_ctx_ea)) {
+        reject = Reason::meta;
+    }
 
     std::uint32_t scratch_ctx = 0;
     std::uint32_t scratch_buf = 0;
     std::uint32_t call_sp = 0;
     Range stack_range{0, 0};
-    if (keep) {
+    if (reject == Reason::none) {
         if (entry.gpr[1] < shadow_stack_reserve || entry.gpr[1] > 0x100000000ull - shadow_stack_above) {
-            keep = false;
+            reject = Reason::stack;
         } else {
             const std::uint32_t sp = static_cast<std::uint32_t>(entry.gpr[1]);
             const std::uint32_t scratch_base = (sp - 0x40u) & ~0xFu;
@@ -640,15 +698,17 @@ Outcome run_shadow(ppu_context* ctx) {
             call_sp = scratch_base - 0x20u;
             const std::uint32_t stack_lo = call_sp - 0xB0u;
             stack_range = Range{stack_lo, sp + shadow_stack_above - stack_lo};
-            keep = plain_private_range(stack_range)
-                && !overlaps(stack_range, Range{self, 0x100u})
-                && !overlaps(stack_range, Range{main_ctx_ea, 4u})
-                && !overlaps(stack_range, Range{last_ctx_ea, 4u});
+            if (!plain_private_range(stack_range)
+                || overlaps(stack_range, Range{self, 0x100u})
+                || overlaps(stack_range, Range{main_ctx_ea, 4u})
+                || overlaps(stack_range, Range{last_ctx_ea, 4u})) {
+                reject = Reason::stack;
+            }
         }
     }
 
     const Range records_range{render + record_offset, record_bytes};
-    if (keep) {
+    if (reject == Reason::none) {
         Range regions[6] = {
             records_range,
             Range{saved.main.context + 4u, 8u},
@@ -662,21 +722,23 @@ Outcome run_shadow(ppu_context* ctx) {
             regions[region_count++] = Range{saved.last.context + 4u, 8u};
             regions[region_count++] = Range{saved.last.pointer, saved.last.bytes};
         }
-        for (std::size_t i = 0; keep && i != region_count; ++i) {
-            if (!valid_range(regions[i]) || range_has_alias(regions[i])) keep = false;
-            for (std::size_t j = i + 1; keep && j != region_count; ++j)
-                if (overlaps(regions[i], regions[j])) keep = false;
-        }
+        for (std::size_t i = 0; reject == Reason::none && i != region_count; ++i)
+            if (!valid_range(regions[i])) reject = Reason::meta;
+        for (std::size_t i = 0; reject == Reason::none && i != region_count; ++i)
+            if (range_has_alias(regions[i])) reject = Reason::alias;
+        for (std::size_t i = 0; reject == Reason::none && i != region_count; ++i)
+            for (std::size_t j = i + 1; reject == Reason::none && j != region_count; ++j)
+                if (overlaps(regions[i], regions[j])) reject = Reason::overlap;
     }
 
-    if (keep) {
+    if (reject == Reason::none) {
         copy_in(records_range.base, record_bytes, saved.records_before);
         copy_in(saved.main.pointer, saved.main.bytes, saved.main.before.get());
         if (separate_last) copy_in(saved.last.pointer, saved.last.bytes, saved.last.before.get());
     }
 
     game_original_bind_varying(ctx);
-    if (!keep) return {true, false};
+    if (reject != Reason::none) return {reject, false};
     const ppu_context lifted = *ctx;
 
     const std::uint32_t post_render = ppu_fm_read32(self + 0x20u) + 0x10u;
@@ -689,7 +751,11 @@ Outcome run_shadow(ppu_context* ctx) {
         || post_varying_begin != varying_begin || post_varying_end != varying_end
         || !buffer_metadata_unchanged(saved.main)
         || (separate_last && !buffer_metadata_unchanged(saved.last))) {
-        return {true, false};
+        return {Reason::post, false};
+    }
+    if (saved.main.lifted_pointer - saved.main.pointer > saved.main.bytes
+        || (separate_last && saved.last.lifted_pointer - saved.last.pointer > saved.last.bytes)) {
+        return {Reason::shadow_overflow, false};
     }
 
     /* Capture every lifted-output snapshot together before candidate replay. */
@@ -735,30 +801,40 @@ Outcome run_shadow(ppu_context* ctx) {
     }
     /* The lifted result is the result of the call. */
     *ctx = lifted;
-    return {stopped, differs};
+    return {stopped ? Reason::stop : Reason::none, differs};
 }
 }
 
 void native_bind_varying(ppu_context* ctx) {
     State& current = state();
     if (current.mode == Mode::off) {
-        current.account(true, false, false);
+        current.account(Reason::off, false, false);
         game_original_bind_varying(ctx);
         return;
     }
     if (current.mode == Mode::shadow) {
         const Outcome outcome = run_shadow(ctx);
-        current.account(outcome.fallback, !outcome.fallback, outcome.mismatch);
+        current.account(outcome.reason, outcome.reason == Reason::none, outcome.mismatch);
         return;
     }
     if (ppu_fm_slow || ppu_fm_spin_det) {
-        current.account(true, false, false);
+        current.account(Reason::diag, false, false);
         game_original_bind_varying(ctx);
         return;
     }
     const std::uint64_t lr = ctx->lr;
-    Body<LiveMemory> body{ctx, ctx->gpr[2], LiveMemory{}};
+    const std::uint64_t toc = ctx->gpr[2];
+    const std::uint32_t main_ctx = ppu_fm_read32(toc + 0x6228u);
+    const std::uint32_t main_before = main_ctx <= 0xFFFFFFF4u ? ppu_fm_read32(main_ctx + 8u) : 0u;
+    const std::uint32_t main_limit = main_ctx <= 0xFFFFFFF4u ? ppu_fm_read32(main_ctx + 4u) : 0u;
+    const std::uint32_t last_ctx = ppu_fm_read32(toc + 0x6268u);
+    const bool separate_last = last_ctx != main_ctx;
+    const std::uint32_t last_before = separate_last && last_ctx <= 0xFFFFFFF4u ? ppu_fm_read32(last_ctx + 8u) : 0u;
+    const std::uint32_t last_limit = separate_last && last_ctx <= 0xFFFFFFF4u ? ppu_fm_read32(last_ctx + 4u) : 0u;
+    Body<LiveMemory> body{ctx, toc, LiveMemory{}};
     body.run();
     finish_native(ctx, lr);
-    current.account(false, false, false);
+    const bool overflow = buffer_overflowed(main_ctx, main_before, main_limit)
+        || (separate_last && buffer_overflowed(last_ctx, last_before, last_limit));
+    current.account(Reason::none, false, false, overflow);
 }

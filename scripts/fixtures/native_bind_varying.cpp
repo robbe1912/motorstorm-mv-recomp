@@ -14,8 +14,9 @@
 //                      the lifted route before the first write.
 //   shadow     shadow  The lifted route runs, then the native entry on the
 //                      same input. The lifted result is the result of the case.
-//   cap        shadow  One call with a command buffer above the cap of the
-//                      shadow mode.
+//   cap        shadow  Two calls on a 3.5 MiB real-guest command buffer: one
+//                      that fits in the 64 KiB window and compares, and one
+//                      that writes past the window and counts shadow_overflow.
 //   mismatch   shadow  Nine calls where the lifted route perturbs one
 //                      observable register or reservation field each so shadow
 //                      mode reports and counts every mismatch and keeps the
@@ -79,6 +80,13 @@ constexpr std::uint32_t low_arena = 0x00020000;                          // belo
 constexpr std::uint32_t heap_arena = 0x4A100000;                         // inside [0x45000000, 0x50000000)
 constexpr std::uint32_t mirror_arena = heap_arena - PPU_FM_ALIAS_DELTA;  // its primary address
 constexpr std::uint32_t arena_count = 3;
+constexpr std::uint32_t big_vector_arena = 0x40900000;                   // host IO space for large binding vectors
+constexpr std::uint32_t big_vector_size = 0x10000;
+constexpr std::uint32_t cmd_arena = 0x40914000;                          // host IO command buffer (GcKernel::Initialise)
+constexpr std::uint32_t cmd_arena_size = 0x381000;
+constexpr std::uint32_t cmd_start = 0x409140C0;                          // ioAddr + 0x140C0 real buffer base
+constexpr std::uint32_t cmd_real_room = 0x0037FFFC;                      // (0x380000 & ~3) - 4 real free suffix
+constexpr std::uint32_t cmd_snapshot_size = 0x20000;                     // covers 64 KiB window plus overflow tail
 
 /* The objects of a case, as offsets in the arena of the case. */
 constexpr std::uint32_t
@@ -123,6 +131,12 @@ bool committed(std::uint32_t address, std::uint32_t bytes) {
         if (address >= base && static_cast<std::uint64_t>(address) + bytes
             <= static_cast<std::uint64_t>(base) + arena_size) return true;
     }
+    if (address >= big_vector_arena
+        && static_cast<std::uint64_t>(address) + bytes <= static_cast<std::uint64_t>(big_vector_arena) + big_vector_size)
+        return true;
+    if (address >= cmd_arena
+        && static_cast<std::uint64_t>(address) + bytes <= static_cast<std::uint64_t>(cmd_arena) + cmd_arena_size)
+        return true;
     return false;
 }
 
@@ -133,6 +147,10 @@ void map_world() {
     for (std::uint32_t index = 0; index != arena_count; ++index)
         if (!VirtualAlloc(static_cast<std::uint8_t*>(reserved) + arena_base(index), arena_size, 0x1000, 0x04))
             fail("VirtualAlloc commit");
+    if (!VirtualAlloc(static_cast<std::uint8_t*>(reserved) + big_vector_arena, big_vector_size, 0x1000, 0x04))
+        fail("VirtualAlloc commit big_vector_arena");
+    if (!VirtualAlloc(static_cast<std::uint8_t*>(reserved) + cmd_arena, cmd_arena_size, 0x1000, 0x04))
+        fail("VirtualAlloc commit cmd_arena");
     vm_base = static_cast<std::uint8_t*>(reserved);
 #else
     void* reserved = mmap(nullptr, static_cast<std::size_t>(guest_reserve), PROT_NONE,
@@ -141,6 +159,10 @@ void map_world() {
     for (std::uint32_t index = 0; index != arena_count; ++index)
         if (mprotect(static_cast<std::uint8_t*>(reserved) + arena_base(index), arena_size,
                      PROT_READ | PROT_WRITE) != 0) fail("mprotect commit");
+    if (mprotect(static_cast<std::uint8_t*>(reserved) + big_vector_arena, big_vector_size,
+                 PROT_READ | PROT_WRITE) != 0) fail("mprotect commit big_vector_arena");
+    if (mprotect(static_cast<std::uint8_t*>(reserved) + cmd_arena, cmd_arena_size,
+                 PROT_READ | PROT_WRITE) != 0) fail("mprotect commit cmd_arena");
     vm_base = static_cast<std::uint8_t*>(reserved);
 #endif
 }
@@ -254,7 +276,11 @@ struct Case {
     bool half_missing = false;    // every second descriptor answers 0xFF in both streams
     bool null_vector = false;     // the pointer of the binding vector is 0
     bool heap = false;            // the world lies in the alias window
+    bool real_layout = false;     // shared GcKernel::ms_context with 3.5 MiB command buffer in host IO space
     bool overlap_buffers = false; // main and alternate command buffers overlap
+    int pointer_offset = 0;       // the write pointer at the entry lies this far above the buffer start
+    bool inverted_pointer = false; // the write pointer at the entry lies 8 bytes above the limit
+    bool far_replacement = false; // the replace handler moves the buffer to the host IO command arena
     bool replace_in_lifted = false; // simulate reserve replacement of buffer pointer and limit during lifted call
     int room = static_cast<int>(buffer_bytes);  // bytes of the command buffer above the write pointer
     int last_room = 0x800;                      // bytes of the alternate buffer above its write pointer
@@ -271,6 +297,7 @@ struct Case {
 };
 
 std::uint32_t case_base = low_arena;  // the arena of the case that runs
+bool active_real_layout = false;
 std::uint32_t bound_attributes;        // set by build: attributes with a field byte below 0xFF
 
 std::uint32_t base_of(const Case& item) { return item.heap ? heap_arena : low_arena; }
@@ -288,12 +315,17 @@ void reset_world(const Case& item) {
         const std::uint32_t line = (base_of(item) + buffer_at) >> PPU_FM_COH_LINE_SHIFT;
         g_spu_coh_bitmap[line >> 3] |= static_cast<unsigned char>(1u << (line & 7));
     }
-    for (std::uint32_t index = 0; index != arena_count; ++index) {
-        const std::uint32_t base = arena_base(index);
-        for (std::uint32_t offset = 0; offset != arena_size; ++offset) {
+    const auto fill_region = [](std::uint32_t base, std::uint32_t bytes) {
+        for (std::uint32_t offset = 0; offset != bytes; ++offset) {
             const std::uint32_t x = (base + offset) * 2654435761u;
             vm_base[base + offset] = static_cast<std::uint8_t>((x >> 24) ^ (x >> 16) ^ x);
         }
+    };
+    for (std::uint32_t index = 0; index != arena_count; ++index)
+        fill_region(arena_base(index), arena_size);
+    if (item.real_layout) {
+        fill_region(big_vector_arena, big_vector_size);
+        fill_region(cmd_arena, cmd_snapshot_size);
     }
 }
 
@@ -374,11 +406,13 @@ void build(const Case& item) {
         h_write32(at + 0x38, static_cast<std::uint32_t>(d >> 3));
         h_write32(at + 0x3C, static_cast<std::uint32_t>(d & 7));
     }
-    h_write32(base + varying_at + 4, item.null_vector ? 0u : base + vector_at);
-    h_write32(base + varying_at + 8, item.null_vector ? 0u : base + vector_at + vector_bytes(item));
+    const std::uint32_t vec_base = item.real_layout ? big_vector_arena : base + vector_at;
+    const std::uint32_t sec_base = item.real_layout ? big_vector_arena + 0x8000u : base + second_at;
+    h_write32(base + varying_at + 4, item.null_vector ? 0u : vec_base);
+    h_write32(base + varying_at + 8, item.null_vector ? 0u : vec_base + vector_bytes(item));
     for (std::uint32_t element = 0; element != element_count(item); ++element) {
-        const std::uint32_t at = base + vector_at + element * 12u;
-        const std::uint32_t second = base + second_at + element * 12u;
+        const std::uint32_t at = vec_base + element * 12u;
+        const std::uint32_t second = sec_base + element * 12u;
         const std::uint32_t descriptor = base + descriptors_at + descriptor_of(static_cast<int>(element)) * 0x40u;
         h_write32(at + 0, 0x70000000u + static_cast<std::uint32_t>(element));
         h_write32(at + 4, slot_bits(element));
@@ -388,17 +422,22 @@ void build(const Case& item) {
         h_write32(second + 8, descriptor);
     }
     const std::uint32_t command = base + command_at;
-    h_write32(command + 0x4, base + buffer_at + static_cast<std::uint32_t>(item.room));
-    h_write32(command + 0x8, base + buffer_at);
+    const std::uint32_t main_buf = item.real_layout ? cmd_start : base + buffer_at;
+    const std::uint32_t pointer = main_buf + static_cast<std::uint32_t>(item.pointer_offset)
+        + (item.inverted_pointer ? static_cast<std::uint32_t>(item.room) + 8u : 0u);
+    h_write32(command + 0x0, main_buf);
+    h_write32(command + 0x4, main_buf + static_cast<std::uint32_t>(item.pointer_offset + item.room));
+    h_write32(command + 0x8, pointer);
     h_write32(command + 0xC, item.handler == Handler::none ? 0u : base + opd_at);
-    h_write32(command + 0x10, base + buffer_at);
+    h_write32(command + 0x10, main_buf);
     h_write32(command + 0x14, 0);
     h_write32(command + 0x18, base + alternate_at);
     h_write32(command + 0x1C, base + varying_at + 4);
-    h_write32(command + 0x20, base + second_at);
-    h_write32(command + 0x24, base + second_at + static_cast<std::uint32_t>(vector_bytes(item)));
-    h_write32(command + 0x28, base + replacement_buffer_at);
-    h_write32(command + 0x2C, base + replacement_buffer_at + 0x1000u);
+    h_write32(command + 0x20, sec_base);
+    h_write32(command + 0x24, sec_base + static_cast<std::uint32_t>(vector_bytes(item)));
+    const std::uint32_t replacement = item.far_replacement ? cmd_arena + 0x100u : base + replacement_buffer_at;
+    h_write32(command + 0x28, replacement);
+    h_write32(command + 0x2C, replacement + 0x1000u);
     h_write32(base + opd_at + 0, handler_address(item.handler));
     h_write32(base + opd_at + 4, base + toc_at);
     const std::uint32_t alternate = base + alternate_at;
@@ -417,7 +456,7 @@ void build(const Case& item) {
     h_write32(alternate + 0x28, base + replacement_buffer_at);
     h_write32(alternate + 0x2C, base + replacement_buffer_at + 0x1000u);
     h_write32(base + toc_at + 0x6228, command);
-    h_write32(base + toc_at + 0x6268, base + alternate_at);
+    h_write32(base + toc_at + 0x6268, item.real_layout ? command : base + alternate_at);
     h_write32(base + stack_at, base + stack_at);  // the back chain of the caller
     if (item.heap) std::memcpy(vm_base + mirror_arena, vm_base + heap_arena, arena_size);
     if (item.heap && (item.mark & PPU_FM_K_ALIAS)) {
@@ -529,10 +568,12 @@ void observe_invalidate_write(std::uint32_t ea, std::uint32_t v) {
     }
     const bool in_main = ea >= case_base + buffer_at + 4u && ea < case_base + buffer_at + buffer_bytes
         && ((ea - (case_base + buffer_at)) & 7u) == 4u;
+    const bool in_cmd = ea >= cmd_start + 4u && ea < cmd_start + cmd_real_room
+        && ((ea - cmd_start) & 7u) == 4u;
     const bool in_replacement = ea >= case_base + replacement_buffer_at + 4u
         && ea < case_base + replacement_buffer_at + 0x1000u
         && ((ea - (case_base + replacement_buffer_at)) & 7u) == 4u;
-    if (v == 0u && (in_main || in_replacement)) {
+    if (v == 0u && (in_main || in_cmd || in_replacement)) {
         inv_slot = ea - 4u;
         inv_stage = 1;
     }
@@ -1124,6 +1165,20 @@ std::vector<Case> cases() {
         c.room = 328;
         c.replace_in_lifted = true;
     });
+    /* The context word of the command buffer: the write pointer of the entry.
+     * The mode 1 entry counts a call as overflow only when the limit is the
+     * same and the write pointer moved forward by more than shadow_cap. */
+    add("handler replaces the limit with a distant buffer", [](Case& c) {
+        c.room = 128;
+        c.handler = Handler::replace;
+        c.far_replacement = true;
+    });
+    add("handler moves the write pointer back", [](Case& c) {
+        c.room = 128;
+        c.pointer_offset = 0x100;
+        c.handler = Handler::flush;
+    });
+    add("write pointer above the limit", [](Case& c) { c.inverted_pointer = true; });
     add("overlapping command buffers", [](Case& c) { c.overlap_buffers = true; });
     add("world in the alias window", [](Case& c) { c.heap = true; });
     add("route bit on another page", [](Case& c) {
@@ -1168,14 +1223,24 @@ std::vector<Case> cases() {
     add("diagnostic route on", [](Case& c) { c.slow = 1; c.fallback = true; });
     add("bound below the world", [](Case& c) { c.bound = low_arena + 0x1000; c.expect_routed = true; });
     add("reserved line in the command buffer", [](Case& c) { c.armed = 1; });
+    add("real guest layout 3.5 MiB command buffer", [](Case& c) {
+        c.real_layout = true;
+        c.elements = 4;
+        c.room = static_cast<int>(cmd_real_room);
+    });
+    add("command writes beyond shadow cap", [](Case& c) {
+        c.real_layout = true;
+        c.elements = 820;
+        c.room = static_cast<int>(cmd_real_room);
+    });
     return items;
 }
 
 /* The shadow mode compares only when diagnostics are off, buffers do not
- * overlap, the stack scratch is plain, no reserve path runs, and both buffers
- * stay below the cap of the shadow mode. */
+ * overlap, the stack scratch is plain, no reserve path runs, and the bytes
+ * written by the call fit in the captured shadow window. */
 bool compared_expected(const Case& item) {
-    if (item.slow || item.spin || item.overlap_buffers || item.replace_in_lifted) return false;
+    if (item.slow || item.spin || item.overlap_buffers || item.replace_in_lifted || item.inverted_pointer) return false;
 #if PPU_FM4
     if ((item.mark & PPU_FM_K_ALIAS) && item.marked == buffer_at) return false;
 #else
@@ -1183,10 +1248,17 @@ bool compared_expected(const Case& item) {
 #endif
     if (item.mark != 0 && item.marked == stack_at) return false;
     if (item.bound && static_cast<std::uint64_t>(base_of(item) + stack_at + scratch_above) > item.bound) return false;
-    return static_cast<std::uint32_t>(item.room) <= shadow_cap
-        && static_cast<std::uint32_t>(item.last_room) <= shadow_cap
+    if (item.real_layout) {
+        const std::uint32_t needed = 8u * 5u * bound_attributes + 8u;
+        return item.room > 0
+            && static_cast<std::uint32_t>(item.room) >= needed
+            && needed <= shadow_cap;
+    }
+    return item.room > 0
+        && item.last_room > 0
         && static_cast<std::uint32_t>(item.room) >= 8u * 5u * bound_attributes
-        && static_cast<std::uint32_t>(item.last_room) >= 8u;
+        && static_cast<std::uint32_t>(item.last_room) >= 8u
+        && 8u * 5u * bound_attributes <= shadow_cap;
 }
 
 bool native_expected(const Case& item) {
@@ -1200,9 +1272,16 @@ struct Snapshot {
     ppu_context context;
     std::vector<std::uint8_t> memory;
     explicit Snapshot(const ppu_context& ctx)
-        : context(ctx), memory(static_cast<std::size_t>(arena_count) * arena_size) {
+        : context(ctx),
+          memory(static_cast<std::size_t>(arena_count) * arena_size
+                 + (active_real_layout ? static_cast<std::size_t>(big_vector_size + cmd_snapshot_size) : 0u)) {
         for (std::uint32_t index = 0; index != arena_count; ++index)
             std::memcpy(&memory[static_cast<std::size_t>(index) * arena_size], vm_base + arena_base(index), arena_size);
+        if (active_real_layout) {
+            const std::size_t vec_off = static_cast<std::size_t>(arena_count) * arena_size;
+            std::memcpy(&memory[vec_off], vm_base + big_vector_arena, big_vector_size);
+            std::memcpy(&memory[vec_off + big_vector_size], vm_base + cmd_arena, cmd_snapshot_size);
+        }
         const std::size_t stack = static_cast<std::size_t>(case_base == heap_arena) * arena_size + stack_at;
         std::memset(&memory[stack - scratch_below], 0, scratch_below + scratch_above);
     }
@@ -1244,6 +1323,7 @@ struct Result {
 Result run_case(const Case& item, const char* mode) {
     Result result{};
     case_base = base_of(item);
+    active_real_layout = item.real_layout;
     reset_world(item);
     ppu_context expected;
     entry_registers(expected, item);
@@ -1328,12 +1408,20 @@ Result run_case(const Case& item, const char* mode) {
         std::snprintf(result.text, sizeof result.text, "%s differs", field);
         result.ok = false;
     }
+    const std::size_t arenas_bytes = static_cast<std::size_t>(arena_count) * arena_size;
     for (std::size_t index = 0; result.ok && index != lifted.memory.size(); ++index) {
         if (lifted.memory[index] == after.memory[index]) continue;
-        const std::uint32_t arena = static_cast<std::uint32_t>(index / arena_size);
+        std::uint32_t ea = 0;
+        if (index < arenas_bytes) {
+            const std::uint32_t arena = static_cast<std::uint32_t>(index / arena_size);
+            ea = arena_base(arena) + static_cast<std::uint32_t>(index % arena_size);
+        } else if (index < arenas_bytes + big_vector_size) {
+            ea = big_vector_arena + static_cast<std::uint32_t>(index - arenas_bytes);
+        } else {
+            ea = cmd_arena + static_cast<std::uint32_t>(index - arenas_bytes - big_vector_size);
+        }
         std::snprintf(result.text, sizeof result.text, "byte 0x%08X differs: lifted 0x%02X, adapter 0x%02X",
-                      arena_base(arena) + static_cast<std::uint32_t>(index % arena_size),
-                      lifted.memory[index], after.memory[index]);
+                      ea, lifted.memory[index], after.memory[index]);
         result.ok = false;
     }
     return result;
@@ -1369,19 +1457,32 @@ int run_cases(const char* mode) {
 }
 }
 
-/* One call in the shadow mode with a command buffer above the cap. The
- * adapter makes the call through the lifted route and compares nothing. */
+/* Two calls in shadow mode on the real 3.5 MiB guest command buffer: one call
+ * whose writes fit inside the 64 KiB captured window (compared) and one call
+ * whose writes pass the captured window (shadow_overflow fallback). */
 int run_cap() {
-    Case item{"command buffer above the cap of the shadow mode"};
-    item.room = static_cast<int>(shadow_cap) + 8;
-    const Result result = run_case(item, "cap");
-    if (!result.ok) {
-        std::printf("FAIL %s: %s\n", item.name, result.text);
-        return 1;
+    Case fits{"real guest layout 3.5 MiB command buffer"};
+    fits.real_layout = true;
+    fits.elements = 4;
+    fits.room = static_cast<int>(cmd_real_room);
+    Case overflows{"command writes beyond shadow cap"};
+    overflows.real_layout = true;
+    overflows.elements = 820;
+    overflows.room = static_cast<int>(cmd_real_room);
+    const Case items[2] = {fits, overflows};
+    int failures = 0, compared = 0;
+    for (const Case& item : items) {
+        const Result result = run_case(item, "cap");
+        compared += result.compared ? 1 : 0;
+        if (!result.ok) {
+            ++failures;
+            std::printf("FAIL %s: %s\n", item.name, result.text);
+        } else {
+            std::printf("ok %s route=lifted compared=%d\n", item.name, result.compared ? 1 : 0);
+        }
     }
-    std::printf("ok %s route=lifted compared=%d\nPASS cap cases=1 compared=%d failed=0\n", item.name,
-                result.compared ? 1 : 0, result.compared ? 1 : 0);
-    return 0;
+    std::printf("%s cap cases=2 compared=%d failed=%d\n", failures ? "FAIL" : "PASS", compared, failures);
+    return failures ? 1 : 0;
 }
 
 /* Nine shadow calls where the lifted route perturbs each observable register
