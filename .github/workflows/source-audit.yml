@@ -77,6 +77,8 @@ jobs:
         run: python scripts/check_rsx_vertex_continuation.py
       - name: Vertex fetch SIMD form and bounds
         run: python scripts/check_rsx_vertex_simd.py --mutants
+      - name: Vertex helper thread
+        run: python scripts/check_rsx_vertex_worker.py
 
       - name: Read-once renderer switches and hot-path getenv audit
         run: python scripts/check_rsx_env_once.py
@@ -617,6 +619,8 @@ jobs:
         run: python scripts/check_rsx_vertex_continuation.py
       - name: Vertex fetch SIMD form and bounds
         run: python scripts/check_rsx_vertex_simd.py --mutants
+      - name: Vertex helper thread
+        run: python scripts/check_rsx_vertex_worker.py
 
       - name: Read-once renderer switches and hot-path getenv audit
         run: python scripts/check_rsx_env_once.py

@@ -37,6 +37,16 @@ def arena_seam(backend):
             '{ return vp_upload_allocate(NULL, bytes, b); }']
 
 
+def worker_seam(backend):
+    """The vertex helper thread has its own check (check_rsx_vertex_worker.py); here each draw is converted at once."""
+    if 'vertex_worker_slot(' not in backend:
+        return []
+    return ['typedef struct { rsx_vertex_fetch_plan plan; u32 first, count, nslots; int quads; '
+            'rsx_vertex_value* out; } VertexJob;\n'
+            'static VertexJob* vertex_worker_slot(u32 vertices) { (void)vertices; return NULL; }\n'
+            'static void vertex_worker_push(VertexJob* job) { (void)job; }']
+
+
 def unit(backend, baseline=None):
     record_start = backend.index('typedef struct {\n    u32 vb_byte_offset;')
     record_end = backend.index('} D3D12DrawRecord;', record_start) + len('} D3D12DrawRecord;')
@@ -98,6 +108,7 @@ def deform_unit(backend, deform):
         function(deform, 'static void rsx_deform_capture('),
         profile,
         'static struct { VPSlot* dst; u64 room; rsx_index_strip cursor; const rsx_state* owner; u32 epoch; int fan; } s_vc_io;',
+        *worker_seam(backend),
         *[function(backend, sig) for sig in vc_helpers],
         backend[decl_start:decl_end],
         *arena_seam(backend),

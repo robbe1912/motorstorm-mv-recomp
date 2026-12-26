@@ -2902,6 +2902,28 @@ Measured result: the change is defective. The game tree reverts it.
 
 The cause inside the change is open. Do not carry fork `b60101eb` again.
 
+## Vertex helper thread
+
+Local to this vendor copy; there is no `combined` counterpart. Default off.
+With `RSX_VERTEX_WORKER=1` one helper thread converts the vertices of array
+draws (triangles and quads, from 48 vertices) into the upload ring
+(`libs/video/rsx_vertex_worker.inc`). The renderer thread builds the fetch
+plan, queues it in a ring of 64 jobs and goes on. A full ring, a vertex type
+that needs the live RSX state and a CPU without SSE4.1 take the direct path.
+
+The guest may write its arrays again when it sees that the RSX has passed the
+draw. So each queued job ends before a label, the reference count, GET or a
+report is written, before a 2D engine method (it can write guest memory),
+before the batch is submitted and before the upload ring moves. The hook
+`g_rsx_before_progress` in `rsx_commands.h` marks the first five. In a drain
+the renderer thread runs the jobs that the helper has not begun, so it waits
+for one job at most.
+
+The helper polls for a short time before it sleeps
+(`RSX_VERTEX_WORKER_SPIN=<polls>`, default 2000). A `[VTXWORKER]` line each
+1000 presents counts the jobs, the vertices and the waits. Check:
+`scripts/check_rsx_vertex_worker.py`.
+
 ## Raw vertex fetch region for indexed strips (stage D0)
 
 Local to this vendor copy; there is no `combined` counterpart. Stage D0 of

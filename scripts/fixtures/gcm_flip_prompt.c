@@ -64,6 +64,7 @@ uint32_t sysmem_spu_alias_fixup(uint32_t ea) { return ea; }
  * vm_read_sync_dispatch) comes from runtime/memory/guest_read_sync.c. */
 void rsx_fps_stats_on_flip(void) {}
 u32 g_rsx_last_reference;
+void (*g_rsx_before_progress)(int what);
 void rsx_d3d12_composite_from_offscreen(u32 raw_off) { (void)raw_off; }
 int rsx_draw_engine_enabled(void) { return 0; }
 void rsx_draw_engine_method(u32 method, u32 arg) { (void)method; (void)arg; }

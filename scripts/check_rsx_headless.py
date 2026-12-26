@@ -568,6 +568,7 @@ static int g_fps_stats_presents = 0;
 void rsx_set_backend(rsx_backend* b) { g_registered_backend = b; }
 void rsx_fps_stats_on_present(void) { g_fps_stats_presents++; }
 
+void (*g_rsx_before_progress)(int what);
 int cellGcmOffsetIsDisplay(u32 offset) { (void)offset; return 0; }
 u32 cellGcmResolveOffset(u32 offset) { return offset; }
 u32 cellGcmResolveIO(u32 offset) { return offset; }
