@@ -287,7 +287,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--seconds` | flag | scripts/run.py:48 |  | `docs/OPERATIONS.md` |
 | `--seed` | flag | scripts/check_native_world_properties.py:42 |  | `docs/NATIVE_WORLD_PROPERTIES.md` |
 | `--seeds` | flag | scripts/check_spu_host_diet.py:211 | `'seeds of the oracle (default %s)' % SEEDS (source expression)` |  |
-| `--self-test` | flag | scripts/check_pvs_kernel_binding.py:115 | `audit the identity windows and stop` | `docs/REPOSITORY.md` |
+| `--self-test` | flag | scripts/check_pvs_kernel_binding.py:2161 | `audit the identity windows and stop-site log switch and stop` | `docs/REPOSITORY.md` |
 | `--selftest` | flag | scripts/check_ppu_lift_coverage.py:220 | `plant the defects on a fixture ELF and check that the check finds them` | `docs/research/HAVOK_STEP.md` |
 | `--skip-actual` | flag | scripts/check_ppu_fastmem3.py:1464 | `no build of the texts without a mutant` |  |
 | `--skip-mutants` | flag | scripts/check_spurs_marker_wake_filter.py:256 | `only the audit and the actual adapter` |  |
