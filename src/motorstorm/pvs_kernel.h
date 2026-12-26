@@ -24,8 +24,10 @@ enum {
     MOTORSTORM_PVS_STOP_TEST = 2,       /* the test hook names the target of the jump */
     MOTORSTORM_PVS_STOP_LIFTED = 3,     /* lifted code at depth 0 ended at a function that the kernel does not hold, or at an entry */
     MOTORSTORM_PVS_STOP_STATE = 4,      /* lifted code at depth 0 did not end in a jump, or it changed the interrupt state or the stop state */
-    MOTORSTORM_PVS_STOP_COUNT = 5
+    MOTORSTORM_PVS_STOP_LEAF = 5,       /* a lifted leaf at depth 0 did not come back at its exit address */
+    MOTORSTORM_PVS_STOP_COUNT = 6
 };
+#define MOTORSTORM_PVS_STOP_NONE 0xffffffffu   /* motorstorm_pvs_run sets it: a stop path must set a reason */
 
 enum {
     MOTORSTORM_PVS_REFERENCE = 0,       /* the lifted code runs */

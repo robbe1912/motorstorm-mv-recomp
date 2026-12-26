@@ -28,6 +28,22 @@ extern "C" {
 #  define SPU_ALIGN16 __attribute__((aligned(16)))
 #endif
 
+/* Portable cold/noinline and always-inline qualifiers. */
+#ifndef SPU_NOINLINE_COLD
+#  if defined(_MSC_VER) && !defined(__clang__)
+#    define SPU_NOINLINE_COLD __declspec(noinline)
+#  else
+#    define SPU_NOINLINE_COLD __attribute__((noinline, cold))
+#  endif
+#endif
+#ifndef SPU_ALWAYS_INLINE
+#  if defined(_MSC_VER) && !defined(__clang__)
+#    define SPU_ALWAYS_INLINE static __forceinline
+#  else
+#    define SPU_ALWAYS_INLINE static inline __attribute__((always_inline))
+#  endif
+#endif
+
 /* Local store size: 256 KB */
 #define SPU_LS_SIZE         (256 * 1024)
 #define SPU_LS_MASK         (SPU_LS_SIZE - 1)
@@ -647,7 +663,7 @@ SPU_GATE int g_spu_ls_probe   = -1;  /* spu_ls_read_probe (SPU_LS_LOWREAD)      
 SPU_GATE int g_spu_smc_watch  = -1;  /* spu_ls_write_probe_smc (SPU_SMC_WATCH)  */
 SPU_GATE int g_wws_code_probe = 0;   /* WWS code-buffer resolution, capped      */
 SPU_GATE int g_wws_read_probe = 0;
-static __attribute__((noinline, cold)) int spu_lane_trace_init(void)
+static SPU_NOINLINE_COLD int spu_lane_trace_init(void)
 {
     const char* e = getenv("SPU_LANE_TRACE");
     g_spu_lane_trace = (e && *e && strcmp(e, "0")) ? 1 : 0;
@@ -665,7 +681,7 @@ static inline int spu_lane_trace(void) {
 #define SPU_LS_PROBES 1
 #endif
 #if SPU_LS_PROBES
-static __attribute__((noinline, cold)) void spu_ls_gate_init(void)
+static SPU_NOINLINE_COLD void spu_ls_gate_init(void)
 {
     const char* watch = getenv("SPU_LS_WATCH");
     g_spu_ls_probe  = getenv("SPU_LS_LOWREAD") ? 1 : 0;
@@ -685,13 +701,13 @@ static __attribute__((noinline, cold)) void spu_ls_gate_init(void)
 /* Host byte i of a quadword of the local store is SPU byte i ^ 3. The same
  * control vector swaps a load and a store. */
 #if SPU_LS_SSSE3
-static inline __m128i spu__ls_swap(void) {
+SPU_ALWAYS_INLINE __m128i spu__ls_swap(void) {
     static const SPU_ALIGN16 unsigned char mask[16] = {
         3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12};
     return _mm_load_si128((const __m128i*)mask);
 }
 #endif
-static inline u128 spu_ls_load16(const uint8_t* p)
+SPU_ALWAYS_INLINE u128 spu_ls_load16(const uint8_t* p)
 {
     u128 v;
 #if SPU_LS_SSSE3
@@ -714,7 +730,7 @@ static inline u128 spu_ls_load16(const uint8_t* p)
 }
 #if SPU_LS_PROBES
 /* The armed path of spu_ls_read128: the probes, then the load and the watch. */
-static __attribute__((noinline, cold)) u128 spu_ls_read_probes(const spu_context* ctx, uint32_t lsa)
+static SPU_NOINLINE_COLD u128 spu_ls_read_probes(const spu_context* ctx, uint32_t lsa)
 {
     if (g_spu_ls_gate < 0) spu_ls_gate_init();
     /* Both probes use the RAW lsa, before the 16-byte alignment masking. */
@@ -763,7 +779,7 @@ static __attribute__((noinline, cold)) u128 spu_ls_read_probes(const spu_context
 }
 #endif
 
-static inline u128 spu_ls_read128(const spu_context* ctx, uint32_t lsa)
+SPU_ALWAYS_INLINE u128 spu_ls_read128(const spu_context* ctx, uint32_t lsa)
 {
 #if SPU_LS_PROBES
     if (__builtin_expect(g_spu_ls_gate != 0, 0))
@@ -779,7 +795,7 @@ static inline u128 spu_ls_read128(const spu_context* ctx, uint32_t lsa)
  * why it resolves to an empty buffer: the resolved address, the whole
  * bufferSetArray (0xDF0), and the live loadCommands (0xC00) whose RunJob
  * command (commandNum==5) names the code buffer set. */
-static __attribute__((noinline, cold)) void spu_ls_write_probe_pre(spu_context* ctx, uint32_t lsa, u128 val)
+static SPU_NOINLINE_COLD void spu_ls_write_probe_pre(spu_context* ctx, uint32_t lsa, u128 val)
 {
     if (lsa == 0x1320 && ctx->image_id == 2 && ctx->policy_mode) {
         extern int g_wws_code_probe;   /* defined in spu_channels.c, capped */
@@ -810,7 +826,7 @@ static __attribute__((noinline, cold)) void spu_ls_write_probe_pre(spu_context* 
 }
 /* SPU_SMC_WATCH, out of line: g_spu_smc_watch is -1 until read, then 0/1. */
 extern int g_spu_smc_watch;
-static __attribute__((noinline, cold)) void spu_ls_write_probe_smc(spu_context* ctx, uint32_t lsa, const uint8_t* p)
+static SPU_NOINLINE_COLD void spu_ls_write_probe_smc(spu_context* ctx, uint32_t lsa, const uint8_t* p)
 {
     /* SPU_SMC_WATCH=<img>: self-modification detector. Log any store whose
      * target LS line falls inside that image's CODE segment (the segment
@@ -835,7 +851,7 @@ static __attribute__((noinline, cold)) void spu_ls_write_probe_smc(spu_context* 
 /* Round 17 (see spu_channels.c): policy-context launch-window fill watch. */
 void spu_pm_fill_note(spu_context* ctx, uint32_t lsa, const void* bytes16, const char* src);
 
-static inline void spu_ls_store16(uint8_t* p, u128 val)
+SPU_ALWAYS_INLINE void spu_ls_store16(uint8_t* p, u128 val)
 {
 #if SPU_LS_SSSE3
     __m128i v; memcpy(&v, &val, 16);
@@ -858,7 +874,7 @@ static inline void spu_ls_store16(uint8_t* p, u128 val)
 #if SPU_LS_PROBES
 /* The armed path of spu_ls_write128: the probes before the store, the store,
  * then the watch and the probe after it. */
-static __attribute__((noinline, cold)) void spu_ls_write_probes(spu_context* ctx, uint32_t lsa, u128 val, uint8_t* p)
+static SPU_NOINLINE_COLD void spu_ls_write_probes(spu_context* ctx, uint32_t lsa, u128 val, uint8_t* p)
 {
     if (g_spu_ls_gate < 0) spu_ls_gate_init();
     if (g_spu_ls_gate & SPU_LS_GATE_TRACE) {
@@ -903,7 +919,89 @@ static __attribute__((noinline, cold)) void spu_ls_write_probes(spu_context* ctx
 }
 #endif
 
-static inline void spu_ls_write128(spu_context* ctx, uint32_t lsa, u128 val)
+/* M42: PM store-commit completion bridge, kept out of line so spu_ls_write128
+ * stays small enough to inline at every lifted SPU store site.
+ *
+ * On hardware the PM's store phase (commit setter, image 0x26D8) advances the
+ * joblist consume state the PPU poster polls: popped u16 @joblist+0x12 and the
+ * lane hwords @+0x14..+0x1E go from the kick-armed sentinels (0xFFFF) to the
+ * consumed sequence numbers -- that conversion is what makes the poster's spin
+ * block until the SPU has drained the batch (PpuConsumer decode). Our pipeline
+ * commits in LS only, so the guest joblist stays armed with FF and the poster
+ * hammer-loops. Bridge: when the commit setter writes a non-reset value to LS
+ * 0x12F0, bump the consumed seq and write it (big-endian, like every other
+ * guest word) into this context's own queue EA (LS 0x13F0, wid1's = the
+ * joblist 0x40244380). The executor's 0x28A4 reset writes 0xFFFFFFFF and is
+ * skipped. */
+#if defined(__GNUC__) && !defined(__clang__)
+#  pragma GCC diagnostic push
+#  pragma GCC diagnostic ignored "-Wattributes"
+#endif
+static inline SPU_NOINLINE_COLD void spu_ls_write_pm_commit(spu_context* ctx, const uint8_t* p)
+{
+    uint32_t commit = ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
+                      ((uint32_t)p[2] << 8) | (uint32_t)p[3];
+    if (commit != 0xFFFFFFFFu) {
+        extern uint8_t* vm_base;
+        uint32_t qea = ((uint32_t)ctx->ls[0x13F0] << 24) |
+                       ((uint32_t)ctx->ls[0x13F1] << 16) |
+                       ((uint32_t)ctx->ls[0x13F2] << 8) |
+                       (uint32_t)ctx->ls[0x13F3];
+        if (vm_base && qea > 0x10000u && qea < 0xF0000000u) {
+            /* M48: the consumed count is the QUEUE's own state, not a
+             * global counter -- five PM contexts round-robin the queues,
+             * so a shared seq corrupted each joblist's popped past its
+             * pushed count (popped=0x23 vs pushed=2), and AllocateJob,
+             * which scans from popped, skipped the real entries at
+             * +0x20 forever. Advance popped one claimed job at a time,
+             * capped at the poster's pushed count, and mirror it into
+             * the lanes so the poster's drain test completes. */
+            uint8_t* q = vm_base + qea;
+            /* Serialize the consume-state advance against every other
+             * agent on that 128-byte guest line: PPU plain stores and
+             * stwcx (VM_WRITE_COH / ppu_stwcx32), other PM lanes'
+             * GETLLAR / PUTLLC, and DMA PUTs all hold the lock-line
+             * lock around their guest writes. This bridge did not, and
+             * two commits racing read the same popped, both wrote
+             * cur+1, and one consumption silently vanished -- the
+             * poster's drain test then never completes, the next batch
+             * is never kicked, and the boot parks in the PM idle poll
+             * loop (the m48 "live jobs unclaimed while pushed=2"
+             * shape, but timing-gated: only fast boots interleaved).
+             * Take the same lock and break peers' reservations, exactly
+             * as the PUTLLC commit this bridge stands in for would.
+             * No lockline holder ever reaches this hook: GETLLAR and
+             * the DMA paths write local store with raw memcpy, only
+             * the interpreter's stqd lands here. */
+            extern void spu_lockline_lock(void);
+            extern void spu_lockline_unlock(void);
+            extern void spu_coh_notify_write(uint32_t);
+            spu_lockline_lock();
+            uint16_t pushed = ((uint16_t)q[0x10] << 8) | q[0x11];
+            if (pushed != 0) {             /* 0: drained/re-armed, no job */
+                uint16_t cur    = ((uint16_t)q[0x12] << 8) | q[0x13];
+                if (cur == 0xFFFFu) cur = 0;      /* kick-armed sentinel */
+                uint16_t seq = (uint16_t)(cur + 1);
+                if (seq > pushed) seq = pushed;
+                q[0x12] = (uint8_t)(seq >> 8); q[0x13] = (uint8_t)seq;  /* popped */
+                for (unsigned o = 0x14; o < 0x20; o += 2) {            /* lanes */
+                    q[o] = (uint8_t)(seq >> 8); q[o + 1] = (uint8_t)seq;
+                }
+                spu_coh_notify_write(qea);  /* peers' line snapshots are stale */
+                { static int s_n = 0;
+                  if (s_n++ < 24)
+                    fprintf(stderr, "[pm-lane] commit=0x%08X seq=%u -> qEA=0x%08X "
+                                    "lanes+0x14..0x1E\n", commit, seq, qea); }
+            }
+            spu_lockline_unlock();
+        }
+    }
+}
+#if defined(__GNUC__) && !defined(__clang__)
+#  pragma GCC diagnostic pop
+#endif
+
+SPU_ALWAYS_INLINE void spu_ls_write128(spu_context* ctx, uint32_t lsa, u128 val)
 {
     lsa &= SPU_LS_MASK & ~0xFu;
     uint8_t* p = &ctx->ls[lsa];
@@ -913,78 +1011,9 @@ static inline void spu_ls_write128(spu_context* ctx, uint32_t lsa, u128 val)
     else
 #endif
         spu_ls_store16(p, val);
-    /* M42: PM store-commit completion bridge. On hardware the PM's store
-     * phase (commit setter, image 0x26D8) advances the joblist consume
-     * state the PPU poster polls: popped u16 @joblist+0x12 and the lane
-     * hwords @+0x14..+0x1E go from the kick-armed sentinels (0xFFFF) to
-     * the consumed sequence numbers -- that conversion is what makes the
-     * poster's spin block until the SPU has drained the batch (PpuConsumer
-     * decode). Our pipeline commits in LS only, so the guest joblist stays
-     * armed with FF and the poster hammer-loops. Bridge: when the commit
-     * setter writes a non-reset value to LS 0x12F0, bump the consumed seq
-     * and write it (big-endian, like every other guest word) into this
-     * context's own queue EA (LS 0x13F0, wid1's = the joblist 0x40244380).
-     * The executor's 0x28A4 reset writes 0xFFFFFFFF and is skipped. */
-    if (__builtin_expect(ctx->policy_mode && ctx->image_id == 200 &&
-                         lsa == 0x12F0u, 0)) {
-        uint32_t commit = ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
-                          ((uint32_t)p[2] << 8) | (uint32_t)p[3];
-        if (commit != 0xFFFFFFFFu) {
-            extern uint8_t* vm_base;
-            uint32_t qea = ((uint32_t)ctx->ls[0x13F0] << 24) |
-                           ((uint32_t)ctx->ls[0x13F1] << 16) |
-                           ((uint32_t)ctx->ls[0x13F2] << 8) |
-                           (uint32_t)ctx->ls[0x13F3];
-            if (vm_base && qea > 0x10000u && qea < 0xF0000000u) {
-                /* M48: the consumed count is the QUEUE's own state, not a
-                 * global counter -- five PM contexts round-robin the queues,
-                 * so a shared seq corrupted each joblist's popped past its
-                 * pushed count (popped=0x23 vs pushed=2), and AllocateJob,
-                 * which scans from popped, skipped the real entries at
-                 * +0x20 forever. Advance popped one claimed job at a time,
-                 * capped at the poster's pushed count, and mirror it into
-                 * the lanes so the poster's drain test completes. */
-                uint8_t* q = vm_base + qea;
-                /* Serialize the consume-state advance against every other
-                 * agent on that 128-byte guest line: PPU plain stores and
-                 * stwcx (VM_WRITE_COH / ppu_stwcx32), other PM lanes'
-                 * GETLLAR / PUTLLC, and DMA PUTs all hold the lock-line
-                 * lock around their guest writes. This bridge did not, and
-                 * two commits racing read the same popped, both wrote
-                 * cur+1, and one consumption silently vanished -- the
-                 * poster's drain test then never completes, the next batch
-                 * is never kicked, and the boot parks in the PM idle poll
-                 * loop (the m48 "live jobs unclaimed while pushed=2"
-                 * shape, but timing-gated: only fast boots interleaved).
-                 * Take the same lock and break peers' reservations, exactly
-                 * as the PUTLLC commit this bridge stands in for would.
-                 * No lockline holder ever reaches this hook: GETLLAR and
-                 * the DMA paths write local store with raw memcpy, only
-                 * the interpreter's stqd lands here. */
-                extern void spu_lockline_lock(void);
-                extern void spu_lockline_unlock(void);
-                extern void spu_coh_notify_write(uint32_t);
-                spu_lockline_lock();
-                uint16_t pushed = ((uint16_t)q[0x10] << 8) | q[0x11];
-                if (pushed != 0) {             /* 0: drained/re-armed, no job */
-                    uint16_t cur    = ((uint16_t)q[0x12] << 8) | q[0x13];
-                    if (cur == 0xFFFFu) cur = 0;      /* kick-armed sentinel */
-                    uint16_t seq = (uint16_t)(cur + 1);
-                    if (seq > pushed) seq = pushed;
-                    q[0x12] = (uint8_t)(seq >> 8); q[0x13] = (uint8_t)seq;  /* popped */
-                    for (unsigned o = 0x14; o < 0x20; o += 2) {            /* lanes */
-                        q[o] = (uint8_t)(seq >> 8); q[o + 1] = (uint8_t)seq;
-                    }
-                    spu_coh_notify_write(qea);  /* peers' line snapshots are stale */
-                    { static int s_n = 0;
-                      if (s_n++ < 24)
-                        fprintf(stderr, "[pm-lane] commit=0x%08X seq=%u -> qEA=0x%08X "
-                                        "lanes+0x14..0x1E\n", commit, seq, qea); }
-                }
-                spu_lockline_unlock();
-            }
-        }
-    }
+    if (__builtin_expect(lsa == 0x12F0u && ctx->policy_mode &&
+                         ctx->image_id == 200, 0))
+        spu_ls_write_pm_commit(ctx, p);
 }
 
 /* ---------------------------------------------------------------------------

@@ -290,7 +290,11 @@ int main(int argc, char** argv)
 #endif
     if (argc < 2) return 2;
     const int prompt = !strcmp(argv[1], "prompt") || !strcmp(argv[1], "both");
-    const int take = !strcmp(argv[1], "take") || !strcmp(argv[1], "both");
+    const int take = !strncmp(argv[1], "take", 4) || !strcmp(argv[1], "both");
+    /* GCM_FLIP_MIN_INTERVAL_US of the mode: take-uncapped 0, take-interval
+     * 33367; take-bad gives "0x", which keeps the default period. */
+    const unsigned cap_us = !strcmp(argv[1], "take-uncapped") ? 0u
+                          : !strcmp(argv[1], "take-interval") ? 33367u : 16683u;
 #ifdef _WIN32
     vm_base = VirtualAlloc(NULL, 1ull << 32, MEM_RESERVE, PAGE_NOACCESS);
     CHECK(vm_base != NULL, "vm reservation");
@@ -328,10 +332,22 @@ int main(int argc, char** argv)
     CHECK(pending_flip() == take, "taking the frame completes the current flip");
     s_flip_status = CELL_GCM_FLIP_STATUS_DONE;
 
-    /* B2: completed less than one vblank period ago: the beat stays in charge. */
+    /* B2: completed just now: the cap keeps the beat in charge, unless
+     * GCM_FLIP_MIN_INTERVAL_US=0 lifted it. */
     s_flip_last_complete_ns = get_timestamp_ns();
     cellGcmResetFlipStatus(); drained_and_taken();
-    CHECK(!pending_flip(), "vblank cap kept");
+    CHECK(pending_flip() == (take && cap_us == 0), "vblank cap kept unless lifted");
+    s_flip_status = CELL_GCM_FLIP_STATUS_DONE;
+
+    /* B2b: the cap is GCM_FLIP_MIN_INTERVAL_US, one vblank period by default. */
+    s_flip_last_complete_ns = get_timestamp_ns() - 25000000ull;
+    cellGcmResetFlipStatus(); drained_and_taken();
+    CHECK(pending_flip() == (take && cap_us < 25000u), "a completion 25 ms ago: the take completes under a shorter cap only");
+    s_flip_status = CELL_GCM_FLIP_STATUS_DONE;
+    s_flip_last_complete_ns = get_timestamp_ns() - 40000000ull;
+    cellGcmResetFlipStatus(); drained_and_taken();
+    CHECK(pending_flip() == take, "a completion 40 ms ago: the take completes");
+    s_flip_status = CELL_GCM_FLIP_STATUS_DONE;
 
     /* B3: the guest opened a newer wait before the older frame was taken. */
     s_flip_last_complete_ns = 0;

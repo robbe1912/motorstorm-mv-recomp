@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 from launch_preset import BUILD as BUILD_PRESETS, fill_build, mark_build, unmark_build
+import lift_manifest
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOLS = ROOT / 'vendor/ps3recomp/tools'
@@ -34,6 +35,15 @@ def logged_run(args, log_path, **kwargs):
             source.seek(max(0, log_path.stat().st_size - 8000))
             print(source.read().decode('utf-8', errors='replace'))
         raise SystemExit(f'Build failed ({result.returncode}); full log: {log_path}')
+
+def ppu_patch_table(c, no_patches=False):
+    """The guest instruction patch table that generate --stage ppu applies, or None."""
+    # One table for each ELF build (docs/BUILDING.md). The debug build gets its table by
+    # SHA256, so a dump saved as EBOOT.elf does not get the retail table.
+    from native_game_binding import PRODUCTION
+    debug=hashlib.sha256(c['elf'].read_bytes()).hexdigest()==PRODUCTION.elf_sha256
+    patches=ROOT/'scripts/analysis/patches'/(('EBOOT_MSMVdbgUS' if debug else c['elf'].stem)+'.json')
+    return patches if patches.is_file() and not no_patches else None
 
 def build_environment():
     env=dict(os.environ)
@@ -100,12 +110,18 @@ def main():
                    help='Build the opt-in raw GetDepth/PixelBuffer Lock observer (default off)')
     b.add_argument('--menu-boot',action=argparse.BooleanOptionalAction,default=True,help='Boot supported original targets directly to PLAY')
     b.add_argument('--havok-threads',action='store_true',help='Bind the opt-in Havok PPU worker count switch (default off: game count)')
+    b.add_argument('--vehicle-step-log',action='store_true',help='Bind the vehicle step rate observers of the [vstep] log (default off)')
     b.add_argument('--native-memory-copy',action='store_true',help='Bind the native copy of the lifted memcpy (default off: the lifted function copies)')
+    b.add_argument('--native-vehicle-batch',action='store_true',help='Bind the native vehicle batch shadow verification hooks (default off)')
+    b.add_argument('--native-bind-auto',action='store_true',help='Bind the native renderer::Technique::BindAutoParams (default off: the lifted function runs)')
     b.add_argument('--frame-time',action=argparse.BooleanOptionalAction,default=True,help='Bind the measured game step, race countdown and UI step')
     b.add_argument('--capture-jobs',action='store_true',help='Build bounded atomic, SPU execution, scheduler and verified queue-call capture')
     b.add_argument('--job-trace',action='store_true',help='Bind the verified job list AddJob for the binary job trace')
+    b.add_argument('--allow-stale-lift',action='store_true',help='Allow a stale lift.json for a trial build; record its hashes. Missing manifests warn by default')
+    b.add_argument('--require-lift-manifest',action='store_true',help='Stop if a PPU or SPU tree has no lift.json, even with --allow-stale-lift. Default: warn and continue')
     b.add_argument('--preset',choices=tuple(BUILD_PRESETS),help='Set each option of the measured build where the command line does not give it')
     g=sub.add_parser('generate'); g.add_argument('--stage',choices=['ppu','spu'],required=True); g.add_argument('--jobs',type=int,default=8)
+    g.add_argument('--stamp-existing',action='store_true',help='Lift into temp/ and compare with the existing tree; when every file is equal, write the lift.json of this lifter into the existing tree (a tree from before the manifest)')
     g.add_argument('--no-patches',action='store_true',help='PPU stage: lift the ELF words as they are. Default: apply scripts/analysis/patches/<ELF stem>.json when that table exists')
     sub.add_parser('check')
     if len(sys.argv)>1 and sys.argv[1]=='build': former=mark_build(b,'race')
@@ -141,24 +157,27 @@ def main():
     # local.json key "spu_generated": another lifted SPU tree (a private copy for lift trials); default <generated>/spu
     spu_tree=c.get('spu_generated',c['generated']/'spu')
     if args.cmd=='generate':
+        tree=c['generated']/'ppu' if args.stage=='ppu' else spu_tree
+        if args.stamp_existing:
+            if not (tree.exists() and any(tree.iterdir())): raise SystemExit(f'--stamp-existing needs an existing tree at {tree}')
+            out=ROOT/'temp'/('lift-stamp-'+args.stage+'-'+datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%S.%fZ'))
+        else:
+            out=tree
+        if out.exists() and any(out.iterdir()):
+            raise SystemExit('Existing lift preserved. Move it to temp/ before regeneration, or stamp it with --stamp-existing.')
         if args.stage=='ppu':
-            out=c['generated']/'ppu'
-            if out.exists() and any(out.iterdir()): raise SystemExit('Existing lift preserved. Move it to temp/ before regeneration.')
             meta=ROOT/'build/metadata'; meta.mkdir(parents=True,exist_ok=True)
             run([sys.executable,TOOLS/'ppu_loader.py',c['elf'],'--output',meta])
             functions=meta/'named.functions.json'
             run([sys.executable,ROOT/'scripts/analysis/debug_elf_functions.py',c['elf'],'--out',functions])
-            # Guest instruction patches of this game, one table for each ELF build (docs/BUILDING.md).
-            # The debug build gets its table by SHA256, so a dump saved as EBOOT.elf does not get the retail table.
-            from native_game_binding import PRODUCTION
-            debug=hashlib.sha256(c['elf'].read_bytes()).hexdigest()==PRODUCTION.elf_sha256
-            patches=ROOT/'scripts/analysis/patches'/(('EBOOT_MSMVdbgUS' if debug else c['elf'].stem)+'.json')
-            patch_args=['--patches',patches] if patches.is_file() and not args.no_patches else []
+            # Guest instruction patches of this game (ppu_patch_table).
+            patches=ppu_patch_table(c,args.no_patches)
+            patch_args=['--patches',patches] if patches else []
             if not patch_args: print(f'PPU patches: none for {c["elf"].name}')
             run([sys.executable,TOOLS/'ppu_lifter.py',c['elf'],'--functions',functions,'--hle-stubs',meta/(c['elf'].stem+'.imports.json'),'--source-name','ppu_recomp.cpp','--cpp-nonlocal-jumps','--output',out,'--jobs',args.jobs]+patch_args)
         else:
-            images=ROOT/'build/extracted/spu'; out=spu_tree
-            if out.exists() and any(out.iterdir()): raise SystemExit('Existing SPU tree preserved. Move it to temp/ before regeneration.')
+            patches=None
+            images=ROOT/'build/extracted/spu'
             named=ROOT/'build/extracted/named'
             run([sys.executable,TOOLS/'extract_spu_images.py',c['elf'],'--output',images])
             # Symtab-named inputs: policy module id 3 joins the class-A images; job binaries 210-219.
@@ -167,10 +186,26 @@ def main():
             # lifter needs that entry for the SPU_PM_HOME_PASS switch of the runtime.
             run([sys.executable,TOOLS/'build_spu_workloads.py','--images',images,'--lifted',out,'--out',out/'spu_workloads.c','--title','MotorStorm MV','--constructor','--extra-funcs','spu_0002_policy_10135e00=0xA2C'])
             run([sys.executable,ROOT/'scripts/spu/lift_ms1_jobmods.py','--jobmods',named/'jobmods','--out',out])
+        record=lift_manifest.manifest(args.stage,elf=c['elf'],patches=patches)
+        if args.stamp_existing:
+            differ=lift_manifest.same_tree(tree,out)
+            if differ:
+                raise SystemExit(f'{len(differ)} file(s) of {tree} differ from a lift by this checkout (kept in {out}), first: '
+                                 + ', '.join(differ[:5]) + '. The tree is not stamped; regenerate it.')
+            print(f'{tree} equals a lift by this checkout (kept in {out}); stamped:',lift_manifest.write(tree,record))
+            return
+        print('Lift manifest:',lift_manifest.write(out,record))
         print('Generated output is private and ignored. See docs/BUILDING.md for additional module requirements.'); return
     if args.cmd=='build':
         if not 1<=args.jobs<=8: raise SystemExit('Use 1..8 jobs to bound compiler memory')
         source_root=(args.ps3recomp_dir or ROOT/'vendor/ps3recomp').resolve()
+        # Reject a stale manifest before compilation. Keep unstamped legacy trees usable.
+        lift_problems=lift_manifest.problems(c['generated']/'ppu','ppu',patches=ppu_patch_table(c),require_manifest=args.require_lift_manifest)+lift_manifest.problems(spu_tree,'spu',require_manifest=args.require_lift_manifest)
+        if args.require_lift_manifest and any(not (tree/lift_manifest.NAME).is_file() for tree in (c['generated']/'ppu',spu_tree)):
+            raise SystemExit('Required lift manifest missing:\n  '+'\n  '.join(lift_problems)+'\nStamp the tree or omit --require-lift-manifest.')
+        if lift_problems and not args.allow_stale_lift:
+            raise SystemExit('Stale lift:\n  '+'\n  '.join(lift_problems)+'\nRegenerate the tree, stamp it, or pass --allow-stale-lift.')
+        for line in lift_problems: print('Allowed stale lift:',line)
         from runtime_profile import runtime_identity
         runtime_record=runtime_identity(source_root)
         if os.name=='nt':
@@ -187,6 +222,9 @@ def main():
         havok_threads = args.havok_threads and hashlib.sha256(c['elf'].read_bytes()).hexdigest() == PRODUCTION.elf_sha256
         memory_copy = args.native_memory_copy and hashlib.sha256(c['elf'].read_bytes()).hexdigest() == PRODUCTION.elf_sha256
         frame_time = args.frame_time and hashlib.sha256(c['elf'].read_bytes()).hexdigest() == PRODUCTION.elf_sha256
+        vehicle_step_log = args.vehicle_step_log and hashlib.sha256(c['elf'].read_bytes()).hexdigest() == PRODUCTION.elf_sha256
+        vehicle_batch = args.native_vehicle_batch and hashlib.sha256(c['elf'].read_bytes()).hexdigest() == PRODUCTION.elf_sha256
+        bind_auto = args.native_bind_auto and hashlib.sha256(c['elf'].read_bytes()).hexdigest() == PRODUCTION.elf_sha256
         command.append(f'-DPORT_OPTIMIZE_RENDERER={"ON" if args.optimize_renderer else "OFF"}')
         command.append(f'-DPORT_OPTIMIZE_GUEST={"ON" if args.optimize_guest else "OFF"}')
         command.append(f'-DPORT_PPU_FM3={args.ppu_fastmem3}')
@@ -224,6 +262,9 @@ def main():
                         f'-DPORT_HAVOK_THREADS={"ON" if havok_threads else "OFF"}',
                         f'-DPORT_NATIVE_MEMORY_COPY={"ON" if memory_copy else "OFF"}',
                         f'-DPORT_NATIVE_FRAME_TIME={"ON" if frame_time else "OFF"}',
+                        f'-DPORT_VEHICLE_STEP_LOG={"ON" if vehicle_step_log else "OFF"}',
+                        f'-DPORT_NATIVE_VEHICLE_BATCH={"ON" if vehicle_batch else "OFF"}',
+                        f'-DPORT_NATIVE_BIND_AUTO={"ON" if bind_auto else "OFF"}',
                         f'-DPORT_TARGET_ELF={c["elf"]}'])
         logs=ROOT/'temp/builds'/datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%S.%fZ')
         logged_run(command,logs/'configure.log',env=env)
@@ -263,8 +304,13 @@ def main():
         identity['depth_observer']=args.depth_observer
         identity['native_depth_query']=args.depth_observer
         identity['build_preset']=args.preset
+        identity['lift']={'ppu':lift_manifest.identity(c['generated']/'ppu','ppu'),'spu':lift_manifest.identity(spu_tree,'spu'),
+                          'allow_stale_lift':args.allow_stale_lift,'require_lift_manifest':args.require_lift_manifest,'problems':lift_problems}
         identity['havok_threads']=havok_threads
+        identity['vehicle_step_log']=vehicle_step_log
         identity['memory_copy']=memory_copy
+        identity['vehicle_batch']=vehicle_batch
+        identity['native_bind_auto']=bind_auto
         identity['renderer_optimization']=json.loads((binary/'renderer-optimization.json').read_text())
         if identity['renderer_optimization']['enabled'] != args.optimize_renderer:
             raise SystemExit('Renderer build configuration did not match the requested mode')
@@ -298,7 +344,7 @@ def main():
         if args.native_particle_thresholds:
             identity['native_particle_binding']=json.loads((binary/'native-particle-input/identity.json').read_text())
             identity['native_particle_binding_generator_sha256']=hashlib.sha256((ROOT/'scripts/native_particle_binding.py').read_bytes()).hexdigest()
-        if args.job_trace or menu_boot or havok_threads or args.native_world_transforms or args.native_job_wait or args.native_visibility or args.native_pcm_cubic or args.native_particle_random or args.native_particle_collisions or args.native_visibility_batch or args.native_vehicle_update or args.native_particle_kernel or args.native_pvs or args.depth_observer or args.capture_jobs or memory_copy or frame_time:
+        if args.job_trace or menu_boot or havok_threads or args.native_world_transforms or args.native_job_wait or args.native_visibility or args.native_pcm_cubic or args.native_particle_random or args.native_particle_collisions or args.native_visibility_batch or args.native_vehicle_update or vehicle_batch or args.native_particle_kernel or args.native_pvs or args.vehicle_step_log or args.depth_observer or bind_auto or args.capture_jobs or memory_copy or frame_time:
             identity['native_world_binding']=json.loads((binary/'native-world-binding.json').read_text())
             identity['native_world_sources_sha256']={str(p.relative_to(ROOT)):hashlib.sha256(p.read_bytes()).hexdigest()
                 for p in sorted((ROOT/'src/motorstorm').glob('*')) if p.is_file()}

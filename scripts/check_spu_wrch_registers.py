@@ -21,6 +21,7 @@ PLATFORM = VENDOR / 'runtime/platform'
 INCLUDE = VENDOR / 'include'
 FIXTURE = ROOT / 'scripts/fixtures/spu_mfc_registers.c'
 HEADS = ('static int channel_is_mfc(uint32_t ch)',
+         'static inline int spu_mfc_fast_write(spu_context* ctx, uint32_t channel, uint32_t v)',
          'static void spu_wrch_channel(spu_context* ctx, uint32_t channel, u128 value)')
 BLOCK_START = '    /* The MFC parameter channels only latch a value in the context (see\n'
 BLOCK_END = '    default: break;\n    }\n'
@@ -172,14 +173,14 @@ def build_run(out, name, production, tool):
 def main():
     tool = toolchain()
     channels, dma = read(SPU / 'spu_channels.c'), read(SPU / 'spu_dma.h')
-    head, wrch = (function(channels, h) for h in HEADS)
+    head, fast, wrch = (function(channels, h) for h in HEADS)
     source_checks(wrch, dma)
     print('PASS source: six latches equal mfc_channel_write, after the history, before the engine')
     out = ROOT / 'temp/checks' / ('spu-wrch-registers-' + datetime.datetime.now(
         datetime.timezone.utc).strftime('%Y%m%dT%H%M%S.%fZ'))
     out.mkdir(parents=True)
     ok, rows = True, []
-    state, text = build_run(out, 'current', head + '\n\n' + wrch, tool)
+    state, text = build_run(out, 'current', head + '\n\n' + fast + '\n\n' + wrch, tool)
     ok = state == 'pass'
     print(state.upper() + ' current: ' + text[:700])
     rows.append(dict(variant='current', state=state, reason=text[:600]))
@@ -191,7 +192,7 @@ def main():
             ok = False
             continue
         # A mutant is rejected when the fixture fails, not when it does not compile.
-        state, text = build_run(out, name, head + '\n\n' + changed, tool)
+        state, text = build_run(out, name, head + '\n\n' + fast + '\n\n' + changed, tool)
         caught = state == 'fail'
         print(f"{'mutant' if caught else 'FAIL mutant'} {name} "
               f"{'caught' if caught else state}: {text[:300]}")

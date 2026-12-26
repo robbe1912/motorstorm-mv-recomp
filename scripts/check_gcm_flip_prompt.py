@@ -10,6 +10,8 @@ compiled as its own unit as in the other fast memory checks:
 - take: taking a frame for present completes the wait it belongs to, never
   a newer one, never with nothing waiting, and not within one vblank period
   of the last completion; direct and FIFO flip requests both qualify;
+- take with GCM_FLIP_MIN_INTERVAL_US: 0 lifts that cap, 33367 sets a cap of
+  33.367 ms, and a value that is not a decimal ("0x") keeps one period;
 - with either switch, the real FIFO walker holds at a flip with the next frame
   queued behind it until that frame is taken, and the frame is presented on
   its own (no merged frames); off, the get == put gate is unchanged;
@@ -17,7 +19,7 @@ compiled as its own unit as in the other fast memory checks:
   take, each flip's wait for its take starts at its own first beat, and a flip
   left untaken past the fallback is completed by the beat; off, beats complete
   it as before.
-Eighteen source mutants must build and fail on both platforms; Windows also
+Twenty-one source mutants must build and fail on both platforms; Windows also
 rejects a removed publication doorbell. Real producer/waiter, generation and
 latency-reporting threads cover Win32 events and POSIX threading.
 No game input; no performance claim."""
@@ -34,7 +36,10 @@ SOURCE = PS3 / 'libs/video/cellGcmSys.c'
 FIXTURE = ROOT / 'scripts/fixtures/gcm_flip_prompt.c'
 SYNC = PS3 / 'runtime/memory/guest_read_sync.c'
 MODES = {'off': {}, 'prompt': {'GCM_FLIP_PROMPT': '1'}, 'take': {'GCM_FLIP_AT_TAKE': '1'},
-         'both': {'GCM_FLIP_PROMPT': '1', 'GCM_FLIP_AT_TAKE': '1'}}
+         'both': {'GCM_FLIP_PROMPT': '1', 'GCM_FLIP_AT_TAKE': '1'},
+         'take-uncapped': {'GCM_FLIP_AT_TAKE': '1', 'GCM_FLIP_MIN_INTERVAL_US': '0'},
+         'take-interval': {'GCM_FLIP_AT_TAKE': '1', 'GCM_FLIP_MIN_INTERVAL_US': '33367'},
+         'take-bad': {'GCM_FLIP_AT_TAKE': '1', 'GCM_FLIP_MIN_INTERVAL_US': '0x'}}
 MUTANTS = {  # name: (original, replacement, mode that must fail)
     'waiter-does-not-pump': ('        if (prompt) { ppu_gcm_pump(); if (!gcm_flip_waiting(generation)) break; }\n', '', 'prompt'),
     'older-frame-completes': ('    if (s_flip_present_gen != s_flip_wait_gen) return 0;   /* an older frame */\n', '', 'take'),
@@ -42,7 +47,11 @@ MUTANTS = {  # name: (original, replacement, mode that must fail)
     'completes-without-wait': ('    if (s_flip_status != CELL_GCM_FLIP_STATUS_WAITING) return 0;\n    if (s_flip_present_gen', '    if (s_flip_present_gen', 'take'),
     'direct-flip-not-drained': ('        s_current_display_buffer_id = bufferId;\n        s_flip_drained_gen = s_flip_wait_gen;\n',
                                 '        s_current_display_buffer_id = bufferId;\n', 'take'),
-    'take-does-not-complete': ('    gcm_flip_complete_taken(GCM_VBLANK_PERIOD_NS);\n', '', 'take'),
+    'take-does-not-complete': ('    gcm_flip_complete_taken(gcm_flip_min_interval_ns());\n', '', 'take'),
+    'interval-ignored': ('    gcm_flip_complete_taken(gcm_flip_min_interval_ns());\n',
+                         '    gcm_flip_complete_taken(GCM_VBLANK_PERIOD_NS);\n', 'take-uncapped'),
+    'interval-not-microseconds': ('            ns = (long long)us * 1000ll;\n', '            ns = (long long)us;\n', 'take-interval'),
+    'interval-accepts-junk': ('        if (p == value || *p || us > 100000ul) {\n', '        if (p == value || us > 100000ul) {\n', 'take-bad'),
     'drain-ignores-hold': ('    if (s_flip_hold && s_flip_pending && gcm_flip_hold_enabled()) return;\n', '', 'prompt'),
     'present-needs-caught-up': ('if (get != put && !(gcm_flip_hold_enabled() && s_flip_hold)) return 0;', 'if (get != put) return 0;', 'take'),
     'hold-without-switch': ('static int gcm_flip_hold_enabled(void) { return gcm_flip_prompt() || gcm_flip_at_take(); }',
@@ -100,7 +109,7 @@ def build(out, label, source_text):
 
 
 def run(exe, mode, latency=True):
-    env = {k: v for k, v in os.environ.items() if k not in ('GCM_FLIP_PROMPT', 'GCM_FLIP_AT_TAKE')}
+    env = {k: v for k, v in os.environ.items() if k not in ('GCM_FLIP_PROMPT', 'GCM_FLIP_AT_TAKE', 'GCM_FLIP_MIN_INTERVAL_US')}
     env.update(MODES[mode])
     if latency: env['FLIP_LAT'] = '1'
     else: env.pop('FLIP_LAT', None)

@@ -342,18 +342,76 @@ static int native_depth_bind(const D3D12DrawRecord* dr, unsigned u, u32 descript
     return 1;
 }
 
+/* RSX_DEPTH_READ_KEEP=1 (opt-in; default off): a depth attachment that
+ * consecutive records read stays a pixel shader resource between them, so
+ * a run of draws that sample the same depth surface (shadow map) makes one
+ * pair of transitions, not one pair per draw. native_depth_keep_settle
+ * returns it to DEPTH_WRITE before a record that does not read it, a record
+ * that binds it as its DSV, a clear, a depth alias conversion, and (with a
+ * NULL record) after the record loop, so between batches every attachment
+ * rests in DEPTH_WRITE as before. */
+static int depth_read_keep_on(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char* e = getenv("RSX_DEPTH_READ_KEEP");
+        on = e && e[0] == '1' && !e[1];
+        if (on) fprintf(stderr, "[D3D12] RSX_DEPTH_READ_KEEP=1: sampled depth attachments stay shader resources across draws\n");
+    }
+    return on;
+}
+static u8 s_depth_keep_srv[RSX_D3D12_DEPTH_CAPACITY + 1];   /* slot is in PIXEL_SHADER_RESOURCE now */
+static u64 s_depth_keep_kept, s_depth_keep_moved, s_depth_keep_batches;
+static int depth_record_reads_slot(const D3D12DrawRecord* dr, unsigned slot)
+{
+    for (unsigned u = 0; u < 16; ++u)
+        if ((dr->depth_sample_mask & (1u << u)) && dr->depth_sampled_slot[u] == slot) return 1;
+    return 0;
+}
+static void native_depth_keep_settle(const D3D12DrawRecord* dr)
+{
+    if (!depth_read_keep_on()) return;
+    D3D12_RESOURCE_BARRIER barriers[RSX_D3D12_DEPTH_CAPACITY];
+    UINT n = 0;
+    for (unsigned slot = 1; slot <= RSX_D3D12_DEPTH_CAPACITY; ++slot) {
+        if (!s_depth_keep_srv[slot]) continue;
+        if (dr && !dr->is_clear && !dr->depth_alias_mask && slot != dr->depth_slot &&
+            depth_record_reads_slot(dr, slot)) continue;
+        D3D12_RESOURCE_BARRIER* b = &barriers[n++];
+        memset(b, 0, sizeof(*b));
+        b->Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        b->Transition.pResource = s_d3d.depth_cache.surfaces[slot - 1].resource;
+        b->Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+        b->Transition.StateBefore = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+        b->Transition.StateAfter = D3D12_RESOURCE_STATE_DEPTH_WRITE;
+        s_depth_keep_srv[slot] = 0;
+    }
+    if (n) { s_d3d.cmd_list->lpVtbl->ResourceBarrier(s_d3d.cmd_list, n, barriers); s_depth_keep_moved += n; }
+    if (!dr && ++s_depth_keep_batches % 3000u == 0)
+        fprintf(stderr, "[DEPTHKEEP] batches=%llu kept=%llu returned=%llu\n",
+                (unsigned long long)s_depth_keep_batches, (unsigned long long)s_depth_keep_kept,
+                (unsigned long long)s_depth_keep_moved);
+}
+
 /* Attachments rest in DEPTH_WRITE. A record that reads one makes it a pixel
- * shader resource for that draw only. The record never binds it as its DSV
+ * shader resource for that draw only (with RSX_DEPTH_READ_KEEP=1, until
+ * native_depth_keep_settle). The record never binds it as its DSV
  * (feedback reads are skipped in prepare). */
 static void native_depth_transition(const D3D12DrawRecord* dr, int begin)
 {
     u8 done[RSX_D3D12_DEPTH_CAPACITY + 1] = {0};
     D3D12_RESOURCE_BARRIER barriers[16];
     UINT n = 0;
+    const int keep = depth_read_keep_on();
+    if (keep && !begin) return;   /* settled later */
     for (unsigned u = 0; u < 16; ++u) {
         unsigned slot = dr->depth_sampled_slot[u];
         if (!(dr->depth_sample_mask & (1u << u)) || done[slot]) continue;
         done[slot] = 1;
+        if (keep) {
+            if (s_depth_keep_srv[slot]) { ++s_depth_keep_kept; continue; }
+            s_depth_keep_srv[slot] = 1;
+        }
         D3D12_RESOURCE_BARRIER* b = &barriers[n++];
         memset(b, 0, sizeof(*b));
         b->Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;

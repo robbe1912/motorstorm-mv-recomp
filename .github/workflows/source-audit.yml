@@ -12,6 +12,8 @@ jobs:
       - run: python scripts/check_repository.py --self-test
       - run: python scripts/check_repository.py
       - run: python scripts/check_docs.py
+      - name: Launcher switch reference page matches the scan
+        run: python scripts/list_switches.py --check
       - name: Native window readiness regression
         run: python scripts/check_native_window.py
       - name: Screen-gated menu replay regression
@@ -22,16 +24,22 @@ jobs:
         run: python scripts/check_ppu_lifter_patches.py
       - name: Native menu boot policy
         run: python scripts/check_menu_boot.py
+      - name: Lift manifest gate
+        run: python scripts/check_lift_manifest.py
       - name: Native frame time countdown and UI step
         run: python scripts/check_frame_time.py
       - name: Native death cam switch and log
         run: python scripts/check_death_cam.py
+      - name: Vehicle step rate observers
+        run: python scripts/check_vehicle_step_log.py
       - name: Explicit native resource budgets
         run: python scripts/check_native_resource_guard.py
       - name: Native mode admission
         run: |
           python scripts/check_native_mode_guard.py
           python scripts/check_launch_preset.py
+          python scripts/check_window_state.py
+          python scripts/check_rsx_headless.py
           python scripts/check_menu_luminance_gate.py
           python scripts/check_menu_luminance_gate.py
       - name: Runtime execution profile admission (issue 149)
@@ -65,6 +73,8 @@ jobs:
         run: python scripts/check_rsx_texture_watch.py
       - name: Vertex upload cache by guest write watch
         run: python scripts/check_rsx_vertex_cache.py
+      - name: Vertex cache arenas in the GPU upload heap (RSX_VC_CACHE_GPU_UPLOAD)
+        run: python scripts/check_rsx_vc_cache_gpu_upload.py
       - name: Vertex cache continuation with captured bytes
         run: python scripts/check_rsx_vertex_continuation.py
       - name: Vertex fetch SIMD form and bounds
@@ -84,10 +94,18 @@ jobs:
         run: python scripts/check_spu_fingerprint_cache.py
       - name: Stage-probe hash skipping differential and byte accounting
         run: python scripts/check_spu_stage_probe.py --iterations 400 --mutants
+      - name: SPU host diet of the drain call and admission cache oracle
+        run: python scripts/check_spu_host_diet.py
       - name: Private MFC ownership and warm lookup cache
         run: python scripts/check_spu_mfc_registry.py
       - name: MFC register writes without engine lookup
         run: python scripts/check_spu_wrch_registers.py
+      - name: Live FF-composite GET guard (#468)
+        run: python scripts/check_spu_ff_composite_guard.py
+      - name: cellVideoOutGetDeviceInfo SDK layout
+        run: python scripts/check_video_out_device_info.py
+      - name: SPU plain DMA fast path oracle and mutants
+        run: python scripts/check_spu_dma_fast.py
       - name: Checked baseline SPU shuffle dispatch and fallback
         run: python scripts/check_spu_shufb_dispatch.py --require-simd-code
       - name: Exact native SPU call return boundaries
@@ -98,6 +116,8 @@ jobs:
         run: python scripts/check_spu_load_bias.py
       - name: Owned native SPU jobs with interpreted policy
         run: python scripts/check_spu_native_owned.py
+      - name: Notice when observation keeps native-owned jobs interpreted (#345)
+        run: python scripts/check_spu_owned_observed_notice.py
       - name: Resident SPU compiled lookup ownership
         run: python scripts/check_spu_resident_lookup.py
       - name: Staged SPU jobmod identity under load padding
@@ -112,6 +132,8 @@ jobs:
         run: python scripts/check_spu_native_policy_pass.py --mutants
       - name: Native SPURS policy kernel-home pass
         run: python scripts/check_spu_pm_home_pass.py --mutants
+      - name: Direct SPU kernels on the live context
+        run: python scripts/check_spu_kernel_direct.py
       - name: Native world transforms and independent FP oracle
         run: python scripts/check_native_world_transforms.py
       - name: Native deformation depth and exact rational oracle
@@ -163,6 +185,10 @@ jobs:
         run: python scripts/check_native_job_wait.py
       - name: Native memory copy binding, fixture and negative controls
         run: python scripts/check_native_memory_copy.py
+      - name: Native vehicle batch shadow verification binding, fixture and negative controls
+        run: python scripts/check_native_vehicle_batch.py
+      - name: Native BindAutoParams binding, fixture and negative controls
+        run: python scripts/check_native_bind_auto.py
       - name: Guarded native leaf interpreter dispatch
         run: python scripts/check_native_leaf_dispatch.py
       - name: Ordered record batches and retirement controls
@@ -177,12 +203,15 @@ jobs:
           python scripts/check_rsx_surface_upload.py
           python scripts/check_flip_limit.py
           python scripts/check_rt_feedback_copy.py
+          python scripts/check_rsx_rt_cube.py
       - name: Actual indexed strip restart regression
         run: python scripts/check_rsx_restart.py
       - name: Lifter jump tables with spilled bases and lwax
         run: python scripts/check_ppu_spilled_jumptables.py
       - name: Lifter whole-vector VMX float arithmetic
         run: python scripts/check_ppu_vmx_float.py
+      - name: Lifter PPU float results that match the console
+        run: python scripts/check_ppu_fp_console.py
       - name: Lifter whole-vector vperm, vmaxfp and vminfp
         run: python scripts/check_ppu_vmx_perm.py
       - name: Recorded PSO ownership and checked teardown
@@ -201,6 +230,10 @@ jobs:
         run: python scripts/check_rsx_read_sync_edge.py
       - name: Native depth textures, packed depth reads and B8 remap
         run: python scripts/check_rsx_native_depth.py
+      - name: Fragment depth export from R1.z (RSX_FP_DEPTH_EXPORT)
+        run: python scripts/check_rsx_fp_depth_export.py
+      - name: Depth reads keep the shader resource state (RSX_DEPTH_READ_KEEP)
+        run: python scripts/check_rsx_depth_read_keep.py
       - name: Depth alias clear ownership
         run: python scripts/check_graphics_review.py
       - name: Actual indexed vertex reuse regression
@@ -251,6 +284,8 @@ jobs:
         run: python scripts/check_spurs_task_image_size.py
       - name: SPURS wake coalescing and inline self-pick
         run: python scripts/check_spurs_wakes.py
+      - name: SPURS notify coordinator wait and kick event
+        run: python scripts/check_spurs_notify_wait.py
       - name: SPU signal polling under spin detectors
         run: python scripts/check_spu_signal_poll.py
       - name: Scalar-u64 SPURS policy arguments
@@ -379,6 +414,8 @@ jobs:
         run: python scripts/check_spu_interp_threads.py
       - name: SPU interpreter decode table and dispatch chain
         run: python scripts/check_spu_interp_dispatch.py
+      - name: SPU local-store accessor inlining and M42 cold commit
+        run: python scripts/check_spu_ls_inline.py
       - name: Scoped SPU SIMD float helpers
         run: python scripts/check_spu_simd_helpers.py
       - name: Explicit SPURS dispatch identity
@@ -402,6 +439,8 @@ jobs:
       - run: python -m pip install psutil PyYAML
       - run: python scripts/check_repository.py --self-test
       - run: python scripts/check_havok_observer.py
+      - name: Launcher switch reference page matches the scan
+        run: python scripts/list_switches.py --check
       - run: python scripts/check_bike_observer.py
       - name: Fragment half-float packing (WARP)
         run: python scripts/check_rsx_fp_pack.py --warp-only
@@ -421,6 +460,10 @@ jobs:
         run: python scripts/check_rsx_read_sync_edge.py
       - name: Native depth textures, packed depth reads and B8 remap
         run: python scripts/check_rsx_native_depth.py
+      - name: Fragment depth export from R1.z (RSX_FP_DEPTH_EXPORT)
+        run: python scripts/check_rsx_fp_depth_export.py --warp-only
+      - name: Depth reads keep the shader resource state (RSX_DEPTH_READ_KEEP)
+        run: python scripts/check_rsx_depth_read_keep.py
       - name: Depth alias clear ownership
         run: python scripts/check_graphics_review.py
       - name: Evicted recorded pipelines execute (WARP)
@@ -461,12 +504,15 @@ jobs:
         run: python scripts/check_frame_time.py
       - name: Native death cam switch and log
         run: python scripts/check_death_cam.py
+      - name: Vehicle step rate observers
+        run: python scripts/check_vehicle_step_log.py
       - name: Explicit native resource budgets
         run: python scripts/check_native_resource_guard.py
       - name: Native mode admission
         run: |
           python scripts/check_native_mode_guard.py
           python scripts/check_launch_preset.py
+          python scripts/check_window_state.py
           python scripts/check_menu_luminance_gate.py
           python scripts/check_menu_luminance_gate.py
       - name: Runtime execution profile admission (issue 149)
@@ -497,12 +543,15 @@ jobs:
           python scripts/check_rsx_surface_upload.py
           python scripts/check_flip_limit.py
           python scripts/check_rt_feedback_copy.py
+          python scripts/check_rsx_rt_cube.py
       - name: Actual indexed strip restart regression
         run: python scripts/check_rsx_restart.py
       - name: Lifter jump tables with spilled bases and lwax
         run: python scripts/check_ppu_spilled_jumptables.py
       - name: Lifter whole-vector VMX float arithmetic
         run: python scripts/check_ppu_vmx_float.py
+      - name: Lifter PPU float results that match the console
+        run: python scripts/check_ppu_fp_console.py
       - name: Lifter whole-vector vperm, vmaxfp and vminfp
         run: python scripts/check_ppu_vmx_perm.py
       - name: Actual indexed vertex reuse regression
@@ -564,6 +613,8 @@ jobs:
         run: python scripts/check_rsx_texture_watch.py
       - name: Vertex upload cache by guest write watch
         run: python scripts/check_rsx_vertex_cache.py
+      - name: Vertex cache arenas in the GPU upload heap (RSX_VC_CACHE_GPU_UPLOAD)
+        run: python scripts/check_rsx_vc_cache_gpu_upload.py
       - name: Vertex cache continuation with captured bytes
         run: python scripts/check_rsx_vertex_continuation.py
       - name: Vertex fetch SIMD form and bounds
@@ -591,6 +642,8 @@ jobs:
         run: python scripts/check_fs_fstat_size.py
       - name: Owned native SPU jobs with interpreted policy
         run: python scripts/check_spu_native_owned.py
+      - name: Notice when observation keeps native-owned jobs interpreted (#345)
+        run: python scripts/check_spu_owned_observed_notice.py
       - name: Resident SPU compiled lookup ownership
         run: python scripts/check_spu_resident_lookup.py
       - name: Staged SPU jobmod identity under load padding
@@ -605,8 +658,12 @@ jobs:
         run: python scripts/check_spu_native_policy_pass.py --mutants
       - name: Native SPURS policy kernel-home pass
         run: python scripts/check_spu_pm_home_pass.py --mutants
+      - name: SPU host diet of the drain call and admission cache oracle
+        run: python scripts/check_spu_host_diet.py
       - name: SPU interpreter pc histogram switch
         run: python scripts/check_spu_interp_pc_hist.py --mutants
+      - name: Direct SPU kernels on the live context
+        run: python scripts/check_spu_kernel_direct.py
       - name: Native world transforms and independent FP oracle
         run: python scripts/check_native_world_transforms.py
       - name: Native deformation depth and exact rational oracle
@@ -625,6 +682,8 @@ jobs:
           python scripts/check_rsx_snapshot_preflight.py
       - name: D3D12 snapshot producer and lifetime with WARP
         run: python scripts/check_rsx_snapshot_gpu.py --warp
+      - name: Headless D3D12 offscreen backend and launcher (WARP)
+        run: python scripts/check_rsx_headless.py --warp
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -659,6 +718,10 @@ jobs:
         run: python scripts/check_native_job_wait.py
       - name: Native memory copy binding, fixture and negative controls
         run: python scripts/check_native_memory_copy.py
+      - name: Native vehicle batch shadow verification binding, fixture and negative controls
+        run: python scripts/check_native_vehicle_batch.py
+      - name: Native BindAutoParams binding, fixture and negative controls
+        run: python scripts/check_native_bind_auto.py
       - name: SPURS marker wake on a job commit, fallback and launcher
         run: python scripts/check_spurs_marker_wake.py
       - name: SPURS marker wake filter, concurrent signaler and launcher
@@ -797,6 +860,12 @@ jobs:
         run: python scripts/check_spu_inplace_merge.py
       - name: MFC register writes without engine lookup
         run: python scripts/check_spu_wrch_registers.py
+      - name: Live FF-composite GET guard (#468)
+        run: python scripts/check_spu_ff_composite_guard.py
+      - name: cellVideoOutGetDeviceInfo SDK layout
+        run: python scripts/check_video_out_device_info.py
+      - name: SPU plain DMA fast path oracle and mutants
+        run: python scripts/check_spu_dma_fast.py
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -815,6 +884,8 @@ jobs:
         run: python scripts/check_spu_interp_threads.py
       - name: SPU interpreter decode table and dispatch chain
         run: python scripts/check_spu_interp_dispatch.py
+      - name: SPU local-store accessor inlining and M42 cold commit
+        run: python scripts/check_spu_ls_inline.py
       - name: Scoped SPU SIMD float helpers
         run: python scripts/check_spu_simd_helpers.py
       - name: Explicit SPURS dispatch identity

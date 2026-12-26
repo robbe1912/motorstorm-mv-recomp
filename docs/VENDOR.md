@@ -779,6 +779,18 @@ no copy of the surface and no wait for a recorded draw. The GPU keeps the
 paint draws. The native depth query of the game takes its four bytes
 through `rsx_deform_sample` in `libs/video/rsx_deform_surface.h`.
 
+The deformation level 0 sits at a different offset on each track:
+`00A80500` on the first festival race, `00A7AF80` on Coyote Rage (ticket
+#02, "Judgement Day"). A fixed list leaves the buffer off on the other
+tracks, and the depth queries wait for GPU copies again. The word `auto`
+in `RSX_DEFORM_TARGETS` (alone, or next to offsets: `00A80500,auto`)
+lists the target of the loaded track. When a draw sets up its colour
+target, the backend lists the offset of the one target with the B8 layout,
+pitch 4096 and a 4096 x 4096 clip, before its first clear or paint. It
+prints `[DEFORM] auto: target <n> at offset <offset>`. The list holds
+`RSX_DEFORM_TARGETS_MAX` (4) offsets; a full list keeps them and prints
+one line. Without `auto` the list is as before.
+
 A texel that two triangles of one draw cover gets the last paint of the
 draw on its byte before the draw. The backend binds the OffRT of the
 target as the texture and as the render target of the draw, so the GPU
@@ -3870,7 +3882,8 @@ combined `3df23866`. Its focused regression was published modular `d8dfc805`
 and cherry-picked into that combined commit.
 After the merge of `main` (commit `57eda4b`, "perf(ppu): vectorize lifted VMX
 float ops") the lifter emits `ppu_vx_madd` and `ppu_vx_nmsub` for these two
-opcodes. They use separate multiply and add. `check_ppu_vmx_float.py` covers
+opcodes. They used separate multiply and add; they are fused again since
+"PPU float results that match the console" below. `check_ppu_vmx_float.py` covers
 that emission. The lifter no longer includes `runtime/ppu/ppu_vmx.h`. The
 merge removed that header and `check_ppu_vmx_fused.py` from this repository,
 because no code used them. `check_deformation_projection.py` keeps the exact
@@ -4419,8 +4432,9 @@ arithmetic. It does not guarantee the same payload for two NaN operands.
 byte-swapped scalar lanes each. They now call `ppu_vx_add`, `ppu_vx_sub`,
 `ppu_vx_madd` and `ppu_vx_nmsub` from the source preamble. With SSE2 each one
 loads, byte-swaps, computes and stores the whole vector: the same
-single-precision operations in the same order (the product is still rounded
-before the add or subtract) under the same MXCSR. Without SSE2, or with
+single-precision operations in the same order under the same MXCSR
+(`vmaddfp` and `vnmsubfp`: fused since "PPU float results that match the
+console" below). Without SSE2, or with
 `PPU_VX_SCALAR`, the helpers are the old per-lane loops. A lift has to be
 regenerated to use them. `vrefp` and `vrsqrtefp` are unchanged.
 
@@ -4573,6 +4587,14 @@ Four changes reduce CPU work on `frame_clock`:
   against the scalar reference across all 256 byte values, all 65,536 16-bit
   values, `f32` edge values, `cmp`, unaligned strides, 1..4 components,
   page-crossing MAIN IO, frequency dividers, and six source mutants.
+- **Streams with a frequency divider (`vendor/ps3recomp/libs/video/rsx_vertex_fetch.h`)**:
+  a divide stream decodes each element once and copies it to the vertices that
+  share it. A modulo stream takes the linear path when the tile holds no
+  restart, and counts up instead of dividing when it does. The staging tile
+  keeps the constant slots from one tile to the next. A range whose index
+  wraps keeps the old path. The values are the same: `test_frequency_runs` of
+  the check above compares each type with 14 dividers, 13 start vertices and
+  7 counts against the reference fetch, with 11 more mutants. No switch.
 - **`vp_record_cb` and FP snapshot reuse (`vendor/ps3recomp/libs/video/rsx_d3d12_backend.c`, `rsx_fp_decompiler.c`)**:
   Reads `c00` in `vp_record_cb` from `st->vertex_constants[0][0]` instead of
   write-combined upload memory and caches `VP_NOFIXPROJ`, `VP_FIXPROJ`, and
@@ -5244,6 +5266,48 @@ the gain is one host core, not main-thread time. The `[spu-ovl]` probe HIT
 line prints 16 times per process, so the log holds no line of the image 24
 dispatch.
 
+## Runtime entries of the reverb (image 21)
+
+Reason: the lifted image 1 unit `spu_0000_at_00EDE500` reaches a staged DSP
+module through an indirect call whose link value is a module offset. Its
+`spu_recomp.c` holds `spu_link(0x3C50)` at line 633, `spu_link(0x3E98)` at
+line 812 and `spu_link(0x43D0)` at line 1221. The same lift script names
+`0x03C50` and `0x043D0` as the link values of the two compressor calls
+(module +0x4B0 and +0x888). One such call serves every module that stages
+at its target base, so a link value names the caller, not the callee.
+
+Change: `scripts/spu/lift_ms1_debug_dsp.py` seeds the reverb module offsets
++0x90, +0xA0 and +0x310 as function starts and prints one per-base stage
+probe per offset, as it does for the compressor. `scripts/check_spu_tree.py`
+requires `0x2FD90`, `0x2FDA0` and `0x30010` as rows of
+`mstream_dsp_dbg_reverb_b2FD00`.
+
+State of the trees of this repository:
+
+- The check passes on every lifted tree here. `temp/spu-tree-frame60/spu`,
+  `build/generated/spu-tree-frametime-20261207/spu`,
+  `build/generated/spu-tree-hk3/spu` and `temp/spu-tree-lane-irq/spu` hold
+  the three addresses as rows, 87 lifted functions each. The branch scanner
+  found +0x90 and +0x310 in those trees on its own; the new seeds pin them.
+  No tree here changes with this commit.
+- Those trees register a stage probe for the reverb at module +0xA0 only:
+  `temp/spu-tree-frame60/spu/spu_workloads.c` line 119 (image 15, module
+  relative) and line 132 (image 21, base `0x2FD00`). A probe matches a pc
+  only when `pc - entry` equals its lift base, so a branch to `0x2FD90` or
+  `0x30010` gets no hit today and goes to the staged interpreter.
+- The two new per-base probes fill the probe table. The DSP images need 11
+  registrations (compressor 5, reverb 4, race module 2: the first entry of
+  a module adds a module-relative probe) and the codecs need 5, so the new
+  tree copy registers 16 of the 16 slots of `SPU_STAGE_PROBE_MAX`. A later
+  `spu_workload_register_stage_probe` prints `stage-probe table full` and
+  drops the probe.
+
+Measured result: none. No run log of this repository names a branch into
+the reverb span `[0x2FD00, 0x31F00)`. Run `20261210T125135.301447Z` (tree
+`temp/spu-tree-frame60/spu`) holds 0 `interpreting unlifted` lines and 16
+probe hits, none of them image 21. A run that stages and calls the reverb
+must show the gain before a build carries the new tree.
+
 ## Production PPU tree lifted with the current lifter
 
 The production builds used the tree `ppu5-vmx-local` (Wave 1) until
@@ -5738,6 +5802,34 @@ same function already holds, `SPURS_PM_CLAIMLOG` and `SPURS_PM_PIPE`; both of
 those were left as they are, because each is read once per process and each
 guards its whole body.
 
+## SPU in-place merge active mask and compact MFC registry
+
+Fork branch `perf/spu-ipm-mfc-fast` carries two atomic changes from
+`robbe1912/ps3recomp` into the game vendor tree:
+
+1. Fork `be5a05a9`: skip in-place merge helpers for single-image contexts whose
+   image is outside `SPU_INPLACE_MERGE_IMAGES`. `spu_context` caches
+   `ipm_image` and `ipm_image_ok`. Contexts whose issuer can change keep the
+   full record path.
+2. Fork `9c8086ce`: track live slots in `spu_ipm_state` with a 64-bit
+   `active_mask` visited by bit-scan (`ctz`/`clz`, newest-first with bit
+   rotation on PUT) instead of scanning all 64 slots linearly. Expand
+   `spu_mfc_registry.h` from 8 to 32 inline slots, split compact `s_mfc_owners`
+   pointers from 64-byte-aligned `s_mfc_engines` slots, and keep generation
+   refreshes lock-free for all 32 inline owners.
+
+Checks:
+- Fork `mv-ci-linux:latest`: `gcc` and `clang` pass `test_spu_mfc_registry`
+  (`checks=12 failures=0 warm_locks=0`) and `tools/test_spu_inplace_merge.py`
+  (30 mutants rejected). CMake `ctest` passes `spu_dispatch_checks`,
+  `spu_float_simd`, and `spu_mfc_registry`. Windows `clang-cl /W4 /WX` passes
+  `test_spu_mfc_registry`.
+- Game worktree: `python scripts/check_spu_mfc_registry.py` (`checks=18
+  failures=0 warm_locks=0`, all 3 mutants rejected) and
+  `python scripts/check_spu_inplace_merge.py` (30 mutants rejected).
+
+Measured result: pending. A/B measurement queued.
+
 ## RSX flip pipeline 1 of 5: the idle pump takes no lock for an empty queue
 
 Fork branch `perf/rsx-flip-pipeline` on `combined`, commit `c34394ae`
@@ -6207,7 +6299,447 @@ bytes.
 hook stores one 16-byte event in a buffer of the thread. The event path does
 no I/O. See "Native marker-wait timing" in `docs/OPERATIONS.md`.
 
-Check: `python scripts/check_job_trace.py` (7 tests on a synthetic
-`job_trace.bin`: kind decode, ring order, the lane table, two reader mutants).
+Check: `python scripts/check_job_trace.py` (18 tests: the reader on a synthetic
+`job_trace.bin` and on a file with a game thread that kicks a lane, three
+reader mutants, the source list of the `--job-trace` build, the event file of
+the launcher, and a compiled fixture of the role rule of the hook with one
+mutant).
 Measured result on the game: none yet. The host ran measurement chains during
 this change.
+
+## Cube textures rendered as six offscreen faces (#537)
+
+Reason: MotorStorm keeps the mud of each vehicle in a 32x32 A8R8G8B8 cube
+map. `VehicleMud` and `VehicleMudRenderable` draw the splats into it face by
+face, and the six faces lie one face size apart (0x1000 for 32x32 A8R8G8B8).
+The vehicle and rider fragment programs sample it on one unit as a cube. In
+the backend each face is an offscreen target. The texture bind matched face 0
+by offset (`off_rt_find`) and wrote a Texture2D view into a slot that the HLSL
+declares as TextureCube. That view is invalid and reads nothing, so the rider
+and the vehicle never got dirty.
+
+Change, with `RSX_RT_CUBE=1`:
+
+1. In the pre-pass, a unit with the cube bit (and `RSX_CUBE_TEX` on) whose
+   raw offset is an offscreen target looks up the other five faces at
+   `off + n * stride`. The stride is the face size of the target, rounded up
+   to 128 bytes. All six faces must be resident with one size and format.
+2. `rt_cube_get` keeps one 6-slice resource per base offset (at most 64) and
+   recreates it when the size or format changes. The unit binds a TextureCube
+   view of it.
+3. At draw time `rt_cube_refresh` copies each face whose `gpu_generation` or
+   resource changed since the last copy into its slice, then the cube goes to
+   the pixel shader state. A face that is a colour target of the draw keeps
+   its last copy.
+4. When a face is missing or the creation fails, the unit keeps the old
+   binding.
+
+Switch: `RSX_RT_CUBE` is off by default (`1` turns it on). The backend reads
+the switch once per process.
+
+Log lines on `stderr`, prefix `[RTCUBE]`:
+- `cube <offset> <width>x<height> dxgi=<n> stride=<n>`: a cube resource was
+  made. At most 4 lines.
+- `creation failed <offset> <width>x<height>`: at most 4 lines.
+- `copies=<n> cubes=<n>`: one line per power of two of the face copies.
+
+Measured facts: in one MotorStorm race (R406 base) 15 to 16 cubes and about
+16,000 face copies. About 10 s into the race the rider's jacket, the bike's
+boxes and the rear wheel are dusty. Without the switch they stay clean.
+
+## SPURS kick event for the coordinator wait
+
+Game commit on `perf/spurs-kick-event`, based on `672c9c2d`. Fork commit
+`c3654161c9` on `codex/spurs-kick-event`, based on `4630c6bd`. The fork copy
+of `cellSpurs.c` is older (its coordinator waits without a deadline), so the
+change is ported by hand. Files: `libs/spurs/cellSpurs.c`,
+`libs/spurs/spurs_notify_wait.h`.
+
+Reason: a kick woke the coordinator late. With `SPURS_KERNEL_NOTIFY=1` the
+coordinator waits on a manual-reset high-resolution timer. A kick re-armed the
+timer to expire at once. On Windows 11 that ends the wait at the next system
+tick. Microbenchmark on the test host (6 busy threads and 0 busy threads give
+the same result): timer wake median 522 us, 90 % below 917 us; `SetEvent`
+median 6 us, 90 % below 10 us.
+
+Cost in the game (binary lane trace of run `20261210T192936.185052Z`, 40 s of
+the race, K options): the wait of the vehicle marker (caller `0x8AC670`) has
+a mean duration of 868 us. The first run of the waited workload starts p50
+181 us after the wait start (p90 506 us). A kick reaches the next coordinator
+pass after p50 about 300 us. A lane wake leads to a run start in 0 us. Each
+frame has 3.6 such waits.
+
+Change:
+1. The coordinator waits on two objects: the timer and the new auto-reset
+   event `si->kick_event`. It uses `WaitForMultipleObjects` with the fallback
+   period.
+2. `spurs_kick_wake` sets the event under `timer_lock`. It no longer re-arms
+   the timer. `spurs_poll_wake` is removed.
+3. `spurs_scheduler_start` creates the event with the timer. Without the event
+   the coordinator keeps the `Sleep(1)` cadence. `spurs_poll_timer_close`
+   clears and closes the event under `si->lock`.
+4. The stop path wakes the coordinator through the event.
+
+Switch: none. The change is active with `--spurs-kernel-notify 1`.
+
+Check: `check_spurs_notify_wait.py` compiles a fixture of the header. The
+fixture tests the event from another thread (wait index 1) and the latency of
+200 kicks: the median is below 400 us, and 90 % of the kicks end through the
+event. The check audits the wiring of `cellSpurs.c` (19 mutants) and the
+header (8 mutants). It runs in `source-audit.yml`.
+
+## Live FF-composite GET guard (#468)
+
+`mfc_do_transfer_mode` in `spu_dma.h` now skips an image-200 policy GET
+whose EA high word is `0xFFFFFFFF`. This restores the existing M49 rule.
+The samples in #468 do not establish that the game uses this encoding for
+an unfilled buffer-table slot.
+The alias fixup at the top of the function keeps the low 32 bits of the EA,
+so the guard's test of `ea >> 32`
+after it was always 0 and the guard never fired. The function now saves the
+high word as the command wrote it (`MFC_EAH`) before the fixup, and the guard
+tests that. The `[mfc] FF-composite table GET consumed` line prints the
+saved high word.
+
+Two diagnostic races in #468 recorded no GET with `MFC_EAH` equal to
+`0xFFFFFFFF`. These samples do not prove that other workloads omit this
+encoding. They do not measure the cost of the now-active guard.
+No frame-time A/B result accompanies this change yet.
+
+Fork commit: [`9169ffd8164a221d052982f7006f916d06e0d6df`](https://github.com/robbe1912/ps3recomp/commit/9169ffd8164a221d052982f7006f916d06e0d6df),
+based on `combined`. Draft port: [ps3recomp #47](https://github.com/robbe1912/ps3recomp/pull/47).
+The fork base has no title alias fixup. Its port tests the incoming high word.
+check: game check script passes on Windows.
+
+Check: `check_spu_ff_composite_guard.py` runs the production function in
+`fixtures/spu_ff_composite_guard.c`. It checks the consumed GET, five
+neighbours that transfer, and a three-element list. A consumed GET returns
+success, so the list reaches its later stall and preserves the remaining
+element. The check rejects 5 mutants: the test after the fixup, the save
+after the fixup, the image test dropped, the GET test dropped, and the
+consumed GET returning an error.
+
+## Notice when observation keeps native-owned jobs interpreted (#345)
+
+`spu_native_owned_observed` in `spu_channels.c` returns 1 when execution or
+atomic observation is compiled in, or when an SPU trace option is set. Then
+`spu_native_owned_stop_reason` sends every job to the interpreter, and
+`SPU_NATIVE_OWNED_JOBS=1` has no effect. The function now prints one line on
+`stderr` in that case, the first time it is read:
+`[spu] SPU_NATIVE_OWNED_JOBS=1 has no effect: <cause> keeps every SPU job
+interpreted (#345)`. The cause is the compiled-in observation or the first
+option of its list that is set. The returned value is unchanged, and no line
+comes when native-owned jobs are off.
+
+Measured result: none. The change adds a diagnostic line only.
+
+Fork commit: [`be92425b4cc6bc2fc4bb53d4f69c96664621e18b`](https://github.com/robbe1912/ps3recomp/commit/be92425b4cc6bc2fc4bb53d4f69c96664621e18b),
+based on `combined`. Draft port: [ps3recomp #46](https://github.com/robbe1912/ps3recomp/pull/46).
+check: game check script passes on Windows.
+
+Check: `check_spu_owned_observed_notice.py` compiles the production atomic
+helpers, `spu_native_owned_enabled` and `spu_native_owned_observed` with
+observation off and on. It runs 8 option sets and synchronizes 8 first callers.
+Only the caller that publishes the cached value prints a notice.
+The check also compiles and runs the MSVC intrinsic helper branch.
+It rejects 5 mutants: the enabled test dropped, the notice dropped, the
+observed value lost, the cache reset, and publication after the notice.
+
+## SPU plain DMA fast path (SPU_DMA_FAST=1)
+
+Fork branch `perf/havok-dma-path` (fork commits `93d14082` and `adbea740`, fork
+PR 34).
+
+1. Fork `93d14082`: add opt-in `SPU_DMA_FAST=1` (default off) short host path
+   `mfc_fast_on` and `mfc_submit_fast` in `runtime/spu/spu_dma.h`, and call
+   `spu_mfc_fast_write` in `runtime/spu/spu_channels.c` after the six MFC
+   parameter channel latches. Plain `MFC_PUT_CMD` (0x20) and `MFC_GET_CMD`
+   (0x40) transfers bypass the command switch, repeated option latch reads, and
+   command descriptor store when no diagnostic or transfer-altering env var is
+   set.
+2. Vendor carry in `vendor/ps3recomp/runtime/spu/spu_dma.h` and
+   `vendor/ps3recomp/runtime/spu/spu_channels.c`: reconcile `mfc_submit_fast`
+   with the vendor path. The short path calls `sysmem_spu_alias_fixup` first
+   and uses the normalized EA for the form rule, the committed check, the
+   notes and the copy. The repeat bound reads the EA as the command writes
+   it. The short path keeps the two-slot LRU repeat tracker
+   (`spu->dma_rep[0..1]`), the `spu_ipm_on()` guards from PR 453, the vendor
+   reports that need no option (`spu_gread_note`, `spu_pm_store_note`, the
+   `[joblist-c]` line, `spu_wp_note`), and `SPU_MFC_OKLOG` in `s_option[]`.
+   Its halt line has the text of the default path.
+3. Fork `adbea740`: update `scripts/check_spu_inplace_merge.py` to check both
+   the ordinary and fast PUT bodies (4 `spu_ipm_copy` sites total, 2 per body)
+   and update `scripts/check_spu_wrch_registers.py` to splice
+   `spu_mfc_fast_write`.
+4. Wire `--spu-dma-fast` (default off) in `scripts/run.py` to set
+   `SPU_DMA_FAST=1` and record it in `launch.json`. Port the value oracle and
+   the mutant verification into `scripts/check_spu_dma_fast.py` and
+   `scripts/fixtures/spu_dma_fast.c`, and wire it into
+   `.github/workflows/source-audit.yml` (Linux `audit` and Windows
+   `capture-observer`).
+
+Checks:
+- `python scripts/check_spu_dma_fast.py` (Windows `clang-cl`, Linux Docker
+  `gcc`, Linux Docker `clang`): 7 option runs (`plain`, `limit`, `ipm`, `lax`,
+  `diag`, `dump`, `gread`) equal between default and `SPU_DMA_FAST=1`, 12/12
+  mutants caught. The oracle links `runtime/syscalls/spu_ea_alias.c`. Its
+  cases use one arena allocation and its two alias windows. Its digest holds
+  the guest-read ring and the count of each line that the runtime prints.
+- Existing SPU and repository checks: `scripts/check_spu_inplace_merge.py`,
+  `scripts/check_spu_wrch_registers.py`, `scripts/check_spu_mfc_registry.py`,
+  `scripts/check_spu_ls_inline.py`, `scripts/check_runtime_profile.py`,
+  `scripts/check_docs.py`, and `scripts/check_repository.py`.
+
+Measured result: none. No game frame time is measured yet.
+
+## Headless D3D12 offscreen mode (RSX_HEADLESS=1)
+
+Fork branch `feat/rsx-d3d12-headless` (fork commits [`7a4f299d`](https://github.com/robbe1912/ps3recomp/commit/7a4f299ddfc147d5601ea2dc3196dec63ec648b4), [`54e80546`](https://github.com/robbe1912/ps3recomp/commit/54e805465bbe99d3392cd30c34bf296eaed9b25a), based on `combined`).
+
+1. Fork `7a4f299d`, `54e80546`: add opt-in `RSX_HEADLESS=1` (default off) to
+   `libs/video/rsx_d3d12_backend.c`. Strict parser `rsx_headless_parse` and
+   read-once helper `rsx_headless_read_once` accept unset, empty, or `"0"` as
+   windowed default and `"1"` as headless offscreen; any other non-empty value
+   logs `[D3D12] ERROR: invalid RSX_HEADLESS='<val>' (expected 0 or 1)` and
+   fails backend initialization. When `RSX_HEADLESS=1` is set, backend init skips
+   `create_window` and DXGI swap-chain creation, allocates `FRAME_COUNT`
+   `D3D12_HEAP_TYPE_DEFAULT` `DXGI_FORMAT_R8G8B8A8_UNORM` offscreen render
+   targets with `D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET` in initial state
+   `D3D12_RESOURCE_STATE_PRESENT`, creates matching RTVs, skips swap-chain
+   `Present`, advances `frame_index` in `move_to_next_frame(int presented)` on
+   presented frames, drains the GPU in `rsx_d3d12_backend_shutdown`, and keeps
+   `cpu_surface` pumping active in `rsx_d3d12_backend_pump_messages` while
+   guarding `PeekMessageA` on `s_d3d.hwnd != NULL`. Also add opt-in
+   `RSX_D3D12_WARP=1` adapter selection and `tools/test_rsx_headless.py`.
+2. Vendor carry in `vendor/ps3recomp/libs/video/rsx_d3d12_backend.c`: port the
+   exact `RSX_HEADLESS` and `RSX_D3D12_WARP` changes while keeping vendor
+   `RSX_VSYNC`, `gpu_scale`, `rsx_fps_stats`, and `rsx_flip_batch_signalled`
+   hooks intact.
+3. Wire `--headless` (default off) in `scripts/run.py` to set
+   `RSX_HEADLESS=1`, set `STARTUPINFO.wShowWindow` to `0` (`SW_HIDE`), record
+   `headless` and `environment['RSX_HEADLESS']` in `launch.json` /
+   `final.json`, reject `--headless` with non-`shown` `--window-state` and
+   `--rsx-switch RSX_HEADLESS=...`, and satisfy `window_ready` without a
+   window so `--capture-menu` and `--menu-replay` run cleanly. Update pinned
+   anchors in `scripts/check_rsx_vsync.py`, `scripts/check_rsx_gpu_scale.py`,
+   and `scripts/check_window_state.py`.
+4. Add `scripts/check_rsx_headless.py` and wire it into
+   `.github/workflows/source-audit.yml` (Linux `audit` and Windows
+   `capture-observer` with `--warp`).
+
+Checks:
+- Fork `tools/test_rsx_texture_budget.py`, `tools/test_rsx_headless.py --warp`, `tools/test_cpu_surface_prompt.py`,
+  `tools/test_rsx_snapshot_preflight.py`, `tools/test_rsx_texture_retention.py`,
+  and `tools/test_rsx_cpu_surface_snapshot.py`.
+- Game `scripts/check_rsx_headless.py --warp`, `scripts/check_rsx_vsync.py`,
+  `scripts/check_rsx_gpu_scale.py`, `scripts/check_window_state.py`,
+  `scripts/check_cpu_surface_prompt.py`, `scripts/check_rsx_env_once.py`,
+  `scripts/check_rsx_pso_retention.py`, `scripts/check_menu_boot.py`,
+  `scripts/check_menu_replay.py`, `scripts/check_runtime_profile.py`,
+  `scripts/check_docs.py`, and `scripts/check_repository.py`.
+
+Measured result: none. Live headless race capture and frame time verification are separate.
+
+## SPU LS 128-bit inlining and M42 PM bridge outlining
+
+Fork branch `perf/spu-ls-write-inline` from `combined` `42dc97e7` (fork commit
+`fa745487`, fork PR 38, merged into `combined` as `170bd3f7`).
+
+1. Fork `fa745487`: define portable `SPU_NOINLINE_COLD` and `SPU_ALWAYS_INLINE`
+   qualifiers in `runtime/spu/spu_context.h`. Replace bare
+   `__attribute__((noinline, cold))` on the six cold LS probe helpers with
+   `SPU_NOINLINE_COLD`. Mark `spu__ls_swap`, `spu_ls_load16`, `spu_ls_read128`,
+   `spu_ls_store16`, and `spu_ls_write128` with `SPU_ALWAYS_INLINE`. Fork test
+   `tools/test_spu_ls_inline.py` verifies scalar and SSSE3 paths for
+   `SPU_LS_PROBES=0` and `SPU_LS_PROBES=1`, emitted assembly with zero hot LS
+   calls, unused `-O0` compilation, and 7 mutants on Windows `clang-cl`, Linux
+   `gcc`, and Linux `clang`.
+2. Vendor carry in `vendor/ps3recomp/runtime/spu/spu_context.h`: apply the fork
+   qualifier changes and move the game-only M42 PM store-commit bridge out of
+   `spu_ls_write128` into `static inline SPU_NOINLINE_COLD void spu_ls_write_pm_commit(spu_context* ctx, const uint8_t* p)`
+   (guarded with `#pragma GCC diagnostic ignored "-Wattributes"` on GCC so
+   unused `-O0` translation units do not emit references to `vm_base` or
+   `spu_lockline_*`). Check `lsa == 0x12F0u` first in the cold guard so
+   compile-time constant stores (`lsa != 0x12F0`) fold out the guard completely
+   and dynamic stores test only `lsa == 0x12F0u` on the hot path.
+   `spu_ls_read128`, `spu_ls_load16`, and `spu_ls_store16` keep their existing
+   SSSE3 `_mm_shuffle_epi8` fast paths and out-of-line probe helpers.
+
+Checks:
+- `python scripts/check_spu_ls_inline.py` (Windows `clang-cl`, Linux Docker
+  `gcc`, Linux Docker `clang`): passes 4 functional configurations
+  (`SPU_LS_PROBES=0/1` x `SPU_SIMD=0/1`), M42 PM store-commit bridge checks,
+  emitted-code check (zero out-of-line hot LS calls, out-of-line
+  `spu_ls_write_pm_commit`, zero `0x12F0` checks in constant-offset stores),
+  unused `-O0` link check without M42 hooks, and 8/8 mutants killed.
+- Existing SPU and observer checks on Windows `clang-cl` and Linux Docker
+  `mv-ci-linux:latest`: `scripts/check_spu_interp_dispatch.py`,
+  `scripts/check_spu_simd_helpers.py`, `scripts/check_spu_inplace_merge.py`,
+  `scripts/check_task_exit_source.py`, and
+  `scripts/check_native_atomic_observer.py --mutants --syntax`.
+- `python scripts/check_docs.py` and `python scripts/check_repository.py`.
+
+Measured result: measured together with the SPU drain host diet in chain
+`w6-sd` (base `87823f20`, 4 pairs, 8 rides): ride p50 19.67 to 19.18 ms
+(-0.50 ms, t -0.87), race scene 23.14 to 22.51 ms (-0.63 ms, t -0.54),
+ride without death cam 20.25 to 19.71 ms (-0.54 ms, t -0.67); no regression.
+
+## SPU drain call: less host work in the slow path
+
+A lifted guest function call ends in `spu_drain_call` in
+`vendor/ps3recomp/runtime/spu/spu_drain.c`. A low-rate sampler profile of a
+race ride puts 11.11 of 43.58 lane-ms per 20 ms in host runtime under lifted
+frames. `spu_drain_call_scoped_body_impl` and `spu_native_owned_run_ok` in
+`vendor/ps3recomp/runtime/spu/spu_native_owned.h` hold 3.46 ms of it by one
+count. PR #506 (`perf/spu-drain-diet`) cut the entry of the call and was
+neutral in the frame time. This change cuts work in the slow path only. It
+does not repeat a change of PR #506.
+
+The changes in `spu_drain.c` and `spu_native_owned.h`:
+1. `spu_drain_call` leaves the SIMD scope only when the entry did not hold
+   the scope, or when the MXCSR of the entry was not in SPU mode. The
+   top-level run holds the scope for the whole run. The nested enter then
+   stores the same scope value, and the leave is an identity.
+2. `spu_drain_call_scoped_body_impl` does not zero `f.prev`, `f.depth` and
+   `f.image_id`. An interrupt writes the three fields when it links the
+   frame.
+3. `spu_depth_guard` keeps a small stack frame. The ring of drain sites is
+   at file scope, and the report and the halt are in `spu_depth_trip`
+   (`noinline`, `cold`).
+4. The gate of the drain loop skips `spu_native_owned_run_ok` on a hop that
+   names `spu_indirect_branch` and has no effect that the resolver does not
+   make again. The resolver runs the admission of a policy context again
+   (`spu_native_owned_miss`). `spu_owned_gate_effects` names the two effects:
+   the probe of the job dump, and the call of the policy service in a service
+   scope of this context. The gate stays for a hop that names a lifted
+   function.
+
+A cache of the admission is a fixture only:
+`scripts/fixtures/spu_owned_cache.h`. It is not in the runtime. The cache
+holds the answer of the owner scan of one context over one range of the pc.
+A process-wide generation counter makes the cache stale. Each writer of
+`ctx->resident_code[]` must add one to the counter: `spu_context_init` in
+`spu_context.h`, `spu_overlay_note_get` and `spu_indirect_branch` in
+`spu_channels.c`. The oracle `scripts/fixtures/spu_owned_cache_oracle.c`
+compares the cache with `spu_native_owned_run_ok`.
+
+Steps to adopt the cache:
+1. Add the field `owned_cache` to `spu_context` and the counter
+   `g_spu_owned_generation` to `spu_native_owned.h`. Move the text of the
+   fixture header into `spu_native_owned.h`.
+2. Add one to the counter at the six writers of `resident_code[]`: the
+   `memset` of `spu_context_init`, the three writes of
+   `spu_overlay_note_get`, and the two writes of `spu_indirect_branch`.
+3. Remove `SPU_OWNED_CACHE_BENCH` from the fixture and from
+   `scripts/bench_spu_call_path.py`.
+
+Checks:
+- `python scripts/check_spu_host_diet.py` (Windows `clang-cl`): the oracle
+  runs 4 seeds of 40000 steps. It reaches the two cache kinds and the four
+  writer functions of the fixture. The behavior fixture
+  `scripts/fixtures/spu_host_diet.c` runs 10 scenarios. With `--mutants` the
+  check builds one mutant per rule and needs a failing oracle or a failing
+  scenario for each.
+- `python scripts/bench_spu_call_path.py --against <base>`: host
+  nanoseconds per lifted call before and after.
+- Existing SPU and repository checks: `scripts/check_runtime_profile.py`,
+  `scripts/check_spu_kernel_direct.py`, `scripts/check_spu_dma_fast.py`,
+  `scripts/check_spu_mfc_registry.py`, `scripts/check_spu_inplace_merge.py`,
+  `scripts/check_docs.py`, and `scripts/check_repository.py`.
+
+Fork carry: branch `perf/spu-host-diet` in `robbe1912/ps3recomp` (fork PR #48,
+base `combined` `da01a9e1`, merged into `combined` as `c8c20497`), commits
+`2fe05e6f` (lean drain call slow path), `ca76b268` (depth guard stack frame),
+`16651bcb` (skip drain gate on resolver hops), and `d477fc64` (non-x86
+`spu_sf_csr_is_spu` stub).
+
+Measured result: measured together with PR #513 in chain `w6-sd` (base
+`87823f20`, 4 pairs, 8 rides): ride p50 19.67 to 19.18 ms (-0.50 ms, t -0.87),
+race scene 23.14 to 22.51 ms (-0.63 ms, t -0.54), ride without death cam 20.25
+to 19.71 ms (-0.54 ms, t -0.67); no regression. The microbenchmark gives host
+nanoseconds per call only.
+
+## cellVideoOutGetDeviceInfo SDK layout (#527)
+
+Fork branch `fix/video-device-info`, based on `combined` `a9585cf7` (fork commit
+[`af74a963`](https://github.com/robbe1912/ps3recomp/commit/af74a96344a556b01f21c5868dca6839a7b5fdef)).
+Vendor carry in `vendor/ps3recomp/libs/video/cellVideoOut.c` and
+`vendor/ps3recomp/libs/video/cellVideoOut.h`; the two vendored files are
+byte-equal to the fork blobs `69671e80` and `cf6f52fe`.
+
+Reason: `CellVideoOutDeviceInfo` omitted the 0x14-byte `CellVideoOutColorInfo`
+block between the header and the mode list, so `availableModes` sat at +0x0C
+instead of +0x20, and every `CellVideoOutDisplayMode` left `refreshRates`
+unwritten. A guest that reads the modes at the SDK offset saw shifted entries
+and no refresh-rate flags.
+
+1. Header `cellVideoOut.h`: add `CellVideoOutColorInfo`, put the `colorInfo`
+   field before `availableModes`, add the two
+   `CELL_VIDEO_OUT_REFRESH_RATE_*` flags, and pin the layout with 7
+   `_Static_assert` checks.
+2. Source `cellVideoOut.c`: store big-endian refresh rates for the 480p, 576p,
+   720p and 1080p modes with `ps3_bswap16`.
+
+Upstream `sp00nznet/ps3recomp` PR 876 is open.
+
+Checks:
+- `python scripts/check_video_out_device_info.py` (Windows `clang-cl`, Linux
+  Docker `mv-ci-linux:latest`): the production case reports `failures=0
+  modes=4`, and the 3 mutants fail as required (dropped colour-info block,
+  dropped refresh rates, host-order refresh rates).
+- `python scripts/check_docs.py` and `python scripts/check_repository.py`.
+
+Measured result: none. The change fixes the guest-visible struct layout only.
+
+### PPU float results that match the console
+
+Game source commit: this branch. The curated lifter's source preamble now
+rounds these PPU instructions as the console does. A lift has to be
+regenerated to use them.
+
+- `vmaddfp` and `vnmsubfp` are fused: one rounding of the exact `a*c+b`
+  (AltiVec Technology Programming Environments Manual, Rev. 3, Table 4-8 and
+  section 4.2.2.1). `vnmsubfp` is `-(a*c-b)`, so an exact zero is -0; a NaN
+  result is not negated. With FMA3 (`__FMA__`: `/arch:AVX2`, `-mfma`, as the
+  guest sources are built) `ppu_vx_madd` and `ppu_vx_nmsub` use
+  `_mm_fmadd_ps` and `_mm_fmsub_ps`; otherwise, and with `PPU_VX_SCALAR`,
+  per-lane `fmaf`. Before, the product was rounded first. In the current lift
+  that is 16,217 `vmaddfp` and 1,760 `vnmsubfp` sites. This also gives the
+  fused TransformPoint result that #302 records in the lifted code.
+- `fmadds`, `fmsubs`, `fnmadds` and `fnmsubs` round once to single
+  (`ppu_fmadds_core`). The double `fma` followed by a conversion rounded
+  twice. That differs only when the double result is exactly halfway between
+  two singles; then the sign of the exact remainder (an error-free sum of
+  `a*c = p + q`, `b` and `-r`) picks the side. sp00nznet#823 records the
+  console value: `1.5 x 20000.6f + FLT_MIN` is `46EA61CD`, not `46EA61CC`.
+  The fast path tests the 29 low mantissa bits of the double result.
+- `fsqrts` rounds once to single in the same way (the square-root
+  remainder is exact in one `fma`).
+- `fsqrt`, `fsqrts` and `frsqrte` of a negative number give the default
+  QNaN `7FF8000000000000`, not x86's `FFF8...` (sp00nznet#823).
+- `stfs`, `stfsu`, `stfsx` and `stfsux` store a bit copy of the double (Book I
+  4.6.3, `ppu_stfs_bits`): `FRS[0:1] || FRS[5:34]` above exponent 896 and for
+  zero, infinity and NaN (a signalling NaN stays signalling), the truncated
+  denormal from 874 to 896, and a signed zero below 874, as the console stores
+  it (sp00nznet#823: `3F80123456789ABC` stores `3C0091A2`, not `3C0091A3`).
+
+Not changed: `fres`, `frsqrte` and the VMX estimates are still exact rather
+than the console's table estimates; VSCR[NJ], FPSCR status bits and
+non-nearest rounding modes are not modelled.
+
+`scripts/check_ppu_fp_console.py` compiles the lifter's preamble and compares
+each helper with an exact `Fraction` oracle over 17,719 scalar and 4,000
+vector cases: results exactly halfway between two singles in the double, true
+ties, cancellation, exact zeros, subnormal and overflow edges, every `stfs`
+exponent band and the sp00nznet#823 hardware values. It builds with and without
+FMA3 and with `PPU_VX_SCALAR`, checks the emission of each instruction, and
+rejects ten mutants (the old double rounding, a wrong midpoint mask, a lost
+remainder sign, the old negative NaN, a twice-rounded `fsqrts`, a rounding
+`stfs`, a wrong denormal shift, a kept value below the denormal range, an
+unfused `vmaddfp` and a `vnmsubfp` without -0). `check_ppu_vmx_float.py`
+uses `fmaf` per lane as the reference for the two fused opcodes and adds FMA3
+builds and an unfused mutant.
+
+Measured on the owner's host (i7-12700K + RTX 4070 SUPER, 175 Hz), with the
+two vector helpers fused in a regenerated tree: race HUD+0..90 s, 8 v 8,
+-0.62 +/- 1.47 fps, p = 0.68 (#533). No visual or physics comparison yet.

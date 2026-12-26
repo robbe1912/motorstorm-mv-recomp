@@ -264,6 +264,114 @@ static inline double ppu_fp_single(double r)
 {
     return (r != r) ? r : (double)(float)r;
 }
+/* Sign of x[0]+x[1]+x[2]+x[3], exactly. Two-sum passes keep the sum exact
+ * and leave the components ordered by magnitude, without overlap; the sign
+ * is then the sign of the largest non-zero one. Finite inputs only. */
+static inline double ppu_fp_two_sum(double a, double b, double* e)
+{
+    double s = a + b, bb = s - a;
+    *e = (a - (s - bb)) + (b - bb);
+    return s;
+}
+static inline int ppu_fp_sum4_sign(double x[4])
+{
+    for (int pass = 0; pass < 4; pass++)
+        for (int i = 0; i < 3; i++) x[i + 1] = ppu_fp_two_sum(x[i], x[i + 1], &x[i]);
+    for (int i = 3; i >= 0; i--)
+        if (x[i] != 0.0) return x[i] > 0.0 ? 1 : -1;
+    return 0;
+}
+/* Round a double result r of an exact value v to single ONCE (Book I: the
+ * single forms deliver the exact result rounded to single). (float)r rounds
+ * twice; that differs from rounding v only when r is exactly halfway between
+ * two singles, and then rest = sign(v - r) picks the side. sp00nznet#823
+ * (real-PS3 capture): 1.5 x 20000.6f + FLT_MIN is 46EA61CD, not 46EA61CC. */
+static inline double ppu_fp_single_rest(double r, int (*rest)(const double*), const double* in)
+{
+    if (r != r) return r;
+    /* Fast path: with a normal single result, r is a midpoint exactly when
+     * its 29 low mantissa bits are 1000...0. */
+    uint64_t u; memcpy(&u, &r, 8);
+    const uint32_t e = (uint32_t)(u >> 52) & 0x7FFu;
+    if (e >= 897u && e <= 1149u && (u & 0x1FFFFFFFULL) != 0x10000000ULL) return (double)(float)r;
+    float f = (float)r;
+    if ((double)f == r || !isfinite(r)) return (double)f;
+    float g = nextafterf(f, r > (double)f ? INFINITY : -INFINITY);
+    double fd = isinf(f) ? copysign(0x1p128, r) : (double)f;
+    double gd = isinf(g) ? copysign(0x1p128, r) : (double)g;
+    if (fd * 0.5 + gd * 0.5 != r) return (double)f;
+    int s = rest(in);
+    if (s == 0) return (double)f;          /* a true tie: nearest even, as (float)r */
+    return (double)((s > 0) == (gd > fd) ? g : f);
+}
+/* in = {a, c, b, r}: sign of a*c + b - r. a*c = p + q exactly (fma). */
+static inline int ppu_fp_fma_rest(const double* in)
+{
+    double p = in[0] * in[1];
+    if (!isfinite(p)) return 0;
+    double x[4] = {fma(in[0], in[1], -p), p, in[2], -in[3]};
+    return ppu_fp_sum4_sign(x);
+}
+/* fmadds/fmsubs/fnmadds/fnmsubs: as ppu_fmadd_core, rounded once to single.
+ * The negation is applied after the rounding (nearest is symmetric). */
+static inline double ppu_fmadds_core(double a, double c, double b, int neg_b, int neg_res)
+{
+    if (a != a) return ppu_fp_quiet(a);
+    if (b != b) return ppu_fp_quiet(b);
+    if (c != c) return ppu_fp_quiet(c);
+    double nb = neg_b ? -b : b;
+    double r = fma(a, c, nb);
+    if (r != r) return ppu_fp_default_qnan();
+    const double in[4] = {a, c, nb, r};
+    double s = ppu_fp_single_rest(r, ppu_fp_fma_rest, in);
+    return neg_res ? -s : s;
+}
+/* fsqrt/frsqrte: a propagated NaN is quieted; a negative non-zero input is
+ * invalid and gives the DEFAULT QNaN 0x7FF8... (x86's sqrt gives 0xFFF8...;
+ * sp00nznet#823). sqrt(-0) is -0 and 1/sqrt(-0) is -inf, as on the PPU. */
+static inline double ppu_fsqrt(double b)
+{
+    if (b != b) return ppu_fp_quiet(b);
+    if (b < 0.0) return ppu_fp_default_qnan();
+    return sqrt(b);
+}
+/* in = {x, r}: sign of x - r*r. The residual of a correctly rounded square
+ * root is exact in one fma. */
+static inline int ppu_fp_sqrt_rest(const double* in)
+{
+    double e = fma(-in[1], in[1], in[0]);
+    return (e > 0.0) - (e < 0.0);
+}
+static inline double ppu_fsqrts(double b)
+{
+    double r = ppu_fsqrt(b);
+    if (r != r || r == 0.0 || isinf(r)) return ppu_fp_single(r);
+    const double in[2] = {b, r};
+    return ppu_fp_single_rest(r, ppu_fp_sqrt_rest, in);
+}
+static inline double ppu_frsqrte(double b)
+{
+    if (b != b) return ppu_fp_quiet(b);
+    if (b < 0.0) return ppu_fp_default_qnan();
+    return 1.0 / sqrt(b);
+}
+/* stfs (Book I 4.6.3): the word is a bit copy of the double, not a rounding.
+ * Exponent above 896, zero, infinity or NaN: FRS[0:1] || FRS[5:34] (an SNaN
+ * stays signalling). 874..896: the denormalised single, truncated. Below 874
+ * (Book I leaves it undefined): a signed zero, as the console stores it
+ * (sp00nznet#823 capture). 3F80123456789ABC stores 3C0091A2, not ...A3. */
+static inline uint32_t ppu_stfs_bits(double d)
+{
+    uint64_t x; memcpy(&x, &d, 8);
+    const uint32_t e = (uint32_t)(x >> 52) & 0x7FFu;
+    if (e > 896u || (x & 0x7FFFFFFFFFFFFFFFULL) == 0)
+        return (uint32_t)((x >> 62) << 30) | (uint32_t)((x >> 29) & 0x3FFFFFFFu);
+    const uint32_t sign = (uint32_t)(x >> 63) << 31;
+    if (e < 874u) return sign;
+    uint64_t frac = (x & 0x000FFFFFFFFFFFFFULL) | 0x0010000000000000ULL;   /* 1.f, 53 bits */
+    frac >>= (897u - e);                   /* exponent e-1023 up to -126 */
+    return sign | (uint32_t)((frac >> 29) & 0x7FFFFFu);
+}
 static inline double ppu_frsp(double b)
 {
     if (b != b) return ppu_fp_quiet(b);
@@ -298,11 +406,15 @@ static inline void ppu_vstu4(void* v, const uint32_t in[4]) {
 }
 
 /* vaddfp, vsubfp, vmaddfp and vnmsubfp on the whole vector: d = a+b, a-b,
- * a*c+b and b-a*c. The product rounds before the add or subtract, as in
- * the per-lane loops. If both operands are NaN, the selected payload can
- * differ with compiler operand order. The arguments can alias because
- * each helper loads all sources before it stores the result.
- * Without SSE2, or with PPU_VX_SCALAR, use the per-lane loops. */
+ * a*c+b and -(a*c-b). vmaddfp and vnmsubfp are FUSED: one rounding of the
+ * exact a*c+b (AltiVec PEM Rev. 3, Table 4-8 and 4.2.2.1, "the fused nature
+ * of the AltiVec instruction multiply-add"). vnmsubfp negates the rounded
+ * a*c-b, so an exact zero is -0; a NaN result is not negated. If both
+ * operands are NaN, the selected payload can differ with compiler operand
+ * order. The arguments can alias because each helper loads all sources
+ * before it stores the result. With FMA3 (__FMA__, /arch:AVX2) the SSE
+ * helpers use _mm_fmadd_ps/_mm_fmsub_ps; without it, and with
+ * PPU_VX_SCALAR, the per-lane loops use fmaf. VSCR[NJ] is not modelled. */
 #if !defined(PPU_VX_SCALAR) && (defined(__SSE2__) || defined(_M_X64) || defined(_M_AMD64))
 #include <emmintrin.h>
 static inline __m128 ppu_vx_ld(const void* v) {
@@ -323,12 +435,29 @@ static inline void ppu_vx_add(void* d, const void* a, const void* b) {
 static inline void ppu_vx_sub(void* d, const void* a, const void* b) {
     ppu_vx_st(d, _mm_sub_ps(ppu_vx_ld(a), ppu_vx_ld(b)));
 }
+#if defined(__FMA__)
+#include <immintrin.h>
 static inline void ppu_vx_madd(void* d, const void* a, const void* b, const void* c) {
-    ppu_vx_st(d, _mm_add_ps(_mm_mul_ps(ppu_vx_ld(a), ppu_vx_ld(c)), ppu_vx_ld(b)));
+    ppu_vx_st(d, _mm_fmadd_ps(ppu_vx_ld(a), ppu_vx_ld(c), ppu_vx_ld(b)));
 }
 static inline void ppu_vx_nmsub(void* d, const void* a, const void* b, const void* c) {
-    ppu_vx_st(d, _mm_sub_ps(ppu_vx_ld(b), _mm_mul_ps(ppu_vx_ld(a), ppu_vx_ld(c))));
+    __m128 r = _mm_fmsub_ps(ppu_vx_ld(a), ppu_vx_ld(c), ppu_vx_ld(b));
+    __m128 nan = _mm_cmpunord_ps(r, r);
+    __m128 neg = _mm_xor_ps(r, _mm_set1_ps(-0.0f));
+    ppu_vx_st(d, _mm_or_ps(_mm_and_ps(nan, r), _mm_andnot_ps(nan, neg)));
 }
+#else
+static inline void ppu_vx_madd(void* d, const void* a, const void* b, const void* c) {
+    float x[4], y[4], z[4], r[4]; ppu_vldf4(a, x); ppu_vldf4(b, y); ppu_vldf4(c, z);
+    for (int i = 0; i < 4; i++) r[i] = fmaf(x[i], z[i], y[i]);
+    ppu_vstf4(d, r);
+}
+static inline void ppu_vx_nmsub(void* d, const void* a, const void* b, const void* c) {
+    float x[4], y[4], z[4], r[4]; ppu_vldf4(a, x); ppu_vldf4(b, y); ppu_vldf4(c, z);
+    for (int i = 0; i < 4; i++) { float t = fmaf(x[i], z[i], -y[i]); r[i] = (t != t) ? t : -t; }
+    ppu_vstf4(d, r);
+}
+#endif
 #else
 static inline void ppu_vx_add(void* d, const void* a, const void* b) {
     float x[4], y[4], r[4]; ppu_vldf4(a, x); ppu_vldf4(b, y);
@@ -342,12 +471,12 @@ static inline void ppu_vx_sub(void* d, const void* a, const void* b) {
 }
 static inline void ppu_vx_madd(void* d, const void* a, const void* b, const void* c) {
     float x[4], y[4], z[4], r[4]; ppu_vldf4(a, x); ppu_vldf4(b, y); ppu_vldf4(c, z);
-    for (int i = 0; i < 4; i++) r[i] = x[i] * z[i] + y[i];
+    for (int i = 0; i < 4; i++) r[i] = fmaf(x[i], z[i], y[i]);
     ppu_vstf4(d, r);
 }
 static inline void ppu_vx_nmsub(void* d, const void* a, const void* b, const void* c) {
     float x[4], y[4], z[4], r[4]; ppu_vldf4(a, x); ppu_vldf4(b, y); ppu_vldf4(c, z);
-    for (int i = 0; i < 4; i++) r[i] = y[i] - x[i] * z[i];
+    for (int i = 0; i < 4; i++) { float t = fmaf(x[i], z[i], -y[i]); r[i] = (t != t) ? t : -t; }
     ppu_vstf4(d, r);
 }
 #endif
@@ -1458,14 +1587,14 @@ class PPULifter:
             # stfdx also contains 's' -- match single explicitly [fork eb5451b3]
             single = mn in ("stfsx", "stfsux")
             if mn.endswith("ux") and ra_i != "0":
-                body = (f"float ftmp = (float)ctx->fpr[{frs}]; uint32_t tmp; memcpy(&tmp, &ftmp, 4); vm_write32(ea, tmp);"
+                body = (f"uint32_t tmp = ppu_stfs_bits(ctx->fpr[{frs}]); vm_write32(ea, tmp);"
                         if single else
                         f"uint64_t tmp; memcpy(&tmp, &ctx->fpr[{frs}], 8); vm_write64(ea, tmp);")
                 return (f"{{ uint64_t ea = ctx->gpr[{ra_i}] + ctx->gpr[{rb_i}]; "
                         f"{body} ctx->gpr[{ra_i}] = ea; }}")
             ea = f"(ctx->gpr[{ra_i}] + ctx->gpr[{rb_i}])" if ra_i != "0" else f"ctx->gpr[{rb_i}]"
             if single:
-                return f"{{ float ftmp = (float)ctx->fpr[{frs}]; uint32_t tmp; memcpy(&tmp, &ftmp, 4); vm_write32({ea}, tmp); }}"
+                return f"{{ uint32_t tmp = ppu_stfs_bits(ctx->fpr[{frs}]); vm_write32({ea}, tmp); }}"
             else:
                 return f"{{ uint64_t tmp; memcpy(&tmp, &ctx->fpr[{frs}], 8); vm_write64({ea}, tmp); }}"
 
@@ -1814,8 +1943,8 @@ class PPULifter:
                 # store, corrupting the double (breaks fctidz+stfd+ld float->GPR
                 # idioms and any stored double). [ps3recomp fork JonathanDC64 eb5451b3]
                 if mn in ("stfs", "stfsu"):
-                    line = (f"{{ float ftmp = (float)ctx->fpr[{frs}]; uint32_t tmp; "
-                            f"memcpy(&tmp, &ftmp, 4); vm_write32(ctx->gpr[{base}] + {disp}, tmp); }}")
+                    line = (f"{{ uint32_t tmp = ppu_stfs_bits(ctx->fpr[{frs}]); "
+                            f"vm_write32(ctx->gpr[{base}] + {disp}, tmp); }}")
                 else:
                     line = (f"{{ uint64_t tmp; memcpy(&tmp, &ctx->fpr[{frs}], 8); "
                             f"vm_write64(ctx->gpr[{base}] + {disp}, tmp); }}")
@@ -1877,10 +2006,9 @@ class PPULifter:
         if mn_base in fma_map:
             frd, fra, frc, frb = _reg_idx(ops[0]), _reg_idx(ops[1]), _reg_idx(ops[2]), _reg_idx(ops[3])
             neg_b, neg_res = fma_map[mn_base]
-            expr = (f"ppu_fmadd_core(ctx->fpr[{fra}], ctx->fpr[{frc}], "
+            core = "ppu_fmadds_core" if mn_base.endswith("s") else "ppu_fmadd_core"
+            expr = (f"{core}(ctx->fpr[{fra}], ctx->fpr[{frc}], "
                     f"ctx->fpr[{frb}], {neg_b}, {neg_res})")
-            if mn_base.endswith("s"):
-                expr = f"ppu_fp_single({expr})"
             return f"ctx->fpr[{frd}] = {expr};"
 
         if mn_base in ("frsp",):
@@ -1922,15 +2050,15 @@ class PPULifter:
             frd = _reg_idx(ops[0])
             frb = _reg_idx(ops[1])
             if mn_base.endswith("s"):
-                return f"ctx->fpr[{frd}] = (double)(float)sqrt(ctx->fpr[{frb}]);"
-            return f"ctx->fpr[{frd}] = sqrt(ctx->fpr[{frb}]);"
+                return f"ctx->fpr[{frd}] = ppu_fsqrts(ctx->fpr[{frb}]);"
+            return f"ctx->fpr[{frd}] = ppu_fsqrt(ctx->fpr[{frb}]);"
 
         if mn_base in ("frsqrte", "frsqrtes"):
             frd = _reg_idx(ops[0])
             frb = _reg_idx(ops[1])
             if mn_base == "frsqrtes":
-                return f"ctx->fpr[{frd}] = (double)(float)(1.0 / sqrt(ctx->fpr[{frb}]));"
-            return f"ctx->fpr[{frd}] = 1.0 / sqrt(ctx->fpr[{frb}]);"
+                return f"ctx->fpr[{frd}] = ppu_fp_single(ppu_frsqrte(ctx->fpr[{frb}]));"
+            return f"ctx->fpr[{frd}] = ppu_frsqrte(ctx->fpr[{frb}]);"
 
         if mn_base in ("fre", "fres"):
             frd = _reg_idx(ops[0])

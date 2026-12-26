@@ -75,6 +75,7 @@ retail table. Each entry holds the `address`, the word of the ELF (`expect`), th
 holds a different word at the address, so a table cannot patch a wrong build.
 The lifted tree holds the comment `/* patch <name>: was 0x........ */` before
 each patched statement. `--no-patches` lifts the ELF words as they are.
+
 An entry can also name its instructions for the check: `was` is the
 instruction of `expect` and `now` is the instruction of `word`, in the text of
 capstone.
@@ -118,11 +119,13 @@ The main timer gets its time mode from three time modes of the game:
 | 3 | 0x46E018 | 0x400400 | `func_0046DFE4` (`Config::Config`), time mode at `Config + 0x08` | step mode 0 to 1 | Menu and vehicle preview timer: the frame time is measured |
 | 4 | 0x46E064 | 0x40044C | `func_0046DFE4` (`Config::Config`), time mode at `Config + 0x30` | step mode 0 to 1 | `Config::GoAsync` transition timer: the frame time is measured |
 
-`HavokUpdate` runs `ceil(frame time x 59)` physics substeps for each frame
-and divides the frame time by that count, so one substep is at most 16.95 ms.
-A frame over 50.8 ms gets 3 substeps of 1/59 s. The table does not change
-this logic: at 30 FPS the game runs 2 substeps of 16.7 ms for each frame, the
-step of the console.
+`HavokUpdate` (`0x4F0BF0`) runs one `HavokSystem::Update(frame time)` call for
+each frame. The data byte `forceOneIteration` (`0x10066028`) is 1 in the ELF,
+and no code writes it. The loop with `ceil(frame time x 59)` substeps is in
+the function and is not reached. The table does not change this logic: at
+30 FPS the game runs one Havok step of 33.3 ms and two vehicle half steps for
+each frame. See
+[Vehicle Step Rate and the Frame Time](research/VEHICLE_STEP_RATE.md).
 
 Limits of the four entries:
 
@@ -222,6 +225,51 @@ Additional scripts accept explicit inputs/outputs; inspect `--help`:
 - `scripts/analysis/audit_ms1_asset_names.py`: requires `--ra-tool`, `--index`, `--elf`; optional `--dat`, `--cnk`, `--extract`, `--out-dir` for explicit read-only extraction.
 
 Guest inputs/output belong in ignored folders. Debug and retail modules are not interchangeable. Firmware/PM/DSP extraction is not yet one automated pipeline: the archived private recipes and [translation evidence](research/TRANSLATION.md) provide context, not a clean-clone completeness claim.
+
+### Lift manifest
+
+Each generation step writes `lift.json` into its tree. It records the
+SHA-256 of the stage inputs, the patch table (PPU), the ELF, the game commit
+and the time.
+
+The PPU input hash covers `ppu_lifter.py`, `ppu_disasm.py`, `elf_parser.py`,
+`ppu_loader.py` and `scripts/analysis/debug_elf_functions.py`.
+The SPU input hash covers `spu_lifter.py`, `spu_disasm.py`,
+`find_spu_functions.py`, `elf_parser.py`, `build_spu_workloads.py`,
+`lift_jobmods.py`, `wrap_spu_elf.py`, `extract_spu_images.py`,
+`scripts/spu/extract_ms1_named.py`, `scripts/spu/lift_ms1_jobmods.py`,
+`scripts/spu/jobmod_meta.json` and `scripts/spu/jobmod_extra_funcs.json`.
+Tool names without a path are under `vendor/ps3recomp/tools`.
+Both stages also hash `scripts/project.py`, which sets generation arguments.
+`STAGE_FILES` in `scripts/lift_manifest.py` lists these inputs.
+
+`build` reads the manifest of the PPU and the SPU tree before the compile. It
+warns once per tree when a manifest is absent and continues. This keeps
+existing unstamped trees usable. `--require-lift-manifest` makes an absent
+manifest fatal, even with `--allow-stale-lift`.
+An existing manifest stops the build when its input hash differs from this
+checkout, or when the PPU patch table differs from the table that
+`generate --stage ppu` would apply now. The message names both input hashes
+and the changed files. `--allow-stale-lift` permits a stale manifest for a
+trial tree or a `--no-patches` lift. The build identity records both tree
+manifests and the gate options in `lift`. An unstamped tree records `null`.
+
+A tree from before the manifest gets one without a new tree:
+
+```powershell
+python scripts/project.py generate --stage ppu --stamp-existing
+```
+
+This lifts into `temp/lift-stamp-<stage>-<time>/` and compares every file with
+the existing tree. When all are equal it writes `lift.json` into the existing
+tree; otherwise it names the files that differ and writes nothing. The
+comparison lift stays in `temp/`.
+
+`python scripts/check_lift_manifest.py` proves the gate without the game.
+It checks changed lifter and metadata inputs, changed patch tables, and
+byte comparisons for `--stamp-existing`. Its build cases replace CMake.
+They check default warnings, required manifests, stale manifests and the
+explicit stale-manifest override.
 
 ## Build
 
@@ -331,6 +379,15 @@ is the base arm of the default build in one executable. See
 `python scripts/check_frame_time.py` checks the step mode of the main game
 timer, the countdown, the five words, the three 1/30 s words, the accelerator
 ramp and the T1 log.
+
+The vehicle step observers are off by default: `python scripts/project.py
+build --vehicle-step-log` binds six lifted functions to
+`src/motorstorm/vehicle_step_log.cpp`. The build sets
+`PORT_VEHICLE_STEP_LOG=ON` only for the verified production ELF. Build
+identity records the flag `vehicle_step_log`. See
+[Vehicle step log](OPERATIONS.md#vehicle-step-log).
+`python scripts/check_vehicle_step_log.py` checks the registration, the hook
+and the identity of the six lifted bodies.
 
 `python scripts/check_death_cam.py` checks the switch that keeps the time rate
 of TimeMode A at 1.0 and the `[dc]` log of the death cam.

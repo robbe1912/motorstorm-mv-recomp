@@ -13,25 +13,20 @@
    replay of the dumped jobs entered is marked in its comment. */
 #include "particle_kernel.h"
 #include "spu_helpers.h"
-#include <string.h>
 
 enum { PK_BAIL = 0, PK_RETURNED = 1 };
 typedef int pk_status;
 typedef pk_status (*pk_fn)(MotorstormParticleState*);
 
 /* The fast path of spu_ls_read128 and spu_ls_write128. The native entry runs the kernel only when
-   the probe gate of the local store is off. A store keeps a copy of each 4 KB page of the local
-   store before the kernel changes it. A stop puts back the state of the entry. */
+   the probe gate of the local store is off. The kernel changes the local store in place. It
+   keeps no copy of it: a stopped run stays in the local store, and the lifted code goes on at
+   the stop (resume, PK_CALL, motorstorm_particle_kernel). */
 static inline u128 pk_read(MotorstormParticleState* s, uint32_t lsa) {
     return spu_ls_load16(s->ls + (lsa & 0x3ffffu & ~0xfu));
 }
 static inline void pk_write(MotorstormParticleState* s, uint32_t lsa, u128 v) {
-    const uint32_t offset = lsa & 0x3ffffu & ~0xfu;
-    if (s->saved && !(s->dirty & (1ull << (offset >> 12)))) {
-        s->dirty |= 1ull << (offset >> 12);
-        memcpy(s->saved + (offset & ~0xfffu), s->ls + (offset & ~0xfffu), 0x1000u);
-    }
-    spu_ls_store16(s->ls + offset, v);
+    spu_ls_store16(s->ls + (lsa & 0x3ffffu & ~0xfu), v);
 }
 static pk_status pk_bail(MotorstormParticleState* s, uint32_t address) {
     s->bail_pc = address;
@@ -755,10 +750,11 @@ static pk_status pk_b_011048(MotorstormParticleState* s);
 #endif
 
 /* The lifted path tests for a waiting interrupt before each trampoline dispatch. The kernel
-   tests it at each jump target. */
+   tests it at each jump target. s->defer: lifted code left the state of an interrupt. The kernel
+   then stops at the next jump target too, and the lifted code ends the frame. */
 static inline pk_status pk_interrupt(MotorstormParticleState* s, uint32_t address) {
     const spu_context* ctx = s->ctx;
-    if (ctx && ctx->int_enable && (*(const volatile uint32_t*)&ctx->event_status & ctx->event_mask))
+    if (s->defer || (ctx && ctx->int_enable && (*(const volatile uint32_t*)&ctx->event_status & ctx->event_mask)))
         return pk_bail(s, address);
     return PK_RETURNED;
 }
@@ -766,9 +762,15 @@ static inline pk_status pk_interrupt(MotorstormParticleState* s, uint32_t addres
 /* One call. The callee comes back with the register of its return address in s->pc. The
    caller continues when the callee returned to the return address of the call. Any other
    return address continues there as an entry by address: the drain of the lifted path does
-   the same. */
+   the same.
+   A stop inside the callee comes back here as PK_BAIL: bail_pc is the address, each statement
+   before it is complete, and s->pc is not the return of the call. With a resume, the lifted code
+   runs from bail_pc to the return address of the call. That is the code that the call bracket of
+   the lifted path runs. The caller continues when the lifted code came back at the return
+   address. Without a resume, the stop goes up to the entry. */
 #define PK_CALL(call, ret) \
-    { const pk_status _r = (call); if (_r != PK_RETURNED) return _r; \
+    { const pk_status _r = (call); \
+      if (_r != PK_RETURNED && !(s->resume && s->resume(s, (ret)))) return _r; \
       if ((s->pc & 0x3ffffu) != (ret)) { s->pc &= 0x3ffffu; PK_TAIL return pk_enter(s); } }
 
 /* LS 0x04030, lifted function, entered in the lifted replay of the dumped jobs */
@@ -21697,11 +21699,13 @@ static pk_status pk_enter(MotorstormParticleState* s) {
 
 /* Returns 1: the code returned to the return address that word 0 of r0 held at the entry.
    s->gpr, s->ls and s->pc hold the state of the return. Returns 0: the kernel stopped before
-   that. bail_pc is the address that it could not take. entry is the local store address of a
-   ported function head. */
+   that. bail_pc is the address that it could not take. Each statement before it is complete.
+   s->gpr and s->ls hold the state at the address. With a resume, the stop is in the entry
+   function (PK_CALL). The caller goes on in the lifted code there. entry is the local store
+   address of a ported function head. */
 int motorstorm_particle_kernel(MotorstormParticleState* s, uint32_t entry) {
     s->bail_pc = 0;
-    s->dirty = 0;
+    s->defer = 0;
     s->ret = s->gpr[0]._u32[0] & 0x3ffffu;
     s->pc = entry & 0x3ffffu;
     const pk_status r = pk_enter(s);

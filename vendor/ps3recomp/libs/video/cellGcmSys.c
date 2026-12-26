@@ -187,6 +187,10 @@ static void flip_lat_edge(u64* edge, u64 now)
  * GCM_FLIP_LIMIT_FPS=<N>  turns both on and holds the present of a frame
  *                        that came early to 1 / N s a frame (see
  *                        cellGcm_flip_limit_fps).
+ * GCM_FLIP_MIN_INTERVAL_US=<us>  with GCM_FLIP_AT_TAKE, the shortest gap
+ *                        between two completions at the take (default one
+ *                        vblank period; 0 lifts the cap at the take, see
+ *                        gcm_flip_min_interval_ns).
  *
  * Generations tie a present to the wait it completes: each new wait
  * (ResetFlipStatus, or a flip request that sets WAITING) opens a generation,
@@ -1108,6 +1112,32 @@ void cellGcmTickFlip(void)
  * frame clock has taken a frame for present. Returns 1 when it completed the
  * current flip. */
 #define GCM_VBLANK_PERIOD_NS 16683333ull   /* 59.94 Hz */
+/* GCM_FLIP_MIN_INTERVAL_US=<us>: the shortest gap between two completions at
+ * the take, a decimal 0..100000. Unset or empty keeps one vblank period
+ * (16683 us). 0 completes each taken frame at once: the take no longer waits
+ * for the 59.94 Hz cap, and the beat still completes a flip that is never
+ * taken. A value that is not a decimal in range keeps the period. Read once. */
+static u64 gcm_flip_min_interval_ns(void)
+{
+    static _Atomic long long cached = -1;
+    long long ns = atomic_load_explicit(&cached, memory_order_acquire);
+    if (ns >= 0) return (u64)ns;
+    ns = (long long)GCM_VBLANK_PERIOD_NS;
+    const char* value = rsx_env_once("GCM_FLIP_MIN_INTERVAL_US");
+    if (value && *value) {
+        unsigned long us = 0;
+        const char* p = value;
+        while (*p >= '0' && *p <= '9' && us <= 100000ul) us = us * 10 + (unsigned long)(*p++ - '0');
+        if (p == value || *p || us > 100000ul) {
+            fprintf(stderr, "[cellGcmSys] GCM_FLIP_MIN_INTERVAL_US must be a decimal 0..100000, got '%s'; the vblank period stays\n", value);
+        } else {
+            ns = (long long)us * 1000ll;
+            fprintf(stderr, "[cellGcmSys] GCM_FLIP_MIN_INTERVAL_US=%lu: taken frames complete at least %lu us apart\n", us, us);
+        }
+    }
+    atomic_store_explicit(&cached, ns, memory_order_release);
+    return (u64)ns;
+}
 static int gcm_flip_complete_taken_locked(u64 min_interval_ns)
 {
     if (!gcm_flip_at_take()) return 0;
@@ -1630,7 +1660,7 @@ int cellGcm_take_flip_pending_synced(void)
     s_flip_present_gen = s_flip_drained_gen;
     ReleaseSRWLockExclusive(&s_flip_lock);
     cellGcm_flip_lat_present(0);
-    gcm_flip_complete_taken(GCM_VBLANK_PERIOD_NS);
+    gcm_flip_complete_taken(gcm_flip_min_interval_ns());
     return 1;
 }
 

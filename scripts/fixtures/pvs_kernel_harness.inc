@@ -87,7 +87,7 @@ struct Frame {
 /* A lifted block is dispatched in a job (not in a kernel pass): the state and the counters of the
    kernel so far. The adapter is on. */
 inline void step(const spu_context& c, uint32_t a) {
-    uint64_t l[7];
+    uint64_t l[2 + MOTORSTORM_PVS_STOP_COUNT];
     motorstorm_pvs_leaf_counters(l);
     uint32_t bail = 0;
     const uint32_t exit = motorstorm_pvs_last_exit(&bail);

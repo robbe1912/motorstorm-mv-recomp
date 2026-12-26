@@ -125,6 +125,11 @@ class Worktree:
             self.reached.append(True)
             return self.cfg
 
+        # The authored trees are lifts of this checkout: stamp them so the lift gate (#424) passes.
+        import lift_manifest
+        for stage in ('ppu', 'spu'):
+            (self.cfg['generated'] / stage).mkdir(parents=True, exist_ok=True)
+            lift_manifest.write(self.cfg['generated'] / stage, lift_manifest.manifest(stage))
         with ExitStack() as stack:
             for name, value in (('ROOT', self.root), ('config', configuration),
                                 ('build_environment', lambda: {}), ('logged_run', boundary)):

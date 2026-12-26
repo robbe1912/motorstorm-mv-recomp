@@ -23,6 +23,7 @@ class Contract:
     matcher: str = ''
     windows: tuple = ()  # (ELF file offset, local-store offset, byte count)
     byte_observer: str = ''
+    companions: tuple = ()  # ((symbol, body_sha256), ...) verified in the same directory
 
 
 # Identities only: original/generated program bytes never belong in Git.
@@ -53,6 +54,30 @@ MENU_LANGUAGE = Contract(PRODUCTION.elf_sha256,
 HAVOK_THREADS = Contract(PRODUCTION.elf_sha256,
     '9a263a15562ae116cbd6d9c252383733477e82c9811a7f8b7f27bc74622e443e',
     'func_00A01220', 'game_original_init_multithreading', 'motorstorm_havok_threads')
+# Observers of the vehicle step rate (docs/research/VEHICLE_STEP_RATE.md).
+# Each wrapper counts one call and then runs the lifted function.
+# The lifted bodies of the tree build/generated/ppu5-mainlift-20261204.
+VEHICLE_STEP_HAVOK_UPDATE = Contract(PRODUCTION.elf_sha256,
+    '0568fc562eb761b591ad6dbd6a75bd6a495f8a8c3d0d7d4b71de4ebabd1ef2a5',
+    'func_004F0BF0', 'game_original_havok_update', 'motorstorm_observe_havok_update')
+VEHICLE_STEP_SYSTEM_UPDATE = Contract(PRODUCTION.elf_sha256,
+    '65f37d10d31738e52984aab5e4108e9cc43ea04671acb670795f4e06b1419dab',
+    'func_004F05D0', 'game_original_havok_system_update', 'motorstorm_observe_havok_system_update')
+VEHICLE_STEP_PRE_UPDATE = Contract(PRODUCTION.elf_sha256,
+    '2a3cad3dc9b47ffe723d6fa135f0f92b25a4f6af2a507c3360974a1afaa111d8',
+    'func_008A34BC', 'game_original_action_pre_update', 'motorstorm_observe_action_pre_update')
+VEHICLE_STEP_POST_POST_UPDATE = Contract(PRODUCTION.elf_sha256,
+    'f42db138711d9a27ff00d4218949ae9cb9fcfb9f1c6b613cb0c1f83d35d1bd27',
+    'func_008A3CEC', 'game_original_action_post_post_update', 'motorstorm_observe_action_post_post_update')
+VEHICLE_STEP_CAR_ACTION = Contract(PRODUCTION.elf_sha256,
+    '41f2f6cf9c93332e11fffb1f82b90524582ed27b32e93eb22175a0b23eb1f152',
+    'func_00655258', 'game_original_apply_car_action', 'motorstorm_observe_apply_car_action')
+VEHICLE_STEP_BIKE_ACTION = Contract(PRODUCTION.elf_sha256,
+    '8170e84c8028fc4ec03216e4595880dc9d5dc384048560caf36fa090eb875151',
+    'func_00655B2C', 'game_original_apply_bike_action', 'motorstorm_observe_apply_bike_action')
+VEHICLE_STEP_OBSERVERS = (VEHICLE_STEP_HAVOK_UPDATE, VEHICLE_STEP_SYSTEM_UPDATE,
+    VEHICLE_STEP_PRE_UPDATE, VEHICLE_STEP_POST_POST_UPDATE, VEHICLE_STEP_CAR_ACTION,
+    VEHICLE_STEP_BIKE_ACTION)
 # The lifted bodies of the tree build/generated/ppu5-mainlift-20261204.
 MEMCPY = Contract(PRODUCTION.elf_sha256,
     'f103e2525ff0bc09cb7580a02d3e2cd2525610deb81eacca5627a6eb74655f25',
@@ -61,17 +86,32 @@ MEMCPY = Contract(PRODUCTION.elf_sha256,
 FW_MEMCPY = Contract(PRODUCTION.elf_sha256,
     '82a55632dbbb03ea053a49c2fca299f31cfa7f332712ff12a5ff568208a1e894',
     'func_00C7C724', 'game_original_fw_memcpy', 'motorstorm_fw_memcpy')
+# Slice S2: renderer::Technique::BindAutoParams 0x7BC040 and its eight lifted
+# companion functions in units 003 and 006 (tree build/generated/ppu5-mainlift-20261204).
+BIND_AUTO = Contract(PRODUCTION.elf_sha256,
+    '203a15257df7bc7443579bc982db81a7ae062158da9554f641ee1e8a3b174590',
+    'func_007BC040', 'game_original_bind_auto', 'native_bind_auto',
+    companions=(
+        ('func_007BBB24', '685e709d92854eb8233556bdd2726ea262facb525805d7b4d351ada1e8ac1aa4'),
+        ('func_007BB774', 'c358bd75d86049df459827a7ec4207fa04be0fd3110575ca3f1b13fb70973833'),
+        ('func_007BADD4', 'eafd6ab60db8725f010c3bed820e2279fc56af3892d1bf73e42f1d605472f1cc'),
+        ('func_00C8DE50', '7ff25e26364776e850dfab1ca68a3592ec58b6ca8794ce65a1aded4d2fb5d64c'),
+        ('func_00C8E008', '46c00da085dfc71ae654ab429a6c71989a70b100c36e418f29a4fe3a535cad1e'),
+        ('func_00C7E1FC', '45c069f5cc5a91112d0beb49a76fe99d8bd71f945c549eb4c3922186417e5cc4'),
+        ('func_007B86AC', '66984d6b98cb24fa4a0d4a3a9dbf8c8fb55a606e614989625e7877bd4bdcf408'),
+        ('func_007B869C', 'cb4247a3a8d55cbb9099d94261b467f2b396c99bc211102046e41b2522509b21'),
+    ))
 # DT4 and DT5 of issue #341: the main game timer, the countdown and the 1/60 s UI
 # step use measured time.
 FRAME_COUNTDOWN = Contract(PRODUCTION.elf_sha256,
-    'e2454e8f4b4b2b7f9ff00474193212f87895a363c44a423ffa2581ecb3111bd9',
+    '54378b3d16dbea3295edb165dbd3359f02b592c6645e4109fa6ae9e61de047b2',
     'func_00390BD4', 'game_original_game_flow_update', 'motorstorm_countdown_time')
 FRAME_TIME = Contract(PRODUCTION.elf_sha256,
-    '566e49a0ddc80d11dc9b6e1517e456a8d4b2855a9535469a33aa61c2b57e0833',
+    'f8053fc18bfb9a8a0a86290504c1db792dad89a624878263bde18fd606544470',
     'func_00011238', 'game_original_application_processing', 'motorstorm_frame_time')
 # Direct lifted callers bypass registry-only observation.
 DEPTH_OBSERVER = Contract(PRODUCTION.elf_sha256,
-    'c1569b155b7ff33025877349e330a5a8c8b9c2adc0f62b946d2bcbd5408f6064',
+    '310998279275fac817eb1dd146513e5c2c56ec8f941398e32af8a5c6950feec1',
     'func_0029C684', 'game_original_deformation_depth', 'motorstorm_observe_deformation_depth',
     byte_observer='motorstorm_observe_depth_byte')
 VISIBILITY = Contract(PRODUCTION.elf_sha256,
@@ -146,6 +186,14 @@ PVS_JOB = Contract(PRODUCTION.elf_sha256,
     matcher='game_pvs_4030_code_matches',
     windows=((0xf76f80, 0x4000, 0x12580), (0xf89510, 0x16590, 0xb0)))
 
+# PPU vehicle batch submit (ProcessAllVehiclesSPU) and wait (WaitForCompletionSPU).
+VEHICLE_BATCH_PROCESS = Contract(PRODUCTION.elf_sha256,
+    '27d66d9119a1413bfab4f52c600f7224ccdd2dbfdc4cba43d9a23610e379407a',
+    'func_008A5F38', 'game_original_vehicle_batch_process', 'motorstorm_vehicle_batch_process')
+VEHICLE_BATCH_WAIT = Contract(PRODUCTION.elf_sha256,
+    'dec525c251b963b83de6bef5c31b095adc676759ee136f1ed68e16f908e2667d',
+    'func_008A5F78', 'game_original_vehicle_batch_wait', 'motorstorm_vehicle_batch_wait')
+
 
 def digest(path):
     hasher = hashlib.sha256()
@@ -155,9 +203,53 @@ def digest(path):
     return hasher.hexdigest()
 
 
+_SPACE = frozenset(b' \t\n\r\f\v')   # bytes \s
+
+
+def _word_at(source, start, end):
+    """The bytes \\b on both sides of source[start:end]."""
+    before = source[start-1:start]
+    after = source[end:end+1]
+    return not (before.isalnum() or before == b'_') and not (after.isalnum() or after == b'_')
+
+
+def _has_word(source, word):
+    """re.search(rb'\\b' + word + rb'\\b', source) for an identifier, found by a
+    literal search: a regex that starts with \\b scans every byte of the source."""
+    index = source.find(word)
+    while index >= 0:
+        if _word_at(source, index, index+len(word)):
+            return True
+        index = source.find(word, index+1)
+    return False
+
+
+def _definitions(source, symbol, context):
+    """re.finditer(pattern, source) for the definition pattern of definition().
+
+    A definition is `void`, whitespace, then the symbol, so each match starts
+    at the `void` just before one occurrence of the symbol. A literal search
+    for the symbol finds the candidates; the full pattern then matches at
+    that start exactly as re.finditer would (\\b sees the real previous byte).
+    Matches end at their `{` and cannot overlap."""
+    pattern = re.compile(rb'\bvoid\s+(?P<symbol>' + re.escape(symbol.encode()) + rb')\s*\(\s*'
+                         + re.escape(context.encode()) + rb'\s*\*\s*ctx\s*\)\s*\{')
+    name, matches = symbol.encode(), []
+    index = source.find(name)
+    while index >= 0:
+        start = index
+        while start > 0 and source[start-1] in _SPACE:
+            start -= 1
+        if start < index and source[start-4:start] == b'void':
+            match = pattern.match(source, start-4)
+            if match and match.start('symbol') == index:
+                matches.append(match)
+        index = source.find(name, index+1)
+    return matches
+
+
 def definition(source, symbol, context='ppu_context'):
-    pattern = rb'\bvoid\s+(?P<symbol>' + re.escape(symbol.encode()) + rb')\s*\(\s*' + re.escape(context.encode()) + rb'\s*\*\s*ctx\s*\)\s*\{'
-    matches = list(re.finditer(pattern, source))
+    matches = _definitions(source, symbol, context)
     if len(matches) != 1:
         raise ValueError(f'Expected one definition of {symbol}, found {len(matches)}')
     match = matches[0]
@@ -195,7 +287,7 @@ def transform(source, contract, windows=()):
     body = source[match.start():end].replace(b'\r\n', b'\n')
     if hashlib.sha256(body).hexdigest() != contract.body_sha256:
         raise ValueError('Reference body identity changed; verify it before binding')
-    if re.search(rb'\b' + contract.original.encode() + rb'\b', source):
+    if _has_word(source, contract.original.encode()):
         raise ValueError('Reference symbol already present')
     renamed_body = source[match.start():match.start('symbol')] + contract.original.encode() + source[match.end('symbol'):end]
     if contract.byte_observer:
@@ -216,7 +308,7 @@ def transform(source, contract, windows=()):
     if contract.matcher:
         if not re.fullmatch(r'[A-Za-z_]\w*', contract.matcher) or contract.context != 'spu_context':
             raise ValueError('Invalid local-store matcher')
-        if re.search(rb'\b' + contract.matcher.encode() + rb'\b', source):
+        if _has_word(source, contract.matcher.encode()):
             raise ValueError('Matcher symbol already present')
         guard = ['\n#include <string.h>\n', f'int {contract.matcher}(const spu_context* ctx) {{\n']
         conditions = ['ctx', 'ctx->ls']
@@ -273,8 +365,9 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
     if any(elf_sha != c.elf_sha256 for c in selected):
         raise ValueError('Unsupported original ELF identity for native game binding')
     known = tuple(known_contracts) if known_contracts is not None else (
-        (PRODUCTION, JOB_WAIT, VISIBILITY, VISIBILITY_BATCH, PCM_CUBIC, PARTICLE_RANDOM, PARTICLE_RANDOM_INIT, PARTICLE_COLLISION, VEHICLE_UPDATE,
-         PARTICLE_KERNEL, PVS_JOB, DEPTH_OBSERVER, QUEUE_RESET, QUEUE_RESET_MULTI, QUEUE_INIT, QUEUE_ADD_JOB, FRAME_COUNTDOWN, FRAME_TIME, MENU_VIDEO, MEMCPY, FW_MEMCPY, MENU_LANGUAGE, HAVOK_THREADS) if elf_sha == PRODUCTION.elf_sha256 else selected)
+        (*VEHICLE_STEP_OBSERVERS, PRODUCTION, JOB_WAIT, VISIBILITY, VISIBILITY_BATCH, PCM_CUBIC, PARTICLE_RANDOM, PARTICLE_RANDOM_INIT, PARTICLE_COLLISION, VEHICLE_UPDATE,
+         PARTICLE_KERNEL, PVS_JOB, DEPTH_OBSERVER, QUEUE_RESET, QUEUE_RESET_MULTI, QUEUE_INIT, QUEUE_ADD_JOB, FRAME_COUNTDOWN, FRAME_TIME, BIND_AUTO, MENU_VIDEO, MEMCPY, FW_MEMCPY, MENU_LANGUAGE, HAVOK_THREADS)
+        + (VEHICLE_BATCH_PROCESS, VEHICLE_BATCH_WAIT) if elf_sha == PRODUCTION.elf_sha256 else selected)
     # Older observer copies used the same verified body without byte tracing.
     # Admit only that exact legacy recipe when enabling/disabling this feature.
     known = tuple(dict.fromkeys((*known, *selected,
@@ -295,19 +388,50 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
                     files[relative] = digest(path)
     if not files or not (generated/'ppu/ppu_recomp.h').is_file():
         raise ValueError('Expected the selected generated tree with ppu/ppu_recomp.h')
+    companion_targets = {(Path(entry.directory), entry.context, symbol)
+                         for entry in known for symbol, _ in entry.companions}
+    for _, _, symbol in companion_targets:
+        if not re.fullmatch(r'[A-Za-z_]\w*', symbol):
+            raise ValueError('Invalid companion symbol')
     definitions = {}
+    companion_hashes = {}
     for relative in files:
         if relative.parent in directories and relative.suffix in {'.c', '.cpp'}:
             source = (source_root(roots, relative)/relative).read_bytes()
             for entry in known:
-                if relative.parent == Path(entry.directory) and re.search(rb'\bvoid\s+' + entry.symbol.encode() + rb'\s*\(\s*' + re.escape(entry.context.encode()) + rb'\s*\*\s*ctx\s*\)\s*\{', source):
+                if relative.parent == Path(entry.directory) and _definitions(source, entry.symbol, entry.context):
                     definitions.setdefault(entry, []).append((relative, source))
+            for directory, context, symbol in companion_targets:
+                if relative.parent == directory and re.search(rb'\bvoid\s+' + symbol.encode() + rb'\s*\(\s*' + re.escape(context.encode()) + rb'\s*\*\s*ctx\s*\)\s*\{', source):
+                    try:
+                        match, end = definition(source, symbol, context)
+                        body_sha = hashlib.sha256(source[match.start():end].replace(b'\r\n', b'\n')).hexdigest()
+                    except ValueError as error:
+                        body_sha = error
+                    companion_hashes.setdefault((directory, context, symbol), []).append((relative, body_sha))
     changes, allowed, bindings, grouped = {}, {}, [], {}
     for entry in known:
         candidates = definitions.get(entry, [])
         if len(candidates) != 1:
             if entry in selected:
                 raise ValueError('Expected exactly one defining generated translation unit')
+            continue
+        companion_error = None
+        for symbol, expected_sha in entry.companions:
+            found = companion_hashes.get((Path(entry.directory), entry.context, symbol), [])
+            if len(found) != 1:
+                companion_error = ValueError(f'Expected exactly one defining generated translation unit for companion {symbol}')
+                break
+            _, actual_sha = found[0]
+            if isinstance(actual_sha, ValueError):
+                companion_error = actual_sha
+                break
+            if actual_sha != expected_sha:
+                companion_error = ValueError(f'Companion body identity changed for {symbol}; verify it before binding')
+                break
+        if companion_error is not None:
+            if entry in selected:
+                raise companion_error
             continue
         relative, source = candidates[0]
         try:
@@ -345,6 +469,10 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
                         copied_tu_sha256=sha, context=entry.context)
                     if entry.byte_observer:
                         binding['byte_observer'] = entry.byte_observer
+                    if entry.companions:
+                        binding['companions'] = [
+                            {'symbol': symbol, 'body_sha256': body_sha}
+                            for symbol, body_sha in entry.companions]
                     bindings.append(binding)
     order = {entry.symbol: index for index, entry in enumerate(selected)}
     bindings.sort(key=lambda binding: order[binding['symbol']])
@@ -404,6 +532,8 @@ def main():
                         help='Bind the measured game step, race countdown and UI step')
     parser.add_argument('--havok-threads', action='store_true')
     parser.add_argument('--native-memory-copy', action='store_true')
+    parser.add_argument('--native-bind-auto', action='store_true',
+                        help='Bind the native renderer::Technique::BindAutoParams')
     parser.add_argument('--queue-call-observation', action='store_true',
                         help='Observe verified queue reset/init/publication calls')
     parser.add_argument('--job-trace', action='store_true',
@@ -414,10 +544,14 @@ def main():
                         help='Bind the verified particle-box collision loop of SPU image 213')
     parser.add_argument('--native-vehicle-update', action='store_true',
                         help='Bind the verified vehicle update of SPU image 219')
+    parser.add_argument('--native-vehicle-batch', action='store_true',
+                        help='Bind the PPU vehicle batch process/wait hooks and SPU vehicle template capture')
     parser.add_argument('--native-particle-kernel', action='store_true',
                         help='Bind the verified native particle command kernel of SPU image 213')
     parser.add_argument('--native-pvs', action='store_true',
                         help='Bind the native kernel of the PVS job main of SPU image 210')
+    parser.add_argument('--vehicle-step-log', action='store_true',
+                        help='Bind the vehicle step rate observers of the [vstep] log')
     parser.add_argument('--spu-generated', type=Path,
                         help='Second generated tree that holds the lifted SPU images')
     args = parser.parse_args()
@@ -428,8 +562,12 @@ def main():
         selected.extend((FRAME_COUNTDOWN, FRAME_TIME))
     if args.havok_threads:
         selected.append(HAVOK_THREADS)
+    if args.vehicle_step_log:
+        selected.extend(VEHICLE_STEP_OBSERVERS)
     if args.native_memory_copy:
         selected.extend((MEMCPY, FW_MEMCPY))
+    if args.native_bind_auto:
+        selected.append(BIND_AUTO)
     if args.depth_observer:
         selected.append(DEPTH_OBSERVER)
     if args.queue_call_observation:
@@ -442,6 +580,10 @@ def main():
         selected.append(PARTICLE_COLLISION)
     if args.native_vehicle_update:
         selected.append(VEHICLE_UPDATE)
+    if args.native_vehicle_batch:
+        selected.extend((VEHICLE_BATCH_PROCESS, VEHICLE_BATCH_WAIT))
+        if VEHICLE_UPDATE not in selected:
+            selected.append(VEHICLE_UPDATE)
     if args.native_particle_kernel:
         selected.append(PARTICLE_KERNEL)
     if args.native_pvs:

@@ -343,6 +343,54 @@ static void test_page_crossing_freq_and_indexed(void)
     }
 }
 
+/* Divide and modulo streams at each start in a period, over more than one tile, with a constant slot
+ * between them. Each value must equal the one of the reference fetch. */
+static void test_frequency_runs(void)
+{
+    static const u32 freqs[] = { 1u, 2u, 3u, 4u, 5u, 7u, 16u, 31u, 32u, 33u, 36u, 64u, 100u, 1000u };
+    static const u32 firsts[] = { 0u, 1u, 2u, 31u, 32u, 35u, 63u, 99u, 100u, 999u, 4097u, 0xFFFFFFFFu - 99u, 0xFFFFFFFFu - 40u };
+    static const u32 counts[] = { 1u, 2u, 31u, 32u, 33u, 96u, 100u };
+    static const u32 offsets[] = { 0x000200u, 0x80000000u | 0x0FFF00u, 0x0FFFF0u };
+    rsx_state st;
+    for (u32 i = 0; i < GUEST_BYTES; ++i)
+        s_guest[i] = (u8)((i * 151u + (i >> 11) * 29u + (i >> 20) * 71u) & 0xFFu);
+    const u8 layout[5] = { 1, 4, 6, 9, 12 };
+    for (u32 type = 1u; type <= 7u; ++type)
+    for (u32 fi = 0; fi < sizeof freqs / sizeof *freqs; ++fi)
+    for (u32 oi = 0; oi < sizeof offsets / sizeof *offsets; ++oi) {
+        memset(&st, 0, sizeof st);
+        init_const_regs(&st);
+        for (u32 k = 0; k < 4u; ++k) {
+            const u32 a = layout[k == 2u ? 4u : k];
+            st.vertex_attribs[a].enabled = 1;
+            st.vertex_attribs[a].offset = offsets[oi] + k * 4u;
+            st.vertex_attribs[a].stride = 12u + 4u * k;
+            st.vertex_attribs[a].size = 1u + (k + type) % 4u;
+            st.vertex_attribs[a].type = type;
+            st.vertex_attribs[a].frequency = k == 3u ? 0u : freqs[fi];
+        }
+        st.frequency_divider_op = 1u << layout[1];
+        rsx_vertex_fetch_plan plan;
+        rsx_vertex_fetch_plan_init(&plan, &st, layout, 5u);
+        for (u32 si = 0; si < sizeof firsts / sizeof *firsts; ++si)
+        for (u32 ci = 0; ci < sizeof counts / sizeof *counts; ++ci)
+        for (int form = 0; form < 4; ++form) {   /* bit 0: staged; bit 1: by index */
+            RSX_VPLAN_ALIGN16 rsx_vertex_value out[100 * 5];
+            u32 index[100];
+            for (u32 v = 0; v < counts[ci]; ++v) index[v] = firsts[si] + v;
+            memset(out, 0x5A, sizeof out);
+            if (form & 2) rsx_fetch_vertex_plan_indices(&plan, index, counts[ci], 5u, out, form & 1);
+            else rsx_fetch_vertex_plan_range(&plan, firsts[si], counts[ci], 5u, out, form & 1);
+            for (u32 v = 0; v < counts[ci]; ++v)
+                for (u32 k = 0; k < 5u; ++k) {
+                    float ref[4];
+                    rsx_fetch_attrib(&st, layout[k], firsts[si] + v, ref);
+                    check_vec4("frequency-run", v, (type << 16) | (freqs[fi] << 4) | k, out[v * 5u + k].v, ref);
+                }
+        }
+    }
+}
+
 int main(void)
 {
     if (!rsx_vplan_sse41()) {
@@ -354,6 +402,7 @@ int main(void)
     test_exhaustive_f16();
     test_f32_and_cmp();
     test_page_crossing_freq_and_indexed();
+    test_frequency_runs();
     printf("PASS rsx_vertex_simd (sse41=%d f16c=%d)\n", rsx_vplan_sse41(), rsx_vplan_f16c());
     return 0;
 }
@@ -378,6 +427,17 @@ MUTANTS = [
     ('page-cross-unchecked',
      'if (!slot_freq && no_wrap && d_last < (u64)s->page_room && d_last >= d0) {',
      'if (!slot_freq && no_wrap && (d_last >= d0 || d_last < (u64)s->page_room)) {'),
+    ('range-constants-once-without-staging', 'first + pos, n, layout_count, work,\n                                                   !use_stream || pos == 0);', 'first + pos, n, layout_count, work, pos == 0);'),
+    ('range-constants-never-written', 'first + pos, n, layout_count, work,\n                                                   !use_stream || pos == 0);', 'first + pos, n, layout_count, work, 0);'),
+    ('index-constants-once-without-staging', 'indices + pos, n, layout_count, work,\n                                                 !use_stream || pos == 0);', 'indices + pos, n, layout_count, work, pos == 0);'),
+    ('index-constants-never-written', 'indices + pos, n, layout_count, work,\n                                                 !use_stream || pos == 0);', 'indices + pos, n, layout_count, work, 0);'),
+    ('divide-full-first-run', 'u32 left = f - first % f;', 'u32 left = f;'),
+    ('divide-run-too-short', '        left = f;\n', '        left = f - 1u ? f - 1u : 1u;\n'),
+    ('divide-page-unchecked', 'ptrs[n] = (d < s->page_room)', 'ptrs[n] = (d < s->page_room + 0x100000u)'),
+    ('modulo-restart-dropped', 'if (++ei == f) ei = 0;', '++ei;'),
+    ('modulo-linear-over-restart', 'if (ei + (u64)tile_n <= f && ', 'if ('),
+    ('modulo-linear-page-unchecked', ' && ((u64)ei + tile_n - 1u) * stride < s->page_room) {', ') {'),
+    ('index-wrap-unchecked', '} else if (slot_freq && no_wrap) {', '} else if (slot_freq) {'),
 ]
 
 

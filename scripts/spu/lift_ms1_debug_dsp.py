@@ -132,7 +132,12 @@ MODULES = [
          probe_entries=(0x4B0, 0x888, 0x90, 0x3C0)),
     dict(name="mstream_dsp_dbg_reverb", base=0x2FD00,
          load=0x2FD80, fsz=0x2180, entry=0xA0,
-         extras=(), probe_entries=(0xA0,)),
+         # the three module offsets of the image 1 indirect calls into the
+         # staged region; the link values (0x3C50 / 0x3E98 / 0x43D0) name the
+         # image 1 call site, not the callee: 0x3C50 and 0x43D0 also serve the
+         # compressor at +0x4B0 and +0x888. Each offset is a function seed and
+         # gets one per-base probe, as the compressor entries do.
+         extras=(0x90, 0xA0, 0x310), probe_entries=(0xA0, 0x90, 0x310)),
     dict(name="mstream_dsp_dbg_race", base=0x2EF80,
          load=0x2F000, fsz=0x740, entry=0x90,
          # 0x2F078 is the process call and 0x2F010 the descriptor init;

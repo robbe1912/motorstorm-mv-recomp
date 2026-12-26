@@ -1,4 +1,4 @@
-"""Read-only Win32 readiness check for the owned D3D12 game window."""
+"""Win32 readiness check and minimize call for the owned D3D12 game window."""
 import ctypes
 from ctypes import wintypes
 
@@ -46,3 +46,29 @@ def visible_native_window(pid):
     if len(found) > 1:
         raise RuntimeError('Multiple owned game windows; cannot identify readiness')
     return found[0] if found else None
+
+
+def minimize_owned_window(state):
+    """Minimize the owned game window without activation. `state` is a window that
+    visible_native_window returned. The owner and the class of the window are read again,
+    so the call does not reach a window of another process or of another class."""
+    user = ctypes.WinDLL('user32', use_last_error=True)
+    user.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    user.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    user.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+    hwnd = state['hwnd']
+    owner = wintypes.DWORD()
+    user.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+    name = ctypes.create_unicode_buffer(256)
+    user.GetClassNameW(hwnd, name, len(name))
+    if owner.value != state['pid'] or name.value != 'ps3recomp_d3d12':
+        raise RuntimeError('Window %d is not the owned game window; it is not minimized' % hwnd)
+    user.ShowWindow(hwnd, 7)  # SW_SHOWMINNOACTIVE
+
+
+def native_window_state(hwnd):
+    """The visibility and the minimized state of one known window handle."""
+    user = ctypes.WinDLL('user32', use_last_error=True)
+    user.IsWindowVisible.argtypes = [wintypes.HWND]
+    user.IsIconic.argtypes = [wintypes.HWND]
+    return dict(visible=bool(user.IsWindowVisible(hwnd)), minimized=bool(user.IsIconic(hwnd)))

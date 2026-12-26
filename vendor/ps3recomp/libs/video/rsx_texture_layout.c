@@ -318,7 +318,36 @@ int rsx_texture_decode_volume(void* dst, u32 dst_pitch, u32 dst_slice_pitch,
                               const u8* src, u32 w, u32 h, u32 d,
                               const rsx_tex_layout* tl, int argb_as_rgba)
 {
-    if (!dst || !src || !tl || !w || !h || !d || tl->compressed) return -1;
+    if (!dst || !src || !tl || !w || !h || !d) return -1;
+    if (tl->compressed) {
+        /* Block-compressed (DXT1/23/45) volume, written out slice by slice in
+         * plain S3TC block-row order. With power-of-two width and height the
+         * RSX stores it in NVIDIA's VTC layout (NV_texture_compression_vtc):
+         * slices go in groups of four, and within a group the four slices'
+         * blocks at one block position follow each other. The d % 4 slices
+         * left over form a last, narrower group interleaved the same way (the
+         * spec's prose; sp00nznet/ps3recomp#585 reads it the same way). Any
+         * other size is stored slice after slice. */
+        if (!tl->block_bytes || !tl->row_bytes || tl->row_bytes % tl->block_bytes) return -1;
+        const u32 bb = tl->block_bytes, per_row = tl->row_bytes / tl->block_bytes;
+        const u32 blocks = per_row * tl->rows;
+        const int vtc = !(w & (w - 1u)) && !(h & (h - 1u));
+        for (u32 z = 0; z < d; z++) {
+            u8* dslice = (u8*)dst + (size_t)z * dst_slice_pitch;
+            if (!vtc) {
+                const u8* s = src + (size_t)z * tl->face_bytes;
+                for (u32 r = 0; r < tl->rows; r++)
+                    memcpy(dslice + (size_t)r * dst_pitch, s + (size_t)r * tl->row_bytes, tl->row_bytes);
+                continue;
+            }
+            const u32 group = z & ~3u, layers = (d - group < 4u) ? d - group : 4u;
+            const u8* g = src + (size_t)group * blocks * bb;
+            for (u32 i = 0; i < blocks; i++)
+                memcpy(dslice + (size_t)(i / per_row) * dst_pitch + (size_t)(i % per_row) * bb,
+                       g + ((size_t)i * layers + (z & 3u)) * bb, bb);
+        }
+        return 0;
+    }
     /* A Morton volume interleaves whole power-of-two axes; an NPOT depth would
      * leave gaps that read past the w*h*d source span. */
     if (tl->swizzled && (d & (d - 1u))) return -1;

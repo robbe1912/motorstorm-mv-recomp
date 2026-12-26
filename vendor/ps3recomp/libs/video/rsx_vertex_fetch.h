@@ -914,13 +914,75 @@ rsx_vplan_decode_slot_sse41(const rsx_vertex_fetch_plan* plan,
 
 #undef RSX_VPLAN_SLOT_LOOP
 
+/* A frequency divider keeps one element for `frequency` vertices: decode each
+ * element once and copy it. The caller checked that no index wraps. */
+static RSX_VPLAN_NOINLINE __attribute__((target("sse4.1"))) void
+rsx_vplan_divide_slot_sse41(const rsx_vertex_fetch_plan* plan,
+                            const rsx_vertex_fetch_plan_slot* s,
+                            u32 first, u32 tile_n, u32 layout_count,
+                            rsx_vertex_value* tile)
+{
+    const u32 f = s->frequency;
+    const u8* ptrs[32];
+    u8 run[32];
+    u32 n = 0;
+    u32 ei = first / f;
+    u32 left = f - first % f;
+    for (u32 v = 0; v < tile_n; ++n, ++ei) {
+        const u32 take = left < tile_n - v ? left : tile_n - v;
+        const u32 d = ei * s->stride;
+        ptrs[n] = (d < s->page_room)
+            ? (s->base_ptr + d)
+            : (vm_base + cellGcmResolveLocated(s->location, s->offset + d));
+        run[n] = (u8)take;
+        v += take;
+        left = f;
+    }
+    RSX_VPLAN_ALIGN16 rsx_vertex_value one[32 + 16];
+    rsx_vplan_decode_slot_sse41(plan, s, NULL, ptrs, n, 1u, one);
+    rsx_vertex_value* d = tile + s->dst_slot;
+    for (u32 i = 0; i < n; ++i) {
+        const __m128i c = _mm_loadu_si128((const __m128i*)one[s->dst_slot + i].v);
+        for (u32 k = run[i]; k; --k, d += layout_count)
+            _mm_storeu_si128((__m128i*)d->v, c);
+    }
+}
+
+/* A modulo stream starts again after `frequency` elements. Between two starts
+ * it is an ordinary linear stream. The caller checked that no index wraps. */
+static RSX_VPLAN_NOINLINE __attribute__((target("sse4.1"))) void
+rsx_vplan_modulo_slot_sse41(const rsx_vertex_fetch_plan* plan,
+                            const rsx_vertex_fetch_plan_slot* s,
+                            u32 first, u32 tile_n, u32 layout_count,
+                            rsx_vertex_value* tile)
+{
+    const u32 f = s->frequency;
+    const u32 stride = s->stride;
+    u32 ei = first % f;
+    if (ei + (u64)tile_n <= f && ((u64)ei + tile_n - 1u) * stride < s->page_room) {
+        rsx_vplan_decode_slot_sse41(plan, s, s->base_ptr + ei * stride, NULL,
+                                    tile_n, layout_count, tile);
+        return;
+    }
+    const u8* ptrs[32];
+    for (u32 v = 0; v < tile_n; ++v) {
+        const u32 d = ei * stride;
+        ptrs[v] = (d < s->page_room)
+            ? (s->base_ptr + d)
+            : (vm_base + cellGcmResolveLocated(s->location, s->offset + d));
+        if (++ei == f) ei = 0;
+    }
+    rsx_vplan_decode_slot_sse41(plan, s, NULL, ptrs, tile_n, layout_count, tile);
+}
+
+/* fresh = 0: the tile still holds the constant slots of the tile before. */
 static RSX_VPLAN_NOINLINE __attribute__((target("sse4.1"))) void
 rsx_fetch_vertex_plan_tile_range_sse41(const rsx_vertex_fetch_plan* plan,
                                        u32 first, u32 tile_n, u32 layout_count,
-                                       rsx_vertex_value* tile)
+                                       rsx_vertex_value* tile, int fresh)
 {
     const u8* base_mem = vm_base;
-    if (plan->disabled_mask) {
+    if (fresh && plan->disabled_mask) {
         for (u32 dm = plan->disabled_mask; dm; dm &= dm - 1u) {
             const u32 k = rsx_vplan_ctz(dm);
             const __m128i c = _mm_loadu_si128((const __m128i*)plan->constants[k].v);
@@ -949,6 +1011,9 @@ rsx_fetch_vertex_plan_tile_range_sse41(const rsx_vertex_fetch_plan* plan,
         if (!slot_freq && no_wrap && d_last < (u64)s->page_room && d_last >= d0) {
             rsx_vplan_decode_slot_sse41(plan, s, s->base_ptr + (u32)d0, NULL,
                                         tile_n, layout_count, tile);
+        } else if (slot_freq && no_wrap) {
+            (s->modulo ? rsx_vplan_modulo_slot_sse41 : rsx_vplan_divide_slot_sse41)(
+                plan, s, first, tile_n, layout_count, tile);
         } else {
             for (u32 v = 0; v < tile_n; ++v) {
                 const u32 vi = first + v;
@@ -969,10 +1034,10 @@ rsx_fetch_vertex_plan_tile_range_sse41(const rsx_vertex_fetch_plan* plan,
 static RSX_VPLAN_NOINLINE __attribute__((target("sse4.1"))) void
 rsx_fetch_vertex_plan_tile_idx_sse41(const rsx_vertex_fetch_plan* plan,
                                      const u32* vis, u32 tile_n, u32 layout_count,
-                                     rsx_vertex_value* tile)
+                                     rsx_vertex_value* tile, int fresh)
 {
     const u8* base_mem = vm_base;
-    if (plan->disabled_mask) {
+    if (fresh && plan->disabled_mask) {
         for (u32 dm = plan->disabled_mask; dm; dm &= dm - 1u) {
             const u32 k = rsx_vplan_ctz(dm);
             const __m128i c = _mm_loadu_si128((const __m128i*)plan->constants[k].v);
@@ -1076,7 +1141,8 @@ static inline void rsx_fetch_vertex_plan_range(const rsx_vertex_fetch_plan* plan
         rsx_vertex_value* work = use_stream ? tile : dst;
 #if RSX_VPLAN_SSE41
         if (plan->sse41) {
-            rsx_fetch_vertex_plan_tile_range_sse41(plan, first + pos, n, layout_count, work);
+            rsx_fetch_vertex_plan_tile_range_sse41(plan, first + pos, n, layout_count, work,
+                                                   !use_stream || pos == 0);
         } else
 #endif
         {
@@ -1112,7 +1178,8 @@ static inline void rsx_fetch_vertex_plan_indices(const rsx_vertex_fetch_plan* pl
         rsx_vertex_value* work = use_stream ? tile : dst;
 #if RSX_VPLAN_SSE41
         if (plan->sse41) {
-            rsx_fetch_vertex_plan_tile_idx_sse41(plan, indices + pos, n, layout_count, work);
+            rsx_fetch_vertex_plan_tile_idx_sse41(plan, indices + pos, n, layout_count, work,
+                                                 !use_stream || pos == 0);
         } else
 #endif
         {

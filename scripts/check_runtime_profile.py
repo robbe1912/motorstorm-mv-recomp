@@ -545,6 +545,50 @@ class ExecutionProfileTests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             self.launch('--spurs-lanes', '7')
 
+    def check_vehicle_substeps(self, value, expected):
+        with patch.dict(os.environ, {'MS_VEHICLE_SUBSTEPS': '8'}):
+            record, env = self.launch('--vehicle-substeps', value)
+        self.assertEqual(env.get('MS_VEHICLE_SUBSTEPS'), expected)
+        self.assertEqual(record['environment'].get('MS_VEHICLE_SUBSTEPS'), expected)
+
+    def test_vehicle_substeps_default_clears_inherited_switch(self):
+        with patch.dict(os.environ, {'MS_VEHICLE_SUBSTEPS': '8'}):
+            record, env = self.launch()
+        self.assertIsNone(env.get('MS_VEHICLE_SUBSTEPS'))
+        self.assertIsNone(record['environment'].get('MS_VEHICLE_SUBSTEPS'))
+
+    def test_vehicle_substeps_zero_is_exported(self):
+        self.check_vehicle_substeps('0', '0')
+
+    def test_vehicle_substeps_eight(self):
+        self.check_vehicle_substeps('8', '8')
+
+    def test_vehicle_substeps_rejects_seven(self):
+        with self.assertRaises(SystemExit):
+            self.launch('--vehicle-substeps', '7')
+
+    def test_dynamic_fps_explicit_off_uncap_override(self):
+        with patch.dict(os.environ, {'MS_DYNAMIC_FPS': '1', 'MS_VEHICLE_SUBSTEPS': '8',
+                                     'MS_VEHICLE_SUBSTEP_UNCAP': '1'}):
+            record, env = self.launch('--dynamic-fps', '1', '--vehicle-substep-uncap', '0')
+        self.assertEqual(env.get('MS_DYNAMIC_FPS'), '1')
+        self.assertEqual(record['environment'].get('MS_DYNAMIC_FPS'), '1')
+        self.assertEqual(env.get('MS_VEHICLE_SUBSTEP_UNCAP'), '0')
+        self.assertEqual(record['environment'].get('MS_VEHICLE_SUBSTEP_UNCAP'), '0')
+        self.assertIsNone(env.get('MS_VEHICLE_SUBSTEPS'))
+        self.assertIsNone(record['environment'].get('MS_VEHICLE_SUBSTEPS'))
+
+    def test_dynamic_fps_explicit_off_substeps_override(self):
+        with patch.dict(os.environ, {'MS_DYNAMIC_FPS': '1', 'MS_VEHICLE_SUBSTEPS': '8',
+                                     'MS_VEHICLE_SUBSTEP_UNCAP': '1'}):
+            record, env = self.launch('--dynamic-fps', '1', '--vehicle-substeps', '0')
+        self.assertEqual(env.get('MS_DYNAMIC_FPS'), '1')
+        self.assertEqual(record['environment'].get('MS_DYNAMIC_FPS'), '1')
+        self.assertEqual(env.get('MS_VEHICLE_SUBSTEPS'), '0')
+        self.assertEqual(record['environment'].get('MS_VEHICLE_SUBSTEPS'), '0')
+        self.assertIsNone(env.get('MS_VEHICLE_SUBSTEP_UNCAP'))
+        self.assertIsNone(record['environment'].get('MS_VEHICLE_SUBSTEP_UNCAP'))
+
     def check_ppu_wait_profile(self, options):
         with patch.dict(os.environ, {'PPU_WAIT_PROFILE': '1'}):
             record, env = self.launch(*options)
@@ -786,6 +830,64 @@ class ExecutionProfileTests(unittest.TestCase):
     def test_spurs_lanes_rejects_seven(self):
         with self.assertRaises(SystemExit):
             self.launch('--spurs-lanes', '7')
+
+    def check_vehicle_substeps(self, value, expected):
+        with patch.dict(os.environ, {'MS_VEHICLE_SUBSTEPS': '8'}):
+            record, env = self.launch('--vehicle-substeps', value)
+        self.assertEqual(env.get('MS_VEHICLE_SUBSTEPS'), expected)
+        self.assertEqual(record['environment'].get('MS_VEHICLE_SUBSTEPS'), expected)
+
+    def test_vehicle_substeps_default_clears_inherited_switch(self):
+        with patch.dict(os.environ, {'MS_VEHICLE_SUBSTEPS': '8'}):
+            record, env = self.launch()
+        self.assertIsNone(env.get('MS_VEHICLE_SUBSTEPS'))
+        self.assertIsNone(record['environment'].get('MS_VEHICLE_SUBSTEPS'))
+
+    def test_vehicle_substeps_zero_is_exported(self):
+        self.check_vehicle_substeps('0', '0')
+
+    def test_vehicle_substeps_eight(self):
+        self.check_vehicle_substeps('8', '8')
+
+    def test_vehicle_substeps_rejects_seven(self):
+        with self.assertRaises(SystemExit):
+            self.launch('--vehicle-substeps', '7')
+
+    def test_dynamic_fps_explicit_off_uncap_override(self):
+        with patch.dict(os.environ, {'MS_DYNAMIC_FPS': '1', 'MS_VEHICLE_SUBSTEPS': '8',
+                                     'MS_VEHICLE_SUBSTEP_UNCAP': '1'}):
+            record, env = self.launch('--dynamic-fps', '1', '--vehicle-substep-uncap', '0')
+        self.assertEqual(env.get('MS_DYNAMIC_FPS'), '1')
+        self.assertEqual(record['environment'].get('MS_DYNAMIC_FPS'), '1')
+        self.assertEqual(env.get('MS_VEHICLE_SUBSTEP_UNCAP'), '0')
+        self.assertEqual(record['environment'].get('MS_VEHICLE_SUBSTEP_UNCAP'), '0')
+        self.assertIsNone(env.get('MS_VEHICLE_SUBSTEPS'))
+        self.assertIsNone(record['environment'].get('MS_VEHICLE_SUBSTEPS'))
+
+    def test_dynamic_fps_explicit_off_substeps_override(self):
+        with patch.dict(os.environ, {'MS_DYNAMIC_FPS': '1', 'MS_VEHICLE_SUBSTEPS': '8',
+                                     'MS_VEHICLE_SUBSTEP_UNCAP': '1'}):
+            record, env = self.launch('--dynamic-fps', '1', '--vehicle-substeps', '0')
+        self.assertEqual(env.get('MS_DYNAMIC_FPS'), '1')
+        self.assertEqual(record['environment'].get('MS_DYNAMIC_FPS'), '1')
+        self.assertEqual(env.get('MS_VEHICLE_SUBSTEPS'), '0')
+        self.assertEqual(record['environment'].get('MS_VEHICLE_SUBSTEPS'), '0')
+        self.assertIsNone(env.get('MS_VEHICLE_SUBSTEP_UNCAP'))
+        self.assertIsNone(record['environment'].get('MS_VEHICLE_SUBSTEP_UNCAP'))
+
+    def test_dynamic_fps_rejects_inherited_fixed_step(self):
+        # The preset selects the 240 Hz grid only when MS_FIXED_STEP is unset.
+        with patch.dict(os.environ, {'MS_FIXED_STEP': '0'}):
+            # The message names the preset and the inherited variable.
+            with self.assertRaisesRegex(SystemExit, 'MS_DYNAMIC_FPS=1 preset.*MS_FIXED_STEP'):
+                self.launch('--dynamic-fps', '1')
+        self.assertEqual(self.calls, [])
+        # The rejection is for the preset only: an explicit off launches.
+        with patch.dict(os.environ, {'MS_FIXED_STEP': '0'}):
+            record, env = self.launch('--dynamic-fps', '0')
+        self.assertEqual(env.get('MS_DYNAMIC_FPS'), '0')
+        self.assertEqual(record['environment'].get('MS_DYNAMIC_FPS'), '0')
+
     def check_spu_task_pool(self, mode):
         with patch.dict(os.environ, {'PS3RECOMP_SPU_TASK_POOL': '1'}):
             record, env = self.launch('--spu-task-pool', mode)
@@ -1037,6 +1139,11 @@ class ExecutionProfileTests(unittest.TestCase):
                     output.write_bytes(b'authored inert build output; never executed')
                 if change_during_build:
                     self.write_source(self.source, UNSUPPORTED)
+        # The authored trees are lifts of this checkout: stamp them so the lift gate (#424) passes.
+        import lift_manifest
+        for stage in ('ppu', 'spu'):
+            (self.cfg['generated'] / stage).mkdir(parents=True, exist_ok=True)
+            lift_manifest.write(self.cfg['generated'] / stage, lift_manifest.manifest(stage))
         with patch.object(project, 'ROOT', self.root), patch.object(project, 'config', return_value=self.cfg), \
              patch.object(project, 'build_environment', return_value={}), \
              patch.object(project, 'logged_run', side_effect=compile_boundary), \

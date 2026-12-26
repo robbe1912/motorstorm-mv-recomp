@@ -28,6 +28,15 @@ def function(source, signature):
     return source[start:end]
 
 
+def arena_seam(backend):
+    """RSX_VC_CACHE_GPU_UPLOAD's heap choice has its own check (check_rsx_vc_cache_gpu_upload.py);
+    here the arenas come from the fixture's upload seam, as before that switch."""
+    if 'static int vc_arena_allocate(' not in backend:
+        return []
+    return ['static int vc_arena_allocate(u32 bytes, rsx_upload_buffer* b) '
+            '{ return vp_upload_allocate(NULL, bytes, b); }']
+
+
 def unit(backend, baseline=None):
     record_start = backend.index('typedef struct {\n    u32 vb_byte_offset;')
     record_end = backend.index('} D3D12DrawRecord;', record_start) + len('} D3D12DrawRecord;')
@@ -48,6 +57,7 @@ def unit(backend, baseline=None):
     parts += [function(backend, sig) for sig in signatures]
     parts += [function(backend, 'static u32 upload_tris_vp_indexed('),
               function(backend, 'static u32 upload_strip_vp_indexed('), backend[decl_start:decl_end]]
+    parts += arena_seam(backend)
     cache_helpers = ['static int vc_enabled(void)\n{', 'static u32 vc_ring(', 'static u32 vc_upload(']
     cache_helpers += (['static void vc_join_run('] if 'static void vc_join_run(' in backend else
                       ['static int vc_reemit_run(', 'static void vc_note_record('])
@@ -90,6 +100,7 @@ def deform_unit(backend, deform):
         'static struct { VPSlot* dst; u64 room; rsx_index_strip cursor; const rsx_state* owner; u32 epoch; int fan; } s_vc_io;',
         *[function(backend, sig) for sig in vc_helpers],
         backend[decl_start:decl_end],
+        *arena_seam(backend),
         function(backend, 'static int vc_enabled(void)\n{'),
         function(backend, 'static u32 vc_ring('),
         function(backend, 'static u32 vc_upload('),
