@@ -116,6 +116,7 @@ def main():
     b.add_argument('--native-bind-auto',action='store_true',help='Bind the native renderer::Technique::BindAutoParams (default off: the lifted function runs)')
     b.add_argument('--frame-time',action=argparse.BooleanOptionalAction,default=True,help='Bind the measured game step, race countdown and UI step')
     b.add_argument('--capture-jobs',action='store_true',help='Build bounded atomic, SPU execution, scheduler and verified queue-call capture')
+    b.add_argument('--job-trace',action='store_true',help='Bind the verified job list AddJob for the binary job trace')
     b.add_argument('--allow-stale-lift',action='store_true',help='Allow a stale lift.json for a trial build; record its hashes. Missing manifests warn by default')
     b.add_argument('--require-lift-manifest',action='store_true',help='Stop if a PPU or SPU tree has no lift.json, even with --allow-stale-lift. Default: warn and continue')
     b.add_argument('--preset',choices=tuple(BUILD_PRESETS),help='Set each option of the measured build where the command line does not give it')
@@ -233,6 +234,7 @@ def main():
                            'PS3RECOMP_ATOMIC_OBSERVATION', 'PS3RECOMP_EXECUTION_OBSERVATION',
                            'PS3RECOMP_SPURS_SCHEDULER_OBSERVATION')
         command.extend(f'-D{option}={"ON" if args.capture_jobs else "OFF"}' for option in capture_options)
+        command.append(f'-DPORT_JOB_TRACE={"ON" if args.job_trace else "OFF"}')
         command.append('-DPORT_CAPTURE_ALLOW_UNLIFTED=OFF')
         command.append(f'-DPORT_OPTIMIZE_RUNTIME={"ON" if args.optimize_runtime else "OFF"}')
         command.append(f'-DPORT_OPTIMIZE_NATIVE_GAME={"ON" if args.optimize_native_game else "OFF"}')
@@ -294,6 +296,7 @@ def main():
         identity['native_job_wait_profile']=args.native_job_wait
         identity['job_capture']=args.capture_jobs
         identity['queue_call_observation']=args.capture_jobs
+        identity['job_trace']=args.job_trace
         identity['job_capture_execution_filter']=args.capture_jobs
         identity['job_capture_queue_history']=args.capture_jobs
         identity['job_capture_policy_state'] = args.capture_jobs
@@ -341,7 +344,7 @@ def main():
         if args.native_particle_thresholds:
             identity['native_particle_binding']=json.loads((binary/'native-particle-input/identity.json').read_text())
             identity['native_particle_binding_generator_sha256']=hashlib.sha256((ROOT/'scripts/native_particle_binding.py').read_bytes()).hexdigest()
-        if menu_boot or havok_threads or args.native_world_transforms or args.native_job_wait or args.native_visibility or args.native_pcm_cubic or args.native_particle_random or args.native_particle_collisions or args.native_visibility_batch or args.native_vehicle_update or vehicle_batch or args.native_particle_kernel or args.native_pvs or args.vehicle_step_log or args.depth_observer or bind_auto or args.capture_jobs or memory_copy or frame_time:
+        if args.job_trace or menu_boot or havok_threads or args.native_world_transforms or args.native_job_wait or args.native_visibility or args.native_pcm_cubic or args.native_particle_random or args.native_particle_collisions or args.native_visibility_batch or args.native_vehicle_update or vehicle_batch or args.native_particle_kernel or args.native_pvs or args.vehicle_step_log or args.depth_observer or bind_auto or args.capture_jobs or memory_copy or frame_time:
             identity['native_world_binding']=json.loads((binary/'native-world-binding.json').read_text())
             identity['native_world_sources_sha256']={str(p.relative_to(ROOT)):hashlib.sha256(p.read_bytes()).hexdigest()
                 for p in sorted((ROOT/'src/motorstorm').glob('*')) if p.is_file()}

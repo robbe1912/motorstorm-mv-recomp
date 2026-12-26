@@ -37,6 +37,7 @@
 #include "spu_interp.h"
 #include "vehicle_batch.h"
 #include "vehicle_update.h"
+#include "job_trace.h"
 
 #include <atomic>
 #include <cstddef>
@@ -279,7 +280,10 @@ Run run_kernel(spu_context* ctx, const bool live) {
     state.ls = ctx->ls;
     state.ctx = ctx;
     if (live) state.resume = resume;
-    if (motorstorm_vehicle_update(&state)) {
+    motorstorm::job_trace_event(motorstorm::job_trace::kKernelEnter, static_cast<std::uint32_t>(kImageId));
+    const bool done = motorstorm_vehicle_update(&state) != 0;
+    motorstorm::job_trace_event(motorstorm::job_trace::kKernelExit, static_cast<std::uint32_t>(kImageId));
+    if (done) {
         ctx->pc = state.gpr[0]._u32[0]; /* SPU_RET of the lifted path: pc is word 0 of r0 */
         return Run::completed;
     }

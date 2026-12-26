@@ -4,6 +4,7 @@
 #include "ppu_recomp.h"
 #endif
 #include "job_wait.h"
+#include "job_trace.h"
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
@@ -28,6 +29,7 @@ extern "C" void spurs_wait_priority_set(std::uint64_t (*job_list)(void*), void* 
 
 void game_original_job_marker_wait(ppu_context*);
 namespace {
+MOTORSTORM_JOB_TRACE_LANE_HOOK
 struct State {
     bool enabled = true;
     bool profile = false;
@@ -178,6 +180,8 @@ struct MarkerWakeScope {
 void marker_wake_commit(std::uint32_t line) noexcept {
     const std::uint32_t owner = marker_wake_owner.load(std::memory_order_acquire);
     const std::uint32_t number = line >> 7;
+    const bool inside = owner && number >= ((owner + 18) >> 7) && number <= ((owner + 31) >> 7);
+    motorstorm::job_trace_flagged(motorstorm::job_trace::kCommit, line, inside);
     if (!owner || number < ((owner + 18) >> 7) || number > ((owner + 31) >> 7)) return;
     // SPURS_MARKER_WAKE=2: a commit that does not complete the waited marker does not signal. The
     // waiter reads the counters again after each signal and after the timer, so a wrong "no"
@@ -294,6 +298,7 @@ void motorstorm_job_marker_wait(ppu_context* ctx) {
             const auto caller = ctx->lr, object = ctx->gpr[3];
             Tick start;
             const bool start_ok = runtime->profile && profile_clock(start);
+            const std::uint64_t trace_start = motorstorm::job_trace_event(motorstorm::job_trace::kWaitStart, static_cast<std::uint32_t>(caller));
 #if defined(_WIN32) && !defined(MOTORSTORM_JOB_WAIT_FIXTURE)
             const MarkerWakeScope wake(marker);
 #endif
@@ -301,6 +306,10 @@ void motorstorm_job_marker_wait(ppu_context* ctx) {
             const auto result = motorstorm::game::wait_for_job_marker(
                 {ctx, begin, barrier, active, cooperate}, marker);
             if (runtime->profile) report_wait(caller, object, marker, result, start, start_ok);
+            if (trace_start) {
+                const auto duration = static_cast<std::uint32_t>(motorstorm::job_trace::now() - trace_start);
+                motorstorm::job_trace_event(motorstorm::job_trace::kWaitEnd, duration);
+            }
             // Preserve the actual AOT return state as well as the game ABI.
             ctx->gpr[0] = ctx->gpr[11] = result.minimum;
             ctx->gpr[8] = result.owner;

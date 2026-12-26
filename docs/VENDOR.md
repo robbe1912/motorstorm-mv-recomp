@@ -6277,6 +6277,36 @@ use without the draw-target test; draw-target test without the MRT entries;
 failed creation returns a resource; copy count print rule off by one; miss
 report without the program mask; miss report without the pipeline mask.
 
+## SPURS lane trace hook (PR #492)
+
+Own-fork commits on branch `codex/spurs-lane-trace` (base `combined`
+`da01a9e1`): `581cb9a0` (hook and call sites), `5f2d3b91` (lane from
+`spu_id`), `45ee98a6` (zero definition of the hook pointer in the header)
+`acc4588b` (trace calls inside functions) and `481ba8ba` (pick event before
+the self-pick branch), `f2283969` (initializer of the hook pointer, `f86862b0` (RUN_BEGIN before the observation block). They add
+`libs/spurs/spurs_lane_trace.h`. The header holds one inline function and a
+global hook pointer with the default 0. `cellSpurs.c` calls the
+function at eight places and `spu_channels.c` at one place. A build without a
+hook pays one branch at each place. The `[cellSpurs] AddWorkload` line also
+prints `maxcont` and the 16-byte priority row.
+
+The game carries the same added lines under `vendor/ps3recomp`. The vendor copy
+of the two files differs from the fork in other places, so the game commit
+holds the same hunks and not the same whole files. The new header has the same
+bytes.
+
+`src/motorstorm/job_trace.h` installs the hook when `MS_JOB_TRACE=1`. The
+hook stores one 16-byte event in a buffer of the thread. The event path does
+no I/O. See "Native marker-wait timing" in `docs/OPERATIONS.md`.
+
+Check: `python scripts/check_job_trace.py` (18 tests: the reader on a synthetic
+`job_trace.bin` and on a file with a game thread that kicks a lane, three
+reader mutants, the source list of the `--job-trace` build, the event file of
+the launcher, and a compiled fixture of the role rule of the hook with one
+mutant).
+Measured result on the game: none yet. The host ran measurement chains during
+this change.
+
 ## Cube textures rendered as six offscreen faces (#537)
 
 Reason: MotorStorm keeps the mud of each vehicle in a 32x32 A8R8G8B8 cube
