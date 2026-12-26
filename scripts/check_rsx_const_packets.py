@@ -31,7 +31,10 @@ PREFIX = '#include "rsx_commands.h"\n#include <stdlib.h>\n#include <string.h>\n\
 CALL = 'if (rsx_transform_constant_packet(&s_state, method, words, count)) {'
 GATE = ('if (!compare && method >= NV4097_SET_TRANSFORM_CONSTANT && '
         'count <= NV4097_SET_TRANSFORM_CONSTANT_DWORDS) {')
-REFILL = 'words[i] = vm_read32(base_ea + i * 4u);'
+REFILL = ('words[i] = vm_read32(base_ea + i * 4u);\n'
+          '                                else\n'
+          '                                    gcm_fifo_read(base_ea, words, count);\n'
+          '                                if (rsx_transform_constant_packet(')
 DECLARATION = 'int rsx_transform_constant_packet(rsx_state* state, u32 method, const u32* words, u32 count);'
 
 # name, (old, new) pairs on the section text: each must make the run fail.

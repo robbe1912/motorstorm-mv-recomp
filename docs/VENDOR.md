@@ -834,6 +834,31 @@ Measured results on the Steam Deck (A/B of build 3, exe `e035c0c57278`):
 Not verified on a GPU before the Deck run of build 4: `ExecuteIndirect` on
 the upload heap argument ring through vkd3d-proton.
 
+## Render thread: vertex programs and vertex cache lookups
+
+Not in the fork yet: `vendor/ps3recomp/libs/video/rsx_commands.c`,
+`rsx_commands.h`, `cellGcmSys.c`, `rsx_d3d12_backend.c` and
+`rsx_d3d12_native_depth.inc`.
+
+The title uploads its vertex programs again for most draws. Four parts:
+
+- `rsx_transform_program_packet` applies the microcode words of one inline
+  array packet in one copy. The state after it equals the state after
+  `rsx_process_method` per word, and both paths step one epoch counter.
+- `vp_program_identity` keeps the bytes of 64 recent programs. A program with
+  the same bytes keeps its extent and its hash.
+- A fragment program snapshot keeps the mask of its texture units. The depth
+  pass read the whole program again for each draw.
+- An entry of the vertex cache names the entry of the draw that came next in
+  the frame before, and `vc_follow` loads that entry ahead of its draw.
+
+The `[D3D12] draw_arrays` line for each 1000th call is gone.
+
+Proof: [check_rsx_program_packets.py](../scripts/check_rsx_program_packets.py)
+(11 compiled mutants),
+[check_rsx_vp_get_memo.py](../scripts/check_rsx_vp_get_memo.py) and
+[check_rsx_fp_snap_cache.py](../scripts/check_rsx_fp_snap_cache.py).
+
 ## Transform constant packets (#333)
 
 Branch `perf/direct-vehicle-batches` of this repository, not in the fork

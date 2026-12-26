@@ -157,6 +157,7 @@ extern "C" {
  * at instruction 0 for every draw. */
 #define NV4097_SET_TRANSFORM_PROGRAM_START      0x00001EA0
 #define NV4097_SET_TRANSFORM_PROGRAM            0x00000B80
+#define NV4097_SET_TRANSFORM_PROGRAM_DWORDS     32
 #define NV4097_SET_TRANSFORM_CONSTANT_LOAD      0x00001EFC
 /* Vertex constants are written as up to 32 dwords (8 vec4s) per command,
  * 0x1F00..0x1F7C. Slot = transform_constant_load + (reg/4); lane = reg%4.
@@ -431,6 +432,7 @@ int rsx_process_method(rsx_state* state, u32 method, u32 data);
  * per word. Returns 0 when a debug switch of rsx_process_method is on, or
  * when a word does not land in a slot: the caller runs the per-word path. */
 int rsx_transform_constant_packet(rsx_state* state, u32 method, const u32* words, u32 count);
+int rsx_transform_program_packet(rsx_state* state, u32 method, const u32* words, u32 count);
 
 /* Process a command buffer segment.
  * buf:  aligned host-order u32 words. The caller decodes guest byte order.

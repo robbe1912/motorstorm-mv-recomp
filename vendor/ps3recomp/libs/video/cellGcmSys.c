@@ -2513,6 +2513,21 @@ static void gcm_rsx_process_fifo_unlocked(void)
                                     continue;
                                 }
                             }
+                            /* Vertex program packet: the same for the microcode words. */
+                            if (!compare && method >= NV4097_SET_TRANSFORM_PROGRAM &&
+                                method < NV4097_SET_TRANSFORM_PROGRAM + NV4097_SET_TRANSFORM_PROGRAM_DWORDS * 4u &&
+                                count <= NV4097_SET_TRANSFORM_PROGRAM_DWORDS) {
+                                u32 words[NV4097_SET_TRANSFORM_PROGRAM_DWORDS];
+                                if (!s_fifo_block)
+                                    for (u32 i = 0; i < count; i++)
+                                        words[i] = vm_read32(base_ea + i * 4u);
+                                else
+                                    gcm_fifo_read(base_ea, words, count);
+                                if (rsx_transform_program_packet(&s_state, method, words, count)) {
+                                    s_fifo_getoff += 4u + count * 4u;
+                                    continue;
+                                }
+                            }
                             if (!compare && s_fifo_block) {
                                 gcm_fifo_block(&s_state, base_ea, count, method, 4u);
                                 s_fifo_getoff += 4u + count * 4u;
