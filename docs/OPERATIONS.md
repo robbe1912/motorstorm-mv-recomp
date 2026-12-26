@@ -438,15 +438,26 @@ This verifies replay beyond the ordering boundary, not bike or race correctness.
 Steps DT4 and DT5 of issue #341 are on by default: `python scripts/project.py
 build` binds the frame time natives. `--no-frame-time` builds the base arm
 without them. The build sets `PORT_NATIVE_FRAME_TIME=ON` only for the verified
-production ELF. It binds two lifted functions through the existing native
-binding: `GAMEFLOWMANAGER::onMsgUpdate` (`0x390BD4`) and
-`ApplicationProcessing` (`0x11238`). Build identity records the flag
+production ELF. It binds three lifted functions through the existing native
+binding: `GAMEFLOWMANAGER::onMsgUpdate` (`0x390BD4`),
+`ApplicationProcessing` (`0x11238`) and `VideoPlayer::Render` (`0x2644D0`). Build identity records the flag
 `frame_time` and the binding manifest.
 
 The two wrappers are handwritten replacement code. They are not bit-identical
 to the guest code. The rule for such code is one tracked folder:
 `src/motorstorm/`, the folder of the menu boot native. The file is
 `src/motorstorm/frame_time.cpp`.
+
+`MS_VIDEO_PACE=1` is the default of that build
+(`src/motorstorm/video_pace.cpp`). `VideoPlayer::Render` shows a new picture
+of the menu and intro videos at every second call and reads no clock, so their
+speed is right at 60 fps only. Without the frame cap the videos run too fast:
+87.5 pictures a second at 175 fps. The wrapper sets the byte that
+selects a new picture by the clock, 29.97 times a second for each player, the
+picture rate of the videos. `0` leaves the byte to the title.
+`MS_VIDEO_PACE_LOG=1` prints the calls and the calls with a picture once per
+second. The switch does not depend on `MS_FRAME_TIME`.
+The PAL intro has 25 pictures a second and is held at 29.97.
 
 `MS_FRAME_TIME=1` is the default of that build. It enables the three changes.
 `MS_FRAME_TIME=0` calls only the original function in each wrapper. One

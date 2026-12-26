@@ -26,6 +26,8 @@ jobs:
         run: python scripts/check_lift_manifest.py
       - name: Native frame time countdown and UI step
         run: python scripts/check_frame_time.py
+      - name: Menu and intro videos at their own rate
+        run: python scripts/check_video_pace.py
       - name: Native death cam switch and log
         run: python scripts/check_death_cam.py
       - name: Vehicle step rate observers
@@ -500,6 +502,8 @@ jobs:
         run: python scripts/check_menu_boot.py
       - name: Native frame time countdown and UI step
         run: python scripts/check_frame_time.py
+      - name: Menu and intro videos at their own rate
+        run: python scripts/check_video_pace.py
       - name: Native death cam switch and log
         run: python scripts/check_death_cam.py
       - name: Vehicle step rate observers
