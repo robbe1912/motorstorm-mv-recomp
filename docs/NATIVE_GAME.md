@@ -1095,6 +1095,36 @@ arm: -0.97 ms, t -2.40. The rides used the scratch tree on 2026-12-10, exe
 [Ride Frame Budget](research/RIDE_FRAME_BUDGET.md#57-measured-effect-on-the-frame-time).
 No ride used a build of this option.
 
+### Fewer write-backs and read-backs
+
+`--register-promotion-uses N` (default 0) drops the write-backs before a call
+and at a return, and the read-backs after a call, that have no effect. Two
+passes over the whole lifted program find them:
+
+- `scripts/ppu_call_effects.py`: which fields can a callee change? The caller
+  reads back only these.
+- `scripts/ppu_call_uses.py`: which fields can a callee read before it writes
+  them, and which can a caller read after the return? Only these are stored.
+
+| Level | Assumption |
+|---|---|
+| 1 | None about the compiler: direct calls and returns only. An indirect call, a system call, a helper and a pinned function read each field, except the volatile condition fields. |
+| 2 | Also: nobody else reads the stack slot of a saved register. |
+| 3 | Also: a call through a pointer and a system call read only what the ABI passes. |
+
+A direct call has no ABI rule at any level: the title's compiler keeps values
+in volatile registers across calls of functions that it knows. On the real
+lift level 3 drops 19 percent of the stores. The two passes add about seven
+minutes to the first configure.
+
+Test build: `PORT_REGISTER_PROMOTION_JUNK=ON` (CMake) writes a junk value into
+each field that is not stored. A field that someone reads after all then shows
+at once.
+
+Checks: `check_ppu_call_effects.py` and `check_ppu_call_uses.py` generate
+programs of functions that call each other and compare the original form with
+the promoted form. Each control puts one bug class back and must fail.
+
 ## Native BindAutoParams
 
 The lifted `renderer::Technique::BindAutoParams` (`func_007BC040`) and its

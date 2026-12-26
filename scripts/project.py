@@ -114,6 +114,7 @@ def main():
     b.add_argument('--native-memory-copy',action='store_true',help='Bind the native copy of the lifted memcpy (default off: the lifted function copies)')
     b.add_argument('--native-vehicle-batch',action='store_true',help='Bind the native vehicle batch shadow verification hooks (default off)')
     b.add_argument('--register-promotion',action='store_true',help='Promote lifted PPU context fields into a local copy per function (default off)')
+    b.add_argument('--register-promotion-uses',type=int,choices=(0,1,2,3),default=0,help='Drop the write-backs and read-backs of the register promotion that nobody reads: 1 direct calls, 2 also saved registers, 3 also the ABI at indirect calls (default 0)')
     b.add_argument('--native-bind-auto',action='store_true',help='Bind the native renderer::Technique::BindAutoParams (default off: the lifted function runs)')
     b.add_argument('--frame-time',action=argparse.BooleanOptionalAction,default=True,help='Bind the measured game step, race countdown and UI step')
     b.add_argument('--capture-jobs',action='store_true',help='Build bounded atomic, SPU execution, scheduler and verified queue-call capture')
@@ -135,6 +136,8 @@ def main():
         ap.error('--optimize-runtime requires --optimize')
     if args.cmd=='build' and args.optimize_native_game and not args.optimize:
         ap.error('--optimize-native-game requires --optimize')
+    if args.cmd=='build' and args.register_promotion_uses and not args.register_promotion:
+        ap.error('--register-promotion-uses requires --register-promotion')
     if args.cmd=='build' and args.pgo_generate and args.pgo_use:
         ap.error('--pgo-generate and --pgo-use exclude each other')
     if args.cmd=='build' and args.pgo_use and not (args.pgo_use/'default.profdata').is_file():
@@ -261,6 +264,8 @@ def main():
                         f'-DPORT_HAVOK_THREADS={"ON" if havok_threads else "OFF"}',
                         f'-DPORT_NATIVE_MEMORY_COPY={"ON" if memory_copy else "OFF"}',
                         f'-DPORT_REGISTER_PROMOTION={"ON" if args.register_promotion else "OFF"}',
+                        f'-DPORT_REGISTER_PROMOTION_CALLS={"ON" if args.register_promotion_uses else "OFF"}',
+                        f'-DPORT_REGISTER_PROMOTION_USES={args.register_promotion_uses}',
                         f'-DPORT_NATIVE_FRAME_TIME={"ON" if frame_time else "OFF"}',
                         f'-DPORT_VEHICLE_STEP_LOG={"ON" if vehicle_step_log else "OFF"}',
                         f'-DPORT_NATIVE_VEHICLE_BATCH={"ON" if vehicle_batch else "OFF"}',
@@ -310,6 +315,7 @@ def main():
         identity['memory_copy']=memory_copy
         identity['vehicle_batch']=vehicle_batch
         identity['register_promotion']=args.register_promotion
+        identity['register_promotion_uses']=args.register_promotion_uses
         identity['native_bind_auto']=bind_auto
         identity['renderer_optimization']=json.loads((binary/'renderer-optimization.json').read_text())
         if identity['renderer_optimization']['enabled'] != args.optimize_renderer:

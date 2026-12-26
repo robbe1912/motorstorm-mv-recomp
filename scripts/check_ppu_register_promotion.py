@@ -49,18 +49,10 @@ SIZE_UNIT = 'ppu_recomp.cpp_003.cpp'
 # one rule of the module. The differential fuzz uses the same controls.
 _CONTROLS = (
     ('old', 'No write-back at the return inside a line.', (
-        ('            if w:', '            if False:'),)),
+        ('            if store:', '            if False:'),)),
     ('old_tail', 'The write-back of the text after the calls comes before that text.', (
-        ('            fs = set(dirty_in[k]) | writes[k]\n'
-         '            out.extend(flush(fs))\n'
-         '            n_flush += 1\n'
-         '            n_flush_fields += len(fs)\n'
-         '            out.append(lead + mid.strip())',
-         '            fs = set(dirty_in[k]) | writes[k] | post[k]\n'
-         '            out.extend(flush(fs))\n'
-         '            n_flush += 1\n'
-         '            n_flush_fields += len(fs)\n'
-         '            out.append(lead + mid.strip())'),
+        ('            fs = needed(dirty_in[k] | writes[k], at_call[k][1])\n',
+         '            fs = needed(dirty_in[k] | writes[k] | post[k], at_call[k][1])\n'),
         ('            dirty = set(dirty_in[k]) | writes[k] | post[k]',
          '            dirty = set(dirty_in[k]) | writes[k]'),
         ('            out.extend(flush(post[k]))', '            pass'),)),

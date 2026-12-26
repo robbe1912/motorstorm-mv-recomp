@@ -7,7 +7,11 @@ two calls that receive the context pointer, the compiler can keep the fields of
 the local copy in host registers because the address of the copy never leaves
 the function. The pass writes changed fields back to the context before each
 call that receives the context, before each return, and at the end of the
-function. The pass reads all used fields again after each call.
+function. The pass reads all used fields again after each call, or only the
+fields that the callee can change when the build gives it the call effects
+(ppu_call_effects.py). With the call uses (ppu_call_uses.py) it writes back only
+the fields that someone can still read, and a changed field that the callee
+neither reads nor changes stays in the local copy over the call.
 
 The reservation fields (reserve_addr, reserve_value, reserve_valid) stay on the
 context. ppu_stwcx32 and ppu_stdcx64 read reserve_addr of the active context
@@ -26,6 +30,10 @@ FIELD = r'(?:[A-Za-z_][A-Za-z_0-9]*(?:\[\d+\])?)'
 SUFFIX = r'(?:\.[A-Za-z_][A-Za-z_0-9]*|\[[^\]]*\])*'
 REF_RE = re.compile(r'ctx->(' + FIELD + r')(?![A-Za-z_0-9\[])')
 OPEN_ARRAY_RE = re.compile(r'ctx->(?:gpr|fpr|vr)(?!\[\d+\])')
+DIRECT_CALL_RE = re.compile(r'\b(func_[0-9A-Fa-f]{8})\(ctx\);\s*DRAIN_TRAMPOLINE\(ctx\);')
+INDIRECT_CALL_RE = re.compile(r'\bps3_indirect_call\(ctx\);\s*DRAIN_TRAMPOLINE\(ctx\);')
+COPY_RE = re.compile(r'^\s*uint64_t _cs_(\d+) = ctx->gpr\[\1\];\s*$')
+RESTORE_RE = re.compile(r'^\s*ctx->gpr\[(\d+)\] = _cs_(\d+);\s*$')
 BARE_RE = re.compile(r'\bctx\b(?!\s*->)')
 WRITE_RE = re.compile(r'ctx->(' + FIELD + r')' + SUFFIX + r'\s*(?:\+\+|--|(?:[+\-*/%&|^]|<<|>>)?=(?!=))')
 ADDR_RE = re.compile(r'&\s*ctx->(' + FIELD + r')')
@@ -125,8 +133,14 @@ def function_end(lines, start):
     return k
 
 
-def promote_function(lines, start, end):
-    """Promote one function slice and return (new_lines, stats)."""
+def promote_function(lines, start, end, effects=None, uses=None):
+    """Promote one function slice and return (new_lines, stats).
+
+    effects is the result of ppu_call_effects.call_effects, or None. After a
+    line of direct calls only, the pass reads again just the fields that the
+    callees can change. uses is a ppu_call_uses.Plans, or None: the write-back
+    before the call is then complete.
+    """
     header = lines[start]
     body = lines[start + 1:end - 1]
     n = len(body)
@@ -237,6 +251,64 @@ def promote_function(lines, start, end):
                     raise Skip('block without a close')
                 out.append(close + 1)
         succ.append(sorted(set(out)))
+    plan = uses.plans.get(header.split('(')[0].split()[1]) if uses is not None else None
+
+    def call_changes(text_mask):
+        """The fields that the calls of one line can change, or None for every field."""
+        if effects is None:
+            return None
+        names = DIRECT_CALL_RE.findall(text_mask)
+        left = DIRECT_CALL_RE.sub(' ', text_mask)
+        if '?' in effects and INDIRECT_CALL_RE.search(left):
+            names.append('?')
+            left = INDIRECT_CALL_RE.sub(' ', left)
+        if BARE_RE.search(left):
+            return None
+        changed = set()
+        for name in names:
+            one = effects.get(name)
+            if one is None:
+                return None
+            changed |= one
+        return changed
+
+    def exit_needs(k):
+        """The fields that someone can read after an exit on line k, or None for every field."""
+        if plan is None:
+            return None
+        mask_ = plan[2] if k == n else plan[1].get(k)
+        return None if mask_ is None else uses.names(mask_) - restored(k)
+
+    def restored(k):
+        held = entry_in[k] or set()
+        return held if k == n else held - writes[k] - post[k]
+
+    def needed(fs, needs):
+        return set(fs) if needs is None else set(fs) & needs
+
+    # at_call[k]: (fields that the call can change, fields to write back before it). None means every field.
+    at_call = {}
+    for k, s in enumerate(masked):
+        if kinds[k] != 'escape':
+            continue
+        spans, _ = statement_spans(s)
+        esc = [i for i, (a, b) in enumerate(spans) if BARE_RE.search(s[a:b])]
+        changed_ = call_changes(s[spans[esc[0]][0]:spans[esc[-1]][1]])
+        stores = None
+        if plan is not None and plan[0].get(k) is not None:
+            use, after_ = (uses.names(m) for m in plan[0][k])
+            stores = use | (after_ if changed_ is None else after_ & changed_)
+        elif plan is not None:
+            changed_ = None
+        at_call[k] = (changed_, stores)
+
+    def kept(k):
+        """Changed fields that stay in the local copy over the call of line k."""
+        changed_, stores = at_call[k]
+        if changed_ is None or stores is None:
+            return set()
+        return (dirty_in[k] | writes[k]) - changed_ - stores
+
     # dirty_in[k]: fields that differ from ctx at the start of line k.
     # dirty_in[n]: fields that differ when the function ends without a return.
     dirty_in = [set() for _ in range(n + 1)]
@@ -251,16 +323,59 @@ def promote_function(lines, start, end):
                 if not dirty <= dirty_in[target]:
                     dirty_in[target] |= dirty
                     changed = True
+            if kinds[k] == 'escape' and not kept(k) <= dirty_in[k + 1]:
+                dirty_in[k + 1] |= kept(k)
+                changed = True
+
+    # A register that the function saved at its entry and restored: when no store and no callee
+    # touched its context field in between, the field still holds the value and needs no store.
+    # entry_in[k]: registers whose local copy holds the value of the entry at the start of line k.
+    entry_in = [None] * (n + 1)
+    if plan is not None:
+        saved = {'gpr[%s]' % m.group(1) for m in map(COPY_RE.match, body) if m}
+        for k, (changed_, stores) in at_call.items():
+            saved &= saved if changed_ is not None else set()
+            saved -= changed_ or set()
+            saved -= needed(dirty_in[k] | writes[k], stores)
+            if uses.poison:                # the junk replaces the value in the context
+                saved -= dirty_in[k] | writes[k]
+            if RETURN_WORD_RE.search(masked[k]):
+                saved -= dirty_in[k]
+        entry_in[0] = saved
+        work = [0] if saved else []
+        while work:
+            k = work.pop()
+            if k >= n or kinds[k] == 'return':
+                continue
+            m = RESTORE_RE.match(body[k])
+            held = entry_in[k] - writes[k] - post[k]
+            if m and m.group(1) == m.group(2) and 'gpr[%s]' % m.group(1) in saved:
+                held = held | {'gpr[%s]' % m.group(1)}
+            for target in succ[k] + ([k + 1] if kinds[k] == 'escape' else []):
+                new = held if entry_in[target] is None else entry_in[target] & held
+                if new != entry_in[target]:
+                    entry_in[target] = new
+                    work.append(target)
 
     def flush(fs):
         if not fs:
             return []
         return ['    ' + ' '.join('ctx->%s = %s.%s;' % (f, LOCAL, f) for f in sorted(fs)) + ' /* rpp write-back */']
 
-    def reload():
-        return ['    ' + ' '.join('%s.%s = ctx->%s;' % (LOCAL, f, f) for f in order) + ' /* rpp read-back */']
+    def junk(fs, stored, needs):
+        """Test build: overwrite the context fields that the analysis says nobody reads."""
+        if uses is None or not uses.poison or needs is None:
+            return []
+        fs = sorted(set(fs) - set(stored) - HOST_FIELDS)
+        return ['    ' + ' '.join('memset(&ctx->%s, 0xBA, sizeof ctx->%s);' % (f, f) for f in fs) + ' /* rpp junk */'] if fs else []
 
-    def exits(text_raw, text_mask, base):
+    def reload(changed=None):
+        fs = order if changed is None else [f for f in order if f in changed]
+        if not fs:
+            return []
+        return ['    ' + ' '.join('%s.%s = ctx->%s;' % (LOCAL, f, f) for f in fs) + ' /* rpp read-back */']
+
+    def exits(text_raw, text_mask, base, needs=None):
         """Wrap each inline return with a write-back of base and earlier writes on the line."""
         rets = [m.start() for m in RETURN_WORD_RE.finditer(text_mask)]
         if not rets:
@@ -278,8 +393,9 @@ def promote_function(lines, start, end):
             if end_pos is None:
                 raise Skip('return without a statement end: ' + text_raw.strip()[:100])
             stmt = local(text_raw[r:end_pos])
-            if w:
-                parts.append('{ ' + ' '.join('ctx->%s = %s.%s;' % (f, LOCAL, f) for f in sorted(w)) + ' /* rpp exit */ ' + stmt + '}')
+            store = needed(w, needs)
+            if store:
+                parts.append('{ ' + ' '.join('ctx->%s = %s.%s;' % (f, LOCAL, f) for f in sorted(store)) + ' /* rpp exit */ ' + stmt + '}')
             else:
                 parts.append(stmt)
             pos = end_pos
@@ -295,8 +411,10 @@ def promote_function(lines, start, end):
         s = masked[k]
         lead = raw[:len(raw) - len(raw.lstrip())]
         if kinds[k] == 'return':
-            fs = set(dirty_in[k]) | writes[k]
+            fs = needed(dirty_in[k] | writes[k], exit_needs(k))
             out.extend(flush(fs))
+            if exit_needs(k) is not None:
+                out.extend(junk((dirty_in[k] | writes[k]) - restored(k), fs, exit_needs(k)))
             out.append(local(raw))
             n_flush += 1
             n_flush_fields += len(fs)
@@ -312,22 +430,24 @@ def promote_function(lines, start, end):
                 n_flush_fields += len(dirty_in[k])
             if pre.strip():
                 out.append(lead + local(pre.strip()))
-            fs = set(dirty_in[k]) | writes[k]
+            fs = needed(dirty_in[k] | writes[k], at_call[k][1])
             out.extend(flush(fs))
+            out.extend(junk(dirty_in[k] | writes[k], fs, at_call[k][1]))
             n_flush += 1
             n_flush_fields += len(fs)
             out.append(lead + mid.strip())
-            out.extend(reload())
+            out.extend(reload(at_call[k][0]))
             n_escapes += 1
             if tail.strip():
-                out.append(lead + exits(tail.strip(), s[spans[esc[-1]][1]:].strip(), set()))
+                out.append(lead + exits(tail.strip(), s[spans[esc[-1]][1]:].strip(), kept(k), exit_needs(k)))
             out.extend(flush(post[k]))
         else:
-            out.append(exits(raw, s, dirty_in[k]))
+            out.append(exits(raw, s, dirty_in[k], exit_needs(k)))
     if n and kinds[n - 1] != 'return':
-        out.extend(flush(dirty_in[n]))
+        fs = needed(dirty_in[n], exit_needs(n))
+        out.extend(flush(fs))
         n_flush += 1
-        n_flush_fields += len(dirty_in[n])
+        n_flush_fields += len(fs)
     out.append(lines[end - 1])
     return out, (n, len(fields), n_escapes, n_flush, n_flush_fields)
 
@@ -342,6 +462,8 @@ def statement_stream(lines):
     """Return statements without whitespace and without lines inserted by the pass."""
     out = []
     for raw in lines:
+        if '/* rpp junk */' in raw:
+            continue
         added = '/* rpp write-back */' in raw or '/* rpp read-back */' in raw
         clean = raw.replace('/* rpp write-back */', '').replace('/* rpp read-back */', '')
         clean = EXIT_FLUSH_RE.sub('', clean)
@@ -370,7 +492,7 @@ def roundtrip(old_lines, new_lines):
         raise AssertionError('round-trip fails in the count: %d | %d' % (len(a), len(b)))
 
 
-def promote_text(text, keep=frozenset()):
+def promote_text(text, keep=frozenset(), effects=None, uses=None):
     """Promote the lifted functions of LF-normalized unit text.
 
     Returns the new text, the statistics of each promoted function, the count
@@ -391,7 +513,7 @@ def promote_text(text, keep=frozenset()):
             name = lines[s].split('(')[0].split()[1]
             if name in keep_set:
                 raise Skip('pinned by the native binding')
-            new, stats = promote_function(lines, s, e)
+            new, stats = promote_function(lines, s, e, effects, uses)
             roundtrip(lines[s:e], new)
             done.append(stats)
         except Skip as ex:
@@ -405,7 +527,7 @@ def promote_text(text, keep=frozenset()):
     return '\n'.join(out), done, skipped, samples
 
 
-def promote_unit(source: bytes, keep=frozenset()) -> bytes:
+def promote_unit(source: bytes, keep=frozenset(), effects=None, uses=None) -> bytes:
     """Promote one lifted PPU translation unit while preserving line endings.
 
     keep holds the pinned functions. The result is `source` when the pass
@@ -415,7 +537,7 @@ def promote_unit(source: bytes, keep=frozenset()) -> bytes:
     crlf = '\r\n' in text
     if crlf:
         text = text.replace('\r\n', '\n')
-    new_text, done, _, _ = promote_text(text, keep)
+    new_text, done, _, _ = promote_text(text, keep, effects, uses)
     if not done:
         return source
     if crlf:

@@ -1433,6 +1433,13 @@ class ExecutionProfileTests(unittest.TestCase):
         commands, record = self.build(['--register-promotion'])
         self.assertIs(record['register_promotion'], True)
         self.assertIn('-DPORT_REGISTER_PROMOTION=ON', commands[0])
+        self.assertIs(record['register_promotion_uses'], 0)
+        self.assertIn('-DPORT_REGISTER_PROMOTION_CALLS=OFF', commands[0])
+        self.assertIn('-DPORT_REGISTER_PROMOTION_USES=0', commands[0])
+        commands, record = self.build(['--register-promotion', '--register-promotion-uses', '3'])
+        self.assertEqual(record['register_promotion_uses'], 3)
+        self.assertIn('-DPORT_REGISTER_PROMOTION_CALLS=ON', commands[0])
+        self.assertIn('-DPORT_REGISTER_PROMOTION_USES=3', commands[0])
 
 
 HISTORICAL_URL = 'https://github.com/robbe1912/ps3recomp.git'
