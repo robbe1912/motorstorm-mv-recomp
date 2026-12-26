@@ -126,6 +126,15 @@ int main(int argc,char** argv){try{
   prepare(ctx);shadow_original=[]{matrix(0x5000,3,5,7);matrix(0x5040,14,18,24);bytes[0x2028]=0;};
   before=bytes;csr_before=_mm_getcsr();motorstorm_scene_evaluate(&ctx);
   check(calls==1&&vm_read32(0x5070)==0x41600000,"Shadow mode keeps the original worlds");
+  // Check two different worlds on the same thread. Neither comparison must report a difference.
+  prepare(ctx);shadow_original=[]{
+   ppu_context nested{};nested.gpr[2]=0x20000;nested.gpr[3]=0x1000;
+   word(0x7004,1);
+   shadow_original=[]{matrix(0x5000,3,5,7);matrix(0x5040,11,13,17);bytes[0x2028]=0;};
+   invoke(nested);
+   word(0x7004,0);matrix(0x5040,14,18,24);
+  };
+  invoke(ctx);check(calls==2&&vm_read32(0x5070)==0x41600000,"Nested shadow keeps the outer world");
   prepare(ctx);shadow_original=[]{throw std::runtime_error("original failed");};
   bool failed=false;
   try{invoke(ctx);}catch(const std::runtime_error& error){failed=!std::strcmp(error.what(),"original failed");}
