@@ -6705,3 +6705,20 @@ builds and an unfused mutant.
 Measured on the owner's host (i7-12700K + RTX 4070 SUPER, 175 Hz), with the
 two vector helpers fused in a regenerated tree: race HUD+0..90 s, 8 v 8,
 -0.62 +/- 1.47 fps, p = 0.68 (#533). No visual or physics comparison yet.
+
+## Direct expansion of non-indexed strips and fans
+
+Game source commit: this branch. Not in the fork.
+
+`rsx_vplan_expand_strip` (`vendor/ps3recomp/libs/video/rsx_vertex_fetch.h`)
+fetches each vertex of a non-indexed strip or fan once and streams it straight
+to its places in the upload buffer. `upload_strip_vp` used to copy every
+vertex up to three times into a stack tile and stream the tile afterwards. The
+bytes in the upload buffer are the same.
+`scripts/check_rsx_strip_expand.py` compares them with one fetch per output
+vertex and rejects three broken copies.
+
+Measured on the owner's host (i7-12700K + RTX 4070 SUPER), old and new path in
+one executable, no present limit, 16 v 16 races: the frame clock thread uses
+7.43 -> 7.10 ms CPU a frame (-0.33 ms, p = 0.0009, race HUD+60..90 s). The
+frame rate over HUD+0..90 s is +1.59 +/- 0.82 fps, p = 0.06.

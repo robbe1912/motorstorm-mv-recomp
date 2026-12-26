@@ -10054,54 +10054,9 @@ static u32 upload_strip_vp(const rsx_state* state, u32 first, u32 count, int fan
 #ifdef PS3RECOMP_RSX_VERTEX_FETCH_H
     {
         const u32 nslots = s_vp_layout.count;
-        const size_t vbytes = (size_t)nslots * sizeof(rsx_vertex_value);
         rsx_vertex_fetch_plan fetch_plan;
         rsx_vertex_fetch_plan_init(&fetch_plan, state, s_vp_layout.slot, nslots);
-        RSX_VPLAN_ALIGN16 rsx_vertex_value carry[2 * 16];
-        RSX_VPLAN_ALIGN16 rsx_vertex_value vtile[RSX_VPLAN_TILE * 16];
-        RSX_VPLAN_ALIGN16 rsx_vertex_value otile[24 * 16];
-        const int use_stream = (((uintptr_t)out & 15u) == 0u);
-        rsx_fetch_vertex_plan_range(&fetch_plan, first, 2u, nslots, carry, 0);
-        const rsx_vertex_value* p0 = carry;
-        const rsx_vertex_value* p1 = carry + nslots;
-        u32 ot_v = 0;
-        for (u32 pos = 2u; pos < count; pos += RSX_VPLAN_TILE) {
-            const u32 batch = (count - pos < RSX_VPLAN_TILE) ? (count - pos) : RSX_VPLAN_TILE;
-            rsx_fetch_vertex_plan_range(&fetch_plan, first + pos, batch, nslots, vtile, 0);
-            for (u32 j = 0; j < batch; ++j) {
-                const u32 t = (pos - 2u) + j;
-                const rsx_vertex_value* cur = vtile + (size_t)j * nslots;
-                const rsx_vertex_value* a = p0;
-                const rsx_vertex_value* b = (!fan && (t & 1u)) ? cur : p1;
-                const rsx_vertex_value* c = (!fan && (t & 1u)) ? p1  : cur;
-                memcpy(otile + (size_t)ot_v * nslots, a, vbytes);
-                memcpy(otile + (size_t)(ot_v + 1u) * nslots, b, vbytes);
-                memcpy(otile + (size_t)(ot_v + 2u) * nslots, c, vbytes);
-                ot_v += 3u;
-                if (ot_v == 24u) {
-                    rsx_vplan_flush_slots((rsx_vertex_value*)out + (size_t)o * nslots,
-                                          otile, ot_v * nslots, use_stream);
-                    o += ot_v;
-                    ot_v = 0;
-                }
-                if (!fan) p0 = p1;
-                p1 = cur;
-            }
-            if (pos + batch < count) {
-                if (!fan) {
-                    memcpy(carry, p0, vbytes);
-                    p0 = carry;
-                }
-                memcpy(carry + nslots, p1, vbytes);
-                p1 = carry + nslots;
-            }
-        }
-        if (ot_v) {
-            rsx_vplan_flush_slots((rsx_vertex_value*)out + (size_t)o * nslots,
-                                  otile, ot_v * nslots, use_stream);
-            o += ot_v;
-        }
-        rsx_vplan_stream_fence(use_stream);
+        o = rsx_vplan_expand_strip(&fetch_plan, first, count, nslots, (rsx_vertex_value*)out, fan);
     }
 #else
     {

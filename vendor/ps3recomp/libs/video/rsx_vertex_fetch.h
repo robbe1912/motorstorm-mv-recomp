@@ -1125,6 +1125,45 @@ static inline void rsx_fetch_vertex_plan_indices(const rsx_vertex_fetch_plan* pl
     rsx_vplan_stream_fence(use_stream);
 }
 
+/* Expand a non-indexed strip (fan = 0) or fan (fan = 1) of count vertices to
+ * a triangle list at out; returns the vertices written, (count - 2) * 3.
+ * Each source vertex is fetched once, into a small cached window, and written
+ * straight to its places in the list. out is write-combined upload memory:
+ * the writes go up in order and nothing reads it back. */
+static inline u32 rsx_vplan_expand_strip(const rsx_vertex_fetch_plan* plan,
+                                         u32 first, u32 count, u32 nslots,
+                                         rsx_vertex_value* out, int fan)
+{
+    if (count < 3u || !nslots) return 0;
+    /* Vertices 0 and 1 hold the two before the tile; the tile follows them. */
+    RSX_VPLAN_ALIGN16 rsx_vertex_value window[(RSX_VPLAN_TILE + 2) * 16];
+    rsx_vertex_value* const tile = window + (size_t)2u * nslots;
+    const int stream = (((uintptr_t)out & 15u) == 0u);
+    rsx_vertex_value* dst = out;
+    rsx_fetch_vertex_plan_range(plan, first, 2u, nslots, window, 0);
+    for (u32 pos = 2u; pos < count; pos += RSX_VPLAN_TILE) {
+        const u32 n = (count - pos < RSX_VPLAN_TILE) ? (count - pos) : RSX_VPLAN_TILE;
+        rsx_fetch_vertex_plan_range(plan, first + pos, n, nslots, tile, 0);
+        for (u32 j = 0; j < n; ++j) {
+            /* The tile size is even, so j has the parity of the triangle. A
+             * strip's odd triangles swap two vertices to keep the winding. */
+            const u32 odd = fan ? 0u : (j & 1u);
+            const u32 b = j + 1u + odd, c = j + 2u - odd;
+            rsx_vplan_flush_slots(dst, window + (fan ? 0u : (size_t)j * nslots), nslots, stream);
+            rsx_vplan_flush_slots(dst + nslots, window + (size_t)b * nslots, nslots, stream);
+            rsx_vplan_flush_slots(dst + (size_t)2u * nslots, window + (size_t)c * nslots, nslots, stream);
+            dst += (size_t)3u * nslots;
+        }
+        if (pos + n < count) {
+            /* A fan keeps vertex 0; a strip carries its last two vertices. */
+            if (!fan) memcpy(window, window + (size_t)n * nslots, (size_t)nslots * sizeof *window);
+            memcpy(window + nslots, window + (size_t)(n + 1u) * nslots, (size_t)nslots * sizeof *window);
+        }
+    }
+    rsx_vplan_stream_fence(stream);
+    return (count - 2u) * 3u;
+}
+
 #ifdef __cplusplus
 }
 #endif
