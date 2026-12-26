@@ -15,6 +15,7 @@ No game runs.
 """
 
 import argparse
+import ast
 import hashlib
 import json
 import os
@@ -84,7 +85,7 @@ BUILD_REQUEST = ("vehicle_step_log = args.vehicle_step_log and "
                  "hashlib.sha256(c['elf'].read_bytes()).hexdigest() == PRODUCTION.elf_sha256")
 BUILD_DEFINE = "f'-DPORT_VEHICLE_STEP_LOG={\"ON\" if vehicle_step_log else \"OFF\"}',"
 BUILD_FLAG = "identity['vehicle_step_log']=vehicle_step_log"
-BUILD_RECORD = "or args.native_pvs or args.vehicle_step_log or args.depth_observer"
+BUILD_RECORD = "or args.vehicle_step_log"
 KNOWN = "(*VEHICLE_STEP_OBSERVERS, PRODUCTION, JOB_WAIT"
 SCRIPT_OPTION = "parser.add_argument('--vehicle-step-log', action='store_true',"
 SCRIPT_SELECT = "        selected.extend(VEHICLE_STEP_OBSERVERS)"
@@ -97,8 +98,7 @@ REGISTRATION_MUTANTS = (
     ("build binds any ELF", "build", (BUILD_REQUEST, "vehicle_step_log = args.vehicle_step_log")),
     ("build without define", "build", (BUILD_DEFINE, "")),
     ("build without identity flag", "build", (BUILD_FLAG, "")),
-    ("build without binding record", "build",
-     (BUILD_RECORD, "or args.native_pvs or args.depth_observer")),
+    ("build without binding record", "build", (BUILD_RECORD, "")),
     ("binding not known", "script", (KNOWN, "(*VEHICLE_STEP_PRE_UPDATE, PRODUCTION, JOB_WAIT")),
     ("binding without option", "script", (SCRIPT_OPTION, "")),
     ("binding never selected", "script", (SCRIPT_SELECT, "")),
@@ -126,13 +126,21 @@ def audit_registration(cmake, build, script, hook):
         ("build request", build, BUILD_REQUEST),
         ("build define", build, BUILD_DEFINE),
         ("build flag", build, BUILD_FLAG),
-        ("build record", build, BUILD_RECORD),
         ("binding known list", script, KNOWN),
         ("binding option", script, SCRIPT_OPTION),
         ("binding select", script, SCRIPT_SELECT),
     ):
         assert text.count(line) == 1, f"{name} occurs {text.count(line)} times"
     assert cmake.count(CMAKE_SKIP) == 2, f"cmake early returns: {cmake.count(CMAKE_SKIP)}"
+    # The observer alone must request the binding record. Other flags can move.
+    guards = [node.test for node in ast.walk(ast.parse(build)) if isinstance(node, ast.If)
+              and any(isinstance(stmt, ast.Assign) and any(
+                  ast.unparse(target) == "identity['native_world_binding']" for target in stmt.targets)
+                      for stmt in node.body)]
+    assert len(guards) == 1, "expected one native world binding record"
+    guard = guards[0]
+    assert isinstance(guard, ast.BoolOp) and isinstance(guard.op, ast.Or)
+    assert sum(ast.unparse(term) == "args.vehicle_step_log" for term in guard.values) == 1, "build record"
     observers = binding.VEHICLE_STEP_OBSERVERS
     assert tuple((c.symbol, c.original, c.native, c.body_sha256, c.elf_sha256)
                  for c in observers) == tuple(f + (binding.PRODUCTION.elf_sha256,) for f in FUNCTIONS)

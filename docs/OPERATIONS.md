@@ -2291,3 +2291,40 @@ with one thread and at 5 ms with 16 threads. It asserts the interval, the
 line count, the flush at each report and the record format. Run it on a
 host where other processes do not take the processors. A busy host delays
 the sampler thread. The check reports the host load with a failure.
+
+### Native bind varying
+
+Build with `python scripts/project.py build --native-bind-varying` to enable
+`PORT_NATIVE_BIND_VARYING=ON` on the verified production ELF. Launch with
+`python scripts/run.py --native-bind-varying {0,1,shadow}`. The default is
+`0`, which runs the renamed lifted function `game_original_bind_varying`. Mode
+`1` runs `native_bind_varying`. Mode `shadow` runs the lifted function once on
+live memory, runs the native candidate on isolated host storage and validated
+thread-private stack scratch, and compares the observable register contract,
+command buffers, write pointers, and stream records without rolling back live
+shared memory.
+
+The launcher rejects mode `1` or `shadow` unless `build_identity.json` records
+`bind_varying=true` and matches the admitted executable SHA-256. It sets
+`MS_NATIVE_BIND_VARYING` for the child process and records the value in
+`launch.json`. Any value other than `0`, `1`, or `shadow` throws
+`MS_NATIVE_BIND_VARYING must be 0, 1 or shadow`.
+
+At first call, the adapter writes `[native-bind-varying] enabled=<mode>` to
+`native.err`. It logs `[native-bind-varying] completed=<n> compared=<n>
+mismatches=<n> fallbacks=<n> overflow=<n> roff=<n> rdiag=<n> rmeta=<n>
+rstack=<n> ralias=<n> roverlap=<n> rpost=<n> rshadow_overflow=<n> rstop=<n>`
+at call 1, at powers of two, and at exit. In `shadow` mode, each command
+buffer clamps its captured window to `min(limit - pointer, 64 KiB)`. Calls
+that write past the 64 KiB window count as `rshadow_overflow` fallbacks in
+`shadow` mode and keep the native result while incrementing `overflow` in mode
+`1`. No game run of this fix exists yet. Any shadow difference logs
+`[native-bind-varying] mismatch at call=<n> ...`. The admission rule and
+register contract are in
+[Native bind varying](NATIVE_GAME.md#native-bind-varying).
+
+Run `python scripts/check_native_bind_varying.py` to test launcher admission,
+binding registration, compiler warnings, default and `PPU_FM4=0` fixture modes,
+and adapter mutants. Pass `--lifted <tree>/ppu` locally to check against a
+generated lifted tree, and `--time` to run the microbenchmark. CI omits
+`--lifted` because generated guest code is private.
