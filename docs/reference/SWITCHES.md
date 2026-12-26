@@ -536,7 +536,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `MS_NATIVE_BIND_AUTO` | env | src/motorstorm/bind_auto.cpp:1436 |  | `docs/NATIVE_GAME.md` |
 | `MS_NATIVE_COMPRESSOR_BLOCK` | env | src/motorstorm/compressor_block_adapter.cpp:23 |  | `docs/NATIVE_GAME.md` |
 | `MS_NATIVE_DEPTH` | env | src/motorstorm/deformation_depth_observer.cpp:295 |  |  |
-| `MS_NATIVE_HIERARCHY` | env | src/motorstorm/scene_hierarchy.cpp:42 |  | `docs/NATIVE_GAME.md` |
+| `MS_NATIVE_HIERARCHY` | env | src/motorstorm/scene_hierarchy.cpp:43 |  | `docs/NATIVE_GAME.md` |
 | `MS_NATIVE_JOB_WAIT` | env | src/motorstorm/job_wait_adapter.cpp:36 |  | `docs/NATIVE_GAME.md` |
 | `MS_NATIVE_JOB_WAIT_PROFILE` | env | src/motorstorm/job_wait_adapter.cpp:40 |  | `docs/NATIVE_GAME.md` |
 | `MS_NATIVE_MEMORY_COPY` | env | src/motorstorm/memory_copy.cpp:24 |  | `docs/BUILDING.md` |
