@@ -249,6 +249,37 @@ static int classify(int scoped) {
     return result;
 }
 
+/* The occluder table of the job has 144 entries, and a track uses more than 64
+   of them at a time. Only the last one of the list hides the objects. */
+static void occluder_count(unsigned count, uint32_t last_distance) {
+    configure();
+    write_word(0x16930, 0x01010101);
+    write_word(0x266e0, count);
+    for (unsigned i = 0; i < count; ++i) {
+        const unsigned index = (count - 1 - i) % 144, planes = 0x1bbe0 + 304 * index;
+        write_word(0x266f0 + 4 * i, index);
+        write_word(planes + 12, i + 1 == count ? last_distance : 0xc2c80000);   // -100: hides nothing
+        write_word(planes + 288, 1);
+    }
+}
+
+static void occluder_counts(void) {
+    static const unsigned counts[] = {1, 64, 65, 90, 144};
+    for (unsigned i = 0; i < sizeof(counts) / sizeof(counts[0]); ++i)
+        for (unsigned hides = 0; hides < 2; ++hides) {
+            const uint32_t distance = hides ? 0x42c80000 : 0xc2c80000;
+            occluder_count(counts[i], distance);
+            require(classify(0), "batch with this number of occluders accepted");
+            require((read_word(ls, 0x16870) == 0) == hides, "the last occluder of the list decides");
+            memcpy(original, ls, sizeof(ls));
+            occluder_count(counts[i], distance);
+            require(classify(1) && !memcmp(ls, original, sizeof(ls)), "scoped and plain path agree on the occluders");
+        }
+    occluder_count(145, 0xc2c80000);
+    reject(4);
+    puts("PASS 1 to 144 occluders, 145 refused");
+}
+
 static void differential(void) {
     const unsigned rounds = 400;
     unsigned used = 0, declined = 0;
@@ -288,6 +319,7 @@ int main(void) {
     occluder_geometry(0);
     occluder_geometry(0x40000000);
     spu_sf_simd_leave(scope);
+    occluder_counts();
     op_differential();
     differential();
 
