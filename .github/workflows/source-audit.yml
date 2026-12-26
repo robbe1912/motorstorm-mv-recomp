@@ -28,6 +28,8 @@ jobs:
         run: python scripts/check_frame_time.py
       - name: Native death cam switch and log
         run: python scripts/check_death_cam.py
+      - name: Input file looked at 20 times a second
+        run: python scripts/check_pad_file.py
       - name: Vehicle step rate observers
         run: python scripts/check_vehicle_step_log.py
       - name: Explicit native resource budgets
@@ -502,6 +504,8 @@ jobs:
         run: python scripts/check_frame_time.py
       - name: Native death cam switch and log
         run: python scripts/check_death_cam.py
+      - name: Input file looked at 20 times a second
+        run: python scripts/check_pad_file.py
       - name: Vehicle step rate observers
         run: python scripts/check_vehicle_step_log.py
       - name: Explicit native resource budgets
