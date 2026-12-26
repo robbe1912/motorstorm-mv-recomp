@@ -28,6 +28,8 @@ jobs:
         run: python scripts/check_frame_time.py
       - name: Native death cam switch and log
         run: python scripts/check_death_cam.py
+      - name: Chosen step of T1 at a change of the time rate
+        run: python scripts/check_chosen_step.py
       - name: Vehicle step rate observers
         run: python scripts/check_vehicle_step_log.py
       - name: Pinned guest time base (PS3_TIMEBASE_PIN)
@@ -211,6 +213,10 @@ jobs:
         run: python scripts/check_native_shadow_pass.py
       - name: Native render pose interpolation binding, fixture and negative controls
         run: python scripts/check_pose_interpolation.py
+      - name: Audit the one presentation time of the pose module
+        run: python scripts/check_pose_presentation.py
+      - name: Relative motion reader self test
+        run: python scripts/pose_relative.py --test
       - name: Pose uniformity reader self test
         run: python scripts/pose_uniformity.py --test
       - name: Fidelity reader self test
@@ -551,6 +557,8 @@ jobs:
         run: python scripts/check_frame_time.py
       - name: Native death cam switch and log
         run: python scripts/check_death_cam.py
+      - name: Chosen step of T1 at a change of the time rate
+        run: python scripts/check_chosen_step.py
       - name: Vehicle step rate observers
         run: python scripts/check_vehicle_step_log.py
       - name: Pinned guest time base (PS3_TIMEBASE_PIN)
@@ -798,6 +806,10 @@ jobs:
         run: python scripts/check_native_shadow_pass.py
       - name: Native render pose interpolation binding, fixture and negative controls
         run: python scripts/check_pose_interpolation.py
+      - name: Audit the one presentation time of the pose module
+        run: python scripts/check_pose_presentation.py
+      - name: Relative motion reader self test
+        run: python scripts/pose_relative.py --test
       - name: Pose uniformity reader self test
         run: python scripts/pose_uniformity.py --test
       - name: Fidelity reader self test

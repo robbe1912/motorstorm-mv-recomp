@@ -154,7 +154,8 @@ MODULE_MUTANTS = [
 
 # 2. The hook of the call of the game.
 HOOK_INCLUDE = '#include "character_tick.h"\n'
-HOOK_SKIP = "    if (character_tick::skip(ctx, game_original_pose_character_update)) return;\n"
+HOOK_SKIP = ("    if (character_tick::skip(ctx, game_original_pose_character_update)) {\n"
+             "        if (presenting()) capture_trees(state());\n        return;\n    }\n")
 HOOK = ("// CharacterSystem::Update 0x005BB7A4.\n"
         "void motorstorm_pose_character_update(ppu_context* ctx) {\n"
         "    // MS_CHARACTER_PER_TICK=1: the tick loop of the frame ran the character update.\n"

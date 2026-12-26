@@ -76,19 +76,22 @@ CONFLICT_MESSAGE = ("MS_UPDATE_PER_TICK does not run together with MS_CHARACTER_
 # in the first second; one frame holds two passes in the second. argfix counts
 # the passes after the first of a frame: the wrapper sets their r3.
 LINE_4 = ("[update] passes=4 ticks=4 havok=4 sync=4 char=4 cam=4 flow=4 publish=3 tid=7 "
-          "loops=3 fallback=0 paused=0 rate=1000 prev_ticks=1 pass=-1 flow_state=14 argfix=1\n")
+          "loops=3 fallback=0 paused=0 rate=1000 prev_ticks=1 pass=-1 flow_state=14 argfix=1 presses=0\n")
 LINE_2 = ("[update] passes=2 ticks=2 havok=2 sync=2 char=2 cam=2 flow=2 publish=1 tid=7 "
-          "loops=1 fallback=0 paused=0 rate=1000 prev_ticks=2 pass=-1 flow_state=14 argfix=1\n")
+          "loops=1 fallback=0 paused=0 rate=1000 prev_ticks=2 pass=-1 flow_state=14 argfix=1 presses=0\n")
 # The lines of the plain body in the state Load (12): three frames, then one
 # frame of a paused game. The plain body runs once per frame: no argfix.
 LINE_FALLBACK = ("[update] passes=3 ticks=0 havok=3 sync=3 char=3 cam=3 flow=3 publish=0 tid=7 "
-                 "loops=0 fallback=3 paused=0 rate=1000 prev_ticks=2 pass=-1 flow_state=12 argfix=0\n")
+                 "loops=0 fallback=3 paused=0 rate=1000 prev_ticks=2 pass=-1 flow_state=12 argfix=0 presses=0\n")
 LINE_FALLBACK_PAUSED = ("[update] passes=1 ticks=0 havok=1 sync=1 char=1 cam=1 flow=1 publish=0 tid=7 "
-                        "loops=0 fallback=1 paused=1 rate=1000 prev_ticks=3 pass=-1 flow_state=12 argfix=0\n")
+                        "loops=0 fallback=1 paused=1 rate=1000 prev_ticks=3 pass=-1 flow_state=12 argfix=0 presses=0\n")
 # The line of the construct of each pass: a frame of three ticks in the first
 # second (two passes after the first), then a frame of two ticks (one).
 LINE_ARGUMENT = ("[update] passes=5 ticks=5 havok=5 sync=5 char=5 cam=5 flow=5 publish=2 tid=7 "
-                 "loops=2 fallback=0 paused=0 rate=1000 prev_ticks=2 pass=-1 flow_state=14 argfix=3\n")
+                 "loops=2 fallback=0 paused=0 rate=1000 prev_ticks=2 pass=-1 flow_state=14 argfix=3 presses=0\n")
+# The line of the button presses: four presses waited for a tick.
+LINE_PRESS = ("[update] passes=22 ticks=13 havok=0 sync=0 char=0 cam=0 flow=0 publish=10 tid=7 "
+              "loops=10 fallback=9 paused=0 rate=1000 prev_ticks=1 pass=-1 flow_state=14 argfix=3 presses=4\n")
 ON = {VARIABLE: "1"}
 
 MODES = {
@@ -102,6 +105,7 @@ MODES = {
     "no globals": ({CASE: "noglobals", **ON}, "PASS\n"),
     "load": ({CASE: "load", **ON}, "PASS\n"),
     "race window": ({CASE: "window", **ON}, "PASS\n"),
+    "press": ({CASE: "press", **ON, LOG_VARIABLE: "1"}, LINE_PRESS + "PASS\n"),
     "line": ({CASE: "line", **ON, LOG_VARIABLE: "1"}, LINE_4 + LINE_2 + "PASS\n"),
     "fallback line": ({CASE: "fallline", **ON, LOG_VARIABLE: "1"},
                       LINE_FALLBACK + LINE_FALLBACK_PAUSED + "PASS\n"),
@@ -120,6 +124,7 @@ STAND_IN = ("#pragma once\n#include <cstdint>\n"
             "struct ppu_context { std::uint64_t gpr[32]{}, lr{}; double fpr[32]{}; };\n"
             "std::uint8_t vm_read8(std::uint32_t address);\nstd::uint32_t vm_read32(std::uint32_t address);\n"
             "std::uint64_t vm_read64(std::uint32_t address);\n"
+            "void vm_write8(std::uint32_t address, std::uint8_t value);\n"
             "void vm_write32(std::uint32_t address, std::uint32_t value);\n"
             "void vm_write64(std::uint32_t address, std::uint64_t value);\n")
 
@@ -148,10 +153,13 @@ STEP_PUBLISH = ("void update_per_tick::vehicle_step_update_publish(unsigned tick
                 "    presentPlan = {trajectoryFrame, ticks};\n}\n")
 STEP_TICKS_OFF = "    const auto plan = physics_clock::takePrevious();\n    update_per_tick::count(update_per_tick::ticks, plan.ticks);\n"
 POSE_SYNC = "    character_tick::capture_sync(ctx, pose_tick_sync);\n    update_per_tick::count(update_per_tick::sync);\n"
-POSE_CHARACTER = ("    if (character_tick::skip(ctx, game_original_pose_character_update)) return;\n"
+POSE_CHARACTER = ("    if (character_tick::skip(ctx, game_original_pose_character_update)) {\n"
+                  "        if (presenting()) capture_trees(state());\n        return;\n    }\n"
                   "    update_per_tick::count(update_per_tick::character);\n")
-POSE_CAMERA = ("void motorstorm_pose_camera_update(ppu_context* ctx) {\n    update_per_tick::count(update_per_tick::camera);\n"
-               "    run_window(ctx, camera_bit, false, game_original_pose_camera_update);\n")
+POSE_CAMERA = ("void motorstorm_pose_camera_update(ppu_context* ctx) {\n"
+               "    // MS_UPDATE_PER_TICK: the camera runs once per tick.\n"
+               "    if (update_per_tick::between_ticks()) return;\n    update_per_tick::count(update_per_tick::camera);\n"
+               "    if (!presenting()) {\n        run_window(ctx, camera_bit, false, game_original_pose_camera_update);\n")
 POSE_INCLUDE = '#include "update_per_tick.h"\n'
 FRAME_COUNT = "void motorstorm_countdown_time(ppu_context* context) {\n    update_per_tick::count(update_per_tick::flow);\n"
 FRAME_ONE_TICK = ("    const auto frameUs =\n"
@@ -200,6 +208,8 @@ HEADER_MUTANTS = [
                                "inline bool later_pass() { return false; }", 1)]),
     ("pass not known", [("inline bool pass_active() { return detail::pass >= 0; }",
                          "inline bool pass_active() { return false; }", 1)]),
+    ("frame between two ticks not known", [("inline bool between_ticks() { return detail::between; }",
+                                            "inline bool between_ticks() { return false; }", 1)]),
     ("pass index kept", [("inline void end_pass() { detail::pass = -1; }", "inline void end_pass() {}", 1)]),
     ("entry not declared", [("void run(ppu_context* context, float dt);\n", "", 1)]),
     ("argfix field removed", [("    argfix,     // passes that did not start with the construct in r3\n", "", 1)]),
@@ -222,9 +232,11 @@ MODULE_MUTANTS = [
         ("    vehicle_step_update_publish(plan.ticks);\n    count(publish);\n", "", 1)]),
     ("frame not opened", [("    vehicle_step_update_open();\n", "", 1)]),
     ("plan not given back", [("        physics_clock::give_back(plan);\n", "", 1)]),
-    ("paused game loops", [("plan.ticks == 0 || vm_read8(globals + 0x6Cu)) return false;",
-                            "plan.ticks == 0 || 0) return false;", 1)]),
-    ("plan without a tick loops", [("!globals || plan.ticks == 0 || ", "!globals || ", 1)]),
+    ("paused game loops", [("!globals || vm_read8(globals + 0x6Cu)) return false;", "!globals || 0) return false;", 1)]),
+    ("plan without a tick loops", [("    return plan.ticks != 0 && runs(globals);\n", "    return runs(globals);\n", 1)]),
+    ("every frame between two ticks", [("set_between(plan.ticks == 0 && in_race", "set_between(in_race", 1)]),
+    ("between two ticks outside the race", [("plan.ticks == 0 && in_race(construct) && runs", "plan.ticks == 0 && runs", 1)]),
+    ("between two ticks in a pause", [("in_race(construct) && runs(globals));", "in_race(construct));", 1)]),
     ("rate 0 loops", [("    return rate > 0.0f;\n", "    return true;\n", 1)]),
     ("publication not counted", [("    count(publish);\n    line();\n", "    line();\n", 1)]),
     ("no line", [("    vehicle_step_update_publish(plan.ticks);\n    count(publish);\n    line();\n",
@@ -298,8 +310,17 @@ MODULE_MUTANTS = [
     ("argfix counts every pass", [
         ("        if (static_cast<std::uint32_t>(context->gpr[3]) != construct) count(argfix);\n",
          "        count(argfix);\n", 1)]),
-    ("argfix off the line", [('"pass=%lld flow_state=%lld argfix=%llu\\n",',
-                              '"pass=%lld flow_state=%lld\\n",', 1)]),
+    ("argfix off the line", [('"pass=%lld flow_state=%lld argfix=%llu presses=%llu\\n",',
+                              '"pass=%lld flow_state=%lld presses=%llu\\n",', 1)]),
+    # The one-frame button flags.
+    ("press between two ticks lost", [("        if (between_ticks()) press_hold(globals);\n        else press_forget();\n", "", 1)]),
+    ("press kept in a pause", [("        else press_forget();\n", "", 1)]),
+    ("press not given", [("        press_give(globals, tick);\n", "", 1)]),
+    ("press in each tick", [("            vm_write8(globals + kPressFlags[i], 0);\n", "", 1)]),
+    ("press given again", [("            pressHeld[i] = false;\n", "", 1)]),
+    ("press not counted", [("            count(presses);\n", "", 1)]),
+    ("no reset press", [("kPressFlags[] = {0x1ECu, 0x1F4u};", "kPressFlags[] = {0x1F4u};", 1)]),
+    ("no press for the crash view", [("kPressFlags[] = {0x1ECu, 0x1F4u};", "kPressFlags[] = {0x1ECu};", 1)]),
 ]
 
 # The mutants of the call sites: (file, name, replacements).
@@ -329,10 +350,11 @@ SITE_MUTANTS = [
     (STEP, "include removed", [(STEP_INCLUDE, "", 1)]),
     (POSE, "sync not counted", [(POSE_SYNC, "    character_tick::capture_sync(ctx, pose_tick_sync);\n", 1)]),
     (POSE, "character not counted", [
-        (POSE_CHARACTER, "    if (character_tick::skip(ctx, game_original_pose_character_update)) return;\n", 1)]),
+        (POSE_CHARACTER, POSE_CHARACTER[:POSE_CHARACTER.index("    update_per_tick::count(")], 1)]),
     (POSE, "camera not counted", [
         (POSE_CAMERA, "void motorstorm_pose_camera_update(ppu_context* ctx) {\n"
-                      "    run_window(ctx, camera_bit, false, game_original_pose_camera_update);\n", 1)]),
+                      "    if (!presenting()) {\n"
+                      "        run_window(ctx, camera_bit, false, game_original_pose_camera_update);\n", 1)]),
     (POSE, "include removed", [(POSE_INCLUDE, "", 1)]),
     (FRAME, "flow not counted", [("void motorstorm_countdown_time(ppu_context* context) {\n"
                                   "    update_per_tick::count(update_per_tick::flow);\n",
@@ -412,6 +434,7 @@ def audit_header(text):
         "inline bool later_pass() { return detail::pass > 0; }\n",
         "inline void set_pass(unsigned tick) { detail::pass = static_cast<std::int64_t>(tick); }\n",
         "inline void end_pass() { detail::pass = -1; }\n",
+        "inline bool between_ticks() { return detail::between; }\n",
         "inline void count(Field field, std::uint64_t n = 1) {\n"
         "    if (logging()) detail::counts[field].fetch_add(n, std::memory_order_relaxed);\n}\n"))
     assert "character_tick" not in text, "update_per_tick.h: the pass must not call character_tick"
@@ -443,7 +466,14 @@ def audit_module(text):
         "    return state == kStateCountdown || state == kStateRace;\n",
         "    callState.construct = construct;\n    callState.globals = globals;\n"
         "    callState.prevTicks = plan.ticks;\n",
+        "        if (vm_read8(globals + kPressFlags[i])) pressHeld[i] = true;\n",
+        "        if (tick) {\n            vm_write8(globals + kPressFlags[i], 0);\n"
+        "        } else if (pressHeld[i]) {\n            pressHeld[i] = false;\n            count(presses);\n"
+        "            vm_write8(globals + kPressFlags[i], 1);\n        }\n",
+        "constexpr std::uint32_t kPressFlags[] = {0x1ECu, 0x1F4u};\n",
+        "        context->fpr[1] = seconds;\n        press_give(globals, tick);\n",
         "    if (!in_race(construct) || !loops(globals, plan)) {\n"
+        "        if (between_ticks()) press_hold(globals);\n        else press_forget();\n"
         "        physics_clock::give_back(plan);\n        count(passes);\n        count(fallback);\n"
         "        game_original_motorstorm_update(context);\n        line();\n        return;\n",
         "    vehicle_step_update_open();\n    count(loop);\n",
@@ -453,7 +483,9 @@ def audit_module(text):
         "        context->fpr[1] = seconds;\n",
         "    end_pass();\n    frame_time_update_words_restore(globals);\n"
         "    vehicle_step_update_publish(plan.ticks);\n    count(publish);\n    line();\n",
-        "    if (!globals || plan.ticks == 0 || vm_read8(globals + 0x6Cu)) return false;\n",
+        "    if (!globals || vm_read8(globals + 0x6Cu)) return false;\n",
+        "    return plan.ticks != 0 && runs(globals);\n",
+        "    set_between(plan.ticks == 0 && in_race(construct) && runs(globals));\n",
         "    return rate > 0.0f;\n",
         'const char* mode = std::getenv("MS_UPDATE_PER_TICK");\n',
         '        if (mode && std::strcmp(mode, "0") && std::strcmp(mode, "1"))\n'
@@ -476,7 +508,7 @@ def audit_module(text):
         '    std::fprintf(UPDATE_PER_TICK_OUT(),\n'
         '                 "[update] passes=%llu ticks=%llu havok=%llu sync=%llu char=%llu cam=%llu flow=%llu "\n'
         '                 "publish=%llu tid=%llu loops=%llu fallback=%llu paused=%u rate=%lld prev_ticks=%u "\n'
-        '                 "pass=%lld flow_state=%lld argfix=%llu\\n",\n'))
+        '                 "pass=%lld flow_state=%lld argfix=%llu presses=%llu\\n",\n'))
     # The line reads the state of the last call: no read through a null word.
     once("update_per_tick.cpp", text, (
         "    if (callState.globals) {\n",
@@ -503,7 +535,7 @@ def audit_module(text):
     assert loop < text.index(construct_line) < text.index("    end_pass();\n"), \
         "update_per_tick.cpp: the construct is not set inside the loop of the passes"
     for field in ("passes", "ticks", "havok", "sync", "character", "camera", "flow", "publish", "loop", "fallback",
-                  "argfix"):
+                  "argfix", "presses"):
         assert f"counts[{field}].load(std::memory_order_relaxed))" in text, f"update_per_tick.cpp: the line has no {field}"
     # The plain body and the loop each end with the line.
     assert text.count("        line();\n        return;\n    }\n") == 1, "update_per_tick.cpp: the plain body prints no line"

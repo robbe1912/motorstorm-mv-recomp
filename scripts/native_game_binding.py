@@ -137,6 +137,10 @@ FRAME_COUNTDOWN = Contract(PRODUCTION.elf_sha256,
 FRAME_TIME = Contract(PRODUCTION.elf_sha256,
     'f8053fc18bfb9a8a0a86290504c1db792dad89a624878263bde18fd606544470',
     'func_00011238', 'game_original_application_processing', 'motorstorm_frame_time')
+# TimeMode::updateValues 0x672CC8 in unit 003 (src/motorstorm/chosen_step.cpp).
+TIME_MODE_VALUES = Contract(PRODUCTION.elf_sha256,
+    'd1bb45036d059d2426220bd95944590579ac962b52a277c95ecaf25fde45a007',
+    'func_00672CC8', 'game_original_time_mode_values', 'motorstorm_time_mode_values')
 # Direct lifted callers bypass registry-only observation.
 DEPTH_OBSERVER = Contract(PRODUCTION.elf_sha256,
     '310998279275fac817eb1dd146513e5c2c56ec8f941398e32af8a5c6950feec1',
@@ -282,8 +286,20 @@ POSE_RENDER = Contract(PRODUCTION.elf_sha256,
         ('func_0027096C', '6d7597ac4e9e494a291872fa83e71d55df73f0c56dc58f48dba7a40aeaf5c1e6'),
         ('func_006E3474', '1208ab19350daa521c76b21e0421776a259ea96a7647fdd4004deb466f078b69'),
     ))
+# Mode 3 (issue 561): the bone matrices of the riders, made inside Render. The
+# companions pin the guest layout that mode 3 reads: the scene nodes and the bone
+# matrices of a Character, the view record of the camera and its cut flag.
+POSE_PREPARE = Contract(PRODUCTION.elf_sha256,
+    'bd35502c50466c2b9f65d772729ff1c10578ac9be35e368e02888fb5578c8ee6',
+    'func_005BB924', 'game_original_pose_prepare_characters', 'motorstorm_pose_prepare_characters',
+    companions=(
+        ('func_005B319C', '2e21252601f3faa7706af640167c94bcdc01f9b3ede210698a78eb68fed53bf6'),
+        ('func_005B3614', '5a383b334fcd48a61d4c1fa0549dbbeb53197f0bac44291567faf2a018fcaba7'),
+        ('func_00274BA0', '60df87ad03ed49ffd535072af91ce7eafcfb56fbb414c9689dd6ce232f386a4b'),
+        ('func_001ECBF4', 'eed6efec9b1fa0bd21293a6f963cbabeb7b2c5bb7a380374749da2d94cb59f72'),
+    ))
 POSE_INTERPOLATION = (POSE_SYNC, POSE_VEHICLE_SYNC, POSE_RIDER_SYNC, POSE_SET_LOCAL_TO_WORLD,
-    POSE_SET_LOCAL_TO_PARENT, POSE_CHARACTER, POSE_CAMERA, POSE_EVALUATE, POSE_RENDER)
+    POSE_SET_LOCAL_TO_PARENT, POSE_CHARACTER, POSE_CAMERA, POSE_EVALUATE, POSE_RENDER, POSE_PREPARE)
 
 
 def digest(path):
@@ -583,7 +599,7 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
         raise ValueError('Unsupported original ELF identity for native game binding')
     known = tuple(known_contracts) if known_contracts is not None else (
         (*VEHICLE_STEP_OBSERVERS, PRODUCTION, JOB_WAIT, VISIBILITY, VISIBILITY_BATCH, PCM_CUBIC, PARTICLE_RANDOM, PARTICLE_RANDOM_INIT, PARTICLE_COLLISION, VEHICLE_UPDATE,
-         PARTICLE_KERNEL, PVS_JOB, PVS_BODY, DEPTH_OBSERVER, QUEUE_RESET, QUEUE_RESET_MULTI, QUEUE_INIT, QUEUE_ADD_JOB, FRAME_COUNTDOWN, FRAME_TIME, BIND_AUTO, SHADOW_PASS_SCOPE, SHADOW_PASS_LIST, MENU_VIDEO, MEMCPY, FW_MEMCPY, MENU_LANGUAGE, HAVOK_THREADS)
+         PARTICLE_KERNEL, PVS_JOB, PVS_BODY, DEPTH_OBSERVER, QUEUE_RESET, QUEUE_RESET_MULTI, QUEUE_INIT, QUEUE_ADD_JOB, TIME_MODE_VALUES, FRAME_COUNTDOWN, FRAME_TIME, BIND_AUTO, SHADOW_PASS_SCOPE, SHADOW_PASS_LIST, MENU_VIDEO, MEMCPY, FW_MEMCPY, MENU_LANGUAGE, HAVOK_THREADS)
         + (VEHICLE_BATCH_PROCESS, VEHICLE_BATCH_WAIT, *POSE_INTERPOLATION)
         if elf_sha == PRODUCTION.elf_sha256 else selected)
     # Older observer copies lack the private tick parameters or byte tracing.
@@ -800,7 +816,7 @@ def main():
     if args.menu_boot:
         selected.extend((MENU_VIDEO, MENU_LANGUAGE))
     if args.frame_time:
-        selected.extend((FRAME_COUNTDOWN, FRAME_TIME))
+        selected.extend((FRAME_COUNTDOWN, FRAME_TIME, TIME_MODE_VALUES))
     if args.havok_threads:
         selected.append(HAVOK_THREADS)
     if args.vehicle_step_log:

@@ -58,6 +58,7 @@ struct Call {
     float entry_seconds;
     std::uint64_t t1_step;
     std::uint32_t word;
+    unsigned presses;  // the one-frame button flags: 1 the reset, 2 the end of the crash view
 };
 std::vector<Call> calls;
 std::vector<std::string> order;  // open, body and publish, as they come
@@ -293,6 +294,23 @@ void case_zero() {
     CHECK(opens == 0 && publishes == 0);
     CHECK(same_order({"body"}));
     words_of_the_frame("zero");
+    // The race runs and the frame has no tick: a frame between two ticks. The
+    // next frame with a tick, a pause, a time rate of 0 and a state outside the
+    // race are none.
+    CHECK(update_per_tick::between_ticks());
+    plan(1);
+    frame(ctx, 0.0333f);
+    CHECK(!update_per_tick::between_ticks());
+    for (unsigned i = 0; i < 3; ++i) {
+        setup();
+        if (i == 0) memory[pause] = 1;
+        if (i == 1) memory[mode + 0x14u] = 0;
+        if (i == 2) memory[flow_state] = load;
+        update_per_tick::set_between(true);
+        plan(0);
+        frame(ctx, 0.0f);
+        CHECK(!update_per_tick::between_ticks());
+    }
 }
 
 // A paused game: the plan goes back for the Havok entry.
@@ -337,6 +355,57 @@ void case_noglobals() {
     frame(ctx, 0.0667f);
     CHECK(calls.size() == 1);
     CHECK(opens == 0 && publishes == 0);
+}
+
+// The pad update of the frame writes both one-frame button flags.
+void pad(bool reset, bool skip) {
+    memory[globals + 0x1ECu] = reset;
+    memory[globals + 0x1F4u] = skip;
+}
+
+// The presses that the ticks of a frame saw, one digit per pass.
+std::string pressed(std::size_t from) {
+    std::string result;
+    for (std::size_t i = from; i < calls.size(); ++i) result += static_cast<char>('0' + calls[i].presses);
+    return result;
+}
+
+// A press is a flag of one frame. A press on a frame between two ticks waits
+// for the next tick, one tick sees one press, and a pause or the end of the
+// race drops a press that waits.
+void case_press() {
+    auto ctx = context();
+    const auto run = [&](unsigned ticks, bool reset, bool skip) {
+        const std::size_t from = calls.size();
+        pad(reset, skip);
+        plan(ticks);
+        frame(ctx, 0.0f);
+        return pressed(from);
+    };
+    setup();
+    CHECK(run(1, false, true) == "2");   // on a tick: as without the hold
+    CHECK(run(1, false, false) == "0");
+    run(0, false, true);                 // between two ticks
+    run(0, false, false);
+    CHECK(run(2, false, false) == "20");
+    CHECK(run(1, false, false) == "0");  // given once
+    run(0, true, false);
+    CHECK(run(1, false, false) == "1");
+    run(0, true, false);
+    run(0, false, true);
+    CHECK(run(1, false, false) == "3");
+    CHECK(run(3, true, true) == "300");  // one press belongs to one tick
+    for (unsigned i = 0; i < 2; ++i) {
+        const std::uint32_t cell = i ? flow_state : pause;
+        const std::uint64_t before = memory[cell];
+        run(0, true, true);
+        memory[cell] = i ? after_race : 1;
+        run(i, false, false);
+        memory[cell] = before;
+        CHECK(run(1, false, false) == "0");
+    }
+    now_us = 1000001;
+    run(1, false, false);  // the line of the second: the four presses that waited
 }
 
 // The line: one per second of host time, with the calls of the second.
@@ -390,6 +459,7 @@ void case_log() { (void)update_per_tick::logging(); }
 std::uint8_t vm_read8(std::uint32_t address) { return static_cast<std::uint8_t>(memory[address]); }
 std::uint32_t vm_read32(std::uint32_t address) { return static_cast<std::uint32_t>(memory[address]); }
 std::uint64_t vm_read64(std::uint32_t address) { return memory[address]; }
+void vm_write8(std::uint32_t address, std::uint8_t value) { memory[address] = value; }
 void vm_write32(std::uint32_t address, std::uint32_t value) {
     memory[address] = (memory[address] & 0xFFFFFFFF00000000ull) | value;
 }
@@ -427,6 +497,7 @@ void game_original_motorstorm_update(ppu_context* ctx) {
     call.later_pass = update_per_tick::later_pass();
     call.t1_step = vm_read64(t1_step);
     call.word = vm_read32(words[0]);
+    call.presses = vm_read8(globals + 0x1ECu) + 2u * vm_read8(globals + 0x1F4u);
     order.push_back("body");
     const auto entry = physics_clock::takePrevious();
     call.entry_ticks = entry.ticks;
@@ -457,6 +528,7 @@ int main() {
         else if (selected == "paused") case_paused();
         else if (selected == "rate0") case_rate0();
         else if (selected == "noglobals") case_noglobals();
+        else if (selected == "press") case_press();
         else if (selected == "line") case_line();
         else if (selected == "load") case_load();
         else if (selected == "window") case_window();
