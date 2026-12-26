@@ -433,6 +433,26 @@ The latest completed frame was 159 when the owned run stopped explicitly at
 capture of this clipping candidate; no freshness/ownership threshold changed.
 This verifies replay beyond the ordering boundary, not bike or race correctness.
 
+### The AI drives your vehicle (test runs)
+
+`python scripts/run.py --ai-drive 1` (`MS_AI_DRIVE=1`) lets the AI of the game
+drive the vehicle of the player in each offline race. It is off by default. Use
+it for unattended runs: a vehicle that stands at the start line or drifts into a
+wall gives a much lower load than one that drives in the pack.
+
+- Start the race through the menus. The AI takes control after GO, not during
+  the intro or countdown. Check that the vehicle starts on the grid and
+  moves through the pack. A takeover message alone does not prove movement.
+- The game has this switch itself: `AIRaceGod::SetAIControlOverPlayerVehicle`
+  (`0x14C68C`), which it uses at the finish line. The hook on
+  `AIRaceGod::Update` (`0x14ECB4`) in `src/motorstorm/ai_drive.cpp` calls it, and
+  calls it again when a reset to the track or a death cam turns the pad on.
+- Each such call writes a `[ai-drive]` line to the log.
+- The result of the race counts for the profile. Use a separate save folder.
+- Runs differ more than runs with a standing vehicle, because each race
+  develops in its own way. Compare several runs of each arm.
+- The build needs the native frame time, which is on by default.
+
 ### Native frame time
 
 Steps DT4 and DT5 of issue #341 are on by default: `python scripts/project.py
