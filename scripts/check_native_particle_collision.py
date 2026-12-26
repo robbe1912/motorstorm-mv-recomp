@@ -1,4 +1,4 @@
-"""Check standalone particle collision math and its bounded publication adapter."""
+"""Check standalone particle collision math, its bounded publication adapter and the pre-test of the lifted loop."""
 import os
 from pathlib import Path
 import shutil
@@ -25,7 +25,13 @@ def main():
         with (output / (file.stem + '.log')).open('w', encoding='utf-8') as log:
             subprocess.run([cc, *options, *includes, str(file)], cwd=output, stdout=log, stderr=subprocess.STDOUT, check=True)
         objects.append(str(obj))
-    for name, compiler, cpp in [('native_particle_collision', cc, False), ('native_particle_collision_adapter', cxx, True)]:
+    # The adapter asks the host for AVX2 and FMA before it uses the pre-test.
+    cpu = output / ('native_cpu' + ('.obj' if windows else '.o'))
+    options = ['/nologo', '/std:c++17', '/O2', '/EHsc', '/c', '/Fo' + str(cpu)] if windows else ['-std=c++17', '-O2', '-c', '-o', str(cpu)]
+    with (output / 'native_cpu.log').open('w', encoding='utf-8') as log:
+        subprocess.run([cxx, *options, *includes, str(source / 'native_cpu.cpp')], cwd=output, stdout=log, stderr=subprocess.STDOUT, check=True)
+    for name, compiler, cpp in [('native_particle_collision', cc, False), ('native_particle_collision_adapter', cxx, True),
+                                ('native_particle_box_reject', cxx, True)]:
         fixture = root / 'scripts/fixtures' / (name + ('.cpp' if cpp else '.c'))
         executable = output / (name + ('.exe' if windows else ''))
         if windows:
@@ -33,11 +39,11 @@ def main():
             # The adapter fixture replaces the environment and switches the mode while it runs.
             adapter = ['-EHsc', '-DMOTORSTORM_PARTICLE_FIXTURE'] if cpp else []
             options = ['/nologo', '/std:c++17' if cpp else '/std:c17', '/O2', '/UNDEBUG', *adapter,
-                       '/Fe' + str(executable), str(fixture), '/link', *objects]
+                       '/Fe' + str(executable), str(fixture), '/link', *objects, *([str(cpu)] if cpp else [])]
         else:
             adapter = ['-DMOTORSTORM_PARTICLE_FIXTURE'] if cpp else []
             options = ['-std=c++17' if cpp else '-std=gnu17', '-O2', '-UNDEBUG', *adapter, '-o', str(executable),
-                       str(fixture), *objects, '-lm']
+                       str(fixture), *objects, *([str(cpu)] if cpp else []), '-lm']
         with (output / (name + '.log')).open('w', encoding='utf-8') as log:
             subprocess.run([compiler, *includes, *options], cwd=output, stdout=log, stderr=subprocess.STDOUT, check=True)
         subprocess.run([str(executable)], cwd=output, check=True)

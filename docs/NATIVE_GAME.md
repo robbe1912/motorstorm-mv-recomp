@@ -668,6 +668,29 @@ against the lifted unit of the generated tree on constructed batches over
 the dumped jobs of `temp/jobdump/particles213`. The dumps are private. The [measurement record](research/NATIVE_JOB_TIMELINE.md#standalone-particle-box-collision-batch)
 separates stage evidence from the still-open 33 ms gameplay goal.
 
+### Pre-test of the lifted loop
+
+[particle_box_reject.h](../src/motorstorm/particle_box_reject.h) does not
+replace the loop. It says which records of a batch are certain to miss the
+box, eight records at a time. A record that misses changes no byte of the
+local store: the lifted loop only advances the index r85 and the record offset
+r80. So the wrapper advances both over the certain misses and calls the lifted
+loop for every other record. The lifted code alone decides hits, contacts and
+removal.
+
+On one axis of the box a record misses when its distance from the center is
+more than the half extent plus the travel on that axis. The test adds 1e-5 of
+the sum of the magnitudes of all terms, so the rounding of the original cannot
+turn such a record into a hit. Terms above 1e18, infinities, NaNs of the host
+(numbers for the SPU) and motions near zero keep the record for the loop. The
+removal of a hit copies the current final record over the hit. The loop has
+examined that record already, so the marks of the first entry stay right until
+the batch ends.
+
+`scripts/check_native_particle_collision.py` compares the whole local store
+and all registers with and without the pre-test on authored batches. Half of
+them place the records at the limit of the reach of the box.
+
 `python scripts/check_particle_batches.py`.
 
 ## Particle random generator (SPU image 213)
