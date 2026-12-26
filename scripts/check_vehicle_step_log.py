@@ -39,16 +39,16 @@ FUNCTIONS = (
     ("func_004F0BF0", "game_original_havok_update", "motorstorm_observe_havok_update",
      "0568fc562eb761b591ad6dbd6a75bd6a495f8a8c3d0d7d4b71de4ebabd1ef2a5"),
     ("func_004F05D0", "game_original_havok_system_update", "motorstorm_observe_havok_system_update",
-     "65f37d10d31738e52984aab5e4108e9cc43ea04671acb670795f4e06b1419dab"),
+     "79b244172eeadd6fe61d29808bad6edc6ddd222adbc9d0173786da7116109729"),
     ("func_008A34BC", "game_original_action_pre_update", "motorstorm_observe_action_pre_update",
-     "2a3cad3dc9b47ffe723d6fa135f0f92b25a4f6af2a507c3360974a1afaa111d8"),
+     "ee3a2ac1b060dba94db9dd531ea8646be9c27edea44769b74ddb95a5151bb95c"),
     ("func_008A3CEC", "game_original_action_post_post_update",
      "motorstorm_observe_action_post_post_update",
-     "f42db138711d9a27ff00d4218949ae9cb9fcfb9f1c6b613cb0c1f83d35d1bd27"),
+     "0d8b741b55d1fab4e6d6fd0c4e001aa8009a5ef7de6df05d104000a912c26b33"),
     ("func_00655258", "game_original_apply_car_action", "motorstorm_observe_apply_car_action",
      "41f2f6cf9c93332e11fffb1f82b90524582ed27b32e93eb22175a0b23eb1f152"),
     ("func_00655B2C", "game_original_apply_bike_action", "motorstorm_observe_apply_bike_action",
-     "8170e84c8028fc4ec03216e4595880dc9d5dc384048560caf36fa090eb875151"),
+     "b26734d5f7a0f30c3896d03219d93df17a1554d72103d3c1414bc7be7594d5c4"),
 )
 VARIABLE = "MS_VEHICLE_STEP_LOG"
 MESSAGE = "MS_VEHICLE_STEP_LOG must be 0 or 1"

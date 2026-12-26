@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Whole-vector vperm, vmaxfp and vminfp in the vendored PPU lifter: same bits as the per-lane form.
+"""Whole-vector vperm, vsldoi, vmaxfp and vminfp in the vendored PPU lifter: same bits as the previous form.
 
 vperm was emitted as a 16-iteration byte loop, and vmaxfp/vminfp as four
 byte-swapped scalar lanes with NaN and signed-zero rules. They now call
@@ -7,6 +7,9 @@ ppu_vx_perm, ppu_vx_max and ppu_vx_min from the source preamble. With SSE2
 they work on the whole vector; for vperm a selector that is one run
 s, s+1, ..., s+15 is a single load from a||b, and SSSE3 builds shuffle every
 selector. Without SSE2, or with PPU_VX_SCALAR, they keep the per-lane loops.
+vsldoi was two 16-byte copies to a buffer and one 16-byte load across them,
+which the store buffer of the host cannot forward. It now calls ppu_vx_sldoi,
+which keeps the bytes in vector registers.
 This check compiles the lifter's output for hand-assembled instructions next
 to the previous output and compares every vector register bit for bit, in
 every lane. These ops select operands rather than compute, so no lane may
@@ -19,6 +22,7 @@ differ, NaNs included:
 - every MXCSR rounding mode, with and without flush-to-zero and
   denormals-are-zero (16 modes);
 - distinct registers and each way the destination can alias a source;
+- vsldoi with every shift count from 0 to 15;
 - SSE2 at the lift's flags and at -O2, SSSE3, and the per-lane fallback.
 
 Compiled mutants of the helpers and of the emission must each differ.
@@ -47,6 +51,8 @@ PREVIOUS = {
               'uint8_t* c = (uint8_t*)&ctx->vr[{c}]; uint8_t* d = (uint8_t*)&ctx->vr[{d}]; uint8_t tmp[16]; '
               'for (int i = 0; i < 16; i++) {{ uint8_t sel = c[i] & 0x1F; tmp[i] = (sel < 16) ? a[sel] : b[sel - 16]; }} '
               'memcpy(d, tmp, 16); }}'),
+    'vsldoi': ('{{ uint8_t tmp[32]; memcpy(tmp, &ctx->vr[{a}], 16); memcpy(tmp+16, &ctx->vr[{b}], 16); '
+               'memcpy(&ctx->vr[{d}], tmp + {c}, 16); }}'),
     'vmaxfp': ('{{ float a[4],b[4],d[4]; ppu_vldf4(&ctx->vr[{a}],a); ppu_vldf4(&ctx->vr[{b}],b); '
                'for(int i=0;i<4;i++) d[i] = (a[i]!=a[i]) ? a[i]+a[i] : (b[i]!=b[i]) ? b[i]+b[i] : '
                '((a[i]>b[i]) ? a[i] : (b[i]>a[i]) ? b[i] : (signbit(a[i]) ? b[i] : a[i])); ppu_vstf4(&ctx->vr[{d}],d); }}'),
@@ -66,12 +72,19 @@ def vx_form(xo, d, a, b):
 
 ENCODE = {
     'vperm': lambda d, a, b, c: va_form(43, d, a, b, c),
+    'vsldoi': lambda d, a, b, c: va_form(44, d, a, b, c),   # c is the shift count
     'vmaxfp': lambda d, a, b, c: vx_form(1034, d, a, b),
     'vminfp': lambda d, a, b, c: vx_form(1098, d, a, b),
 }
 
 # (vD, vA, vB, vC): distinct, then the destination aliasing each source, then all one.
 REGISTERS = [(3, 4, 5, 6), (4, 4, 5, 6), (5, 4, 5, 6), (6, 4, 5, 6), (7, 7, 7, 7), (8, 9, 8, 9)]
+# vsldoi: (vD, vA, vB, count). Each count with distinct registers, with vD = vA, with vD = vB and with one register.
+SHIFTS = [(d, a, b, sh) for sh in range(16) for d, a, b in ((3, 4, 5), (4, 4, 5), (5, 4, 5), (7, 7, 7))]
+
+
+def cases(op):
+    return SHIFTS if op == 'vsldoi' else REGISTERS
 
 DRIVER = r"""
 #include <xmmintrin.h>
@@ -172,7 +185,7 @@ def translation_unit(preamble, emit):
     """A C++ unit: the lifter's own source preamble, then each op twice."""
     lines = [preamble.replace('#include "ppu_recomp.h"', '#include "ppu_recomp.h"\n#include <stdlib.h>'), '']
     table = []
-    for k, (op, regs) in enumerate((op, r) for op in PREVIOUS for r in REGISTERS):
+    for k, (op, regs) in enumerate((op, r) for op in PREVIOUS for r in cases(op)):
         d, a, b, c = regs
         lines.append(f'static void now_{k}(ppu_context* ctx) {{ {emit(op, regs)} }}')
         lines.append(f'static void before_{k}(ppu_context* ctx) {{ {PREVIOUS[op].format(d=d, a=a, b=b, c=c)} }}')
@@ -220,9 +233,9 @@ def main():
         return r.returncode, r.stdout.strip().splitlines()
 
     lift = lambda op, regs: emitted(lifter, op, regs)
-    for op, helper in (('vperm', 'ppu_vx_perm('), ('vmaxfp', 'ppu_vx_max('), ('vminfp', 'ppu_vx_min(')):
-        text = lift(op, REGISTERS[0])
-        if helper not in text or 'for' in text:
+    for op, helper in (('vperm', 'ppu_vx_perm('), ('vsldoi', 'ppu_vx_sldoi('), ('vmaxfp', 'ppu_vx_max('), ('vminfp', 'ppu_vx_min(')):
+        text = lift(op, cases(op)[0])
+        if helper not in text or 'for' in text or 'memcpy' in text:
             print(f'FAIL {op} is not emitted through {helper[:-1]}: {text}')
             failures.append(f'emission {op}')
 
@@ -243,6 +256,10 @@ def main():
         ('perm-general-ignores-b', 'vperm', False, 'r[i] = ab[k[i]];', 'r[i] = ab[k[i] & 15u];'),
         ('perm-shuffle-sources-swapped', 'vperm', True, '_mm_shuffle_epi8(va, sel)), _mm_and_si128(hi, _mm_shuffle_epi8(vb, sel))',
          '_mm_shuffle_epi8(vb, sel)), _mm_and_si128(hi, _mm_shuffle_epi8(va, sel))'),
+        ('sldoi-sse2-count-off-by-one', 'vsldoi', False, '16 - (sh))', '15 - (sh))'),
+        ('sldoi-ssse3-sources-swapped', 'vsldoi', True,
+         '_mm_alignr_epi8(_mm_loadu_si128((const __m128i*)(b)), \\\n                                                    _mm_loadu_si128((const __m128i*)(a))',
+         '_mm_alignr_epi8(_mm_loadu_si128((const __m128i*)(a)), \\\n                                                    _mm_loadu_si128((const __m128i*)(b))'),
         ('max-tie-takes-negative', 'vmaxfp', False, 'max ? _mm_andnot_ps(x_neg, _mm_castsi128_ps(_mm_set1_epi32(-1))) : x_neg', 'x_neg'),
         ('nan-vb-before-va', 'vminfp', False,
          '    r = _mm_or_ps(_mm_andnot_ps(yn, r), _mm_and_ps(yn, _mm_or_ps(y, quiet)));\n    return _mm_or_ps(_mm_andnot_ps(xn, r), _mm_and_ps(xn, _mm_or_ps(x, quiet)));',
@@ -258,6 +275,8 @@ def main():
     # The emission must keep the operand order and the right helper.
     emission_mutants = [
         ('emission-perm-a-b', 'vperm', lambda op, regs: lift(op, (regs[0], regs[2], regs[1], regs[3]) if op == 'vperm' else regs)),
+        ('emission-sldoi-a-b', 'vsldoi', lambda op, regs: lift(op, (regs[0], regs[2], regs[1], regs[3]) if op == 'vsldoi' else regs)),
+        ('emission-sldoi-count', 'vsldoi', lambda op, regs: lift(op, (*regs[:3], regs[3] ^ 1) if op == 'vsldoi' else regs)),
         ('emission-max-is-min', 'vmaxfp', lambda op, regs: lift(op, regs).replace('ppu_vx_max(', 'ppu_vx_min(')),
     ]
     for name, op, emit in emission_mutants:
@@ -270,7 +289,7 @@ def main():
     if failures:
         print('FAILED: ' + ', '.join(failures))
         return 1
-    print(f'PASS: whole-vector vperm/vmaxfp/vminfp give the per-lane bits in every lane; '
+    print(f'PASS: whole-vector vperm/vsldoi/vmaxfp/vminfp give the previous bits in every lane; '
           f'{len(helper_mutants) + len(emission_mutants)} mutants rejected')
     return 0
 

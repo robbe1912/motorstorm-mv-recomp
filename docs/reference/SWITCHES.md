@@ -1176,7 +1176,7 @@ Literal `os.environ` and `os.getenv` reads in the Python tools under
 
 | Name | Kind | First read | Help | First mention |
 |---|---|---|---|---|
-| `JT_DEBUG` | env tool | vendor/ps3recomp/tools/ppu_lifter.py:3911 |  |  |
+| `JT_DEBUG` | env tool | vendor/ps3recomp/tools/ppu_lifter.py:3924 |  |  |
 | `LBP_JOBMOD_EXTRA_FUNCS` | env tool | vendor/ps3recomp/tools/lift_jobmods.py:58 |  |  |
 | `PS3_KEYS_FILE` | env tool | vendor/ps3recomp/tools/private_keys.py:8 |  | `docs/BUILDING.md` |
 | `PS3_USRDIR` | env tool | vendor/ps3recomp/tools/extract_jobmods.py:121 |  |  |

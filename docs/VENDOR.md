@@ -4420,6 +4420,44 @@ is +0.68 +/- 0.30 fps (p = 0.015). The unnamed PPU thread used 11.58 ms of CPU
 per presented frame against 11.84 ms (-0.26 ms) and the SPU job threads 66.4
 against 69.2 ms. No launch exited early (32 of 32).
 
+## vsldoi without a store buffer stall in the curated lifter
+
+Game source commit: this branch. Not in the fork. `vsldoi` takes 16 bytes at
+offset SH from `vA||vB`. The lifter wrote both sources to a 32-byte buffer and
+read 16 bytes across them. A load that needs bytes of two stores cannot take
+them from the store buffer: it waits until both stores are in the L1 cache.
+Clang keeps this form at `-O2`. The guest uses `vsldoi` in each vector dot
+product and matrix product, so the wait is on the path of the result.
+
+`vsldoi` now calls `ppu_vx_sldoi` from the source preamble. With SSSE3 (the
+guest units of an optimized build have `/arch:AVX2`) it is `_mm_alignr_epi8`,
+with SSE2 it is two byte shifts and an OR. Without SSE2, or with
+`PPU_VX_SCALAR`, it is the old form. It is a macro because the intrinsics need
+a literal count.
+
+A lift has to be regenerated to use it. In the lift of this title 8,030 sites
+in 916 of 34,219 functions change, and no function changes in another way.
+Seven functions that `scripts/native_game_binding.py` pins by hash are among
+them. Their new hashes are the hashes of the same bodies with the new form.
+A build with a tree of the earlier lifter stops at the lift manifest or at the
+binding: run `python scripts/project.py generate --stage ppu`.
+
+`scripts/check_ppu_vmx_perm.py` compares the new and the previous output for
+each count from 0 to 15 with distinct and aliased registers. Four mutants must
+differ: a wrong SSE2 count, swapped SSSE3 sources, swapped operands and a
+wrong count in the emission.
+
+Measured result (23 Dec, i7-12700K + RTX 4070 SUPER, 1280x720, frame limit
+off, game window in front, race HUD+0..90 s, 8 v 8 interleaved). The two
+builds have the same source except for this form, the same profile data, and a
+lift of each lifter. They are local test builds that also hold open pull
+requests. Main thread CPU per frame: 6.28 to 5.76 ms (-8.4 percent,
+permutation p = 0.0001). Frame rate: 110.34 to 111.19 fps (+0.85 +/- 1.39,
+p = 0.54), which is not a proven gain: the render thread uses 7.3 to 7.4 ms
+per frame in both builds. A profile of the instruction addresses of the main
+thread (54,000 samples per build) has 4.9 percent of the samples directly after
+such a load in the earlier build and none in the new one.
+
 ## Whole-vector VMX float arithmetic in the curated lifter
 
 Game source commit: this branch. Not in the fork: `robbe1912/ps3recomp`

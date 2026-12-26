@@ -490,11 +490,22 @@ static inline void ppu_vx_nmsub(void* d, const void* a, const void* b, const voi
  * vA unless its sign is set and min takes vA only if its sign is set. The
  * comparisons are the same ordered compares under the same MXCSR. The
  * arguments can alias: each helper loads all sources before it stores.
- * Without SSE2, or with PPU_VX_SCALAR, use the per-lane loops. */
+ * Without SSE2, or with PPU_VX_SCALAR, use the per-lane loops.
+ * vsldoi: bytes sh to sh+15 of a||b, sh a literal from 0 to 15. The bytes
+ * stay in vector registers. Two 16-byte stores to a buffer and one 16-byte
+ * load that crosses them cannot forward: the load waits until both stores
+ * are in the cache. A macro, because the shift intrinsics need a literal. */
 #if !defined(PPU_VX_SCALAR) && (defined(__SSE2__) || defined(_M_X64) || defined(_M_AMD64))
 #include <emmintrin.h>
 #if defined(__SSSE3__)
 #include <tmmintrin.h>
+#define ppu_vx_sldoi(d, a, b, sh) \\
+    _mm_storeu_si128((__m128i*)(d), _mm_alignr_epi8(_mm_loadu_si128((const __m128i*)(b)), \\
+                                                    _mm_loadu_si128((const __m128i*)(a)), (sh)))
+#else
+#define ppu_vx_sldoi(d, a, b, sh) \\
+    _mm_storeu_si128((__m128i*)(d), _mm_or_si128(_mm_srli_si128(_mm_loadu_si128((const __m128i*)(a)), (sh)), \\
+                                                 _mm_slli_si128(_mm_loadu_si128((const __m128i*)(b)), 16 - (sh))))
 #endif
 static inline void ppu_vx_perm(void* d, const void* a, const void* b, const void* c) {
     const __m128i va = _mm_loadu_si128((const __m128i*)a), vb = _mm_loadu_si128((const __m128i*)b);
@@ -539,6 +550,9 @@ static inline void ppu_vx_min(void* d, const void* a, const void* b) {
     ppu_vx_st(d, ppu_vx_minmax(ppu_vx_ld(a), ppu_vx_ld(b), 0));
 }
 #else
+static inline void ppu_vx_sldoi(void* d, const void* a, const void* b, int sh) {
+    uint8_t tmp[32]; memcpy(tmp, a, 16); memcpy(tmp + 16, b, 16); memcpy(d, tmp + sh, 16);
+}
 static inline void ppu_vx_perm(void* d, const void* a, const void* b, const void* c) {
     const uint8_t* x = (const uint8_t*)a; const uint8_t* y = (const uint8_t*)b; const uint8_t* s = (const uint8_t*)c;
     uint8_t tmp[16];
@@ -2694,9 +2708,8 @@ class PPULifter:
             va = int(ops[1][1:])
             vb = int(ops[2][1:])
             sh = int(ops[3])  # numeric shift count (disasm emits plain number)
-            return (f"{{ uint8_t tmp[32]; "
-                    f"memcpy(tmp, &ctx->vr[{va}], 16); memcpy(tmp+16, &ctx->vr[{vb}], 16); "
-                    f"memcpy(&ctx->vr[{vd}], tmp + {sh}, 16); }}")
+            return (f"ppu_vx_sldoi(&ctx->vr[{vd}], &ctx->vr[{va}], "
+                    f"&ctx->vr[{vb}], {sh});")
 
         # VMX integer multiply-accumulate
         if mn == "vmsumshm":
