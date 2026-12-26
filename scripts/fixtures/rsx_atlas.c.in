@@ -1,0 +1,118 @@
+/* The legacy atlas upload: the production bind and the production decision run
+ * next to a model of the old backend, which uploaded for each batch with a
+ * dirty bound atlas. argv[1] = 1: the switch RSX_ATLAS_ALWAYS is set. */
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+typedef uint32_t u32;
+#include "rsx_d3d12_atlas.h"
+
+typedef struct { int is_vp, is_clear, textured; } D3D12DrawRecord;
+typedef struct { u32 format; } rsx_texture_state;
+static struct {
+    int tex_ready, tex_bound, tex_dirty, tex_skipped;
+    u32 tex_w, tex_h, tex_src_offset;
+    void *srv_heap, *pipeline_state_tex;
+} s_d3d;
+static u32 cellGcmResolveLocated(int main_memory, u32 offset) { (void)main_memory; return offset; }
+
+static int failures;
+#define CHECK(x) do { if (!(x)) { if (failures++ < 5) printf("FAIL line %d: %s\n", __LINE__, #x); } } while (0)
+
+static void bind(u32 base_fmt, u32 width, u32 height, u32 offset)
+{
+    rsx_texture_state state = {0}, *tex = &state;
+@BIND@
+}
+
+/* The textures: the size of the last upload and its guest address. Each bind
+ * has an address of its own, so a higher one is a later bind. */
+typedef struct { u32 offset, w, h; } Image;
+static Image image, old_image;
+static unsigned uploads, old_uploads;
+
+static int batch(const D3D12DrawRecord* records, u32 n)
+{
+    int atlas_sampled = 0;
+    for (u32 d = 0; d < n; d++) {
+        const D3D12DrawRecord* dr = &records[d];
+@SAMPLED@
+    }
+@DECISION@
+    if (atlas == RSX_ATLAS_UPLOAD) {
+        image.offset = s_d3d.tex_src_offset; image.w = s_d3d.tex_w; image.h = s_d3d.tex_h;
+        uploads++;
+@UPLOADED@
+    }
+    return atlas_sampled;
+}
+
+/* The old backend. */
+static int old_ready, old_bound, old_dirty;
+static u32 old_offset, old_w, old_h;
+static void old_bind(u32 base_fmt, u32 width, u32 height, u32 offset)
+{
+    if (base_fmt == 0x81) {
+        old_offset = offset;
+        if (old_w != width || old_h != height) old_ready = 0;
+        old_w = width; old_h = height; old_bound = old_dirty = 1;
+    } else old_bound = 0;
+}
+static void old_batch(void)
+{
+    if (old_bound && (!old_ready || old_dirty)) {
+        old_image.offset = old_offset; old_image.w = old_w; old_image.h = old_h;
+        old_uploads++; old_ready = 1; old_dirty = 0;
+    }
+}
+
+static u32 seed = 1;
+static u32 roll(u32 n) { seed = seed * 1103515245u + 12345u; return (seed >> 16) % n; }
+
+int main(int argc, char** argv)
+{
+    const int always = argc > 1 && argv[1][0] == '1';
+    s_d3d.srv_heap = s_d3d.pipeline_state_tex = &s_d3d;
+    unsigned sampled_batches = 0;
+    u32 address = 0;
+    for (int step = 0; step < 200000; step++) {
+        /* A bind per batch or none: B8 in two sizes and two places, or a colour format. */
+        for (u32 k = roll(3); k; k--) {
+            u32 fmt = roll(2) ? 0x81u : 0x85u, size = 64u << roll(2), at = ++address;
+            bind(fmt, size, size, at); old_bind(fmt, size, size, at);
+        }
+        /* Draws with a vertex program, clears and, in some batches, a legacy draw. */
+        D3D12DrawRecord r[4]; memset(r, 0, sizeof r);
+        for (int i = 0; i < 4; i++) { r[i].is_vp = 1; r[i].textured = s_d3d.tex_bound; }
+        if (roll(4) == 0) { r[1].is_vp = 0; r[1].is_clear = 1; r[1].textured = 1; }
+        if (roll(8) == 0) { r[2].is_vp = 0; r[2].textured = (int)roll(2); }
+        const unsigned before = uploads;
+        const int sampled = batch(r, 4);
+        old_batch();
+        CHECK(sampled == (!r[2].is_vp && r[2].textured));
+        /* The choice of the fallback pixel shader does not change. */
+        CHECK(rsx_atlas_present(s_d3d.tex_ready, s_d3d.tex_skipped) == old_ready);
+        /* A batch that samples the atlas sees the bind that the old backend
+         * had, or a later one of the same size (the old backend missed a bind
+         * that another format followed in the same batch). */
+        if (sampled && old_ready) {
+            sampled_batches++;
+            CHECK(s_d3d.tex_ready);
+            CHECK(image.offset >= old_image.offset && image.w == old_image.w && image.h == old_image.h);
+        }
+        if (!always && !sampled) CHECK(uploads == before);
+    }
+    CHECK(sampled_batches > 1000);
+    if (always) CHECK(uploads == old_uploads);
+    else CHECK(uploads * 4u < old_uploads);
+    /* A race: each frame binds one B8 texture and draws with vertex programs. */
+    uploads = 0; memset(&s_d3d, 0, sizeof s_d3d); s_d3d.srv_heap = s_d3d.pipeline_state_tex = &s_d3d;
+    for (int i = 0; i < 100; i++) {
+        D3D12DrawRecord r = {1, 0, 1};
+        bind(0x81, 1024, 1024, 0x100000); batch(&r, 1);
+    }
+    CHECK(uploads == (always ? 100u : 0u));
+    if (failures) { printf("%d checks failed\n", failures); return 1; }
+    return 0;
+}

@@ -202,6 +202,7 @@ jobs:
           python scripts/check_flip_limit.py
           python scripts/check_rt_feedback_copy.py
           python scripts/check_rsx_rt_cube.py
+          python scripts/check_rsx_atlas.py
       - name: Actual indexed strip restart regression
         run: python scripts/check_rsx_restart.py
       - name: Lifter jump tables with spilled bases and lwax
@@ -542,6 +543,7 @@ jobs:
           python scripts/check_flip_limit.py
           python scripts/check_rt_feedback_copy.py
           python scripts/check_rsx_rt_cube.py
+          python scripts/check_rsx_atlas.py
       - name: Actual indexed strip restart regression
         run: python scripts/check_rsx_restart.py
       - name: Lifter jump tables with spilled bases and lwax
