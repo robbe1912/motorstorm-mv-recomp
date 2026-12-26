@@ -124,7 +124,7 @@ int main(void) {
     if (reads || atomic_load_explicit(&finished, memory_order_acquire))
         cpu_surface_fail("overlapping requests completed early", 0);
     submitted = 1;
-    cpu_surface_batch_submitted();
+    cpu_surface_batch_closed();cpu_surface_batch_submitted();
     while (atomic_load_explicit(&finished, memory_order_acquire) != WORKERS) {
         cpu_surface_service_ready();
         yield_thread();

@@ -491,6 +491,8 @@ static const char *fixture_getenv(const char *name) {
                                                   : NULL;
 }
 #define getenv fixture_getenv
+/* The replay helper is off here: check_rsx_replay_thread.py has its rules. */
+#define replay_join() ((void)0)
 #include "rsx_cpu_surface_profile.h"
 #include "rsx_surface_readback.h"
 static u64 GetTickCount64(void) {

@@ -51,7 +51,7 @@ def main():
     backend = (ROOT / "vendor/ps3recomp/libs/video/rsx_d3d12_backend.c").read_text(
         encoding="utf-8"
     )
-    body = backend[backend.index("static void render_frame(void)") :]
+    body = backend[backend.index("static void render_frame_finish(void)\n{") :]
     body = body[: body.index("\nstatic ")]
     assert (
         body.index("submit_recorded_commands();")
@@ -178,7 +178,7 @@ def main():
         ),
         (
             "no-submit-reset",
-            "    cpu_surface_view_store(&s_cpu_surface_pending_count,0);cpu_surface_view_store(&s_cpu_surface_pending_overflow,0);\n",
+            "    cpu_surface_view_store(&s_cpu_surface_pending_count,count-split);\n    cpu_surface_view_store(&s_cpu_surface_pending_overflow,(u64)s_cpu_surface_pending_overflow_new);\n",
             "    (void)0;\n",
         ),
         ("stale-tail", "    s_cpu_surface_tail=kept;\n", "    (void)kept;\n"),

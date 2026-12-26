@@ -77,6 +77,10 @@ jobs:
         run: python scripts/check_rsx_vertex_continuation.py
       - name: Vertex fetch SIMD form and bounds
         run: python scripts/check_rsx_vertex_simd.py --mutants
+      - name: Batches in flight, ring rules and upload segments
+        run: python scripts/check_rsx_batch_ring.py --mutants
+      - name: Replay helper, pending list of two batches and its joins
+        run: python scripts/check_rsx_replay_thread.py --mutants
 
       - name: Read-once renderer switches and hot-path getenv audit
         run: python scripts/check_rsx_env_once.py
@@ -617,6 +621,10 @@ jobs:
         run: python scripts/check_rsx_vertex_continuation.py
       - name: Vertex fetch SIMD form and bounds
         run: python scripts/check_rsx_vertex_simd.py --mutants
+      - name: Batches in flight, ring rules and upload segments
+        run: python scripts/check_rsx_batch_ring.py --mutants
+      - name: Replay helper, pending list of two batches and its joins
+        run: python scripts/check_rsx_replay_thread.py --mutants
 
       - name: Read-once renderer switches and hot-path getenv audit
         run: python scripts/check_rsx_env_once.py

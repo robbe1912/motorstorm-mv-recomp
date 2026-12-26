@@ -36,7 +36,7 @@ typedef uint64_t u64;
 typedef struct {
   ID3D12Resource *res, *cpu_readback;
   u32 cpu_address, cpu_pitch, cpu_format, w, h, dxgi, off;
-  u64 gpu_generation, cpu_generation;
+  u64 replay_writes, gpu_generation, cpu_generation;
   u64 gpu_fence;
   D3D12_RESOURCE_STATES st;
 } OffRT;
@@ -93,6 +93,9 @@ static void gpu_scale_submitted(unsigned slot, unsigned frame) {
   (void)frame;
 }
 static void gpu_scale_drained_all(void) {}
+/* The replay helper is off here: check_rsx_replay_thread.py has its rules. */
+#define replay_join() ((void)0)
+#define replay_in_flight() 0
 // PRODUCTION_SURFACE
 // PRODUCTION_SUBMIT_RECORDS
 

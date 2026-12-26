@@ -34,7 +34,7 @@ def function(source, signature):
 
 
 def source_checks(source):
-    render = function(source, 'static void render_frame(')
+    render = function(source, 'static void render_frame(') + function(source, 'static void replay_vp_pass(const replay_batch* B)\n{')
     assert render.index('gpu_pso_retire();') < render.index('guest_sampler_retire();') \
         < render.index('phase_gpu_collect();'), 'retire sampler tables after checked PSO retirement'
     assert 'guest_sampler_bind(dr, dpso ? dsampler_mask : 0u)' in render, \

@@ -40,6 +40,9 @@ static DWORD WaitForSingleObject(HANDLE h,DWORD deadline){
     return h->signaled?WAIT_OBJECT_0:WAIT_FAILED;
 }
 static void cpu_surface_fail(const char *operation,int result){fprintf(stderr,"FAIL: %s %d\n",operation,result);exit(2);}
+/* The replay helper is off here: check_rsx_replay_thread.py has its rules. */
+#define replay_join() ((void)0)
+#define replay_in_flight() 0
 /* PRODUCTION_DECLARATIONS */
 /* PRODUCTION_HELPERS */
 static int cpu_surface_pending_overlaps(u32 address,u32 bytes){(void)address;(void)bytes;return 0;}

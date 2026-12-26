@@ -42,7 +42,7 @@ for name in ("wait_for_gpu_required", "record_batch_retire", "drain_overlap", "s
     )
     if match:
         submission_functions.append(match.group())
-submission = "\n".join(submission_functions)
+submission = "#define batch_ring_on() 0\n" + "\n".join(submission_functions)
 assert "static void submit_record_capacity(" in submission
 transport = RUNTIME / "runtime/memory/guest_read_sync.c"
 fixture = ROOT / "scripts/fixtures/rsx_snapshot_gpu.c"

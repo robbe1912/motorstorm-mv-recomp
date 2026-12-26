@@ -192,7 +192,7 @@ def main():
     state = state[:state.index('\n', state.index('static u64 s_depth_keep_kept')) + 1]
     functions = state + '\n'.join(function(include, name) for name in NAMES)
     backend = (VIDEO / 'rsx_d3d12_backend.c').read_text(encoding='utf-8')
-    render = function(backend, 'static void render_frame(void)')
+    render = function(backend, 'static void replay_vp_pass(const replay_batch* B)\n{')
     loop = render[render.index('phase_draw_batch_begin();'):]
     assert re.search(r'if \(!dr->is_vp\) continue;\s*native_depth_keep_settle\(dr\);', loop), \
         'the record loop settles before each VP record'

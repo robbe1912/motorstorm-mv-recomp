@@ -29,7 +29,7 @@ typedef struct {
   u32 off, w, h, dxgi;
   int st;
   u32 cpu_address, cpu_pitch, cpu_format;
-  u64 gpu_generation, cpu_generation;
+  u64 replay_writes, gpu_generation, cpu_generation;
   u64 gpu_fence;
   ID3D12Resource *cpu_readback;
 } OffRT;
@@ -136,6 +136,9 @@ static void cpu_surface_request(u32 address, u32 bytes, void *opaque) {
   REQUIRE(0, "no read reaches the client request of this scenario");
 }
 
+/* The replay helper is off here: check_rsx_replay_thread.py has its rules. */
+#define replay_join() ((void)0)
+#define replay_in_flight() 0
 /* PRODUCTION_REGION */
 
 /* The snapshot path is not under test. */
@@ -291,7 +294,7 @@ static int run_service_boundary(int on) {
     REQUIRE(served(first) && !served(second),
             "with the switch off the drain boundary serves nothing");
   puts("PASS: the drain boundary behaves as the switch says");
-  cpu_surface_batch_submitted();
+  cpu_surface_batch_closed();cpu_surface_batch_submitted();
   cpu_surface_service(0); /* the pump boundary */
   REQUIRE(served(first) && served(second),
           "the pump boundary serves the queue");

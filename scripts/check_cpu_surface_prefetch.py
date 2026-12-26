@@ -81,7 +81,7 @@ def main():
         "Signal(s_d3d.cmd_queue,s_cpu_surface_prefetch_fence,++s_cpu_surface_prefetch_fence_value)"
     ), "fence signalled behind the copies"
     backend = (ROOT / "vendor/ps3recomp/libs/video/rsx_d3d12_backend.c").read_text(encoding="utf-8")
-    body = backend[backend.index("static void render_frame(void)") :]
+    body = backend[backend.index("static void render_frame_finish(void)\n{") :]
     body = body[: body.index("\nstatic ")]
     assert body.count("cpu_surface_prefetch_refresh();") == 1
     assert (

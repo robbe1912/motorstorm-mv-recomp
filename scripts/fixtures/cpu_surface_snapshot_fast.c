@@ -212,7 +212,7 @@ static void pack_surface(OffRT *r, unsigned char value) {
 /* The renderer recorded a draw whose colour target is address..address+pitch*height. */
 static void record_draw(u32 address, u32 pitch, u32 height) { cpu_surface_pending_add(address, pitch, height); }
 /* render_frame submitted the recorded draws. */
-static void submit_batch(void) { cpu_surface_batch_submitted(); }
+static void submit_batch(void) { cpu_surface_batch_closed();cpu_surface_batch_submitted(); }
 static u64 view_count(void) { return cpu_surface_view_load(&s_cpu_surface_views) >> CPU_SURFACE_VIEW_COUNT; }
 /* The number of surfaces that hold a range of the request. */
 static u64 holding_views(const VmReadSnapshotRange *ranges, u32 count) {

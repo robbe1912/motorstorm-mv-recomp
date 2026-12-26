@@ -99,7 +99,7 @@ def check_source_contract(text: str) -> None:
         "init_d3d12 must initialize fence_values[frame_index] = 1"
     )
 
-    rf_body = slice_between(text, "static void render_frame(void)", "\n}\n")
+    rf_body = slice_between(text, "static void render_frame_finish(void)\n{", "\n}\n")
     pos_pres_if = rf_body.index("if (s_present_this_frame)")
     pos_hl_guard = rf_body.index("if (!s_d3d.headless)", pos_pres_if)
     pos_params = rf_body.index("rsx_present_params(", pos_hl_guard)
@@ -110,7 +110,7 @@ def check_source_contract(text: str) -> None:
     pos_vc = rf_body.index("vc_frame();", pos_fps)
     pos_move = rf_body.index("move_to_next_frame(s_present_this_frame);", pos_vc)
     assert pos_pres_if < pos_hl_guard < pos_params < pos_present < pos_batch < pos_gscale < pos_fps < pos_vc < pos_move, (
-        "render_frame present order invalid"
+        "render_frame_finish present order invalid"
     )
 
     pump_body = slice_between(text, "int rsx_d3d12_backend_pump_messages(void)", "\n}\n")
@@ -417,6 +417,8 @@ static HRESULT __stdcall fake_set_event(FakeFence* f, u64 v, HANDLE ev) {
 }
 static u32 __stdcall fake_backbuffer_idx(FakeSwap* s) { s->calls++; return s->idx; }
 
+#define batch_ring_on() 0   /* RSX_BATCHES_IN_FLIGHT off: check_rsx_batch_ring.py has the ring */
+static void batch_ring_next(int presented) { (void)presented; }
 static int g_flip_signalled_calls = 0;
 static u64 g_last_flip_signalled_val = 0;
 static int g_gpu_scale_drained_calls = 0;

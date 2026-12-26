@@ -32,6 +32,7 @@ static struct {
     struct { u32 off, raw, w, h, fmt, ctrl1, cube, mips, depth; int set; } cur_texs[16];
 } s_d3d;
 
+static u32 vp_segments(void) { return 2u; }   /* RSX_BATCHES_IN_FLIGHT off */
 static u32 s_test_rt_off = DEFORM_RT_OFF;
 static u32 s_test_rt_addr = 0x00900000u; /* local VRAM: DEFORM_RT_OFF + 0x800000 */
 static u32 s_test_rt_w = DEFORM_TEST_W;

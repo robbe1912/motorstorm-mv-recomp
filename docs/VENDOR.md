@@ -6705,3 +6705,84 @@ builds and an unfused mutant.
 Measured on the owner's host (i7-12700K + RTX 4070 SUPER, 175 Hz), with the
 two vector helpers fused in a regenerated tree: race HUD+0..90 s, 8 v 8,
 -0.62 +/- 1.47 fps, p = 0.68 (#533). No visual or physics comparison yet.
+
+## Batches in flight (#233)
+
+Game source commit: this branch. Not in the fork.
+
+With `RSX_DRAIN_OVERLAP=1` a batch is recorded while the last one runs, but
+its submission still waits for that one, because both use the same command
+allocator, descriptor windows and sampler tables. `RSX_BATCHES_IN_FLIGHT=2`
+or `3` (default 1, the old path) moves the wait to an older batch.
+
+`rsx_batch_ring.h` holds the rules and no D3D12: which batch has to be
+complete before the next submission, and which are complete. A depth of n
+needs n + 1 upload segments, because one more batch is recorded meanwhile.
+
+| Shared before | With the ring |
+|---|---|
+| Vertex and constant uploads in two halves | n + 1 segments; `rsx_upload_reserve` grows any number of them |
+| Command allocator of the swapchain buffer | One for each batch of the ring |
+| References of the recorded pipelines | One list for each batch, dropped when that batch is complete |
+| Descriptor windows (`RSX_SRV_REUSE`) | Only appended; a restart waits for every batch |
+| Sampler tables | Only appended; reclaimed behind a full wait when the base heap is full |
+| Texture slots | Not evicted while a batch uses them; a new upload waits while a copy still reads the staging buffer |
+| A depth surface that grows, the font atlas, the legacy vertex buffer | Rewritten behind a full wait |
+| Fence value | A new one for each batch. `wait_for_gpu` leaves a signalled value behind, so the old path signals a value that is complete already |
+
+`RSX_PHASE_STATS=1` waits for every batch, because it has one timestamp heap.
+CPU reads of surfaces wait as before. At shutdown the backend prints the
+number of batches, of waits and of full waits (`settles`).
+
+The idea to keep more batches in flight comes from the design notes of
+dodoflump/K2XPC (`docs/RENDERER.md`); no code of it is used.
+
+`scripts/check_rsx_batch_ring.py --mutants` runs the rules against a simulated
+GPU that completes batches at random times, grows upload buffers of 2 to 4
+segments, checks that each shared rewrite has its guard, and rejects 23 broken
+versions.
+
+## The replay helper (#233)
+
+Game source commit: this branch, on top of "Batches in flight". Not in the
+fork.
+
+`render_frame` turns the draw records of a batch into D3D12 commands. The
+render thread cannot record the next batch meanwhile. At the start of a race,
+with about 2,800 records a frame, this is what limits the frame rate.
+
+`RSX_REPLAY_THREAD=1` cuts `render_frame` into three parts:
+
+| Part | Thread | Work |
+|---|---|---|
+| 1, the rest of `render_frame` | render | surfaces, textures, descriptor tables and pipelines; opens the command list |
+| 2, `replay_vp_pass` | helper | the vertex program draws |
+| 3, `render_frame_finish` | render | composite, submit, present, fence |
+
+After part 1 the render thread records the next batch in a second record
+array. It runs part 3 at the first draw boundary or message pump after the
+helper ended; the helper signals the event that wakes an idle FIFO.
+
+The rules:
+
+- One batch at most is with the helper. `replay_join` ends it first wherever
+  the batch has to be submitted: the next `render_frame`, a present, a wait
+  for the GPU, a wait for a batch of the ring, a copy or read of a surface by
+  the CPU, a queued read, the shutdown.
+- The helper takes a batch only when part 1 resolved a pipeline for each draw.
+  It compiles nothing, evicts nothing and reads no guest memory. Batches of
+  fewer than 64 records stay inline, because a wake costs about as much.
+- The write counters of the surfaces move before the helper starts, so only
+  the render thread publishes them to the client threads. The cube copies
+  compare a counter of their own (`replay_writes`), which moves in draw order.
+- The list of pending targets (`cpu_surface_pending_overlaps`) holds two
+  batches. The entries of the submitted one leave it, the others stay.
+- The per-draw statistics, the capture switches and `RSX_GPU_SCALE` keep the
+  old path, and the log says so once.
+
+The log has `[REPLAY] on` and every 2000 batches the counts of handed-over and
+inline batches and the time that joins waited.
+
+`scripts/check_rsx_replay_thread.py --mutants` runs the pending list against a
+model with random draws, reads and hand-overs, checks that each path that
+needs the batch submitted joins first, and rejects 24 broken versions.

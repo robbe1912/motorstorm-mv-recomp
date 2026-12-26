@@ -25,24 +25,23 @@ CEILING_LINES = {
     '#if RSX_DRAWS_LIMIT < RSX_MAX_DRAWS || RSX_DRAWS_LIMIT > 16384 || (RSX_DRAWS_LIMIT & (RSX_DRAWS_LIMIT - 1))',
     '#error "RSX_DRAWS_LIMIT must be a power of two in RSX_MAX_DRAWS..16384"',
     '#define VP_VS_CACHE RSX_DRAWS_LIMIT',
-    'D3D12DrawRecord       draws[RSX_DRAWS_LIMIT];',
+    'static D3D12DrawRecord s_draw_store[2][RSX_DRAWS_LIMIT];',
     'static u8 s_phase_small[RSX_DRAWS_LIMIT];',
     'static PhaseDrawRow s_draw_rows[RSX_DRAWS_LIMIT];',
     '#define RSX_GPU_REFERENCES_MAX (RSX_DRAWS_LIMIT + 1)',
-    '{ static u8 whole[RSX_DRAWS_LIMIT * 2]; static u32 mark; static void* heap;',
+    '{ static u8 whole[RSX_DRAWS_LIMIT * RSX_BATCH_RING_MAX]; static u32 mark; static void* heap;',
     'static DrawSRV s_draw_srv[RSX_DRAWS_LIMIT][16];',
     'static u32 s_draw_srv_base[RSX_DRAWS_LIMIT];',
     'static u32 s_srv_table_hash[RSX_DRAWS_LIMIT * 2];',
     'static DrawPSOCache s_draw_pso[RSX_DRAWS_LIMIT];',
     'static D3D12DrawRecord kept[RSX_DRAWS_LIMIT];',
     'static D3D12DrawRecord moved[RSX_DRAWS_LIMIT];',
-    'const size_t full = head + (size_t)RSX_DRAWS_LIMIT * sizeof s_d3d.draws[0];',
     'rsx_record_capacity_init(RSX_MAX_DRAWS, RSX_DRAWS_LIMIT);',
 }
 # Runtime values: never an array extent.
 RUNTIME_NAMES = ('MAX_DRAWS', 'SRV_HEAP_SIZE', 'PHASE_QUERIES')
 # The arrays sized by the ceiling, directly or through a macro.
-CEILING_ARRAYS = ('vp_vs[VP_VS_CACHE]', 'draws', 's_phase_small', 's_draw_rows',
+CEILING_ARRAYS = ('vp_vs[VP_VS_CACHE]', 's_draw_store', 's_phase_small', 's_draw_rows',
                   'rsx_gpu_references objects[RSX_GPU_REFERENCES_MAX]', 'whole', 's_draw_srv', 's_draw_srv_base',
                   's_srv_table_hash', 'kept', 'moved')
 # The hash of the descriptor tables is sized by the capacity in force.
@@ -70,7 +69,7 @@ def static_failures(source):
         bad.append('rsx_record_capacity.h must be included once, before MAX_DRAWS is defined')
     for n, line in enumerate(stripped.split('\n'), 1):
         for m in re.finditer(r'\[([^\]]*)\]', line):
-            if not re.fullmatch(r'[\w\s\*{]+', line[:m.start()]):   # an index expression, not a declaration
+            if not re.fullmatch(r'[\w\s\*{]+(?:\[\d+\])?', line[:m.start()]):   # an index expression, not a declaration
                 continue
             for name in RUNTIME_NAMES:
                 if re.search(r'\b' + name + r'\b', m.group(1)):
@@ -149,25 +148,29 @@ static u32 s_record_capacity;   /* stand-in for the declaration in rsx_record_ca
 # capacity and the ceiling must keep their bytes; everything else is cleared.
 CLEAR_FIXTURE = TYPES + '''@DEFINES@
 typedef struct { u8 b[6]; } D3D12DrawRecord;
-typedef struct { u8 head[5]; D3D12DrawRecord draws[RSX_DRAWS_LIMIT]; u8 tail[7]; } D3D12State;
+typedef struct { u8 head[5]; D3D12DrawRecord* draws; u8 tail[7]; } D3D12State;
 static D3D12State s_d3d;
+static D3D12DrawRecord s_draw_store[2][RSX_DRAWS_LIMIT];
 static void clear_state(void)
 {
 @CLEAR@}
 static int check(u32 capacity)
 {
     const u8* bytes;
-    size_t i, head, held, full;
+    size_t i, held;
     int bad = 0;
     memset(&s_d3d, 0xAA, sizeof s_d3d);
+    memset(s_draw_store, 0xAA, sizeof s_draw_store);
     s_record_capacity = capacity;
     clear_state();
+    if (s_d3d.draws != s_draw_store[0]) { printf("the record pointer is not set\\n"); return 1; }
+    s_d3d.draws = NULL;
     bytes = (const u8*)&s_d3d;
-    head = offsetof(D3D12State, draws);
-    held = head + (size_t)capacity * sizeof s_d3d.draws[0];
-    full = head + (size_t)RSX_DRAWS_LIMIT * sizeof s_d3d.draws[0];
-    for (i = 0; i < sizeof s_d3d; i++) {
-        const u8 want = (i < held || i >= full) ? 0x00 : 0xAA;
+    for (i = 0; i < sizeof s_d3d; i++) if (bytes[i]) { printf("state byte %zu is %02x\\n", i, bytes[i]); bad = 1; }
+    bytes = (const u8*)s_draw_store;
+    held = (size_t)capacity * sizeof s_draw_store[0][0];
+    for (i = 0; i < sizeof s_draw_store; i++) {
+        const u8 want = i < held ? 0x00 : 0xAA;
         if (bytes[i] != want) {
             printf("capacity %u: byte %zu is %02x, want %02x\\n", capacity, i, bytes[i], want);
             bad = 1;
@@ -283,14 +286,16 @@ int main(void)
 MUTANTS = {
     'runtime-defined-as-constant': ('#define MAX_DRAWS         (s_record_capacity)',
                                     '#define MAX_DRAWS         RSX_MAX_DRAWS'),
-    'extent-from-runtime': ('D3D12DrawRecord       draws[RSX_DRAWS_LIMIT];',
-                            'D3D12DrawRecord       draws[MAX_DRAWS];'),
+    'extent-from-runtime': ('static D3D12DrawRecord s_draw_store[2][RSX_DRAWS_LIMIT];',
+                            'static D3D12DrawRecord s_draw_store[2][MAX_DRAWS];'),
     'new-ceiling-consumer': ('static u8 s_phase_small[RSX_DRAWS_LIMIT];',
                              'static u8 s_phase_small[RSX_DRAWS_LIMIT + 1];'),
     'srv-literal-mask': ('u32 slot = (u32)hash & SRV_TABLE_HASH_MASK;', 'u32 slot = (u32)hash & 4095u;'),
-    'clear-whole-state': ('        memset(&s_d3d, 0, held);', '        memset(&s_d3d, 0, sizeof s_d3d);'),
-    'clear-no-tail': ('        memset((u8*)&s_d3d + full, 0, sizeof s_d3d - full);\n', ''),
-    'clear-no-head': ('        memset(&s_d3d, 0, held);\n', ''),
+    'clear-whole-store': ('memset(s_draw_store[0], 0, (size_t)MAX_DRAWS * sizeof s_draw_store[0][0]);',
+                          'memset(s_draw_store, 0, sizeof s_draw_store);'),
+    'clear-no-records': ('        memset(s_draw_store[0], 0, (size_t)MAX_DRAWS * sizeof s_draw_store[0][0]);\n', ''),
+    'clear-no-state': ('        memset(&s_d3d, 0, sizeof s_d3d);\n        memset(s_draw_store', '        memset(s_draw_store'),
+    'clear-no-pointer': ('        s_d3d.draws = s_draw_store[0];\n', ''),
     'srv-mask-at-ceiling': ('#define SRV_TABLE_HASH_MASK (MAX_DRAWS * 2u - 1u)',
                            '#define SRV_TABLE_HASH_MASK (RSX_DRAWS_LIMIT * 2u - 1u)'),
     'srv-whole-clear': ('memset(s_srv_table_hash, 0, (size_t)MAX_DRAWS * 2u * sizeof s_srv_table_hash[0]);',

@@ -22,6 +22,9 @@ static void ReleaseSRWLockExclusive(SRWLOCK *p){(void)p;locks_held--;}
 static int QueryPerformanceCounter(LARGE_INTEGER *p){static int64_t t;p->QuadPart=++t;return 1;}
 static int SetEvent(HANDLE h){h->signaled=1;return 1;}
 static void cpu_surface_fail(const char *operation,int result){fprintf(stderr,"FAIL: %s %d\n",operation,result);exit(2);}
+/* The replay helper is off here: check_rsx_replay_thread.py has its rules. */
+#define replay_join() ((void)0)
+#define replay_poll(wanted) ((void)(wanted))
 /* PRODUCTION_DECLARATIONS */
 _Static_assert(_Generic(&s_cpu_surface_head, _Atomic(CpuSurfaceRequest*)*:1, default:0), "Publish queue head with C11 atomics");
 /* PRODUCTION_HELPERS */
@@ -70,7 +73,7 @@ static void queue(unsigned i,u32 address,u32 bytes){
 static unsigned queued(void){unsigned n=0;for(CpuSurfaceRequest *r=s_cpu_surface_head;r;r=r->next)n++;return n;}
 static void reset(void){
     s_cpu_surface_head=s_cpu_surface_tail=NULL;served_count=reads=0;s_cpu_surface_recording=0;
-    current_thread=2;s_cpu_surface_thread=2;s_cpu_surface_prompt=1;s_cpu_surface_flush=1;cpu_surface_batch_submitted();
+    current_thread=2;s_cpu_surface_thread=2;s_cpu_surface_prompt=1;s_cpu_surface_flush=1;cpu_surface_batch_closed();cpu_surface_batch_submitted();
 }
 int main(void){
 #ifdef FIXTURE_SNAPSHOTS
@@ -97,7 +100,7 @@ int main(void){
     cpu_surface_service_ready();
     REQUIRE(served_count==4 && served[3]==0x30000 && queued()==3 && s_cpu_surface_tail==&requests[3],"tail restored after the last request leaves");
     /* 2. After the batch is submitted nothing is pending. */
-    cpu_surface_batch_submitted();cpu_surface_service_ready();
+    cpu_surface_batch_closed();cpu_surface_batch_submitted();cpu_surface_service_ready();
     REQUIRE(queued()==0 && !s_cpu_surface_tail && served_count==7,"submitted batch releases every read");
     /* 3. Guards: replay, other threads, switch off, overflow, unknown extent, empty queue. */
     reset();queue(0,0x20000,2);s_cpu_surface_recording=1;cpu_surface_service_ready();
@@ -139,7 +142,7 @@ int main(void){
     cpu_surface_flush_recorded(1);
     REQUIRE(forced_submits==1,"foreign thread never submits or reads GPU state");
     current_thread=2;s_cpu_surface_flush=0;REQUIRE(!cpu_surface_flush_wanted(0),"RSX_CPU_SURFACE_FLUSH=0 keeps the frame-end wait");
-    s_cpu_surface_flush=1;cpu_surface_batch_submitted();REQUIRE(!cpu_surface_flush_wanted(0),"nothing pending after submission");
+    s_cpu_surface_flush=1;cpu_surface_batch_closed();cpu_surface_batch_submitted();REQUIRE(!cpu_surface_flush_wanted(0),"nothing pending after submission");
     for(u32 i=0;i<=CPU_SURFACE_PENDING_MAX;i++)cpu_surface_pending_add(0x40000000u+i*0x1000u,0x100,4);
     REQUIRE(cpu_surface_flush_wanted(0),"overflowed pending set submits");
     /* 5. An eager request takes the same submission path, only with recorded draws. */

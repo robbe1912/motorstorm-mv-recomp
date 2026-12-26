@@ -25,6 +25,11 @@ static unsigned releases, failures, retire_calls;
 static int failure_mode;
 static u64 s_vp_fp_evictions, s_srv_res_gen;
 static void srv_persist_reset(void) {}
+/* RSX_BATCHES_IN_FLIGHT off */
+static void batch_ring_release_all(void) {}
+static u64 batch_ring_last(void) { return 0; }
+static int batch_ring_busy(u64 batch) { (void)batch; return 0; }
+static void batch_ring_settle(void) {}
 void cpu_surface_shutdown(void) {}
 void shader_forget_vs_source(void* source) { (void)source; }
 void shader_pool_finish(void) {}

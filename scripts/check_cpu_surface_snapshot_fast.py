@@ -38,7 +38,8 @@ SWITCH = ("const char *snapshot_fast=getenv(\"RSX_CPU_SURFACE_SNAPSHOT_FAST\");"
 HANDLER = "vm_read_snapshot_set_handler(cpu_surface_snapshot_request,NULL);"
 BOUNDARY = "if(cpu_surface_snapshot_pending())(void)cellGcm_with_fifo_boundary(cpu_surface_snapshot_boundary,NULL);"
 CAPTURE = "cpu_surface_pending_add(draw->cpu_address[i],draw->cpu_pitch[i],draw->rt_h)"
-RESET = "    cpu_surface_view_store(&s_cpu_surface_pending_count,0);cpu_surface_view_store(&s_cpu_surface_pending_overflow,0);\n"
+RESET = ("    cpu_surface_view_store(&s_cpu_surface_pending_count,count-split);\n"
+         "    cpu_surface_view_store(&s_cpu_surface_pending_overflow,(u64)s_cpu_surface_pending_overflow_new);\n")
 STEP = ("cpu_surface_view_store(&s_cpu_surface_pending_sequence,"
         "cpu_surface_view_load(&s_cpu_surface_pending_sequence)+1);")
 SWITCH_OFF = "    if(!s_cpu_surface_snapshot_fast)return 0;\n"
@@ -172,7 +173,7 @@ WIRING_MUTANTS = [
      {"prompt": lambda text: in_function(text, "cpu_surface_pending_add", "    " + STEP + "\n    cpu_surface_pending_insert(",
                                          "    cpu_surface_pending_insert(")}),
     ("batch-reset-unpublished",
-     {"prompt": lambda text: in_function(text, "cpu_surface_batch_submitted", "    " + STEP + "\n" + RESET, RESET)}),
+     {"prompt": lambda text: in_function(text, "cpu_surface_batch_submitted", "    " + STEP + "\n    for(u64 i=split", "    for(u64 i=split")}),
     ("boundary-removed", {"backend": lambda text: text.replace(BOUNDARY, "")}),
     ("capture-stops-registering", {"capture": lambda text: text.replace(CAPTURE, "(void)0")}),
 ]
