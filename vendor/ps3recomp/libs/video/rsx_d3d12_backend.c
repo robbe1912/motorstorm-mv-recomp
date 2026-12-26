@@ -11949,6 +11949,24 @@ static u32 s_vca_bytes, s_vca_active, s_vc_frame = 1, s_vc_last_switch;
 static int s_vc_on = -1, s_vc_verify, s_vc_stats;
 static struct { u64 calls, hit, hit_v, fill, fill_v, dirty, bypass, full, unwatched, noncontig, reemit, reemit_v, switches,
                 verified, bad, t_hit, t_fill; } s_vcs;
+/* RSX_VC_MOVE_KB=<n>: up to n KiB of entries a present move to the active
+ * arena when a draw uses them. An arena switch empties the older arena. The
+ * entries that a scene still used there were converted again in one frame.
+ * With the move, few used entries are left there at the next switch.
+ * 512 by default; 0: no move. */
+static u32 s_vc_move_bytes, s_vc_move_left;   /* the bound of a present; what is left of it */
+/* 1 when a clean entry has to move to the active arena now: the caller fills
+ * it again there. The records that read the old output keep it: only a
+ * switch empties the older arena. `need` is the room that the fill asks for.
+ * The last entry of a present may be larger than what is left. */
+static int vc_move_now(const vc_ent* e, u64 need)
+{
+    if (!s_vc_move_left || e->arena == (u8)s_vca_active) return 0;
+    if (s_vca[s_vca_active].top + need + 256u > s_vca_bytes / 4 * 3) return 0;   /* never the reason for a switch */
+    const u32 bytes = e->out * e->stride;
+    s_vc_move_left -= bytes < s_vc_move_left ? bytes : s_vc_move_left;
+    return 1;
+}
 static u32 vc_convert(const rsx_state* state, u32 first, u32 count, int kind)
 {
     return kind ? upload_strip_vp_indexed(state, first, count, kind == 2) : upload_tris_vp_indexed(state, first, count);
@@ -12245,6 +12263,7 @@ static int vc_enabled(void)
         s_vca[i].gpu = s_vca[i].res->lpVtbl->GetGPUVirtualAddress(s_vca[i].res);
         s_vca[i].gen = 1;
     }
+    e = getenv("RSX_VC_MOVE_KB"); s_vc_move_bytes = (e ? (u32)atoi(e) : 512u) << 10;
     e = getenv("RSX_VC_CACHE_VERIFY"); s_vc_verify = e && e[0] == '1';
     e = getenv("RSX_VC_CACHE_STATS"); s_vc_stats = e && e[0] == '1';
     fprintf(stderr, "[VCACHE] on: 2 x %u MiB arenas%s, %u entries%s\n", mb,
@@ -12256,6 +12275,7 @@ static void vc_frame(void)
 {
     if (s_vc_on != 1) return;
     ++s_vc_frame;
+    s_vc_move_left = s_vc_move_bytes;
     vc_arena* a = &s_vca[s_vca_active];
     /* Switches stay VC_SWITCH_GAP presents apart: a live set larger than
      * an arena would otherwise refill and switch every present. Until then
@@ -12380,7 +12400,7 @@ static u32 vc_upload(const rsx_state* state, u32 first, u32 count, int kind, int
          * offsets now show other data. */
         if (clean && main_mask && e->mn <= e->mx)
             clean = vc_check_main_spans(e, state, main_mask);
-        if (clean) {
+        if (clean && !vc_move_now(e, (u64)(kind ? 3u : 1u) * count * stride)) {
             if (e->last_frame != s_vc_frame) e->last_frame = s_vc_frame;
             if (s_vc_verify && ++s_vcs.verified % VC_VERIFY_EVERY == 0)
                 vc_verify_hit(e, state, first, count, kind, idx_ea);
@@ -12506,7 +12526,8 @@ static u32 vc_upload_arrays(const rsx_state* state, u32 first, u32 count, int ki
             }
             if (ok && main_mask && ent->mn <= ent->mx)
                 ok = vc_check_main_spans(ent, state, main_mask);
-            if (ok) {
+            const int move = ok && vc_move_now(ent, 3ull * count * stride);
+            if (ok && !move) {
                 if (ent->last_frame != s_vc_frame) ent->last_frame = s_vc_frame;
                 ent->pad_[0] = 0;
                 *rec = ent->off; *buf = ent->arena + 1u;
@@ -12514,8 +12535,10 @@ static u32 vc_upload_arrays(const rsx_state* state, u32 first, u32 count, int ki
                 if (s_vc_stats) { LARGE_INTEGER t1; QueryPerformanceCounter(&t1); s_vcs.t_hit += (u64)(t1.QuadPart - t0.QuadPart); }
                 return ent->out;
             }
-            was_dirty = 1;
-            if (ent->pad_[0] < 255u) ent->pad_[0]++;
+            if (!move) {
+                was_dirty = 1;
+                if (ent->pad_[0] < 255u) ent->pad_[0]++;
+            }
         } else if (!ent->valid && ent->pad_[0] >= 2u && (s_vc_frame - ent->last_frame) <= 4u) {
             ent->last_frame = s_vc_frame;
             s_vcs.bypass++;

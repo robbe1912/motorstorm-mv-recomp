@@ -1219,6 +1219,10 @@ and `RSX_VC_CACHE=1`: an indexed triangle, strip or fan upload whose index
 span and vertex spans have not been written since it was converted is drawn
 from the stored conversion instead of converting it again. Stored output
 lives in two upload-heap arenas of `RSX_VC_CACHE_MB` MiB each (default 256).
+When an arena is full, the cache switches to the older one and empties it.
+`RSX_VC_MOVE_KB=<n>` (512 by default, 0 for off) moves up to n KiB of entries
+a present out of the older arena while draws use them, so that a switch does
+not convert a whole scene again in one frame.
 `verify` also sets `RSX_VC_CACHE_VERIFY=1`: 1 in 512 hits is converted again
 and compared, and a difference is counted as `BAD=` in the stats line.
 `RSX_VC_CACHE_STATS=1` prints `[VCACHE]` counts every 600 presents. The

@@ -356,6 +356,49 @@ int main(void)
     CHECK(n == 9 && e == 9 && buf0 != 0 && s_uploads == up + 1 && !memcmp(at(rec0, buf0), expect, n * 32));
     n = call_arr(1, 20, 5, &rec, &buf);
     CHECK(n == 9 && s_uploads == up + 1 && rec == rec0 && buf == buf0);
-    puts("PASS production vertex cache: fill, hit, element/array/index writes, untouched pages, key constants, strip cursor and held spans, arena switch, room, refused watch, verify, non-indexed arrays");
+
+    /* RSX_VC_MOVE_KB: after a switch a clean entry of the older arena is
+     * converted again into the active one, up to the bound of a present. */
+    const u32 seqa[6] = { 40, 41, 42, 43, 44, 45 }, seqb[6] = { 50, 51, 52, 53, 54, 55 };
+    s_vca[s_vca_active].top = 0; s_vc_move_bytes = 0; vc_frame();
+    n = call(0, 0, 6, &rec0, &buf0);            /* indexed: 192 bytes */
+    CHECK(n == 6 && buf0 == s_vca_active + 1u);
+    u32 ra, ba, rb, bb;
+    CHECK(call_arr(0, 40, 6, &ra, &ba) == 6 && call_arr(0, 50, 6, &rb, &bb) == 6 && ba == buf0 && bb == buf0);
+    memcpy(saved, at(rec0, buf0), 192);
+    s_vc_frame += VC_SWITCH_GAP; s_vca[s_vca_active].top = s_vca_bytes; vc_frame();
+    CHECK(s_vca_active + 1u != buf0);
+    /* Bound 0: served from the older arena. */
+    up = s_uploads;
+    CHECK(call(0, 0, 6, &rec, &buf) == 6 && rec == rec0 && buf == buf0 && s_uploads == up);
+    CHECK(call_arr(0, 40, 6, &rec, &buf) == 6 && rec == ra && buf == ba && s_uploads == up);
+    /* Bound 200 bytes: two entries of 192 move (the second one ends the
+     * bound), the third stays until the next present. */
+    s_vc_move_bytes = 200; vc_frame();
+    CHECK(call(0, 0, 6, &rec, &buf) == 6 && buf == s_vca_active + 1u && s_uploads == up + 1);
+    e = reference(0, tri2, 6);
+    CHECK(!memcmp(at(rec, buf), expect, 192) && !memcmp(at(rec0, buf0), saved, 192));   /* the old output stays */
+    CHECK(call_arr(0, 40, 6, &rec, &buf) == 6 && buf == s_vca_active + 1u && s_uploads == up + 2);
+    e = reference(0, seqa, 6);
+    CHECK(!memcmp(at(rec, buf), expect, 192));
+    CHECK(call_arr(0, 50, 6, &rec, &buf) == 6 && rec == rb && buf == bb && s_uploads == up + 2);
+    /* A moved entry is an ordinary entry of the active arena, also with a
+     * new bound. */
+    vc_frame();
+    CHECK(call(0, 0, 6, &rec, &buf) == 6 && buf == s_vca_active + 1u && s_uploads == up + 2);
+    /* A move never fills the arena to the mark of the next switch. */
+    { const u32 keep = s_vca[s_vca_active].top; s_vca[s_vca_active].top = s_vca_bytes / 4 * 3 - 300;
+    CHECK(call_arr(0, 50, 6, &rec, &buf) == 6 && rec == rb && buf == bb && s_uploads == up + 2);
+    s_vca[s_vca_active].top = keep; }
+    CHECK(call_arr(0, 50, 6, &rec, &buf) == 6 && buf == s_vca_active + 1u && s_uploads == up + 3);
+    e = reference(0, seqb, 6);
+    CHECK(!memcmp(at(rec, buf), expect, 192));
+    /* A move is not a guest write: the first write after it still refills
+     * into the arena, the second one goes to the ring. */
+    { u8 b = 0x5A; guest_write(0x830000 + 52 * 32 + 2, &b, 1); }
+    CHECK(call_arr(0, 50, 6, &rec, &buf) == 6 && buf == s_vca_active + 1u && s_uploads == up + 4);
+    e = reference(0, seqb, 6);
+    CHECK(!memcmp(at(rec, buf), expect, 192));
+    puts("PASS production vertex cache: fill, hit, element/array/index writes, untouched pages, key constants, strip cursor and held spans, arena switch, room, refused watch, verify, non-indexed arrays, bounded move");
     return 0;
 }

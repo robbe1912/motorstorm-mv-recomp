@@ -34,6 +34,12 @@ MUTANTS = [
     ('verify-never-compares', 'n != e->out || memcmp(scratch,', 'n != e->out && memcmp(scratch,'),
     ('array-span-unchecked', 'if (ent->nspan) {', 'if (0 && ent->nspan) {'),
     ('array-dynamic-not-bypassed', 'if (was_dirty && ent->pad_[0] >= 2u) {', 'if (0 && was_dirty && ent->pad_[0] >= 2u) {'),
+    ('move-unbounded', '    s_vc_move_left -= bytes < s_vc_move_left ? bytes : s_vc_move_left;\n', '    (void)bytes;\n'),
+    ('move-fills-the-arena', 's_vca[s_vca_active].top + need + 256u > s_vca_bytes / 4 * 3', '0'),
+    ('move-within-the-active-arena', " || e->arena == (u8)s_vca_active) return 0;", ') return 0;'),
+    ('move-counted-as-a-write', '            if (!move) {\n', '            if (1) {\n'),
+    ('indexed-never-moves', 'if (clean && !vc_move_now(e, ', 'if (clean || !vc_move_now(e, '),
+    ('arrays-never-move', 'const int move = ok && ', 'const int move = 0 && '),
 ]
 
 # Probe case -> (name, mutant anchor, replacement). The probe must exit 0 on

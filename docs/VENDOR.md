@@ -6705,3 +6705,25 @@ builds and an unfused mutant.
 Measured on the owner's host (i7-12700K + RTX 4070 SUPER, 175 Hz), with the
 two vector helpers fused in a regenerated tree: race HUD+0..90 s, 8 v 8,
 -0.62 +/- 1.47 fps, p = 0.68 (#533). No visual or physics comparison yet.
+
+## Vertex cache: entries move before an arena switch
+
+`RSX_VC_CACHE=1` keeps two arenas. When the active arena is three quarters
+full, `vc_frame` switches to the older one and empties it. The entries that the
+scene still used there were converted again in the next frames: 25 to 60 MiB in
+one frame, 13 to 22 ms.
+
+`vc_move_now` (`libs/video/rsx_d3d12_backend.c`) makes a clean hit in the older
+arena convert again into the active arena, up to `RSX_VC_MOVE_KB` a present
+(512 by default, 0 for off). Few used entries are left in the older arena at
+the next switch. A move does not fill the active arena beyond three quarters,
+does not count as a guest write for the dynamic range bypass, and leaves the
+old output in place for the records that read it.
+[check_rsx_vertex_cache.py](../scripts/check_rsx_vertex_cache.py) covers the
+bound, the room, both upload paths and six mutants.
+
+Races on Coyote Rage (i7-12700K, RTX 4070 SUPER, the game drives the car, 90 s
+from the race HUD): 10, 8, 11 and 2 frames of 12 ms or more came right after a
+switch without the move, 1, 2 and 2 with 512 KiB, and 1, 2, 2 and 3 with 2048
+KiB. The mean fps did not change beyond the noise. In a verify race every
+compared hit was equal.
