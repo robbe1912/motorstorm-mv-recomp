@@ -109,6 +109,10 @@ FRAME_COUNTDOWN = Contract(PRODUCTION.elf_sha256,
 FRAME_TIME = Contract(PRODUCTION.elf_sha256,
     'f8053fc18bfb9a8a0a86290504c1db792dad89a624878263bde18fd606544470',
     'func_00011238', 'game_original_application_processing', 'motorstorm_frame_time')
+# The order of the simulation islands in the SPU job queue (docs/research/HAVOK_STEP.md).
+HAVOK_ISLANDS = Contract(PRODUCTION.elf_sha256,
+    '0b55122b94fccd6feabb04df461d8725aabae52d07d9a97d74a6d2c091b4c370',
+    'func_00B13210', 'game_original_job_add', 'motorstorm_job_add')
 # Direct lifted callers bypass registry-only observation.
 DEPTH_OBSERVER = Contract(PRODUCTION.elf_sha256,
     '310998279275fac817eb1dd146513e5c2c56ec8f941398e32af8a5c6950feec1',
@@ -366,7 +370,7 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
         raise ValueError('Unsupported original ELF identity for native game binding')
     known = tuple(known_contracts) if known_contracts is not None else (
         (*VEHICLE_STEP_OBSERVERS, PRODUCTION, JOB_WAIT, VISIBILITY, VISIBILITY_BATCH, PCM_CUBIC, PARTICLE_RANDOM, PARTICLE_RANDOM_INIT, PARTICLE_COLLISION, VEHICLE_UPDATE,
-         PARTICLE_KERNEL, PVS_JOB, DEPTH_OBSERVER, QUEUE_RESET, QUEUE_RESET_MULTI, QUEUE_INIT, QUEUE_ADD_JOB, FRAME_COUNTDOWN, FRAME_TIME, BIND_AUTO, MENU_VIDEO, MEMCPY, FW_MEMCPY, MENU_LANGUAGE, HAVOK_THREADS)
+         PARTICLE_KERNEL, PVS_JOB, DEPTH_OBSERVER, QUEUE_RESET, QUEUE_RESET_MULTI, QUEUE_INIT, QUEUE_ADD_JOB, HAVOK_ISLANDS, FRAME_COUNTDOWN, FRAME_TIME, BIND_AUTO, MENU_VIDEO, MEMCPY, FW_MEMCPY, MENU_LANGUAGE, HAVOK_THREADS)
         + (VEHICLE_BATCH_PROCESS, VEHICLE_BATCH_WAIT) if elf_sha == PRODUCTION.elf_sha256 else selected)
     # Older observer copies used the same verified body without byte tracing.
     # Admit only that exact legacy recipe when enabling/disabling this feature.
@@ -557,7 +561,7 @@ def main():
     if args.menu_boot:
         selected.extend((MENU_VIDEO, MENU_LANGUAGE))
     if args.frame_time:
-        selected.extend((FRAME_COUNTDOWN, FRAME_TIME))
+        selected.extend((FRAME_COUNTDOWN, FRAME_TIME, HAVOK_ISLANDS))
     if args.havok_threads:
         selected.append(HAVOK_THREADS)
     if args.vehicle_step_log:

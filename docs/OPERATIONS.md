@@ -801,6 +801,13 @@ The hook does not change the step order, the substeps, or the stack size of a
 thread (256 KiB). `python scripts/check_havok_threads.py` checks the launcher
 lines, the registration, the hook and the lifted body.
 
+### Order of the Havok islands
+
+`MS_HAVOK_LARGE_FIRST=1` lets the SPU workers of the physics step begin with the largest simulation island.
+It is off by default and has no launcher flag; set it in the environment. Each build with the
+[native frame time](#native-frame-time) has it. See
+[the measured result](research/HAVOK_STEP.md#7-order-of-the-islands-ms_havok_large_first).
+
 ### Vehicle step log
 
 The game runs one Havok step for each frame. `HavokUpdate` (`0x4F0BF0`) takes

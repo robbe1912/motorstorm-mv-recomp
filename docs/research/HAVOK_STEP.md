@@ -264,7 +264,29 @@ thread-ms per frame) and `spu_indirect_branch` (0.37). This is task-side time, a
    Cost: two `QueryPerformanceCounter` calls per failed wait, below 1 % of a task thread. Add it only
    when a build measures that cost.
 
-## 7. Limits of the dump
+## 7. Order of the islands (`MS_HAVOK_LARGE_FIRST`)
+
+`hkMultiThreadedSimulation::processNextJob` (0x00A6738C) puts the first SPU job of each simulation island
+(subtype 1) at the front of the SPU queue with `hkJobQueue::addJob` (0x00B13210). The workers therefore
+take the islands in reverse. Island 0 is mostly the largest one. It starts last, and its last jobs run when
+the other workers have nothing left to do.
+
+`MS_HAVOK_LARGE_FIRST=1` (off by default) puts such a job at the front only when no earlier island of the
+step has more constraints, else at the back. All other jobs keep their place. Two islands share no moving
+body, so their order changes no result of the solver. The hook is `src/motorstorm/havok_queue.cpp`. Each
+build with the native frame time binds it. `[havok-queue] front= back=` in `native.err` counts the two cases.
+
+Measured on Coyote Rage with an i7-12700K, unlocked physics (one step per frame) and no vsync:
+
+- Step length, about 11000 traced steps per run: mean 726 and 709 us without the switch, 657 and 668 us
+  with it. The time with one job running falls from 133 to 69 us per step in the first pair. The two runs
+  with the switch also held a change of the task start that showed no gain on its own.
+- Frame rate in the first 85 s of the race, 5 races against 7 in two batches: +1.8 fps of 165 (t 2.3), and
+  +5.3 fps (t 4.0) from 8 s to 30 s. The 1 % low does not change beyond the noise.
+
+`python scripts/check_havok_islands.py` checks the rule on random steps.
+
+## 8. Limits of the dump
 
 - One sample per 2.06 ms. A step has 1.97 samples. Each step shows one or two states of each thread.
 - A worker asleep in `hkSemaphore::acquire()` does not show whether it waits for its start semaphore or
