@@ -416,7 +416,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `FPS_STATS_CSV` | env | vendor/ps3recomp/libs/video/rsx_fps_stats.c:183 |  |  |
 | `FP_DUMP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3995 |  |  |
 | `FP_FORCE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:4095 |  |  |
-| `FP_KDBG` | env | vendor/ps3recomp/libs/video/rsx_fp_decompiler.c:1408 |  |  |
+| `FP_KDBG` | env | vendor/ps3recomp/libs/video/rsx_fp_decompiler.c:1412 |  |  |
 | `FP_KILL` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:4075 |  |  |
 | `FP_LIST` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3979 |  |  |
 | `FP_OFF` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3822 |  |  |
@@ -802,7 +802,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `RSX_FOG_LAYOUT` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:5357 |  |  |
 | `RSX_FP_CONSTANT_MODE` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:7682 |  |  |
 | `RSX_FP_CTRL_AUTO` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c:4227 |  |  |
-| `RSX_FP_DEPTH_EXPORT` | env | vendor/ps3recomp/libs/video/rsx_fp_decompiler.c:467 |  | `docs/OPERATIONS.md` |
+| `RSX_FP_DEPTH_EXPORT` | env | vendor/ps3recomp/libs/video/rsx_fp_decompiler.c:471 |  | `docs/OPERATIONS.md` |
 | `RSX_FXC_THREADS` | env | vendor/ps3recomp/libs/video/rsx_shader_pool_backend.h:28 |  | `docs/SHADER_PIPELINE_CACHE.md` |
 | `RSX_GPU_SCALE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:2183 |  | `docs/VENDOR.md` |
 | `RSX_HEADLESS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:1203 |  | `docs/VENDOR.md` |
