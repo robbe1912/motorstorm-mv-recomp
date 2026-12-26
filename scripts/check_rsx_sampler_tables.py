@@ -46,7 +46,12 @@ def source_checks(source):
         'shutdown releases sampler owners after checked working-set retirement'
     start = source.index('static ID3D12PipelineState* vp_get_fp_pso(int vs_idx')
     pso = source[start:source.index('\n}\n', start)]   # char literals defeat brace matching
-    assert 'key.sampler_mask = rsx_guest_sampler_mask(hlsl);' in pso
+    # A kept text has its mask from the same function; one that is edited here is read again.
+    assert 'key.sampler_mask = plain && fp_text_mode() ? kept_mask : rsx_guest_sampler_mask(hlsl);' in pso
+    assert 'kept_mask = rsx_guest_sampler_mask(hlsl);' in pso
+    assert 'rsx_guest_sampler_mask(again) != kept_mask' in pso
+    prepare = (VIDEO / 'rsx_shader_prepare_backend.h').read_text(encoding='utf-8')
+    assert 'mask=rsx_guest_sampler_mask(hlsl)' in prepare
     assert 'guest_sampler_note_mask(key.ucode_hash, key.sampler_mask);' in pso
     assert 's_pso_sampler_mask = e->pso ? e->sampler_mask : 0;' in pso
     merge = function(source, 'static int vp_triangle_can_merge(')

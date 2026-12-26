@@ -121,6 +121,9 @@ def main():
             "/I" + str(video),
             str(folder / "gpu.c"),
             str(video / "rsx_texture_layout.c"),
+            # The shader worker (rsx_shader_prepare_backend.h) makes the HLSL text.
+            str(video / "rsx_fp_decompiler.c"),
+            str(video / "rsx_vp_decompiler.c"),
             "/Fo" + str(folder) + "/",
             "/Fe" + str(exe),
             "/link",

@@ -52,12 +52,11 @@ u32 rsx_vp_program_extent_instrs(const u8* uc, u32 max, u32 start)
 { (void)start; ++extent_calls; return ref_extent(uc, max); }
 int rsx_vp_decompile(const u8* uc, u32 n, char* out, u32 size)
 { (void)uc; (void)n; snprintf(out, size, "float4 main() : SV_Position { return 0; }"); return 1; }
-int rsx_vp_decompile_compact_ex(const u8* a, u32 b, u32 c, u32 d, char* e, u32 f)
-{ (void)a; (void)b; (void)c; (void)d; (void)e; (void)f; abort(); }
-int rsx_vp_analyze_inputs(const u8* a, u32 b, rsx_vp_input_analysis* c)
-{ (void)a; (void)b; (void)c; abort(); }
 void rsx_vp_set_branch_base(u32 s) { (void)s; }
-static int vp_compact_on(void) { return 0; }
+static int vp_renderer_text(const u8* uc, u32 n, u32 slot, char* out, u32 size, u32* mask)
+{ (void)slot; *mask = 0xFFFFu; return rsx_vp_decompile(uc, n, out, size); }
+static unsigned shader_disk_hits; static int shader_cache_stats(void) { return 0; }
+static double perf_now(void) { return 0.0; }
 static HRESULT shader_compile_vs(const char* h, ID3DBlob** vb, ID3DBlob** e, char** src)
 {
     (void)h; ++compiles; *e = NULL; *src = NULL;

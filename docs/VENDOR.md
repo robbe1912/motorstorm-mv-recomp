@@ -6705,3 +6705,16 @@ builds and an unfused mutant.
 Measured on the owner's host (i7-12700K + RTX 4070 SUPER, 175 Hz), with the
 two vector helpers fused in a regenerated tree: race HUD+0..90 s, 8 v 8,
 -0.62 +/- 1.47 fps, p = 0.68 (#533). No visual or physics comparison yet.
+
+## Fragment program texts kept in memory (RSX_FP_TEXT_STORE)
+
+New `libs/video/rsx_fp_text_store.h` and `rsx_fp_format.h`; curated changes to
+`rsx_d3d12_backend.c` (`vp_get_fp_pso`), `rsx_shader_prepare_backend.h` and
+`rsx_fp_decompiler.c`. With `RSX_FP_TEXT_STORE=1` a pipeline miss takes the HLSL
+text and the bytecode of its program from memory instead of translating it again;
+`docs/SHADER_PIPELINE_CACHE.md` describes it. The decompiler writes its text with
+`rsx_fp_format`, which replaces `snprintf` and gives the same bytes.
+
+`check_shader_pipeline.py` runs the store with its real worker and lookup code and
+rejects its mutants. `check_rsx_fp_format.py` compares the formatter with `snprintf`
+for each call shape and for the texts of random programs, and rejects eight mutants.

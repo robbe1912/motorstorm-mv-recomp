@@ -214,14 +214,20 @@ CONSUMERS = {
     'native depth decompile': ('backend', 'rsx_fp_decompile_buffered_native_depth(uc, VP_FP_UCODE_MAX, fp_ctrl, cube_mask, dr->depth_view,'),
     'decompile': ('backend', 'rsx_fp_decompile_buffered_ex(uc, VP_FP_UCODE_MAX, fp_ctrl, cube_mask,'),
     'FP_PICK': ('backend', 'rsx_fp_program_size(vm_base + off, VP_FP_UCODE_MAX)'),
+    'constants of a kept text': ('backend', 'rsx_fp_collect_constants(uc, VP_FP_UCODE_MAX, &fblk)'),
     'b1 constants': ('backend', 'VP_FP_UCODE_MAX, VP_FPCB_MAX_CONSTS, &blk,\n                                   rsx_fp_collect_constants, &fpk);'),
     'native depth texture mask': ('native_depth', 'rsx_fp_texture_units(uc ? uc : vm_base + off, VP_FP_UCODE_MAX)'),
 }
 
+# The second call translates a kept text again (RSX_FP_TEXT_STORE=verify).
+CALLS = {'native depth decompile': 2, 'decompile': 2}
+
 
 def audit_consumers(sources):
     for name, (where, signature) in CONSUMERS.items():
-        assert sources[where].count(signature) == 1, name
+        assert sources[where].count(signature) == CALLS.get(name, 1), name
+    for call in ('rsx_fp_decompile_buffered_native_depth(', 'rsx_fp_decompile_buffered_ex('):
+        assert sources['backend'].count(call) == sources['backend'].count(call + 'uc, VP_FP_UCODE_MAX, '), call
 
 
 def extract(backend):

@@ -1,0 +1,48 @@
+/* Authored microcode for the production text of check_rsx_fp_unit_inputs.py. No game data. */
+#include <stdio.h>
+#include <string.h>
+#include "rsx_fp_decompiler.h"
+@HELPER@
+static u32 cube_mask, unnorm_mask, alias_mask, alias_remap[16];
+static void reduce(u64 uhash, const u8* uc, u32 usize)
+{
+@MASK@
+}
+static void word(u8* p, u32 w) { w = (w << 16) | (w >> 16); p[0] = (u8)(w >> 24); p[1] = (u8)(w >> 16); p[2] = (u8)(w >> 8); p[3] = (u8)w; }
+/* Reads each unit of `units` once. */
+static u32 program(u8* code, u32 units)
+{
+    u32 off = 0, left = units;
+    for (u32 u = 0; u < 16; u++) if ((units >> u) & 1u) {
+        left &= ~(1u << u);
+        word(code + off, 0x17000000u | (u << 17) | (4u << 13) | 0x1E00u | (left ? 0u : 1u));
+        word(code + off + 4, 1u | 0x1C9DC000u); word(code + off + 8, 0); word(code + off + 12, 0); off += 16;
+    }
+    return off;
+}
+static void bound(void)
+{
+    cube_mask = 0xC004u | 0x0003u << 16; unnorm_mask = 0x0018u; alias_mask = 0x0060u;
+    for (unsigned u = 0; u < 16; u++) alias_remap[u] = (alias_mask >> u) & 1u ? 0xAAE4u : 0;
+}
+#define CHECK(x) do { if (!(x)) { printf("line %d: %s\n", __LINE__, #x); return 1; } } while (0)
+int main(void)
+{
+    static u8 code[4096];
+    u32 size = program(code, 1u << 15 | 1u << 1 | 1u << 3 | 1u << 5);
+    u64 hash = rsx_fp_structural_hash(code, sizeof code, 0);
+    for (int again = 0; again < 2; again++) {
+        bound(); reduce(hash, code, size);
+        CHECK(cube_mask == (0x8000u | 0x0002u << 16) && unnorm_mask == 0x0008u && alias_mask == 0x0020u);
+        CHECK(alias_remap[5] == 0xAAE4u && alias_remap[6] == 0);
+    }
+    size = program(code, 1u << 7); hash = rsx_fp_structural_hash(code, sizeof code, 0);
+    bound(); reduce(hash, code, size);
+    CHECK(!cube_mask && !unnorm_mask && !alias_mask && !alias_remap[5] && !alias_remap[6]);
+    /* Two programs in one memo slot. */
+    bound(); reduce(hash ^ 0x0000100000001000ull, code, size); CHECK(!cube_mask);
+    size = program(code, 1u << 2); bound(); reduce(hash ^ 0x0000200000002000ull, code, size); CHECK(cube_mask == 4u);
+    size = program(code, 1u << 7); bound(); reduce(hash, code, size); CHECK(!cube_mask);
+    puts("unit inputs: passed");
+    return 0;
+}
