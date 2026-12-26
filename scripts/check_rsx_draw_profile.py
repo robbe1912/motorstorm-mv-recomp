@@ -461,7 +461,7 @@ def audit(source, launcher, samplers):
     assert targets.count("row_flags |= PHASE_DRAW_TARGETS;") == 1 and \
         "OMSetRenderTargets(s_d3d.cmd_list, nrt, rh, FALSE, dsv)" in targets, \
         "the target flag sits in the target change block"
-    pso = block_at(frame, frame.index("if (!bind_reuse_on() || next_pso != bound_pso) {"), "PSO bind")
+    pso = block_at(frame, frame.index("if (!bind_reuse_on() || next_pso != bound_pso || bound_pso_gen != s_vp_fp_evictions) {"), "PSO bind")
     assert pso.count("row_flags |= PHASE_DRAW_PSO;") == 1 and \
         "SetPipelineState(s_d3d.cmd_list, next_pso)" in pso, "the PSO flag sits in the PSO bind block"
     srv = block_at(frame, frame.index("if (!bind_reuse_on() || gh.ptr != bound_srv) {"), "SRV bind")

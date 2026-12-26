@@ -1288,8 +1288,11 @@ static void cpu_surface_pending_insert(u32 address,u32 pitch,u32 height) {
     if(!height){cpu_surface_view_store(&s_cpu_surface_pending_overflow,1);return;}   /* unknown extent: serve nothing early */
     u64 begin=address,end=begin+(u64)pitch*height;
     u64 count=cpu_surface_view_load(&s_cpu_surface_pending_count);
+    /* Most draws repeat the target of the draw before: look at its range first. */
+    static u64 hit;
+    if(hit<count && cpu_surface_view_load(&s_cpu_surface_pending[hit].begin)<=begin && end<=cpu_surface_view_load(&s_cpu_surface_pending[hit].end))return;
     for(u64 i=0;i<count;i++)
-        if(cpu_surface_view_load(&s_cpu_surface_pending[i].begin)<=begin && end<=cpu_surface_view_load(&s_cpu_surface_pending[i].end))return;
+        if(cpu_surface_view_load(&s_cpu_surface_pending[i].begin)<=begin && end<=cpu_surface_view_load(&s_cpu_surface_pending[i].end)){hit=i;return;}
     if(count==CPU_SURFACE_PENDING_MAX){cpu_surface_view_store(&s_cpu_surface_pending_overflow,1);return;}
     cpu_surface_view_store(&s_cpu_surface_pending[count].begin,begin);
     cpu_surface_view_store(&s_cpu_surface_pending[count].end,end);
@@ -1297,6 +1300,7 @@ static void cpu_surface_pending_insert(u32 address,u32 pitch,u32 height) {
 }
 /* Renderer thread. Each recorded draw or clear registers its targets here. */
 static void cpu_surface_pending_add(u32 address,u32 pitch,u32 height) {
+    if(!address || address==0xffffffffu || !pitch)return;   /* no target */
     if(s_cpu_surface_deform.serve&&s_cpu_surface_deform.serve(address,(u32)((u64)pitch*height)))return;
     cpu_surface_view_store(&s_cpu_surface_pending_sequence,cpu_surface_view_load(&s_cpu_surface_pending_sequence)+1);
     cpu_surface_pending_insert(address,pitch,height);

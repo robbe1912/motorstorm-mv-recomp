@@ -25,7 +25,7 @@ static int wait_for_gpu(void) { ++waits; return 1; }   /* main: returns whether 
 @VP_UPLOAD_RETIRE@
 #include "rsx_d3d12_guest_sampler.h"
 /* The fields of the production D3D12DrawRecord the sampler owner reads. */
-typedef struct { struct { int set; } tex[16]; rsx_guest_sampler_regs sampler[16]; rsx_depth_sample_view depth_view[16]; u32 fp_snap; } D3D12DrawRecord;
+typedef struct { struct { int set; } tex[16]; rsx_guest_sampler_regs sampler[16]; rsx_depth_sample_view depth_view[16]; u32 fp_snap; u32 sampler_id; } D3D12DrawRecord;
 /* The memory of the table owners: a freed block keeps its bytes, so a bind that
  * uses an owner after its shutdown fails a check instead of crashing. */
 #define MAX_OWNERS 64
@@ -297,6 +297,39 @@ static void memo_checks(void)
     a.tex[3].set = 1;
     a.sampler[15].border ^= 1u;
     bind_expect(&a, 1u << 3, "a changed register of an unsampled unit is not served from the memo");
+    /* Recorded draws carry an id of their registers: equal registers, equal id. */
+    D3D12DrawRecord r[4];
+    memset(&state, 0, sizeof state);
+    s_d3d.current_rsx_state = &state;
+    for (unsigned i = 0; i < 4; ++i) {
+        state.textures[2].address = i == 1 ? 0x00020202u : 0x00030303u;   /* the registers of r[1] differ */
+        state.textures[2].control0 = on; state.textures[2].filter = 0x02060000u;
+        draw_init(&r[i], 0); r[i].sampler_id = 0;
+        guest_sampler_record(&r[i]);
+        check(r[i].sampler_id != 0 && r[i].sampler[2].address == state.textures[2].address, "a record has its registers and an id");
+    }
+    check(r[0].sampler_id != r[1].sampler_id && r[1].sampler_id != r[2].sampler_id && r[2].sampler_id == r[3].sampler_id,
+          "the id changes with the registers and only then");
+    bind_expect(&r[0], 1u << 2, "a recorded draw binds the table of its registers");
+    bind_expect(&r[0], 1u << 2, "the same record again");
+    const UINT64 other = last_table;
+    bind_expect(&r[1], 1u << 2, "a recorded draw with other registers binds its own table");
+    check(last_table != other, "other recorded registers bind another slot");
+    bind_expect(&r[0], 1u << 2, "the first record after other registers");
+    bind_expect(&r[2], 1u << 2, "the registers of the first draw again");
+    const unsigned made_ids = s_sampler_tables_made; const UINT64 bound = last_table;
+    bind_expect(&r[3], 1u << 2, "the same id binds the same table");
+    check(last_table == bound && s_sampler_tables_made == made_ids, "the same id creates no table");
+    bind_expect(&r[0], 1u << 2, "equal registers with another id bind the same table");
+    check(last_table == bound && s_sampler_tables_made == made_ids, "equal registers with another id create no table");
+    r[3].tex[2].set = 0;
+    bind_expect(&r[3], 1u << 2, "the id covers the registers alone, not the set flags");
+    draw_init(&b, 0); draw_init(&r[3], 11);
+    bind_expect(&b, 1u, "a draw without an id"); bind_expect(&r[3], 1u, "two draws without an id compare their registers");
+    s_d3d.current_rsx_state = NULL;
+    guest_sampler_record(&r[3]);
+    memset(&b, 0, sizeof b);
+    check(!memcmp(r[3].sampler, b.sampler, sizeof b.sampler) && r[3].sampler_id != r[2].sampler_id, "no state records zero registers");
     /* A retirement that restarts the base heap: slot 0 holds another table then. */
     fill_overflow();
     bind_expect(&a, 1u << 3, "the table is found again");

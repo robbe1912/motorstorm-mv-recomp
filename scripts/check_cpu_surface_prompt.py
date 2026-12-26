@@ -195,6 +195,17 @@ def main():
             "request && !wanted;request=NULL)",
         ),
         ("flush-during-replay", "    if(s_cpu_surface_recording)return 0;", ""),
+        ("last-range-outlives-submit", "    if(hit<count && ", "    if("),
+        (
+            "last-range-ignores-its-end",
+            " && end<=cpu_surface_view_load(&s_cpu_surface_pending[hit].end)",
+            "",
+        ),
+        (
+            "last-range-ignores-its-start",
+            "cpu_surface_view_load(&s_cpu_surface_pending[hit].begin)<=begin && ",
+            "",
+        ),
         (
             "flush-any-thread",
             "if(InterlockedCompareExchange(&s_cpu_surface_thread,0,0)!=(LONG)GetCurrentThreadId())return 0;",

@@ -40,6 +40,7 @@ static struct {
     GuestSamplerHeap* heap;
     unsigned slot, units, inc;
     int valid;
+    u32 id;             /* sampler_id of the last record bound with these inputs, 0 unknown */
 } s_sampler_memo;
 
 static void guest_sampler_fail(const char* message)
@@ -96,14 +97,24 @@ static unsigned long long guest_sampler_hash(const D3D12_SAMPLER_DESC* desc)
 static void guest_sampler_record(D3D12DrawRecord* dr)
 {
     const rsx_state* st = s_d3d.current_rsx_state;
-    for (unsigned u = 0; u < 16; ++u) {
-        rsx_guest_sampler_regs* r = &dr->sampler[u];
-        if (!st) { memset(r, 0, sizeof(*r)); continue; }
-        r->address  = st->textures[u].address;
-        r->filter   = st->textures[u].filter;
-        r->control0 = st->textures[u].control0;
-        r->border   = st->textures[u].border_color;
+    /* The registers of the last recorded draw and their id. Most draws repeat
+     * them: a bind then compares one word instead of 256 bytes of a record. */
+    static rsx_guest_sampler_regs last[16];
+    static u32 last_id;
+    rsx_guest_sampler_regs now[16];
+    memset(now, 0, sizeof now);
+    if (st) for (unsigned u = 0; u < 16; ++u) {
+        now[u].address  = st->textures[u].address;
+        now[u].filter   = st->textures[u].filter;
+        now[u].control0 = st->textures[u].control0;
+        now[u].border   = st->textures[u].border_color;
     }
+    if (!last_id || memcmp(now, last, sizeof now)) {
+        memcpy(last, now, sizeof last);
+        if (!++last_id) last_id = 1;
+    }
+    memcpy(dr->sampler, now, sizeof now);
+    dr->sampler_id = last_id;
 }
 static void guest_sampler_note_mask(u64 ucode_hash, u32 mask)
 {
@@ -204,9 +215,11 @@ static int guest_sampler_bind(const D3D12DrawRecord* dr, unsigned mask)
     unsigned slot = 0, units;
     UINT inc;
     if (s_sampler_memo.valid && s_sampler_memo.mask == mask &&
-        !memcmp(s_sampler_memo.sampler, dr->sampler, sizeof s_sampler_memo.sampler) &&
+        ((dr->sampler_id && s_sampler_memo.id == dr->sampler_id) ||
+         !memcmp(s_sampler_memo.sampler, dr->sampler, sizeof s_sampler_memo.sampler)) &&
         !memcmp(s_sampler_memo.set, set, sizeof set) &&
         (!mask || !memcmp(s_sampler_memo.depth, dr->depth_view, sizeof s_sampler_memo.depth))) {
+        s_sampler_memo.id = dr->sampler_id;
         h = s_sampler_memo.heap; slot = s_sampler_memo.slot;
         units = s_sampler_memo.units; inc = s_sampler_memo.inc;
     } else {
@@ -246,6 +259,7 @@ static int guest_sampler_bind(const D3D12DrawRecord* dr, unsigned mask)
         memcpy(s_sampler_memo.set, set, sizeof set);
         memcpy(s_sampler_memo.depth, dr->depth_view, sizeof s_sampler_memo.depth);
         s_sampler_memo.mask = mask;
+        s_sampler_memo.id = dr->sampler_id;
         s_sampler_memo.heap = h; s_sampler_memo.slot = slot;
         s_sampler_memo.units = units; s_sampler_memo.inc = inc;
         s_sampler_memo.valid = 1;

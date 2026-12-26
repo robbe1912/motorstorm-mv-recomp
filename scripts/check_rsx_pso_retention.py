@@ -34,6 +34,15 @@ def main():
         'Route every draw through gpu_pso_draw so recorded PSOs stay alive'
     render = function(source, 'static void render_frame(')
     shutdown = function(source, 'void rsx_d3d12_backend_shutdown(')
+    # The bound pipeline is compared by pointer without a reference: every eviction ends the comparison.
+    bind = render[render.index('if (!bind_reuse_on() || next_pso != bound_pso || bound_pso_gen != s_vp_fp_evictions) {'):][:400]
+    assert 'u64 bound_pso_gen = s_vp_fp_evictions;' in render and \
+        bind.index('bound_pso_gen = s_vp_fp_evictions;') < bind.index('SetPipelineState(s_d3d.cmd_list, next_pso);') < \
+        bind.index('bound_pso = next_pso;'), 'an eviction must rebind the pipeline'
+    put = function(source, 'static void vp_fp_store_put(')
+    assert put.index('s_vp_fp_evictions++;') < put.index('vp_fp_cache_put(e);') and \
+        's_vp_fp_evictions++;' in function(source, 'static void gpu_working_sets_release('), \
+        'every path that frees a pipeline of the store counts an eviction'
     assert render.index('gpu_pso_retire();') < render.index('phase_gpu_collect();')
     assert shutdown.index('gpu_working_sets_release();') < shutdown.index('shader_pool_finish();')
     assert shutdown.index('gpu_working_sets_release();') < shutdown.index('->Release(')

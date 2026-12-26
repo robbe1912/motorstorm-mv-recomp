@@ -23,6 +23,13 @@ int main(int argc,char **argv){
  check(!live,"no references remain after completion");
  object repeated={1,0,0};check(rsx_gpu_reference_hold(&held,&repeated,&ops) && rsx_gpu_reference_hold(&held,&repeated,&ops) && repeated.retains==1 && held.count==1,"deduplicate repeated binding");
  release(0,&repeated);check(rsx_gpu_reference_retire(&held,&ops) && !repeated.refs,"deduplicated ownership released once");
+ /* The last answer is looked at first: other objects between two calls, and the same slot after a retirement. */
+ object a={1,0,0},b={1,0,0},c={1,0,0};
+ check(rsx_gpu_reference_hold(&held,&a,&ops) && rsx_gpu_reference_hold(&held,&b,&ops) && rsx_gpu_reference_hold(&held,&a,&ops) && rsx_gpu_reference_hold(&held,&a,&ops)
+  && rsx_gpu_reference_hold(&held,&b,&ops) && a.retains==1 && b.retains==1 && held.count==2,"alternating objects are held once");
+ check(rsx_gpu_reference_retire(&held,&ops) && a.refs==1 && b.refs==1,"alternating objects released once");
+ check(rsx_gpu_reference_hold(&held,&c,&ops) && c.retains==1 && rsx_gpu_reference_hold(&held,&b,&ops) && b.retains==2 && held.count==2,"a retirement forgets the last answer");
+ check(rsx_gpu_reference_retire(&held,&ops) && b.refs==1 && c.refs==1,"the new collection is released once");
  memset(objects,0,sizeof(objects));
  for(unsigned i=0;i<513;++i)objects[i].refs=1;
  for(unsigned i=0;i<512;++i)if(!rsx_gpu_reference_hold(&held,&objects[i],&ops))return 2;

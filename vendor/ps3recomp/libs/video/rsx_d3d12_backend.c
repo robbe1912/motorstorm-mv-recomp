@@ -249,6 +249,7 @@ typedef struct {
     float clear_z;
     u8    clear_s;
     u32 cpu_address[4],cpu_pitch[4];
+    u32 sampler_id;     /* equal ids other than 0: equal sampler[] bytes (guest_sampler_record) */
 } D3D12DrawRecord;
 
 /* Offscreen render target (render-to-texture). Persistent across frames --
@@ -8082,8 +8083,10 @@ static void render_frame(void)
             double _rec0 = perf_on() ? perf_now() : 0.0;
             int seen_small_vp = 0, captured = 0;
             ID3D12PipelineState* bound_pso = vpso;
-            /* Keep pointer identity stable across PSO-cache eviction. */
-            if (bind_reuse_on()) bound_pso->lpVtbl->AddRef(bound_pso);
+            /* The pointer is the identity of the bound pipeline: no reference is
+             * taken per change. An eviction can free a pipeline and give its
+             * address to another one, so an eviction ends the comparison. */
+            u64 bound_pso_gen = s_vp_fp_evictions;
             u64 bound_srv = gh.ptr;
             u32 bound_depth_slot = UINT32_MAX;   /* force the first bind */
             /* RSX_VP_IDXBUF: the index buffer view of the command list. All
@@ -8309,11 +8312,8 @@ static void render_frame(void)
                                 dr->fp_addr, dr->vs_idx, dr->vb_stride, 10);
                     continue;
                 }
-                if (!bind_reuse_on() || next_pso != bound_pso) {
-                    if (bind_reuse_on()) {
-                        next_pso->lpVtbl->AddRef(next_pso);
-                        bound_pso->lpVtbl->Release(bound_pso);
-                    }
+                if (!bind_reuse_on() || next_pso != bound_pso || bound_pso_gen != s_vp_fp_evictions) {
+                    bound_pso_gen = s_vp_fp_evictions;
                     s_d3d.cmd_list->lpVtbl->SetPipelineState(s_d3d.cmd_list, next_pso);
                     bound_pso = next_pso;
                     s_pso_binds++;
@@ -8580,7 +8580,6 @@ static void render_frame(void)
                             dr->cull, dr->blend, 10); } }
             }
             native_depth_keep_settle(NULL);   /* RSX_DEPTH_READ_KEEP: all attachments back to DEPTH_WRITE */
-            if (bind_reuse_on()) bound_pso->lpVtbl->Release(bound_pso);
             if (perf_on()) s_perf_gpu += perf_now() - _rec0;   /* reuse: record time */
             /* Leave the backbuffer bound for the dump/present epilogue. */
             if (cur_rt >= 0) {

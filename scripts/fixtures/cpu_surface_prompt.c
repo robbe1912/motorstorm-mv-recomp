@@ -119,6 +119,13 @@ int main(void){
     reset();cpu_surface_pending_add(0x70000,0x100,8);cpu_surface_pending_add(0x70100,0x100,2);
     REQUIRE(s_cpu_surface_pending_count==1,"contained ranges are not duplicated");
     cpu_surface_pending_add(0x70000,0x100,9);REQUIRE(s_cpu_surface_pending_count==2,"a larger range is recorded");
+    /* The range of the last answer is looked at first: it must not hide another one, nor outlive a submit. */
+    cpu_surface_pending_add(0x90000,0x100,4);cpu_surface_pending_add(0x90000,0x100,4);cpu_surface_pending_add(0x70000,0x100,9);
+    cpu_surface_pending_add(0x90000,0x100,4);REQUIRE(s_cpu_surface_pending_count==3,"alternating targets are recorded once");
+    cpu_surface_pending_add(0x90000,0x100,5);REQUIRE(s_cpu_surface_pending_count==4,"a longer range than the last one is recorded");
+    cpu_surface_pending_add(0x8ff00,0x100,2);REQUIRE(s_cpu_surface_pending_count==5,"a range that starts before the last one is recorded");
+    reset();cpu_surface_pending_add(0x90000,0x100,4);
+    REQUIRE(s_cpu_surface_pending_count==1 && cpu_surface_pending_overlaps(0x90000,4),"a target is recorded again after a submit");
     reset();lock_calls=0;cpu_surface_service_ready();REQUIRE(!reads && !lock_calls,"empty queue takes no lock");
     /* 4. Early submission: wanted exactly when a queued read needs a pending write. */
     reset();lock_calls=0;cpu_surface_pending_add(0x10000,0x100,4);

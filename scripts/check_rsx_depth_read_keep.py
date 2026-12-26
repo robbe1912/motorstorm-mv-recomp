@@ -132,6 +132,12 @@ int main(void)
     D3D12DrawRecord twice = reads(4, 4);
     barriers = 0; record(&twice); batch_end();
     check(barriers == 2u, "a slot read on two units makes one pair");
+    /* The settle searches up to the highest kept slot: a higher slot that stays
+     * while a lower one goes, a lower one kept after a higher one, the last slot. */
+    D3D12DrawRecord low_high = reads(2, RSX_D3D12_DEPTH_CAPACITY), high = reads(RSX_D3D12_DEPTH_CAPACITY, 0);
+    D3D12DrawRecord high_low = reads(RSX_D3D12_DEPTH_CAPACITY, 2);
+    barriers = 0; record(&low_high); record(&high); record(&high); record(&high_low); batch_end();
+    check(barriers == (keep ? 6u : 12u), "the highest slot stays while a lower one goes and comes back");
     /* A record without depth reads leaves nothing in PIXEL_SHADER_RESOURCE. */
     D3D12DrawRecord none = reads(0, 0);
     record(&scene); record(&none);
@@ -153,10 +159,13 @@ NAMES = ('static int depth_read_keep_on(void)',
 # record that could tell them apart cannot occur and they have no mutants.
 MUTANTS = {
     'alias conversion keeps the shader resource state': ('!dr->depth_alias_mask && ', ''),
-    'non-reading record keeps the shader resource state': ('depth_record_reads_slot(dr, slot)) continue;', '1) continue;'),
+    'non-reading record keeps the shader resource state': ('depth_record_reads_slot(dr, slot)) { top = slot; continue; }', '1) { top = slot; continue; }'),
     'batch end keeps the shader resource state': ('if (!s_depth_keep_srv[slot]) continue;', 'if (!s_depth_keep_srv[slot] || !dr) continue;'),
     'kept slot transitioned again': ('if (s_depth_keep_srv[slot]) { ++s_depth_keep_kept; continue; }', ''),
     'kept slot not recorded': ('s_depth_keep_srv[slot] = 1;', ''),
+    'highest kept slot not raised': ('if (slot > s_depth_keep_top) s_depth_keep_top = slot;', ''),
+    'highest kept slot lowered by a smaller one': ('if (slot > s_depth_keep_top) s_depth_keep_top = slot;', 's_depth_keep_top = slot;'),
+    'kept slot missing from the next search': ('{ top = slot; continue; }', 'continue;'),
 }
 
 
@@ -197,7 +206,7 @@ def main():
     assert re.search(r'if \(!dr->is_vp\) continue;\s*native_depth_keep_settle\(dr\);', loop), \
         'the record loop settles before each VP record'
     end = loop.index('native_depth_keep_settle(NULL);')
-    assert loop.index('native_depth_end(dr);') < end < loop.index('if (bind_reuse_on()) bound_pso->lpVtbl->Release(bound_pso);'), \
+    assert loop.index('native_depth_end(dr);') < end < loop.index('/* Leave the backbuffer bound for the dump/present epilogue. */'), \
         'the record loop settles every attachment after its last record'
     with tempfile.TemporaryDirectory(prefix='depth-read-keep-') as directory:
         exe = build(directory, functions, 'keep')

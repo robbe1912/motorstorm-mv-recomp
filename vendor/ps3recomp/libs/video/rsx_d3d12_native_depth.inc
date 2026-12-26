@@ -361,6 +361,7 @@ static int depth_read_keep_on(void)
     return on;
 }
 static u8 s_depth_keep_srv[RSX_D3D12_DEPTH_CAPACITY + 1];   /* slot is in PIXEL_SHADER_RESOURCE now */
+static unsigned s_depth_keep_top;   /* the highest slot that can be in PIXEL_SHADER_RESOURCE, 0 none */
 static u64 s_depth_keep_kept, s_depth_keep_moved, s_depth_keep_batches;
 static int depth_record_reads_slot(const D3D12DrawRecord* dr, unsigned slot)
 {
@@ -373,10 +374,11 @@ static void native_depth_keep_settle(const D3D12DrawRecord* dr)
     if (!depth_read_keep_on()) return;
     D3D12_RESOURCE_BARRIER barriers[RSX_D3D12_DEPTH_CAPACITY];
     UINT n = 0;
-    for (unsigned slot = 1; slot <= RSX_D3D12_DEPTH_CAPACITY; ++slot) {
+    unsigned top = 0;
+    for (unsigned slot = 1; slot <= s_depth_keep_top; ++slot) {
         if (!s_depth_keep_srv[slot]) continue;
         if (dr && !dr->is_clear && !dr->depth_alias_mask && slot != dr->depth_slot &&
-            depth_record_reads_slot(dr, slot)) continue;
+            depth_record_reads_slot(dr, slot)) { top = slot; continue; }
         D3D12_RESOURCE_BARRIER* b = &barriers[n++];
         memset(b, 0, sizeof(*b));
         b->Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
@@ -386,6 +388,7 @@ static void native_depth_keep_settle(const D3D12DrawRecord* dr)
         b->Transition.StateAfter = D3D12_RESOURCE_STATE_DEPTH_WRITE;
         s_depth_keep_srv[slot] = 0;
     }
+    s_depth_keep_top = top;
     if (n) { s_d3d.cmd_list->lpVtbl->ResourceBarrier(s_d3d.cmd_list, n, barriers); s_depth_keep_moved += n; }
     if (!dr && ++s_depth_keep_batches % 3000u == 0)
         fprintf(stderr, "[DEPTHKEEP] batches=%llu kept=%llu returned=%llu\n",
@@ -411,6 +414,7 @@ static void native_depth_transition(const D3D12DrawRecord* dr, int begin)
         if (keep) {
             if (s_depth_keep_srv[slot]) { ++s_depth_keep_kept; continue; }
             s_depth_keep_srv[slot] = 1;
+            if (slot > s_depth_keep_top) s_depth_keep_top = slot;
         }
         D3D12_RESOURCE_BARRIER* b = &barriers[n++];
         memset(b, 0, sizeof(*b));
