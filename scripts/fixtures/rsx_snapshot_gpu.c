@@ -12,6 +12,7 @@
 #include <windows.h>
 #include "rsx_env_once.h"
 #include "rsx_retire_stats.h"
+#include "rsx_surface_samples.h"
 
 typedef uint32_t u32;
 typedef uint64_t u64;
@@ -44,6 +45,7 @@ typedef struct {
   int in_begin_end;
   u32 color_target, surface_color_dma[4], surface_color_offset[4],
       surface_color_pitch[4];
+  u32 surface_format, surface_clip_x, surface_clip_y, surface_clip_w, surface_clip_h;
 } rsx_state;
 typedef struct {
   u32 cpu_address[4], cpu_pitch[4], rt_fmt, rt_h;

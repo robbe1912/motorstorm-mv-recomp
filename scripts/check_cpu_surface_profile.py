@@ -22,6 +22,8 @@ def main():
     helper=source[source.index('static int s_cpu_surface_profile;'):source.index('static void cpu_surface_fence_wait')]
     # The helper slice also declares switches that only functions outside the slice read. Reference them: their value is not under test here.
     helper+='\nstatic void cpu_surface_slice_switches_used(void){(void)s_cpu_surface_snapshot_fast;}\n'
+    # The slice declares the scan of the free guest ranges, and its body stands outside the slice. The switches of the scan are off here.
+    helper+='\nstatic int cpu_surface_near_scan(CpuSurfaceNear *near_,u32 address,u32 bytes){(void)near_;(void)address;(void)bytes;return 0;}\n'
     for marker,value in [('DECLARATIONS',declarations),('HELPERS',helper),('SERVICE',function(source,'cpu_surface_service')),('COMPLETION',function(source,'cpu_surface_frame_complete')),('REQUEST',function(source,'cpu_surface_request'))]:
         fixture=fixture.replace('/* PRODUCTION_'+marker+' */',value)
     c=out/'check.c';c.write_text(fixture);exe=out/('check.exe' if os.name=='nt' else 'check')

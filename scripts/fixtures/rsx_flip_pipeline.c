@@ -40,6 +40,7 @@ typedef struct {
   u32 surface_color_dma[4], surface_color_offset[4],
       surface_color_pitch[4];
   int in_begin_end;
+  u32 surface_format, surface_clip_x, surface_clip_y, surface_clip_w, surface_clip_h;
 } rsx_state;
 static struct {
   ID3D12Device *device;
@@ -128,6 +129,7 @@ static const char *flip_getenv(const char *name) {
 /* The backend reads RSX_RETIRE_STATS through this header. */
 #include "rsx_env_once.h"
 #include "rsx_retire_stats.h"
+#include "rsx_surface_samples.h"
 /* The client side of the queue is not under test: init installs this name. */
 static void cpu_surface_request(u32 address, u32 bytes, void *opaque) {
   (void)address;

@@ -67,6 +67,9 @@ static void cpu_surface_read(u32 address,u32 bytes){
     }
     clock_value+=31;
 }
+static void cpu_surface_write(u32 address,u32 bytes){
+    (void)address;(void)bytes;abort();   /* the profile fixture makes no store */
+}
 /* PRODUCTION_SERVICE */
 /* PRODUCTION_COMPLETION */
 /* PRODUCTION_REQUEST */

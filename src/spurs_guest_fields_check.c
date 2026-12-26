@@ -23,6 +23,7 @@ volatile unsigned char vm_read_sync_pages[1u << 20];
  * production definition is runtime/memory/guest_read_sync.c. */
 volatile uint32_t vm_read_sync_any;
 void vm_read_sync_dispatch(uint32_t a, uint32_t n) { (void)a; (void)n; abort(); }
+void vm_write_sync_dispatch(uint32_t a, uint32_t n) { (void)a; (void)n; abort(); }
 int spu_coh_is_reserved(uint32_t a) { (void)a; return 0; }
 void spu_lockline_lock(void) {}
 void spu_lockline_unlock(void) {}

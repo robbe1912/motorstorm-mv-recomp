@@ -6705,3 +6705,45 @@ builds and an unfused mutant.
 Measured on the owner's host (i7-12700K + RTX 4070 SUPER, 175 Hz), with the
 two vector helpers fused in a regenerated tree: race HUD+0..90 s, 8 v 8,
 -0.62 +/- 1.47 fps, p = 0.68 (#533). No visual or physics comparison yet.
+
+### A guest store lands the pending bytes of its render target first
+
+Game source commit: this branch. A guest store to a render target that the
+GPU wrote was lost: the next read packed the whole old target over it (#241).
+MotorStorm frees a race target and reuses its memory for the menu background
+video, which ended in the crash of the second race (#551).
+
+- `guest_read_sync.h/.c`: `vm_cpu_write_sync(address, bytes)` with the handler
+  `vm_write_sync_set_handler`. It uses the page marks of the read sync.
+- `ppu_fastmem.h`, `ppu_loader.cpp`: a marked page has both route bits,
+  `PPU_FM_K_READ` and `PPU_FM_K_WRITE`. The out-of-line scalar stores call the
+  sync before the reservation step. An unmarked page costs nothing new.
+- `ppu_fs.cpp`, `sys_fs.c`: a file read calls it for its whole buffer.
+- `rsx_cpu_surface.inc`: `cpu_surface_write_clear` returns at once on the
+  calling thread when no surface there has pending bytes. Otherwise the
+  renderer runs `cpu_surface_write`, which copies the surfaces that the store
+  touches. `RSX_CPU_SURFACE_WRITE_SYNC=0` turns the rule off.
+
+Not covered: `stvx`, `dcbz`, `stwcx.`, SPU DMA puts, host writes through a
+pointer, and the refresh of the host texture after a guest store.
+
+### Display draws and free memory no longer stop the guest after a race (#575)
+
+Game source commit: this branch. After a race the vehicle selection screen ran
+at 50 to 65 fps instead of 175, and the menu video was slow. Two causes, both
+in `rsx_cpu_surface.inc`:
+
+- A recorded draw to a display buffer has no row count, and 0 rows meant "can
+  be anywhere". Each frame ends with such draws, so every guest access of
+  marked memory waited for the renderer. `cpu_surface_recorded_height` now
+  takes the rows from the surface clip, in samples. An unknown layout stays
+  unknown. A store whose check met a change of the surface table checks again,
+  up to 8 times, before it waits.
+- An access of memory that is still marked, but that no surface uses, took the
+  queue each time. Each client thread now keeps the last range that the table
+  proved free, one for loads and one for stores, with the version of the table.
+  A change of the table or a recorded draw ends the range.
+
+No switch. The checks are `check_cpu_surface_display_rows.py` and
+`check_cpu_surface_near.py`. Measured in the game (i7-12700K, RTX 4070 SUPER):
+the vehicle selection screen after a race runs at 175 fps.

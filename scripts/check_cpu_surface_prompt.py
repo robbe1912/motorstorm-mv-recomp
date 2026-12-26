@@ -39,7 +39,7 @@ def main():
     capture = source[source.index("static void cpu_surface_capture") :]
     assert (
         "cpu_surface_service_ready();" in capture
-        and "cpu_surface_pending_add(draw->cpu_address[i],draw->cpu_pitch[i],draw->rt_h)"
+        and "cpu_surface_pending_add(draw->cpu_address[i],draw->cpu_pitch[i],rows)"
         in capture
     ), "recorded draws must register pending targets, then serve"
     init = source[

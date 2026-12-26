@@ -37,7 +37,7 @@ SWITCH = ("const char *snapshot_fast=getenv(\"RSX_CPU_SURFACE_SNAPSHOT_FAST\");"
           "s_cpu_surface_snapshot_fast=snapshot_fast&&snapshot_fast[0]=='1'&&!snapshot_fast[1];")
 HANDLER = "vm_read_snapshot_set_handler(cpu_surface_snapshot_request,NULL);"
 BOUNDARY = "if(cpu_surface_snapshot_pending())(void)cellGcm_with_fifo_boundary(cpu_surface_snapshot_boundary,NULL);"
-CAPTURE = "cpu_surface_pending_add(draw->cpu_address[i],draw->cpu_pitch[i],draw->rt_h)"
+CAPTURE = "cpu_surface_pending_add(draw->cpu_address[i],draw->cpu_pitch[i],rows)"
 RESET = "    cpu_surface_view_store(&s_cpu_surface_pending_count,0);cpu_surface_view_store(&s_cpu_surface_pending_overflow,0);\n"
 STEP = ("cpu_surface_view_store(&s_cpu_surface_pending_sequence,"
         "cpu_surface_view_load(&s_cpu_surface_pending_sequence)+1);")

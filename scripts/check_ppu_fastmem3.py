@@ -228,6 +228,12 @@ void sync_handler(uint32_t address, uint32_t bytes, void*)
 {
     syncs++; sync_addr = address; sync_bytes = bytes;
 }
+/* The handler of the stores: a second counter, so that a store that calls the read handler fails. */
+static unsigned write_syncs;
+void write_sync_handler(uint32_t address, uint32_t bytes, void*)
+{
+    write_syncs++; sync_addr = address; sync_bytes = bytes;
+}
 /* A hook of the read sync that records the state at its call. */
 static unsigned hook_first, hook_last, hook_flag, hook_marked;
 void order_hook(unsigned first, unsigned last)
@@ -837,13 +843,12 @@ static int lean_bits(void)
     if (page_byte("bits_null1", 0x00001000u, WANT(PPU_FM_K_READ))) return 1;
     if (page_byte("bits_raw", 0xE0040400u, WANT(PPU_FM_K_READ | PPU_FM_K_WRITE))) return 1;
     if (page_byte("bits_refpoll", 0x7FE02008u, WANT(PPU_FM_K_READ))) return 1;
-    /* The read sync: the pages of the range get the read bit and the owner
-     * bit. The page before the range gets the read bit. No page gets the
-     * write bit. */
+    /* The read and write sync: the pages of the range get both route bits and
+     * the owner bit. The page before the range gets both route bits. */
     if (vm_read_sync_mark_range(0x20001000u, 0x2000u)) return fail("sync_mark", 1, 0);
-    if (page_byte("bits_sync_before", 0x20000000u, WANT(PPU_FM_K_READ))) return 1;
-    if (page_byte("bits_sync_first", 0x20001000u, WANT(PPU_FM_K_READ | PPU_FM_K_SYNC))) return 1;
-    if (page_byte("bits_sync_last", 0x20002000u, WANT(PPU_FM_K_READ | PPU_FM_K_SYNC))) return 1;
+    if (page_byte("bits_sync_before", 0x20000000u, WANT(PPU_FM_K_READ | PPU_FM_K_WRITE))) return 1;
+    if (page_byte("bits_sync_first", 0x20001000u, WANT(PPU_FM_K_READ | PPU_FM_K_WRITE | PPU_FM_K_SYNC))) return 1;
+    if (page_byte("bits_sync_last", 0x20002000u, WANT(PPU_FM_K_READ | PPU_FM_K_WRITE | PPU_FM_K_SYNC))) return 1;
     if (page_byte("bits_sync_after", 0x20003000u, WANT(0))) return 1;
     /* The bounds: the page of the end and the page before it are flagged
      * for reads and writes. The page before that is not flagged. */
@@ -858,8 +863,8 @@ static int lean_bits(void)
 /* The read sync on the lean path. The page byte sends each read of a marked
  * page, and each read that ends in a marked page, to the out-of-line
  * function. That function has the test of the marks: it calls the handler
- * for that read, with the address and the width of the access. No store
- * calls it. */
+ * for that read, with the address and the width of the access. A store takes
+ * the same route to its own handler, before the bytes of the store. */
 static int lean_sync(void)
 {
     /* Marked: [base + 0x1000, base + 0x3000). */
@@ -869,10 +874,12 @@ static int lean_sync(void)
     char what[64];
     commit(base);
     vm_read_sync_set_handler(sync_handler, 0);
-    /* Before the mark no page is flagged: no read calls the handler. */
-    syncs = 0;
+    vm_write_sync_set_handler(write_sync_handler, 0);
+    /* Before the mark no page is flagged: no access calls a handler. */
+    syncs = write_syncs = 0;
     for (int acc = 0; acc < 4; acc++) (void)read_value(acc, base + 0x1004u);
-    if (syncs) return fail("sync_unmarked", syncs, 0);
+    for (int acc = 4; acc < 8; acc++) write_value(acc, base + 0x1004u, 0);
+    if (syncs || write_syncs) return fail("sync_unmarked", syncs + write_syncs, 0);
     if (vm_read_sync_mark_range(base + 0x1000u, 0x2000u)) return fail("sync_mark", 1, 0);
     for (int acc = 0; acc < 8; acc++) {
         const int width = WIDTH[acc], read = acc < 4;
@@ -881,13 +888,14 @@ static int lean_sync(void)
                                  base + 0x1000u - width + 1, /* the page before: its last byte is in the range */
                                  base + 0x2FFCu,             /* the last marked page */
                                  base + 0x3000u };           /* the page after the range */
-        const int want[5] = { read, 0, read, read, 0 };
+        const int want[5] = { 1, 0, 1, 1, 0 };
         for (int i = 0; i < 5; i++) {
             snprintf(what, sizeof what, "sync_%s_%d", names[acc], i);
-            syncs = 0; sync_addr = 0; sync_bytes = 0;
+            syncs = write_syncs = 0; sync_addr = 0; sync_bytes = 0;
             if (read) (void)read_value(acc, at[i]);
             else write_value(acc, at[i], (uint64_t)acc);
-            if (syncs != want[i]) return fail(what, syncs, want[i]);
+            if ((int)(read ? syncs : write_syncs) != want[i]) return fail(what, read ? syncs : write_syncs, want[i]);
+            if (read ? write_syncs : syncs) return fail(what, 9, 0);   /* the handler of the other kind */
             if (want[i] && (sync_addr != at[i] || sync_bytes != (uint32_t)width))
                 return fail(what, sync_addr, at[i]);
         }
@@ -943,25 +951,26 @@ static int lean_alias(void)
     if (window_errors) return fail("win_publish_ident_order", window_errors, 0);
     if (page_byte("win_to_ident", 0x47000100u, WANT(0))) return 1;
     /* The page byte of the primary address decides too. A second ALIAS
-     * page: 0x45500000, primary 0x40500000. The read sync flags the
-     * primary page for reads. A read through the alias goes out of line,
-     * and its handler runs with the primary address. A store keeps the
-     * inline answer and lands on the primary. */
+     * page: 0x45500000, primary 0x40500000. The sync flags the primary page.
+     * An access through the alias goes out of line, and its handler runs with
+     * the primary address. The store lands on the primary. */
     commit(0x40500000u);
     sysmem_alias_record(0x40500000u, 0x1000u);
     if (page_byte("win2_alias", 0x45500100u, WANT(PPU_FM_K_ALIAS))) return 1;
     vm_read_sync_set_handler(sync_handler, 0);
+    vm_write_sync_set_handler(write_sync_handler, 0);
     if (vm_read_sync_mark_range(0x40500000u, 0x1000u)) return fail("win_sync_mark", 1, 0);
-    if (page_byte("win2_primary", 0x40500100u, WANT(PPU_FM_K_READ | PPU_FM_K_SYNC))) return 1;
+    if (page_byte("win2_primary", 0x40500100u, WANT(PPU_FM_K_READ | PPU_FM_K_WRITE | PPU_FM_K_SYNC))) return 1;
     if (page_byte("win2_alias_marked", 0x45500100u, WANT(PPU_FM_K_ALIAS))) return 1;
     syncs = 0; sync_addr = sync_bytes = 0;
     fixups = 0;
     (void)ppu_fm_read32(0x45500100u);
     if (fixups != 1 || syncs != 1 || sync_addr != 0x40500100u || sync_bytes != 4)
         return fail("win_alias_sync_read", fixups * 1000000ull + syncs * 1000ull + sync_bytes, 1001004ull);
-    fixups = 0; syncs = 0;
+    fixups = 0; syncs = write_syncs = 0; sync_addr = sync_bytes = 0;
     ppu_fm_write32(0x45500100u, 0x11223344u);
-    if (fixups || syncs) return fail("win_alias_sync_write", fixups + syncs, 0);
+    if (fixups != 1 || syncs || write_syncs != 1 || sync_addr != 0x40500100u || sync_bytes != 4)
+        return fail("win_alias_sync_write", fixups * 1000000ull + write_syncs * 1000ull + sync_bytes, 1001004ull);
     if (word_at(0x40500100u, 4) != 0x11223344u) return fail("win_alias_store_landed", word_at(0x40500100u, 4), 0x11223344u);
     /* An ALIAS page whose primary page is flagged by the arm rule. The
      * access goes out of line with its own address. The out-of-line
@@ -996,8 +1005,8 @@ static int lean_alias(void)
      * ALIAS page and on a MIXED page. */
     if (vm_read_sync_mark_range(page, 0x1000u)) return fail("win_sync_mark_page", 1, 0);
     got = ppu_fm_kind[page >> PPU_FM_PAGE_SHIFT];
-    if (got != WANT(PPU_FM_K_ALIAS | PPU_FM_K_READ | PPU_FM_K_SYNC))
-        return fail("win_alias_marked_bits", got, WANT(PPU_FM_K_ALIAS | PPU_FM_K_READ | PPU_FM_K_SYNC));
+    if (got != WANT(PPU_FM_K_ALIAS | PPU_FM_K_READ | PPU_FM_K_WRITE | PPU_FM_K_SYNC))
+        return fail("win_alias_marked_bits", got, WANT(PPU_FM_K_ALIAS | PPU_FM_K_READ | PPU_FM_K_WRITE | PPU_FM_K_SYNC));
     sysmem_alias_record(page + 0x800u, 0x800u);       /* the page is MIXED now */
     got = ppu_fm_kind[page >> PPU_FM_PAGE_SHIFT];
     if (got != WANT(route | PPU_FM_K_READ | PPU_FM_K_SYNC))
@@ -1154,18 +1163,18 @@ ARM_LEAN_MUTANTS = [
      "    if (0)\n", (1,), "lean"),
     ("sync hook not installed", "    vm_read_sync_set_mark_hook(ppu_fm_mark_sync);\n", "", (1,), "lean"),
     ("sync hook: the page before the range not flagged",
-     "    if (first > 0) ppu_fm_page_or(first - 1u, (unsigned char)PPU_FM_K_READ);\n", "", (1,), "lean"),
+     "    if (first > 0) ppu_fm_page_or(first - 1u, (unsigned char)(PPU_FM_K_READ | PPU_FM_K_WRITE));\n", "", (1,), "lean"),
     ("sync hook: the last pages of the range not flagged",
      "    for (unsigned p = first; p <= last; p++)\n"
-     "        ppu_fm_page_or(p, (unsigned char)(PPU_FM_K_READ | PPU_FM_K_SYNC));\n",
-     "    ppu_fm_page_or(first, (unsigned char)(PPU_FM_K_READ | PPU_FM_K_SYNC));\n", (1,), "lean"),
-    ("sync hook flags stores too",
-     "        ppu_fm_page_or(p, (unsigned char)(PPU_FM_K_READ | PPU_FM_K_SYNC));\n",
      "        ppu_fm_page_or(p, (unsigned char)(PPU_FM_K_READ | PPU_FM_K_WRITE | PPU_FM_K_SYNC));\n",
+     "    ppu_fm_page_or(first, (unsigned char)(PPU_FM_K_READ | PPU_FM_K_WRITE | PPU_FM_K_SYNC));\n", (1,), "lean"),
+    ("sync hook does not flag stores",
+     "        ppu_fm_page_or(p, (unsigned char)(PPU_FM_K_READ | PPU_FM_K_WRITE | PPU_FM_K_SYNC));\n",
+     "        ppu_fm_page_or(p, (unsigned char)(PPU_FM_K_READ | PPU_FM_K_SYNC));\n",
      (1,), "lean"),
     ("sync hook: owner bit not set",
-     "        ppu_fm_page_or(p, (unsigned char)(PPU_FM_K_READ | PPU_FM_K_SYNC));\n",
-     "        ppu_fm_page_or(p, (unsigned char)PPU_FM_K_READ);\n", (1,), "lean"),
+     "        ppu_fm_page_or(p, (unsigned char)(PPU_FM_K_READ | PPU_FM_K_WRITE | PPU_FM_K_SYNC));\n",
+     "        ppu_fm_page_or(p, (unsigned char)(PPU_FM_K_READ | PPU_FM_K_WRITE));\n", (1,), "lean"),
 ]
 
 SYNC_MUTANTS = [

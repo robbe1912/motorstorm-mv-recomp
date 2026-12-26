@@ -611,6 +611,8 @@ void vm_read_sync_dispatch(std::uint32_t, std::uint32_t bytes) {
     default: break;
     }
 }
+// No surface holds pending bytes in this fixture: a store of a marked page lands nothing.
+void vm_write_sync_dispatch(std::uint32_t, std::uint32_t) {}
 void spu_coh_notify_write(std::uint32_t) { ++g_coh; }
 
 /* The write family of the runtime (runtime/ppu/ppu_memory.h) tells the SPU
