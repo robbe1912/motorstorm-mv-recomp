@@ -69,6 +69,8 @@ jobs:
         run: python scripts/check_rsx_texture_mips.py
       - name: Held-texture validation by guest write watch
         run: python scripts/check_rsx_texture_watch.py
+      - name: Compared pages of the guest write watch
+        run: python scripts/check_vm_watch_compare.py
       - name: Vertex upload cache by guest write watch
         run: python scripts/check_rsx_vertex_cache.py
       - name: Vertex cache arenas in the GPU upload heap (RSX_VC_CACHE_GPU_UPLOAD)
@@ -609,6 +611,8 @@ jobs:
         run: python scripts/check_rsx_texture_mips.py
       - name: Held-texture validation by guest write watch
         run: python scripts/check_rsx_texture_watch.py
+      - name: Compared pages of the guest write watch
+        run: python scripts/check_vm_watch_compare.py
       - name: Vertex upload cache by guest write watch
         run: python scripts/check_rsx_vertex_cache.py
       - name: Vertex cache arenas in the GPU upload heap (RSX_VC_CACHE_GPU_UPLOAD)

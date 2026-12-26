@@ -16,8 +16,8 @@ name as one complete token, in repository path order. A mention only helps you
 navigate. It can belong to another command that uses the same flag name, and it does
 not establish that the page documents the switch, its default, or its effect.
 
-Scan result: 1111 switch names in 4 tables.
-409 rows have a complete mention. 702 rows have none.
+Scan result: 1112 switch names in 4 tables.
+410 rows have a complete mention. 702 rows have none.
 
 Exclusions of the scan:
 
@@ -645,9 +645,10 @@ read consumes. A row gives the earliest read of the name in its file.
 | `PS3RECOMP_SHORT_SLEEP_MIN_US` | env | vendor/ps3recomp/runtime/syscalls/sys_timer.c:69 |  |  |
 | `PS3RECOMP_SPU_SIGNAL_POLL_MS` | env | vendor/ps3recomp/runtime/spu/spu_workload.c:1798 |  | `docs/VENDOR.md` |
 | `PS3RECOMP_SPU_TASK_POOL` | env | vendor/ps3recomp/runtime/spu/spu_workload.c:1418 |  | `docs/OPERATIONS.md` |
-| `PS3RECOMP_VM_PRESERVE_POOL_MB` | env | vendor/ps3recomp/runtime/memory/vm_watch.c:513 |  |  |
-| `PS3RECOMP_VM_WRITE_WATCH` | env | vendor/ps3recomp/runtime/memory/vm_watch.c:271 |  | `docs/OPERATIONS.md` |
-| `PS3RECOMP_VM_WRITE_WATCH_STRICT` | env | vendor/ps3recomp/runtime/memory/vm_watch.c:291 |  | `docs/OPERATIONS.md` |
+| `PS3RECOMP_VM_PRESERVE_POOL_MB` | env | vendor/ps3recomp/runtime/memory/vm_watch.c:731 |  |  |
+| `PS3RECOMP_VM_WATCH_COMPARE` | env | vendor/ps3recomp/runtime/memory/vm_watch.c:274 |  | `docs/OPERATIONS.md` |
+| `PS3RECOMP_VM_WRITE_WATCH` | env | vendor/ps3recomp/runtime/memory/vm_watch.c:467 |  | `docs/OPERATIONS.md` |
+| `PS3RECOMP_VM_WRITE_WATCH_STRICT` | env | vendor/ps3recomp/runtime/memory/vm_watch.c:487 |  | `docs/OPERATIONS.md` |
 | `PS3_ALLOCTAG` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp:2737 |  |  |
 | `PS3_ARGV` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp:4929 |  |  |
 | `PS3_BOOT_PATH` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp:4916 |  |  |

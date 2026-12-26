@@ -1231,6 +1231,14 @@ An upload that races a tracked write must upload again at the next
 validation. If the watch refuses a span, the renderer uses the hash. Verify mode
 hashes clean spans too and reports `[TEXWATCH] MISSED` on a difference.
 
+`PS3RECOMP_VM_WATCH_COMPARE=<n>` is an addition of this repository (not in
+sp00nznet/ps3recomp `e85647a3`). A page that faults `n` times within two
+seconds stays writable. The watch keeps a copy of it with one epoch for each
+128 bytes, and `vm_clean_since` compares the bytes of the asking span. After
+16 seconds the page returns to the normal watch. A protection change, an
+announced OS write or a preserving watch ends the comparison at once.
+[check_vm_watch_compare.py](../scripts/check_vm_watch_compare.py) covers it.
+
 [check_rsx_texture_watch.py](../scripts/check_rsx_texture_watch.py) checks
 the write and protection paths, plus reuse, re-arming and hash fallback.
 It uses no game data. The author reported race results on the original

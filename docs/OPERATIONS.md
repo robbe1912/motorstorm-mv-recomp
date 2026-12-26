@@ -1260,6 +1260,14 @@ launcher clears inherited `RSX_VC_*` selections and records them. Game-free
 coverage: [check_rsx_vertex_cache.py](../scripts/check_rsx_vertex_cache.py);
 see `docs/VENDOR.md` for the runtime source and measured result.
 
+`PS3RECOMP_VM_WATCH_COMPARE=<n>` (off by default; `8` is the tested value)
+serves both watches above. A page that is written `n` times within two
+seconds is not protected any more. The watch compares it with a copy, only in
+the bytes of the texture or vertex span that asks. Static data that shares its
+first or last 4 KiB page with a value of every frame then stays valid.
+`[vm-watch] ... compared pages` in the log shows that it is on. Game-free
+coverage: [check_vm_watch_compare.py](../scripts/check_vm_watch_compare.py).
+
 `RSX_VC_CACHE_GPU_UPLOAD=1` (with the vertex cache on) creates the two arenas
 in the GPU upload heap (Resizable BAR) instead of the upload heap. They stay
 CPU-written and persistently mapped, but sit in video memory, so the GPU no
