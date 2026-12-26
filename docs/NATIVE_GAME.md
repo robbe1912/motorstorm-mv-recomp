@@ -397,6 +397,12 @@ comparisons cover architectural state rather than host accounting fields.
 Unknown captured host FP state and atomic external-state equivalence remain
 outside that replay proof.
 
+The admission accepts the context status of the lifted job runner
+(`SPU_STATUS_STOPPED`) as well as `SPU_STATUS_RUNNING`. A halted, stopped or
+channel-waiting context stays refused. A context whose local store is not its
+private one stays refused. `python scripts/check_pcm_cubic.py` holds these
+cases and one mutant for each wrong admission.
+
 In a separate unsuspended CPU replay executable, five alternating windows per
 side used one captured input, 50,000 operations, 32 warmups and consistent owned
 thread affinity. Reference median was 133.501 microseconds (132.223–135.296);
@@ -579,6 +585,8 @@ Measured result: none. No run yet.
 `python scripts/project.py build --optimize --jobs 1` enables native hierarchy and job-wait bindings by default for the verified original debug-US ELF. Use `--native-visibility` to include the prototype SPU binding (`PORT_NATIVE_VISIBILITY=ON` in CMake); runtime `MS_NATIVE_VISIBILITY=0` remains reference by default. All three `--no-native-world-transforms --no-native-job-wait --no-native-visibility` retain an unbound reference build. Direct CMake configuration uses `PORT_NATIVE_WORLD_TRANSFORMS=ON`, `PORT_NATIVE_JOB_WAIT=ON` and `PORT_TARGET_ELF` pointing to the selected original ELF. This does not change the required PM interpretation for unreplaced work.
 
 [`native_game_binding.py`](../scripts/native_game_binding.py) verifies the original ELF and recovered reference-body identities, copies the selected generated tree into the build directory, and renames only the copied reference definition. A generated forwarding entry preserves direct callers and the registration table; registry-only replacement would miss direct calls. The opt-in visibility binding selects only its verified SPU module. It embeds the original 596-byte leaf and 16-byte permutation table into an exact runtime matcher in the ignored copied TU; original bytes never enter public source. An authored C fixture verifies direct/table/reference calls, both guard windows, restoration when disabled, stale-copy rejection and faulty forwarding/guard controls. Direct SPU calls keep the caller block PC until the original leaf advances; the verified wrapper establishes entry, and the adapter snapshots/rechecks the PC rather than requiring the target address. Actual-AOT and authored full-state cases cover both caller PC 0x9650 and target PC 0x83A0. Other translation units retain their source paths and commands. Changed identities, stale copies and reparse points fail preparation. Original inputs remain read-only. The accepted identities are deliberately narrow; another target or changed generated reference needs verification before its binding is added.
+
+The copy of a translation unit may hold three texts. They are the wanted text, the original text, and the text that the manifest of the run before records (`copied_tu_sha256` in `native-world-binding.json`). Any other text fails preparation with `changed or stale`. A manifest that is not valid JSON, or that has no `bindings` list, fails the same way. The walk applies one transform per selected function, in the order of the contract list. It does not enumerate the combinations of the recipes, which doubled per function. One unit holds at most 64 bound functions. The same copy serves a feature switch: the text of the selection before is the recorded one.
 
 [`scene_hierarchy.cpp`](../src/motorstorm/scene_hierarchy.cpp) converts active, dirty hierarchy inputs into pending host buffers. It checks list/object/layout/data ownership and buffer overlaps before committing world matrices and dirty flags. Inactive, clean and empty work avoids unnecessary matrix access. Topology-dirty or unsupported numeric inputs visibly execute the retained original operation before any native guest writes. The adapter does not change root indices, CPU-only translation scratch, job markers or the original implementation flag. This synchronous game operation replaces its original submission and wait for supported work.
 
@@ -981,20 +989,206 @@ bodies and compiles the adapter with the real generated header.
 
 Measured result: none. No run yet.
 
+## Native render pose interpolation
+
+Issue 333, fix A. `src/motorstorm/pose_interpolation.cpp` binds nine lifted
+bodies of the production ELF: `MotorStormRender::SyncWorldTransforms`
+(0x0026C4F8), `VehicleComponent::onMsgSyncTransforms` (0x003304E8),
+`Character::UpdatePosition` (0x002340CC), `Hierarchy::SetLocalToWorld`
+(0x0085CB10), `Hierarchy::SetLocalToParent` (0x0085BCA0),
+`CharacterSystem::Update` (0x005BB7A4), `CameraSystem::Update` (0x00217168),
+`ModuleManager::EvaluateWorldTransforms` (0x00268724) and
+`MotorStormRender::Render` (0x00284564). The contracts `POSE_SYNC` to
+`POSE_RENDER` in `scripts/native_game_binding.py` hold the body identity of
+each. `POSE_SYNC` and the two setters pin the companions that the module
+reads, among them `evo::sceneresources::Hierarchy::Evaluate` (0x0085BEE0).
+
+The CMake option is `PORT_NATIVE_POSE_INTERPOLATION`. It needs
+`PORT_NATIVE_FRAME_TIME`. `python scripts/project.py build --pose-interp 1`
+sets it for the production ELF and writes `pose_interpolation` into the build
+identity.
+
+Check: `python scripts/check_pose_interpolation.py`. It audits the launcher
+lines, the registration lines of the CMake module, of the build wrapper and
+of the binding script, the module with its fixture, and the identity of the
+nine lifted bodies with a lifted tree. The option `--out DIR` moves the
+fixture build out of `build/self-tests/pose-interpolation`. The option
+`--module FILE` audits another text of the module, for the proof that the
+check fails on the text before a change.
+
+### Pose interpolation at every present (mode 2)
+
+`MS_POSE_INTERPOLATION=2` shows the pose between two ticks at every present,
+with or without a tick in the frame. It is for a Steam Deck at 17 to 25
+presents per second, where a present holds 1.5 to 1.7 ticks and the rule of
+mode 1 stays off. Mode 1 keeps the rule of today. Mode 0 is off.
+
+The Havok entry of a frame runs the plan of the frame before. So the pose at
+a present holds the ticks of the plan of the previous frame, and the phase of
+the current plan is not the time since the last tick that ran. Deck rides
+`play-20261217T181515Z` and `play-20261217T182049Z` show it: the shown tick
+of slot 0 advances by the `ticks=` of the earlier present on 697 of 715 pairs
+of consecutive presents. With the phase of the current plan the time since the
+last tick that ran is the tick count of the current plan plus that phase. The
+weight is 1 or above at each present, so the clamp shows the true pose and the
+mode does nothing.
+
+Mode 2 blends with the phase of the plan whose ticks the entry ran, which the
+module keeps from its previous sync. The shown pose is `lerp(P0, P1, a)` with
+`a = clamp((phase + span - 1) / span, 0, 1)`. `span` is the count of the
+ticks that the entry ran, or the count of the last entry with a tick when the
+entry ran none. `P0` is the pose before these ticks and `P1` the pose after
+them. The last tick boundary is at `(span - 1) / span` on the segment. The
+shown pose is the position of the plan clock of the previous frame, one tick
+back: it moves with the wall time and it lags the true pose by 0 to one tick.
+
+| Ticks that the entry ran | `span` | `a` | Shown pose |
+| --- | --- | --- | --- |
+| 0 | the last span `s` | `clamp((phase + s - 1) / s)` | `K - 1 + phase` |
+| 1 | 1 | `phase` | `K - 1 + phase` |
+| 2 | 2 | `(phase + 1) / 2` | between the end of the first tick and the end of the second |
+| 3 or more | `s` | `(phase + s - 1) / s` | between the end of tick `s - 1` and the end of tick `s` |
+
+`K` is the count of the ticks that ran. In all cases the shown position is
+`K - 1 + phase` in ticks. The clamp below 0 acts when the phase is negative,
+which a frame of exactly 33333 us leaves. The clamp above 1 is a guard: the
+plan clock keeps the phase below one tick.
+
+The camera window uses the same weight: it blends the state transform of
+each vehicle and the two matrices of each rider with `a` of the frame, as the
+character, evaluate and render windows do. The order of the windows in a
+frame is character, camera, evaluate and render.
+
+The rider. The windows blend the two base matrices of each rider (R) and
+restore them at the end of the window. `CharacterSystem::Update` runs inside
+the character window, so the bones follow the blended base matrices. With
+`MS_CHARACTER_PER_TICK=1` the lifted update runs per tick in the tick loop,
+outside the windows: the bones then stay at the true pose while the two base
+matrices blend.
+
+A frame without a sync. The module blends from the end of the pose sync of a
+frame to the end of its Render. There it restores the live bytes. A frame
+without the pose sync blends nothing and shows the live bytes. The load of a
+race is such a frame: Render runs alone. Chain P2 on the Deck (issue 333)
+found the defect. Rides `play-20261217T211254Z` and `play-20261217T212505Z`
+ran mode 2. The memory of the vehicle of the menu held other data (the word
+177265920.0 in its state transform). The module blended it at each present of
+the load, with the render window alone (`w=8`). The game then exited with
+`sys_process_exit(code=0)` during the load of the first race. [INFERENCE] The
+blend into that memory causes the exit. The fix ends the blend with the
+Render of the frame.
+
+The node of the component. The two setters write the local matrices of the
+nodes of the parts. In a race the pose of the vehicle is the local matrix of
+its component node (`VehicleComponent + 0x220`, node 0 of the hierarchy of
+the race). No setter writes it, so the module did not blend it. The arm adds
+that node as a member after the lifted vehicle sync, and the evaluate gives
+the blended matrix to the parts. Ride `play-20261217T211818Z` shows the
+defect: the shown world of node 85 was the world of node 0 plus a constant
+local offset, and mode 2 showed the true pose of each tick. The coefficient
+of variation of the shown step was 1.3087 against 1.3121 for the step per
+tick (ride `play-20261217T211016Z` without the module: 0.4011 against
+0.4015). The two rides differ: the vehicle of the ride with mode 2 stopped
+for 15 s, and its step per tick has the coefficient 1.1526 against 0.2418.
+One ride is no verdict on the roughness.
+
+`MS_UPDATE_PER_TICK=1` (`src/motorstorm/update_per_tick.cpp`) runs the game
+update once per tick in a pass, in the window of the race (the countdown and
+the race). The pose sync, the character update and the
+camera update then run once per tick, and a frame whose plan holds no tick
+runs one sync outside a pass. The first sync of a frame keys the plan and
+moves `P1` to `P0`. A later sync of the frame keeps `P0`, `span` and the
+weight, and it takes the new pose into `P1`. A frame with 2 ticks shows the
+poses from the one before its first tick to the one after its second tick,
+as a frame without the switch. The cases of mode 2 with
+`MS_UPDATE_PER_TICK=1` are in the check.
+
+Ride `play-20261217T181515Z`, slot 0, the presents after GO. The entry of
+present 2426 ran 2 ticks (6 to 8) with phase 0.1031: `a` = 0.5515 and the
+shown position is 0.5515 of the way from tick 6 to tick 8. The entry of
+present 2427 ran 1 tick with phase 0.8107: `a` = 0.8107. The true step per
+present of those two presents is 0.1196 m and 0.0714 m. The step of mode 2 is
+0.0747 m and 0.1115 m.
+
+The risks of the mode:
+- The shown pose lags the true pose by 0 to one tick (33 ms), and the plan
+  clock of the previous frame by one tick.
+- The blend crosses a respawn or a teleport as a line from the old position
+  to the new one, for the presents of one plan.
+- The death cam and the cuts of the camera put the camera at a new place in
+  one frame. The window blends the target of the camera, not a cut. The
+  camera pose of a cut does not lerp. [INFERENCE] from the call list of
+  `CameraSystem::Update` (0x00217168): it reads the state block transform of
+  the vehicle and no hierarchy node.
+- The render of a rider blends the two base matrices. The bones follow the
+  blend inside the character window. With `MS_CHARACTER_PER_TICK=1` the bones
+  stay at the true pose while the base matrices blend, so a rider can lean
+  between the two poses for one present.
+
+The reader `scripts/pose_uniformity.py` gives the coefficient of variation of
+the displayed step per present against the step per tick:
+`python scripts/pose_uniformity.py RUN`. `python scripts/pose_uniformity.py
+--test` runs its test.
+
+### Guest proof of the model of the pose module
+
+The first host run of the module printed no `[pose]` line while the fixture
+passed (issue 333, run `20261215T111235Z`). Four fields of the model were
+wrong. Two stopped the members, and one gave state 0 for each vehicle (run
+`20261215T124116Z`). The fourth loaded a word at the address that `GetState`
+returns: host run `20261215T154015Z` gave the object 3E4CCCCD, the transform
+000012A0 and the position 000000E0. The fixture now takes each field below
+from a guest instruction, and its case `live samples` holds the live words of
+host run `20261215T112758Z`. The rows from the state lookup to the position
+hold the proof of the chain state, object, transform and position.
+The mutants `hierarchy-vtable-word`, `vehicle-id-as-slot`, `state-loaded-word`,
+`state-bias-ignores-id-base`, `state-object-not-loaded`,
+`action-transform-word`, `action-position-word`, `transform-offset` and
+`position-offset` of the check must fail. The lifted C lines are in
+`ppu_recomp.cpp_000.cpp` (the chase camera update), `ppu_recomp.cpp_001.cpp`
+(the vehicle sync), `ppu_recomp.cpp_003.cpp` and `ppu_recomp.cpp_004.cpp` of
+the generated tree. A call site is the address that the lifted line assigns to
+`lr`, less 4. An address with "count" comes from the count of the lifted lines
+after a `loc_` label.
+
+| Field | Module constant | Guest proof | Lifted C line | Live sample |
+| --- | --- | --- | --- | --- |
+| Component to vehicle | `component_vehicle = 0x130` | `VehicleComponent::onMsgSyncTransforms` 0x003304E8: `lwz r0, 0x130(r3)` at 0x00330518 (count) | `ctx->gpr[0] = vm_read32(ctx->gpr[3] + 0x130);` | component 403B7500, vehicle 4D284F70 |
+| Vehicle to hierarchy | `vehicle_hierarchy = 0x314`, `scene_hierarchy = 0xC` | the getter 0x006D73FC of `evo::motorstorm::Vehicle`: `lwz r3, 0x314(r3)` at 0x006D73FC, `addi r3, r3, 0xC` at 0x006D7400 | `ctx->gpr[3] = vm_read32(ctx->gpr[3] + 0x314); ctx->gpr[3] = ctx->gpr[3] + (int64_t)(0xC);` (`_003.cpp:182081`) | scene 4D28B7D0, setter `r3` 4D28B7DC. The first word of the embedded Hierarchy is the vtable pointer 1006A200 |
+| Vehicle ID | `component_vehicle_id = 0xEC`, `vehicle_id_base = 0x00F0C0FF` | 0x003304E8: `lwz r4, 0xEC(r26)` at 0x00330604 (count). The ID is the `r4` of `GetState` | `ctx->gpr[4] = vm_read32(ctx->gpr[26] + 0xEC);` (`_001.cpp:310889`) | 00F0C0FF at 403B7500, 00F0C103 at 403BB500 |
+| State lookup | `toc_vehicle_owner = 0x1888`, `state_stride = 0x58`, `state_bias = -0x52C257A0` | `GameVehicleSystem::GetState` 0x0064DFDC: `mulli r4, r4, 0x58` at 0x0064DFDC, `addis r4, r4, 0xAD3E` at 0x0064DFE0, `add r4, r4, r3` at 0x0064DFE4, `addi r4, r4, -22432` at 0x0064DFE8, `clrldi r3, r4, 32` at 0x0064DFEC. The function loads no word. It returns the address `(uint32)(this + ID * 0x58 - 0x52C257A0)`, because the addis is sign-extended. For ID = 0x00F0C0FF + slot, ID * 0x58 - 0x52C257A0 is 0x8 + slot * 0x58: the state is the slot record + 8, and the slot records start at `this`. Call at 0x00330618 with `this = *(*(TOC - 0x1888))`. The chase camera update 0x0020AD84 calls it at 0x0020AE30 with its vehicle argument and reads the chassis at state + 4 | `ctx->gpr[4] = ctx->gpr[4] + (int64_t)(int32_t)((uint32_t)0xAD3E << 16);` (`_003.cpp:25039`); `ctx->gpr[3] = ppc_rldicl(ctx->gpr[4], 0, 32);` (`_003.cpp:25042`); call `ctx->lr = 0x0033061C; func_0064DFDC(ctx);` (`_001.cpp:310901`); call `ctx->lr = 0x0020AE34; func_0064DFDC(ctx);` (`_000.cpp:577257`) | host run `20261215T154015Z`: `this` 4DE91930 for the ID 00F0C104. The old load read 4DEA91A0 at `this` + 0x1C0, which is the state address of slot 5, and gave the object 3E4CCCCD. [INFERENCE] `*(TOC + 0x19BC)` of the `[vtraj]` reader is `this`. host ride `20261215T175730.812256Z` on build 10 with the new chain (`MS_POSE_INTERPOLATION_DEBUG=1`): slot 9 has system 4DE91930, state 4DE91C50 = system + 9 * 0x58 + 8 and object 536F9AA0. Slot 0 has system 4C9BFB80 and state 4C9BFB88. `px` equals `tx`, the x of the translation of the transform, in 45 of 45 printed rows. `tx` ranges from 92.733 to 219.252. A ride with `[pose-debug]` and `[vtraj]` together was not run |
+| Action of a slot | `state_object = 0xC` (the state + 0xC is the slot record + 0x14) | `GameVehicleSystem::GetPosition` 0x0064EF58 and `GameVehicleSystem::GetTransform` 0x00652154: `mulli r4, r4, 0x58`, `addis r4, r4, 0xAD3E`, `addi r4, r4, -22440`, `add r4, r4, r3` (the slot record, 8 below the state), then `lwz r9, 0x14(r4)` at 0x0064EF6C and at 0x006521B4. `cmpwi cr7, r9, 0` at 0x0064EF70 and at 0x006521B8 with `bne cr7` at 0x0064EF74 and at 0x006521BC returns early when the slot has no action | `ctx->gpr[9] = vm_read32(ctx->gpr[4] + 0x14);` (`_003.cpp:26228`, `_003.cpp:29825`) | object 536F9AA0 at slot 9 and 4D28F960 at slot 0 in host ride `20261215T175730.812256Z` on build 10. The loaded object differs from the state address |
+| Action to transform | `object_transform = 0x4`, `transform_offset = 0x12A0` | `GetTransform` 0x00652154: `lwz r9, 4(r9)` at 0x006521C0, `addi r9, r9, 0x12A0` at 0x006521C8. It copies four rows of 16 bytes from + 0, + 0x10, + 0x20 and + 0x30 to the caller. With no action it writes the identity rows at TOC + 0x3C64, TOC + 0x3C68, TOC + 0x3C6C and TOC + 0x3C70 | `ctx->gpr[9] = vm_read32(ctx->gpr[9] + 0x4);` (`_003.cpp:29828`); `ctx->gpr[9] = ctx->gpr[9] + (int64_t)(0x12A0);` (`_003.cpp:29830`); `memcpy(vm_base + (uint32_t)ea, &ctx->vr[0], 16)` (`_003.cpp:29833`, `29836`, `29839`, `29841`) | transform 4DEA1800 at slot 9 and 4CAEA3B0 at slot 0 in host ride `20261215T175730.812256Z` on build 10. `[pose-nodes]` prints the matrix at `vr`. Its translation moves from (0, 0.6015, -0.0004) at the frontend to (275.7697, -43.0475, 341.9313) in the race. 694 of 3588 pairs of consecutive rows differ |
+| Action to position | `object_position = 0x8`, `position_offset = 0xE0` | `GetPosition` 0x0064EF58: `lwz r9, 8(r9)` at 0x0064EF78, `li r0, 0x30` at 0x0064EF7C, `addi r9, r9, 0xB0` at 0x0064EF80. It copies 16 bytes from the rigid body + 0xB0 + 0x30 to the caller | `ctx->gpr[9] = vm_read32(ctx->gpr[9] + 0x8);` (`_003.cpp:26231`); `ctx->gpr[9] = ctx->gpr[9] + (int64_t)(0xB0);` (`_003.cpp:26233`); `memcpy(vm_base + (uint32_t)ea, &ctx->vr[0], 16)` (`_003.cpp:26236`) | position 4BA2EF60 at slot 9 and 4B82F8E0 at slot 0 in host ride `20261215T175730.812256Z` on build 10. `px` equals `tx` in 45 of 45 printed rows of slot 9 |
+| Node entries of the component | `component_entry_count = 0x11C`, `component_entries = 0x170`, `entry_stride = 0x18` | 0x003304E8: `lwz r11, 0x11C(r26)`, `addi r14, r26, 0x170` then `mr r31, r14`. `lwz r4, 0(r31)` at 0x00330A6C and at 0x00330B24. `addi r9, r31, 0x18` then `mr r31, r9` at `loc_00330A54` and at `loc_00330B0C` step to the next entry while the count at + 0x11C lasts. The value -1 means no node | `ctx->gpr[31] = ppc_rldicl(ctx->gpr[14], 0, 32);` (`_001.cpp:310910`), `ctx->gpr[4] = vm_read32(ctx->gpr[31] + 0x0);` (`_001.cpp:311192`, `311241`), `ctx->gpr[9] = ctx->gpr[31] + (int64_t)(0x18);` (`_001.cpp:311186`, `311235`) | pending: the `[pose-debug-entry]` lines of a host ride |
+| Kind byte of an entry | `entry_kind = -4` | 0x003304E8: `lbz r0, -4(r31)` after each node load, at 0x00330A78 and at 0x00330B44 (count). The value 0 goes to `SetLocalToParent` at 0x00330A48 (wheel) or at 0x00331130 (steered wheel). A value not 0 goes to `SetLocalToWorld` at 0x00330B00 with a matrix of the object at entry - 8 | `ctx->gpr[9] = ctx->gpr[31] + (int64_t)(-4);`, `ctx->gpr[0] = vm_read8(ctx->gpr[9] + 0x0);` (`_001.cpp:311195`, `311197`), `ctx->gpr[0] = vm_read8(ctx->gpr[10] + 0x0);` (`_001.cpp:311249`) | pending: the `[pose-debug-entry]` lines of a host ride |
+| Attachment nodes | `component_attach_nodes = 0x1C8`, `attach_count = 4` | 0x003304E8: `addi r0, r26, 0x1C8` then `mr r28, r0`. `lwz r0, 0(r28)` at 0x00330C9C. `addi r9, r28, 4` in the loop of 4. `lwz r4, 0(r28)` at 0x00330D20 (count). Both setters are `SetLocalToWorld`: 0x00330D34 and 0x003311AC | `ctx->gpr[0] = ctx->gpr[26] + (int64_t)(0x1C8);` (`_001.cpp:310914`), `ctx->gpr[28] = ppc_rldicl(ctx->gpr[0], 0, 32);` (`_001.cpp:310917`), `ctx->gpr[0] = vm_read32(ctx->gpr[28] + 0x0);` (`_001.cpp:311340`), `ctx->gpr[4] = vm_read32(ctx->gpr[28] + 0x0);` (`_001.cpp:311377`) | pending: the `[pose-debug-members]` lines of a host ride |
+| Word at component + 0x220 | `component_node = 0x220` | 0x003304E8: `lwz r5, 0x220(r26)` at 0x003305BC (count) is the argument of `func_0085BCE8`. `lwz r4, 0x220(r26)` at `loc_00330794` is the argument of the call before the list at vehicle + 0x34C. No setter takes its node from this word | `ctx->gpr[5] = vm_read32(ctx->gpr[26] + 0x220);` (`_001.cpp:310881`), `ctx->gpr[4] = vm_read32(ctx->gpr[26] + 0x220);` (`_001.cpp:311007`) | 0 for all 15 vehicles (run `20261215T124116Z`) |
+| Node matrix and dirty flag | `hierarchy_local = 0xC`, `matrix_bytes = 64`, `hierarchy_flag = 0x1C` | `Hierarchy::SetLocalToWorld` 0x0085CB10 and `Hierarchy::SetLocalToParent` 0x0085BCA0: 64 bytes at `*(r3 + 0xC) + node * 64`, then `stb ..., 0x1C(r3)` | body at `_004.cpp:25399` | 5 and 13 setters per sync |
+| Member kinds | `kind_world = 1`, `kind_parent = 2` | call sites in 0x003304E8: `SetLocalToWorld` at 0x00330B00, 0x00330BE0, 0x00330D34, 0x0033115C, 0x003311AC; `SetLocalToParent` at 0x00330A48, 0x00330F4C, 0x00331130 | `ctx->lr = 0x00330B04; func_0085CB10(ctx);` | world 1 and parent 4 (sample 1); world 1 and parent 12 (sample 2) |
+| Node count | `resource_node_count = 0x20` of `*(hierarchy + 4)` | [INFERENCE] from the lifted `Hierarchy::Evaluate` 0x0085BEE0; no live line prints it | | |
+
 ## Native vehicle batch shadow verification
 
 `VehicleSystemBase::ProcessAllVehiclesSPU` (`func_008A5F38`) submits a batch of
 vehicle physics jobs to SPURS image 219, and
 `VehicleSystemBase::WaitForCompletionSPU` (`func_008A5F78`) waits for them and
 restores PPU vtables. The opt-in binding
-`src/motorstorm/vehicle_batch_adapter.cpp` wraps both functions for shadow
-verification before any live SPURS bypass is enabled.
+`src/motorstorm/vehicle_batch_adapter.cpp` wraps both functions for verification
+and direct execution.
 
 Mode switch. `MS_VEHICLE_BATCH` is `0` (or unset/empty) by default, which
 passes directly through to `game_original_vehicle_batch_process` and
 `game_original_vehicle_batch_wait`. `MS_VEHICLE_BATCH=verify` enables shadow
-verification. Any other value throws
-`MS_VEHICLE_BATCH must be 0 or verify`.
+verification. `MS_VEHICLE_BATCH=direct` runs eligible batches on the host
+instead of SPURS. The launcher rejects other values.
+
+Direct mode keeps the original order of the vehicle stages. Only independent
+vehicles in the same stage can run in parallel. Each job uses the original
+time step and iteration count. The host keeps results private until the
+matching wait. It restores the vehicle pointers and clears the job count
+after it writes all results. Unsupported batches use the original path.
+`direct_jobs` counts published jobs, not attempts or shadow comparisons.
 
 Template capture. On the first verified SPU entry into image 219 in
 `src/motorstorm/vehicle_update_adapter.cpp`, the adapter snapshots the static
@@ -1139,3 +1333,1490 @@ declared output set. The stack bytes of the lifted frames are not in the
 output set: a missing native store to the stack is not caught.
 
 Measured result: no frame time is measured on this commit alone.
+
+## Native shadow pass producer
+
+Problem (issue 333). The shadow map pass of a race frame is one render
+list of the game. The lifted game writes each packet of the pass into the
+GCM command buffer. The RSX thread decodes the packets, prepares the draws
+and records them. The Deck capture of work package A
+(`temp/issue333/summary.json`, key `passcost`) gives 15.865 ms median CPU
+per frame on the starting grid (1,392 frames), and 11.91 ms CPU with 1.04 ms
+GPU for 1,736 draws of a traced driving frame. 79.7% of 6,064 traced draws
+have the same state as the draw before them.
+
+Change. `src/motorstorm/shadow_pass.cpp` compiles the packets of the pass
+into a native draw list. `src/motorstorm/native_draw_list.h` is the ABI of
+the list (ABI version 2, C11 and C++17). The consumer is in
+`vendor/ps3recomp/libs/video/cellGcmSys.c` and
+`vendor/ps3recomp/libs/video/rsx_d3d12_backend.c`. The binding replaces two
+lifted functions:
+
+| Contract | Lifted TU | Symbol | Original name | Native entry | Body SHA-256 |
+|---|---|---|---|---|---|
+| `SHADOW_PASS_SCOPE` | `ppu_recomp.cpp_001.cpp` | `func_00259880` | `game_original_shadow_pass_scope` | `native_shadow_pass_scope` | `2a9a98a13191c734db296611d97d957c81fc6508bfa7a5c045060e53585df51d` |
+| `SHADOW_PASS_LIST` | `ppu_recomp.cpp_003.cpp` | `func_00778E08` | `game_original_shadow_pass_list` | `native_shadow_pass_list` | `c6a2143fd5ff1c8b14a7b7bba4832e128116b9031ed4218d34a740cd34f00c78` |
+
+Production ELF SHA-256:
+`3e68c72f8fbd6a30ef30d4535462cf70f1cc86d111f56574adb7dd2c255e0706`.
+`SHADOW_PASS_LIST` pins three lifted companions of unit 003: `func_007974F0`
+(`View::Render`) `7caba658438f8b61ca3b69c46c51fe26e8da844a432833ed0adf9c8adac7b8cb`,
+`func_00776750` (`RenderCommandExecutor::Execute`)
+`51277f94f5ebdc51d305c813306f94968fe86f22920e55610c52617987bb45e5`, and
+`func_0079E8A8` (`RenderSystemATG::DrawIndexed`)
+`906045f7dd19cc313c86d5ac4f47b9d4f826fcda81e98b8ea17119f3ea6135f3`.
+The build stops when the ELF, a body or a companion body has another hash.
+
+Producer steps. `native_shadow_pass_scope` calls the original
+`ShadowMapModule::GenShadowMap` and counts the depth of the scope.
+`native_shadow_pass_list` does these steps:
+
+1. It reads `begin`, `end` and `current` of `GcKernel::ms_context`
+   (`0x10276F24`) and `put` of the control block (`0x102770C0`).
+2. It calls the original `evo::renderer::RenderList::Render`. The original
+   writes the packets of the pass after `current`.
+3. It reads the four words again.
+4. It compiles the words of the span into one `MsNativeDrawPass`. A ring of
+   four slots holds the passes. One pass holds at most 4,096 draws in at
+   most 1,024 groups.
+
+A fallback leaves the guest words in the FIFO. The pass then runs as
+before. The reasons are:
+
+- `MS_NDL_FB_MODE_OFF`: the mode is `off`.
+- `MS_NDL_FB_OUT_OF_SCOPE`: the list runs outside `GenShadowMap`.
+- `MS_NDL_FB_EMPTY_SPAN`: the original wrote no word.
+- `MS_NDL_FB_WRAP_OR_JUMP`: the span holds a jump, a call or a return
+  packet, or a packet that ends past the span.
+- `MS_NDL_FB_UNSUPPORTED_METHOD`: the span holds a semaphore or timestamp
+  method (`0x1D6C`, `0x1D70`, `0x1D74`, `0x1800`), a subchannel other than
+  0, or an NV406E method.
+- `MS_NDL_FB_BAD_HEADER`: a packet header has a form that the producer
+  does not read.
+- `MS_NDL_FB_UNSUPPORTED_PRIM`: a draw has a primitive that the list does
+  not hold.
+- `MS_NDL_FB_OVERFLOW`: the pass needs more draws, groups or constant
+  words than one slot holds (65,536 constant words).
+- `MS_NDL_FB_RING_BUSY`: the consumer holds each of the four slots.
+
+Vertex constants. The list keeps each `SET_TRANSFORM_CONSTANT_LOAD` word
+and each vertex constant word of the span as one word, in the order of
+the FIFO. The walk of the consumer applies each word through
+`rsx_process_method`, the store function of the FIFO decoder. The
+decoder counts each constant word. So the write counters, the load
+cursor and the dirty range of the vertex constants are equal after the
+span on the native path and on the guest path. A constant word with the
+bytes that are already in the slot is also in the list. The other
+register families keep one delta for each register. The walk does not
+reproduce their dirty flags.
+
+Sideband word. In `native` mode the producer publishes the slot, then
+writes one word `0xFEAE0000 | slot` at the saved `current` and sets
+`current` to the saved value plus 4. Bits 31..29 of the word are 7, so the
+word is no packet of the FIFO walker. The consumer reads the slot index
+with the mask `0x7FFF`, takes the slot, submits the list and replays the
+end state of the pass onto its RSX state. `compare` mode leaves the guest
+FIFO unchanged. The producer queues the span (`fifo_start_ea`,
+`fifo_end_ea` as guest addresses, `slot_index`) for the consumer. The
+consumer then compares each replayed draw with the list.
+
+Switches. `MS_NATIVE_SHADOW_PASS` selects `off`, `native` or `compare`.
+An unknown value keeps the pass off and prints one line. The producer
+writes `[native-shadow] mode=<mode>` on first use. At exit it writes one
+line `[native-shadow] mode=<m> native_passes=<n> fallback_passes=<n>
+native_draws=<n> native_groups=<n> fallback_draws=<n> compare_passes=<n>
+compare_draws=<n> compare_mismatches=<n> end_state_mismatches=<n>
+fb_empty=<n> fb_wrap=<n> fb_method=<n> fb_header=<n> fb_overflow=<n>
+fb_ring=<n> fb_prim=<n>`.
+
+Build: `python scripts/project.py build --native-shadow-pass 1` sets
+`PORT_NATIVE_SHADOW_PASS=ON` only for the verified production ELF. The
+build adds `src/motorstorm/shadow_pass.cpp`, and defines
+`MOTORSTORM_NATIVE_SHADOW_PASS=1` with the include path of `src` for
+`cellGcmSys.c` and `rsx_d3d12_backend.c`. The default `0` adds no source
+and changes no compile command. Build identity records
+`native_shadow_pass`. The launcher option is `--native-shadow-pass
+{off,native,compare}`; see
+[Native shadow pass](OPERATIONS.md#native-shadow-pass).
+
+Check: `python scripts/check_native_shadow_pass.py`. It audits the
+producer, the header, the method addresses and the wiring, then compiles
+and runs `scripts/fixtures/native_shadow_pass.cpp` with the production
+decoder and mutants of the producer. With `--lifted <tree>/ppu`, it
+checks the body SHA-256 of the five lifted functions in that tree.
+
+Measured result: no frame time is measured on this commit alone.
+
+## GCM sync wait
+
+Problem (issue 333). The main game thread polls `ctrl->ref` in
+`GcKernel::SyncPreviousFrameInternal`. It calls `sys_timer_usleep(30)` 330 to 400
+times per frame while the renderer thread is behind. `sys_timer_usleep_untraced`
+spins for that call. That costs about 10 ms of main thread CPU per frame on the
+Steam Deck.
+
+Change:
+
+- `gcm_ref_publish_one` in `libs/video/cellGcmSys.c` calls `lv2_sync_wake()`. The
+  call stands after the write of the new reference and before the queue advance.
+- `runtime/syscalls/sys_timer.c`: a `sys_timer_usleep` call that returns to the
+  bound address waits on an event and on the waitable timer of the thread. The
+  timeout is `max(usec, 200)` us. The event ends the wait when the renderer
+  publishes a reference. A publish since the last wait of the thread ends the
+  call at once. Other callers keep the old code. The wait is on by default.
+  `GCM_SYNC_WAIT=0` turns it off. The launcher flag is `--gcm-sync-wait 0`.
+- `scripts/native_game_binding.py` reads the three words of the call site at
+  `0x00C7EFDC` from the original ELF. It does so only when the SHA-256 of the
+  ELF is `PRODUCTION.elf_sha256`. It writes `ms_sync_wait_site.h` with the
+  return address `0x00C7F7C0` into `native-world-input` of the build tree. For
+  another ELF it removes an old header.
+- `sys_timer.c` includes that header when it exists. It compares the three words
+  with the loaded guest code. Without the header, or with other words, the old
+  code runs.
+
+The guest loop still reads `ctrl->ref` and decides. The wait changes timing only.
+
+Risk:
+
+- A lost wake ends at the timeout. One call costs then `max(usec, 200)` us.
+- Wake storm: each publish of a FIFO chunk wakes one parked waiter. The waiter
+  reads `ctrl->ref` once and calls again. The wake does nothing when no thread
+  is parked.
+- A wrong return address takes the old code. The check of the three words covers
+  a loaded program that is not the bound one.
+
+Build and run. The header exists only in a build with the native game binding of
+the production ELF. The wait is on by default.
+
+Measured result (Steam Deck, A/B of build 3, exe `e035c0c57278`, arm `sync`
+with `GCM_SYNC_WAIT=1` against arm `base`): main thread CPU 40.71 to 26.31 ms
+per fresh frame (-14.40 ms), process CPU -23.40 ms, frame time 46.69 to
+45.56 ms (-1.13 ms), p90 frame time -1.86 ms, +0.53 FPS. The pixel check is
+inside the noise floor. This result made the wait the default.
+
+Check: `python scripts/check_gcm_sync_wait.py` (9 modes, 19 mutants).
+`check_runtime_profile.py` tests the launcher flag.
+
+## Frame time with whole ticks
+
+Problem (issue 333). With the measured step, two clocks give the time of a
+frame. T1 gets the time between two frames. The Havok wrapper runs 30 Hz ticks
+from its own accumulator. Animation, IK and camera then step with another time
+than the vehicle. That is the limb quiver.
+
+Change. `src/motorstorm/physics_clock.h` holds one clock for the two wrappers.
+`physics_clock::planFrame` gives the plan of a frame.
+`physics_clock::takePrevious` hands the plan of the frame before to the Havok
+wrapper. The clock is one object for each thread. The three source files of
+the change are `src/motorstorm/frame_time.cpp`,
+`src/motorstorm/physics_clock.h` and `src/motorstorm/vehicle_step_log.cpp`.
+This page is the only description of the rule.
+
+One source of the tick count. The frame wrapper measures the frame and plans
+it before the original `ApplicationProcessing` runs.
+
+- `plan.ticks` is the count of whole 1/30 s ticks of the frame. The clock keeps
+  the unfinished tick for the next frame.
+- T1 gets `plan.frameUs`: `plan.ticks` times 33,333 us. The wrapper puts that
+  time in the fixed step of the time mode of T1 for the time of the call. The
+  clock carries the third of a microsecond of each tick, so T1 takes whole
+  microseconds. The sum of the steps of T1 equals the wall time within one
+  tick, minus the time above the cap.
+- The Havok wrapper takes the plan of the frame before and runs its
+  `plan.ticks` calls of `HavokUpdate` with the world time of that plan. A
+  second `HavokUpdate` in the same frame, or one whose previous plan is empty,
+  runs no tick. See "Lost ticks" below.
+- A pause (`SetGamePause` 0x38DD88) resets the clock.
+
+Lost ticks (issue 333). `Timer::Step` runs at the end of the frame function,
+after the update (`docs/OPERATIONS.md`). In frame N the game reads the step of
+T1 of frame N - 1: the time of the plan of that frame. The gate of
+`MotorStorm::Update` and the first test of `HavokUpdate` pass when that step
+holds a tick. Before this change the hook took the plan of its own frame. A
+frame with a tick and a frame without a tick then alternated at 60 presents
+per second: the entry came in the frame without a tick, ran no tick, and the
+tick of the frame before was never stepped.
+Proof, host ride `20261215T174723.976633Z` on build 10 (`--frame-ticks 1`,
+60 presents per second): all 1195 `[vskip]` lines have `plan=0`. The step word
+of T1 at the entry (`t1_s`) was 33333 or 33334 us in 1171 lines, 66667 us in 10
+and 100000 us in 3. In 15 s of the race Havok ran 347 of the 450 planned ticks.
+The skipped entries read 107 ticks. The sum 454 is 1 percent above 450. So each
+lost entry sits in a frame with an empty plan and reads the time of a plan of
+the frame before that no entry stepped.
+The fix keeps the plan of a frame for the entry of the next frame: the entry of
+frame N runs the plan of frame N - 1, exactly the ticks whose time the game
+read. An entry does not take the plan of its own frame. The plan of the current
+frame stays in the clock. The frontend calls `HavokUpdate` from `0x004ED72C` in
+each frame. There the entry of the frame before steps its plan, and the rule
+takes each plan once as well.
+
+- Frame N plans 1 tick and frame N + 1 plans 0: an entry in frame N + 1 runs 1
+  tick.
+- An entry in a frame whose previous plan is empty runs no tick.
+- A second entry in the same frame runs no tick.
+- A pause drops the plan of the frame and the plan of the frame before.
+- The `[vskip]` line of the vehicle step log prints `plan` (the ticks of the
+  plan of the frame at the entry) and `prev` and `left` (the ticks of the plan
+  of the frame before, at the entry and after the hook).
+- The pose module (`src/motorstorm/pose_interpolation.cpp`) in mode 1 reads
+  the phase of the current plan for its blend. With this rule the world is one
+  plan behind that phase. Mode 2 reads the phase of the plan whose ticks the
+  entry ran. The module is off by default.
+
+Chase camera per tick. `UpdateFinalChaseCamera` (0x0020AD84) steps 1/60 s per
+call and has no time input. With one clock for all, a present without a tick
+runs the update with dt = 0. The world does not move, but the camera stepped.
+On build 12 at 60 presents per second, 39 of 54 pairs of consecutive chase
+calls with 0 then 1 ticks showed a scenery shift. The measured step
+(`MS_FRAME_TICKS=0`) had 0 of 35. The wrapper of the chase update runs the
+body only when the plan of the present holds one tick or more. That plan is
+the plan of the frame before, which the Havok entry of the present took
+(`physics_clock::takePrevious`, the lost-tick rule above). A present without
+a tick returns at once: the springs and the look target keep their values and
+the call leaves no last chase call. With `MS_FRAME_TICKS=0` the body always
+runs. The `[vcam]` line prints `body=run` or `body=skip`. Contract
+`CHASE_UPDATE` in `scripts/native_game_binding.py` holds the body hash
+`3fae582007c0c0b7e3ea67251ce7d3decc74b488bab8f270d19a163d2419fc37`.
+
+Check: `python scripts/check_vehicle_step_log.py` (19 cases, 55 hook mutants,
+3 clock mutants). Mutant `hook reads the current plan` must fail. Mutants
+`chase body runs on 0 ticks`, `chase body skips a present with a tick` and
+`chase reads the plan of its own frame` must fail.
+`python scripts/check_frame_time.py` runs the frame wrapper with the hook that
+takes the plan of the frame before.
+
+Arm trace. `MS_ARM_TRACE=1` prints one `[arm]` line for each call of
+`Character::IKFixUp` (0x00236920) that runs an arm IK for the rider of the
+vehicle of the player. The line holds the present `f` and the tick `k` of the
+thread, and `hf` and `hk`, the Havok frame and the tick of the last entry of
+any thread that completed a tick (a thread that runs no Havok entry has zeros
+in `f` and `k`). The observers of `IKController::DoArmIK` (0x0023D638)
+and `IKController::DoFootIK` (0x0023D070) keep the targets and the positions
+of the bones of each arm before and after the body. The line also holds the
+four node numbers of the Character (+0xAC, +0xB4, +0xBC, +0xC0) with the
+world positions from the vehicle hierarchy (`Vehicle::HierarchyGet`
+0x006D73FC), the last rows of five matrices of the Character (+0x110,
++0x150, +0x1D0, +0x250, +0x2D0), and the counts of finished transform
+evaluations before and after the IK: the native scene evaluation
+(`transform_jobs.h`, counted in `scene_hierarchy.cpp`) and the lifted
+`Hierarchy::Evaluate` (0x0085BEE0), each with the thread of the last one.
+The rider is the `Character` with the EID of the player at +0x310: the word
++0x78 of the driver entry of the player
+(`AIRACEMANAGER::GetPlayerOrFakePlayerEID` 0x001583CC), which
+`Character::SetAttachedVehicle` (0x00238AD8) stores. The EID is not the
+vehicleID at +0x7C of the same entry.
+The end of the line holds the ragdoll around the IK. `bs=` is the bone
+state of the four chain bones (`IKController::GetBoneState` 0x0023EBFC), `q=`
+the model-space rotation of the mid bone. `havok` holds the ticks, the calls
+of `HavokSystem::Update` and the frame time f1 of the last Havok entry of the
+thread. `rag` holds the flags of the `RagDollController` (+0x8D active, +0x8C
+feedback, +0x84 teleport countdown), the blend weight, target and step of the
+feedback (+0xB4, +0xB8, +0xBC), the weight after the body and the type of the
+current animation state (`StateContext::GetCurrentState` 0x005A7C90). `R0`
+and `R1` hold, for each arm, the position of the mid bone before and after
+`Character::ApplyRagdoll` (0x00237FC4), the index of the rigid body of the
+upper arm with its distance, and the position and the velocity of that body
+before and after the body. The body is the one with its center of mass
+nearest to the middle of the upper arm in the world; it keeps its index
+while the distance stays below half a metre.
+`MS_ARM_TRACE=2` prints the same line with one `rg` record at its end
+(Ragdoll diagnostic switches). An empty value and 0 print nothing. Another
+value throws at start-up.
+The observers read guest memory and write none, with two exceptions:
+`MS_ARM_RAGDOLL_BLEND_ZERO=1` makes the observer of `ApplyRagdoll` write 0
+into the blend weight, target and step before the body runs, and
+`MS_RAG_BASE_FIRST_TICK=1` and `MS_RAG_NEXT_NOW=1` write two matrices below
+the stack pointer of the guest. The feedback
+then blends with weight 0 and the pose stays the animated pose
+(`RagDollController::DoRagdollFeedback` 0x002432B0, label 0x00243E14). An
+unset value or 0 prints nothing. Contracts `ARM_IK_FIXUP`, `ARM_DO_ARM_IK`,
+`ARM_DO_FOOT_IK`, `ARM_HIERARCHY_GET`, `ARM_EVALUATE` and `ARM_APPLY_RAGDOLL`
+in `scripts/native_game_binding.py` hold the body hashes of the bound
+functions. The lifted bodies are in units 001 (the three IK functions and
+`ApplyRagdoll`), 003 (`Vehicle::HierarchyGet`) and 004 (`Hierarchy::Evaluate`).
+
+Check: the `arm trace`, `arm trace blend zero` and `arm trace off` cases of
+`python scripts/check_vehicle_step_log.py`. The `arm trace` case runs five
+Havok entries with one clock for all before the IK. Mutants `arm trace on
+without the switch`, `arm trace of another rider`, `arm trace prints a line
+without an arm IK`, `arm trace keeps the hierarchy of another caller`, `arm
+trace reads the bones after the body only`, `arm trace reads the bones before
+the body only`, `arm trace drops the native evaluations before the IK`, `arm
+trace drops the lifted evaluations before the IK`, `arm trace drops the native
+job thread before the IK`, `arm trace drops the published tick`, `arm trace
+prints the tick of its thread as the published tick`, `arm trace drops the
+bone states`, `arm trace drops the rotation of the mid bone`, `arm trace drops
+the ticks of the entry`, `arm trace drops the sub-steps of the entry`, `arm
+trace drops the frame time of the entry`, `arm trace reads the ragdoll after
+the body only`, `arm trace reads the ragdoll before the body only`, `arm trace
+drops the blend target`, `arm trace drops the state type`, `arm trace takes
+the nearest body without the limit`, `arm blend zero without the switch` and
+`arm blend zero with the switch off`, `arm trace takes the vehicleID for the
+EID`, `arm trace reads the EID at the vehicleID` and `ragdoll trace takes the
+vehicleID for the EID` must fail.
+
+Arm limit. `MS_ARM_RAGDOLL_POS_LIMIT` (metres per second) and
+`MS_ARM_RAGDOLL_ROT_LIMIT` (degrees per second) limit the change of each
+bone of the blended ragdoll pose of the player rider between two frames.
+`RagDollController::DoRagdollFeedback` gives the array to
+`hkSkeletonUtils::transformLocalPoseToWorldPose` at 0x002438EC. The observer
+of that function (contract `ARM_TRANSFORM_LOCAL_TO_WORLD`, unit 004) holds
+the translation of each bone below the rate times the frame time and turns
+its quaternion toward the value of the frame before. The scale stays. The
+limit starts again without a clamp after a ragdoll countdown above 0, a
+blend of 0, another state type, another controller, a gap above 100 ms or
+another count of bones. An unset value or 0 switches that limit off. One
+`[armlim]` line per game second holds the calls, the bones, the clamped
+bones and the largest translation and angle before the limit. The Havok
+entry keeps the frame time for the limit, also with the arm trace off.
+
+Check: the `arm limit` and `arm limit off` cases of
+`python scripts/check_vehicle_step_log.py`. The fixture runs 19 rounds of
+`ApplyRagdoll` with three bones. Mutants `arm limit without the frame time of the entry`, `arm limit without the position switch`, `arm limit without the turn switch`, `arm limit with the switches off`, `arm limit of another rider`, `arm limit at every call site`, `arm limit ignores the countdown`, `arm limit ignores the blend`, `arm limit ignores the gap`, `arm limit ignores the state type`, `arm limit ignores the controller`, `arm limit ignores the count of bones`, `arm limit skips the translation`, `arm limit skips the turn`, `arm limit without the hemisphere choice`, `arm limit keeps the pose of the frame before`, `arm limit ignores the frame time`, `arm limit counts two calls`, `arm limit drops the bones of the line`, `arm limit drops the clamped bones of the line`, `arm limit drops the largest translation`, `arm limit drops the largest angle`, `arm limit prints a line at the first frame`, `arm limit reads the array of the world transform` must fail.
+
+Ragdoll feedback per tick. `MS_ARM_RAGDOLL_PER_TICK=1` runs the ragdoll
+feedback of each character once per Havok tick. `Character::ApplyRagdoll`
+0x237FC4 runs once per frame after the Havok entry and gives the frame time
+to `RagDollController::DoRagdollFeedback` 0x2432B0. `applyKeyFrame` 0x9A4D3C
+divides the position error and the rotation error by dt (0x9A53A8) and sets
+the velocities of the bodies; its four limits take no dt. With the switch
+on, the Havok wrapper runs the feedback again after each tick that is not
+the last tick of the entry, with the time of that tick as dt. The natural
+call of the frame runs with the time of the last tick as dt and does not
+run in a frame without a tick. Only a character on the feedback path of
+`ApplyRagdoll` gets an extra call: the crash ragdoll and the velocity
+delta get none. The extra calls use the animation pose of the frame
+before. The thread holds one record for each of at most 16 characters.
+One `[armtick]` line per game second holds the calls, the skipped calls,
+the extra calls, the frames with an extra call, the ticks and the frames
+with a tick; the first line holds the gains and the limits of two bones.
+An unset value or 0 switches it off.
+
+Ragdoll drive refreshed at each further tick. `MS_ARM_RAGDOLL_TICK_DRIVE=1`
+(launcher option `--arm-ragdoll-tick-drive 1`) makes the interval of the
+ragdoll drive of the player rider one Havok tick. `DoRagdollFeedback` 0x2432B0
+gives the frame time as dt to its call of
+`hkRagdollRigidBodyController::driveToPose` 0x9A02E4 (the call at 0x243AD8).
+The call comes after the Havok entry of the frame. Its command acts on the
+ticks of the next line. With the switch on: (1) the natural call gets one tick
+as dt, as `MS_ARM_RAGDOLL_DT_TICK=1` does; (2) from the second tick of a Havok
+entry on, the entry calls `driveToPose` again with the saved arguments of the
+last natural call and one tick as dt. The first tick of an entry gets no call.
+At one tick per frame no extra call runs. `driveToPose` reads `r3`, `f1` and
+`r6` only. `r6` points to the 0x30 bytes of the worldFromRoot transform. The
+observer copies these bytes at the natural call: their place is the frame of
+`DoRagdollFeedback`, which is dead at the next line. The extra call runs on a
+copy of the context and writes the copy in a frame of that copy. The frame
+starts at `r1 - 0x90` of the entry (rounded down to 16 bytes) with the back
+chain to `r1`. The copy is the top 0x30 bytes of the frame. The frame of
+`driveToPose` and the linkage area of the callee stay free. The first build
+wrote the copy at `r1 - 0x40`, which is the frame of `driveToPose`: its store
+at 0x9A0308 replaced word 0x24 of the target in each extra call. Risk: guest
+code that runs in the call and writes in that frame changes the target of that
+call. An extra call with a NaN or inf word in the copy does not run. The
+switch applies to the rider of the player only. It needs `MS_PHYSICS_HZ=30`
+(`--physics-hz 30`) and `MS_FRAME_TICKS=1`. It does not run together with
+`MS_ARM_RAGDOLL_PER_TICK=1`: both on throw at start-up. An unset value or 0
+switches it off. Measured rides: 0.
+
+One `[armtdrive]` line per game second holds the counters of the second.
+`calls`: saved natural calls. `extra`: extra calls. `frames_extra`: entries
+with an extra call. `ticks_in_extra`: the ticks of those entries. `bones`: the
+bone count of the last saved call. `pointer_mismatch`: natural calls of the
+rider with another driver in `r3`. `saved_missing`: ticks from the second on
+without a saved call of the line before. `nonfinite`: such ticks without an
+extra call because the copy has a NaN or inf word. `other_calls`: calls from
+the feedback of a character that is not the rider. `lr_miss`: calls from
+another site. `bad_bones` and `bad_align`: calls of the rider that the
+observer rejects without a save.
+
+Check: the `arm tick drive` cases of
+`python scripts/check_vehicle_step_log.py`. The fixture overwrites the
+transform in the guest memory after each natural call: the extra call must use
+the saved bytes. The case `arm tick drive frame` lets the stand-in of
+`driveToPose` write its frame and the linkage area of the callee before it
+reads the copy: the frame rule must hold and the bytes must be the saved
+bytes. The case `arm tick drive non-finite` puts inf and NaN in the copy: the
+extra call must not run.
+
+Ragdoll drive with the tick as dt. `MS_ARM_RAGDOLL_DT_TICK=1` (launcher
+option `--arm-ragdoll-dt-tick 1`) gives the time of one Havok tick as dt to
+the natural call of `RagDollController::DoRagdollFeedback` 0x2432B0 of the
+player rider. The call gets the tick seconds that the Havok wrapper gave
+`game_original_havok_update` in the frame. The switch applies to a call
+only when `r3` is the `RagDollController` of the player rider: the word at
++0x350 of the `Character`, which `ApplyRagdoll` loads there. A frame without
+a tick keeps the frame time. Other characters keep the frame time. The
+switch needs `MS_PHYSICS_HZ=30` (`--physics-hz 30`): with `MS_PHYSICS_HZ=0`
+every call keeps the frame time and the switch does nothing. The switch
+does not run together with `MS_ARM_RAGDOLL_PER_TICK=1`: both on throw at
+start-up. Measured rides: 0.
+
+One `[ardtc]` line per game second holds the counters of the path since the
+previous line, then the same counters of the ride after `total`. `starts`:
+calls of `Character::ApplyRagdoll`. `active_true`: calls of the player
+rider. `feedback_calls`: calls of `DoRagdollFeedback`. `pointer_mismatch`:
+calls of the player rider with another value in `r3`. `called_true`: calls
+that got the tick dt. `end_runs`: calls of the player rider whose feedback
+got the tick dt. `line_prints`: `[ardt]` lines. The line prints at the end
+of a call of `ApplyRagdoll` of the player rider in the first tick of a game
+second.
+
+With `MS_ARM_TRACE=1` one `[ardt]` line prints after each `[arm]` line of a
+frame whose `ApplyRagdoll` called the feedback: `f`, `k`, `hk`, `ticks`,
+`frame_dt`, `tick_dt`, `err0` and `err1`. The dt values are in ms. `errN`
+is the distance of the end bone and the mid bone of arm N in the pose after
+the call, in mm.
+
+Check: the `arm dt tick` and `arm dt counters` cases of
+`python scripts/check_vehicle_step_log.py`. The counter test of the fixture
+passes another controller in `r3` in 12 of its 60 rounds. Mutants `ragdoll
+dt compares r3 with the address of the field`, `ragdoll dt accepts another
+controller`, `ragdoll dt counters without the end of ApplyRagdoll`, `ragdoll
+dt counters print no line`, `ragdoll dt counters print at the first call`,
+`ragdoll dt counters without the pointer mismatch`, `ragdoll dt counters
+count an inactive character`, `ragdoll dt counters keep the counts of the
+second`, `ragdoll dt counters without the ride counts`, `ragdoll dt counters
+without the line count` must fail. An unset value or 0 switches it off.
+
+Ragdoll drive with the time of its tick plan. `MS_ARM_RAGDOLL_DT_PLAN=1`
+(launcher option `--arm-ragdoll-dt-plan 1`) gives the time of the ticks that
+the command acts on as dt to the same call of `DoRagdollFeedback` of the
+player rider. The Havok entry of frame N runs the plan of frame N - 1. The
+command of frame N therefore acts on the ticks of the Havok entry of frame
+N + 1. Those ticks are the plan of frame N (`clock().plan`). The time is
+`firstSeconds + (ticks - 1) * tickSeconds` of that plan
+(`physics_clock::driveHorizonSeconds`). A plan without a tick gives no game
+update in the next frame: the switch then predicts the plan of the frame
+after with the wall time and the rate of the last plan, on a copy of the
+clock of the thread. A predicted plan without a tick gives the time of one
+tick. The time is never 0, because `applyKeyFrame` divides by the dt. The
+switch applies to a call only when `r3` is the `RagDollController` of the
+player rider. Other characters keep the frame time. The switch needs
+`MS_FRAME_TICKS=1` and `MS_PHYSICS_HZ=30` (`--frame-ticks 1 --physics-hz
+30`): without them it throws at start-up. With 0 every call keeps the frame
+time and the switch does nothing. The switch does not run together with
+`MS_ARM_RAGDOLL_DT_TICK=1`: both on throw at start-up. Measured rides: 0.
+
+One `[ardtp]` line per game second holds the counters of the path since the
+previous line, then the same counters of the ride after `total`. `calls`:
+calls of `DoRagdollFeedback` of the player rider that got the time of the
+plan. `ticks1` and `ticks2`: calls with a plan of one tick and of two
+ticks; a plan of three or more ticks counts in `calls` only. `ticks0`:
+calls with a predicted plan. `horizon_ms_min`, `horizon_ms_mean` and
+`horizon_ms_max`: the time in ms. The line prints at the end of a call of
+`ApplyRagdoll` of the player rider in the first tick of a game second.
+
+Check: the `arm dt plan` cases of
+`python scripts/check_vehicle_step_log.py`. The fixture rides 62 rounds:
+the Deck plan of 1, 1, 1, 2 ticks at 41,667 us, 60 presents per second, a
+stall above the cap and the death cam rate 0.5. The time is 33.333 ms for
+one tick, 66.667 ms for two ticks and 266.667 ms for the stall, and never
+0. Mutants `ragdoll dt plan passes the frame time`, `ragdoll dt plan gives
+one tick`, `ragdoll dt plan changes a character that is not the player`,
+`ragdoll dt plan counts every plan as one tick`, `ragdoll dt plan without a
+start`, `ragdoll dt plan line dropped`, `ragdoll dt plan prints at the first
+call`, `drive horizon of one tick`, `drive horizon without a prediction`,
+`drive horizon predicts on the clock`, `drive horizon of no tick is zero`
+and `plan clock keeps no wall time` must fail. An unset value or 0 switches
+it off.
+
+Character update per tick. `MS_CHARACTER_PER_TICK=1` (launcher option
+`--character-per-tick 1`) runs `CharacterSystem::Update` 0x005BB7A4 once per
+Havok tick with the time of that tick. Off, the game calls it once per frame
+from `MotorStorm::Update` 0x004EBD10 (return address 0x004EBF04), after the
+Havok entry of the frame. A frame of n ticks then has n world steps and one
+character update: `SamplePose`, `ApplyRagdoll` 0x00237FC4,
+`DoRagdollFeedback` 0x002432B0 and `driveToPose` 0x009A02E4 run once, and one
+velocity command of `applyKeyFrame` 0x009A4D3C covers all n world steps. The
+console has one tick in each frame. The module is
+`src/motorstorm/character_tick.h`.
+
+On, the tick loop of `vehicle_step_log.cpp` calls the lifted body after each
+Havok step of the frame, with dt = the seconds of that tick. The call runs on
+the entry context of the thread, never on a copy: a copy is not the active
+context of the reservation emulation, and a `stwcx` of the call then fails
+forever. The module saves and restores r1, r2, r3, lr and f1 of the entry.
+The call of the game of that frame is then a no-op: the hook of
+`CharacterSystem::Update` returns before the lifted body. A frame without a
+tick keeps the call of the game. The two calls of
+`VehicleViewer::HavokDependentUpdate` (return addresses 0x004ECE98 and
+0x004ECEE8) keep their course. `this` (the `CharacterSystem`), the TOC and the
+flag come from the last call of the game at the race site on the thread. Each
+tick compares `this` with the game (`*(*(TOC + 0x18BC))`). A mismatch makes no
+call and drops the capture: the call of the game of the frame then runs and
+captures again. A tick with a dt of 0 makes no call, because `applyKeyFrame`
+divides by the dt.
+
+The switch needs `MS_FRAME_TICKS=1` and `MS_PHYSICS_HZ=30` (`--frame-ticks 1
+--physics-hz 30`): without them it throws at start-up. The launcher refuses it
+together with `--arm-ragdoll-dt-tick 1`, `--arm-ragdoll-dt-plan 1` and
+`--arm-ragdoll-tick-drive 1`. `MS_ARM_RAGDOLL_PER_TICK=1` has no launcher
+option: do not set it with this switch. The reader switches (`[arm]`,
+`[ardt]`, `[vskip]`) stay on and see the per-tick calls.
+
+One `[chartick]` line prints per session with the switch off (`mode=off`).
+With the switch on one line prints at the first event and then one per second
+of host time. `frames`: entries of `HavokUpdate`. `ticks`: per-tick entries of
+the module. `calls`: calls of the lifted body. `skipped`: calls of the game
+that were a no-op. `natural`: calls of the game at the race site that ran.
+`stale`: captures dropped. `zero_dt`: ticks without a call. `self`: the
+`CharacterSystem` of the capture. In a ride with one tick in each frame,
+`calls` equals `ticks` and `skipped` equals `frames`.
+
+Cost. `CharacterSystem::Update` is 1.86 ms per frame in a ride
+(`docs/research/RIDE_FRAME_BUDGET.md`). The plan 1, 1, 2 of the distance rule
+has 1.33 ticks per frame: the per-tick calls add 0.62 ms per frame on average
+and 1.86 ms in a frame of two ticks. Risk. The targets of 14 indirect calls
+and of 3 virtual calls of `Character::Update` 0x00238814 are not read: a
+callee that writes outside the character tree (an event, audio) then runs once
+per tick instead of once per frame.
+
+Check: `python scripts/check_character_tick.py`. The fixture of
+`scripts/fixtures/character_tick_fixture.cpp` rides nine scenarios without
+the sync: `two ticks`, `first frame` (ticks before the first call of the
+game), `viewer`, `stale`, `zero dt`, `no call of the game`, `eight ticks`,
+`second thread` and
+`off` (the plan 1, 1, 2 with the switch off). The modes `off`, `off with 0`
+and `on` pass. `reject value 2`, `reject empty value`, `reject frame ticks 0`
+and `reject physics rate 0` print the message. The mutants `switch on without
+a value`, `value 2 accepted`, `switch without the clock`, `tick before the
+first capture`, `tick keeps the frame time`, `tick keeps the stack of the
+call`, `tick keeps r2 of the call`, `tick keeps r3 of the call`, `tick keeps
+lr of the call`, `tick keeps f1 of the call`, `tick runs twice`, `tick counts
+a tick without a call`, `tick calls with a zero dt`, `tick keeps a stale
+capture`, `natural call captures no body`, `capture keeps the old character
+system`, `natural call skipped without a tick`, `viewer call skipped`, `entry
+keeps the count of the frame before`, `line prints ticks as calls`, `off line
+per call`, the four `hook` mutants, the six `launcher` mutants and the five
+`call site` mutants must fail. An unset value or 0 switches it off.
+
+Character sync per tick. `MS_CHARACTER_SYNC_PER_TICK=1` (launcher option
+`--character-sync-per-tick 1`) runs `MotorStormRender::SyncWorldTransforms`
+0x0026C4F8 before the character update of each Havok tick. A tick then has
+the order of the console: step, sync, update. The switch needs
+`MS_CHARACTER_PER_TICK=1`. The launcher refuses it without
+`--character-per-tick 1`. The environment variable alone, without
+`MS_CHARACTER_PER_TICK=1`, prints one `[chartick] sync=ignored` line and does
+nothing. The module is `src/motorstorm/character_tick.h`.
+
+Off, the game runs the sync once per frame, from
+`ModuleManager::SyncWorldTransforms` 0x002686D8 (return address 0x00268710).
+It runs after the Havok entry of the frame and before the character update
+of the frame. The sync writes the base matrices of the riders
+(`Character::UpdatePosition` 0x002340CC). `Character::IKFixUp` 0x00236920
+builds the hand and the elbow targets from them. With
+`MS_CHARACTER_PER_TICK=1` alone, the character updates of the ticks run
+before the sync of their frame: the IK targets of tick n come from the
+vehicle state before tick 1 of the frame.
+
+On, the tick loop calls the captured function before the character update of
+a tick. Only a tick with a character update gets a sync. The call runs on
+the entry context of the thread. The module saves and restores r1, r2, r3,
+lr and f1 of the entry. The function, the instance (r3) and the TOC (r2)
+come from the last call of the game at the entry of the hook of the sync
+(`src/motorstorm/pose_interpolation.cpp`). A capture holds for two frames
+after its frame: the sync of the game runs at the end of a frame, and the
+ticks of the next frame use it. An older capture makes no sync and counts
+it. The capture stays. The module does not test the instance. The game
+reaches the hook with r3 = `[ModuleManager + 4]`, the `MotorStormRender`.
+The `ModuleManager` is the word at the cell `*(TOC + 0x1878)`:
+`MotorStorm::Update` 0x004EBD10 gives it to
+`ModuleManager::SyncWorldTransforms` 0x002686D8, and the virtual slot +0x30
+of `[ModuleManager + 4]` is the sync. The per-frame sync of the game does
+not change.
+
+The lifted sync and its two record hooks,
+`VehicleComponent::onMsgSyncTransforms` 0x003304E8 and
+`Character::UpdatePosition`, hold no reservation instruction in the ELF.
+`python scripts/check_character_tick.py --generated DIR` audits the three
+lifted bodies.
+
+Pose interpolation. With `MS_POSE_INTERPOLATION=1` or `2`, or with its log,
+the record hooks inside the sync run per tick too. The module counts no sync
+for the per-tick call: `begin_sync` and `end_sync` run in the hook of the
+game only, and its sync count stays one per frame. The per-tick call runs
+the final restore of a pending evaluate window before the lifted body, as
+the hook of the game does. The lifted sync then reads the true hierarchy
+nodes. With `MS_CHARACTER_PER_TICK=1` the tick loop runs the character
+update without the character window.
+
+With `MS_UPDATE_PER_TICK=1` the sync of each pass is a sync of the pose
+module (`src/motorstorm/pose_interpolation.cpp`). The first sync of a frame
+keys the plan. A later sync keeps `P0`. That switch refuses
+`MS_CHARACTER_PER_TICK=1`, so the per-tick record hooks do not meet it.
+
+Lines. `syncs` in the `[chartick]` line counts the syncs of the tick loop.
+`sync_stale` counts the ticks without a sync because the capture is older
+than two frames. `sync_r3` and `sync_toc` are r3 and r2 of the capture.
+`sync_ref` is the word of the game for r3 (`[ModuleManager + 4]`) at the
+capture. In a ride `syncs` equals `calls` less the ticks before the first
+sync of the game, `sync_r3` equals `sync_ref`, and `sync_stale` is 0.
+
+Cost. `SyncWorldTransforms` is 0.43 ms per frame in a ride
+(`docs/research/RIDE_FRAME_BUDGET.md`). The sync then runs once per tick
+instead of once per frame: 0.43 ms more in a frame of two ticks, and 0.14 ms
+per frame on average with the plan 1, 1, 2. Not measured on the Deck. Risk.
+`hkEntity::activate` and `hkRigidBody::setTransform` then run once per tick.
+Their effect on the bodies is not measured.
+
+Check: `python scripts/check_character_tick.py`. With the sync on, the
+fixture adds six scenarios: `sync order` (one sync before each update of the
+ticks of a frame), `sync without a capture`, `sync of another instance` (the
+tick loop syncs with the instance of the capture when it is not the word of
+the game), `sync of an old capture` (a capture of three frames makes no
+sync), `sync capture each frame` and `sync line fields` (r3, r2 and the word
+of the game of the capture in the line). The modes `on with the sync`, `on
+with sync 0` and `sync without the switch` pass. `reject sync value 2` and
+`reject sync empty value` print the message. The 30 `sync` and `capture`
+mutants of the header, the six `sync hook` and `tick sync` mutants and the
+six `launcher sync` mutants must fail. The mutant `sync tests the address
+of the game` is the first guard of the sync: it read the word after the cell
+of the `ModuleManager` and made each tick of a ride stale. The fixture
+models the three reads of the game. The `off` scenario writes stderr before
+it reads the file: Linux buffers the reopened stream.
+
+Ragdoll diagnostic switches. `MS_RAG_BASE_FIRST_TICK`, `MS_RAG_NEXT_NOW`
+and `MS_RAG_ANIM_HOLD` are environment variables of the recomp. The
+launcher has no option for them (diagnostic). An unset value or 0 is off, 1
+is on, another value throws at start-up (`<name> must be 0 or 1`). Each
+switch needs `MS_CHARACTER_PER_TICK=1`: a switch that is on without it
+throws at its first read (`MS_RAG_BASE_FIRST_TICK, MS_RAG_NEXT_NOW and
+MS_RAG_ANIM_HOLD need MS_CHARACTER_PER_TICK=1`). Each switch acts at tick
+index 1 and more of a frame (index 0 is the first character update of the
+frame) and only for the rider of the vehicle of the player. A switch that
+acts prints one `[ragdiag] <name>=1` line per session on stderr. The module
+is `src/motorstorm/vehicle_step_log.cpp`.
+
+The base of the ragdoll feedback. `Character::ApplyRagdoll` (0x00237FC4)
+gives `RagDollController::DoRagdollFeedback` (0x002432B0) two base matrices
+in r6 and r7. r6 is the world matrix of the Character (+0x10). r7 is its
+copy with the translation row `T + X * dt` (0x00238248). X is the linear
+velocity of the vehicle body.
+
+`MS_RAG_BASE_FIRST_TICK=1`. The call of tick index 1 and more gets the two
+base matrices of tick index 0 of the frame. The observer keeps a scratch
+frame of 0xE0 bytes below r1 of the call on the guest stack: the back chain
+at +0x00, the linkage area of the callee (+0x08 to +0x58) free, and the two
+copies at +0x60 and +0xA0. r1, r6 and r7 of the entry come back after the
+body.
+
+`MS_RAG_NEXT_NOW=1`. The copy of r7 keeps the translation row of r6: the
+prediction `X * dt` is off. With `MS_RAG_BASE_FIRST_TICK=1` also on, this
+switch runs last: r6 is the base of tick index 0 and r7 is the same.
+
+`MS_RAG_ANIM_HOLD=1`. The call of `Character::Update` (0x00238814, return
+address 0x00238978) from `AnimatedObject::Update` (0x005A6890) runs with
+dt 0. The animation clock stops at tick index 1 and more.
+
+`MS_ARM_TRACE=2`. The `[arm]` line of `MS_ARM_TRACE=1` gets one `rg` record
+at its end for each call of `ApplyRagdoll` of the player rider. `A=` and
+`A1=` are the position of the mid bone of arm 0 and arm 1 in the
+model-space array of the pose (`hkPose::getPoseModelSpace` 0x009BF690),
+after the body. `Rm=` and `Rm1=` are the same bone in the output array of
+`hkRagdollInstance::getPoseModelSpace` (0x009A1F40), after the body. `Tn=`
+and `Tx=` are the translation rows of r6 and r7. `X=` is `(Tx - Tn) / dt`;
+dt 0 prints `X=-`. Positions are metres with 3 decimals; rows and X have 4
+decimals. The record is `rg -` when the call does not run (`ApplyRagdoll`
+takes its init branch). The trace reads memory and writes none. Contracts
+`RAGDOLL_POSE_MODEL_SPACE`, `RAGDOLL_INSTANCE_POSE_MODEL_SPACE` and
+`ANIMATED_UPDATE` in `scripts/native_game_binding.py` hold the body hashes
+of the three bound functions (units 004, 004 and 002). The bodies of the
+ELF (0x009BF690, 0x009A1F40, 0x005A6890, 0x00237FC4, 0x002432B0,
+0x00238814) have no `lwarx`, `ldarx`, `stwcx.` or `stdcx.`: the scratch
+frame holds plain stores only. Measured rides: 0.
+
+Check: the `ragdoll` cases of
+`python scripts/check_vehicle_step_log.py`. The fixture test `ragdiag`
+plays four calls of `ApplyRagdoll` of the rider: the natural call of frame
+0 with dt 0, tick index 0 and tick index 1 of frame 1 with dt 0.5, and the
+natural call of frame 2 without the call of `DoRagdollFeedback`. The
+stand-ins print r1, its back chain word, r6, r7 and the translation rows.
+`ragdoll trace level 1` and `ragdoll trace level 2` (the fixture test
+`ragdiagarms`) compare the `[arm]` lines with and without the record.
+`ragdoll base of the first tick`, `ragdoll base of the tick`, `ragdoll base
+of the tick after the first`, `ragdoll animation hold` and `ragdoll
+switches with the trace` pass. `ragdoll base switch two`, `ragdoll next
+switch text`, `ragdoll hold switch empty`, `ragdoll trace level three` and
+the three `ragdoll switch without the tick` cases print the messages. The
+53 `ragdoll` mutants of the hook must fail. The mutant `ragdoll diagnostic
+does not restore r6 and r7` puts back a defect of the first version of the
+hook: at trace level 2 without a switch the exit restored r6 and r7 as 0.
+
+Blend cap of the ragdoll feedback. `MS_ARM_RAGDOLL_BLEND` (launcher option
+`--arm-ragdoll-blend N`) holds the blend weight, the target and the step of
+the ragdoll feedback of the player rider at N / 100: the three fields
++0xB4, +0xB8 and +0xBC of the `RagDollController`. The observer of
+`Character::ApplyRagdoll` writes the three fields before the body runs. A
+value below the cap stays. 0 to 79 act. 80 to 100 and an empty value keep
+the game values. The cap does not run together with
+`MS_ARM_RAGDOLL_BLEND_ZERO=1`: both on throw at start-up. One `[armblend]`
+line per game second holds the cap, the calls of the player rider, the
+lowest and the highest weight before the cap and the calls with a value
+above the cap. The line needs `MS_PHYSICS_HZ=30`. Measured rides: 0.
+
+Check: the `arm blend` cases of
+`python scripts/check_vehicle_step_log.py`. The fixture caps the fields of
+the rider of the player only, with the arm trace on and off. Mutants `blend
+cap without the switch`, `blend cap of 80 and above acts`, `blend cap takes
+a tenth`, `blend cap keeps the game values`, `blend cap keeps the target`,
+`blend cap keeps the step`, `blend cap on a character that is not the
+player`, `blend cap runs with blend zero`, `blend cap accepts a text`,
+`blend line prints no line`, `blend line prints at each call`, `blend line
+without the capped calls`, `blend line without the lowest weight`, `blend
+line without the calls of the second` must fail.
+
+Check: the `arm per tick`, `arm per tick measured clock` and `arm per tick
+off` cases of `python scripts/check_vehicle_step_log.py`. The fixture runs
+40 frames with three characters, a frame without a tick after a frame with
+two ticks, a character on the crash ragdoll path and a character without a
+call for two frames. Mutants `per tick with the switch off`, `per tick keeps the frame time of the natural call`, `per tick runs after the last tick`, `per tick runs with a stale record`, `per tick on the crash ragdoll path`, `per tick on the path of the velocity delta`, `per tick runs the natural call of a frame without a tick`, `per tick gives the frame time to the extra call`, `per tick prints no line`, `per tick without the gains`, `per tick prints the gains on each line`, `per tick gains of a character without a driver`, `per tick reads c18 at c14`, `per tick keeps one character`, `per tick counts each tick as a frame`, `per tick loses the frame of the record`, `per tick keeps the record of another path`, `per tick without the measured clock`, `per tick drops the extra calls of the line`, `per tick extra call with the TOC of HavokUpdate`, `per tick extra call without the bool argument` must fail.
+
+Switch. `MS_FRAME_TICKS` selects the path. The launcher option is
+`--frame-ticks {0,1}`. `launch.json` records the value.
+
+- `1` is the default with the clock on (`--physics-hz 30`, `MS_PHYSICS_HZ=30`).
+- `0` is the measured path. T1 holds the time between two frames. The Havok
+  wrapper owns an accumulator.
+- Without the clock (`MS_PHYSICS_HZ=0`) the switch has no effect. T1 keeps the
+  measured step.
+- Another value stops the run with `MS_FRAME_TICKS must be 0 or 1`.
+- A fixed timer grid (`MS_FIXED_STEP`) keeps its own path.
+
+Frame words with the switch on:
+
+- The five 1/60 s ticker words hold the measured frame time. The menus keep
+  their speed above 30 presents per second.
+- The three 1/30 s words (wheel blur, spray plume size, accelerator) and the
+  vehicle sub-step word hold the time of the ticks with the time rate of T1.
+
+Cap. `physics_clock::maxTicks` is 8 ticks for each path. A longer frame gives 8
+ticks (266,667 us). `plan.droppedUs` holds the time above the cap. The hook
+prints `[physics] dropped_us=<n>` when that time is 1 us or more. The `[dt5]`
+line holds it in `dropped_us`.
+
+dt = 0. Above 30 presents per second, a frame without a whole tick gives T1
+the step 0. Each reader of the step of T1 gets 0 in that frame, and Havok runs
+no tick. Static scan of the lifted tree: within two call levels below
+`MotorStorm::Update` (0x4EBD10), 20 functions receive dt in a float argument
+that they read. 2 of them have a floating point division, with 20 sites. No
+divisor comes from dt. Stores of dt into memory (16) and indirect calls with dt
+(32) are not followed. The runtime proof is part of the build 5 test plan: the
+Deck menu path passes every screen gate, and the ride has no NaN and no
+teleport in the vehicle step log.
+
+Countdown. The race countdown keeps the measured time on each path without
+`MS_TICK_PATTERN`. `GAMEFLOWMANAGER::onMsgUpdate` (0x390BD4) steps its own
+timer (GAMEFLOWMANAGER + 0x30) with its own time mode (GAMEFLOWMANAGER
++ 0x08). The step mode of that mode is measured. The countdown does not read
+the time mode of T1. Its target stays 3.00 s at each frame rate.
+With `MS_TICK_PATTERN` the wrapper of that function
+(`motorstorm_countdown_time`) gives the timer the time of the plan after each
+call: the step and the total of the timer take the plan time of the frame
+with the time rate of the mode of the manager. A paused timer and a frame
+without plan time take none. [INFERENCE] The wrapper runs on the thread of
+the plan (`MotorStorm::Update`), so the list of the pattern starts again at
+the first frame of the countdown. The countdown then ends after a fixed
+number of ticks after `[dt5] countdown start`, for each list and each frame
+time. Without the pattern the measured path is unchanged: the wrapper writes
+the start value only.
+
+Hash rule. The build binds the two natives only when three hashes match: the
+production ELF SHA-256, the body SHA-256 of `func_00390BD4`
+(`54378b3d16dbea3295edb165dbd3359f02b592c6645e4109fa6ae9e61de047b2`) and the
+body SHA-256 of `func_00011238`
+(`f8053fc18bfb9a8a0a86290504c1db792dad89a624878263bde18fd606544470`). The build
+stops at another hash. A review of the three source files holds for the
+SHA-256 of each file. `python scripts/check_frame_time.py` writes the hashes
+to `build/self-tests/frame-time/result.json`.
+
+Check: `python scripts/check_frame_time.py` builds the fixture of
+`scripts/fixtures/frame_time_fixture.cpp` with the native and with a fake
+clock. It checks the ticker words, the three 1/30 s words, the grids, and the
+whole ticks of T1 with one clock for all: 30, 60 and 20 presents per second,
+a 500 ms frame at the cap, a pause, slow motion and the switch 0. The
+countdown cases with the fake clock: with `MS_TICK_PATTERN=1` the countdown
+ends in the same call for three wall times of a frame, a pause of the timer
+holds it, half the time rate needs twice the calls, and a call before the
+first plan keeps the measured step; the list `1,2` gives the same end for
+each number of frames before the start; without the pattern the countdown
+keeps the measured time and writes the start value only.
+`python scripts/check_vehicle_step_log.py` checks that the Havok wrapper runs
+the count of the plan on each path. Mutants of each rule must fail: a T1 time
+that is not a multiple of ticks, a Havok count that differs from the frame
+words, no cap, a switch 0 that changes T1, and ticker words that follow the
+ticks.
+
+Measured result: no frame time is measured on this commit alone. See
+[Native frame time](OPERATIONS.md#native-frame-time).
+
+Update per tick. `MS_UPDATE_PER_TICK=1` (launcher option
+`--update-per-tick 1`) runs `MotorStorm::Update` 0x004EBD10 once per tick of
+the plan of the frame. Off, the game calls it once per frame with the time of
+all the ticks of the frame, and only the Havok step and the two character
+hooks run once per tick. The console ran one tick in each game frame. The
+module is `src/motorstorm/update_per_tick.cpp` with the header
+`src/motorstorm/update_per_tick.h`. The header holds the pass of the wrapper
+and the counters of the line. It needs no guest context, so the checks of the
+host files compile it with their stand-in `ppu_recomp.h`.
+
+On, the binding row of 0x004EBD10 (`update_tick` in
+`scripts/native_game_binding.py`) wraps the lifted body. The wrapper takes the
+plan of the frame before the Havok entry does. A plan with n ticks gives n
+passes. Each pass sets the time words of T1 to one tick (the step word at
+`GlobalVars + 0x60` and the three 1/30 s words 0xE87558, 0xE8F2B8 and
+0xE8E314), sets f1 to `firstSeconds` in the first pass or `tickSeconds` in a
+later pass, and calls the lifted body once on the entry context of the thread.
+The wrapper puts the construct in r3 before each pass (the cause paragraph of
+the window below). One pass runs the order of a console frame: damage flush,
+the Havok entry with one world step, damage, the start of the AI thread,
+`Vehicle::ProcessConstraints`, debris, level objects, the wait for the AI
+thread, `AIRACEMANAGER::Update`, `ModuleManager::SyncWorldTransforms`,
+`CharacterSystem::Update`, `GameManager::Update`, `GameManager::ApplyInputs`,
+`CameraSystem::Update`, the wait for the constraints,
+`ModuleManager::EvaluateWorldTransforms`, `AIHelperSystems::update`,
+`AIRaceGod::Update`, `AIGagSystem::Update` and `GAMEFLOWMANAGER::onMsgUpdate`.
+After the last pass the wrapper restores the time words of the frame and
+publishes the present plan once. The frame number of the trajectory increases
+once, before the first pass. The chase camera body runs once in each pass.
+
+The window of the race. The loop runs from the countdown start to the end of
+the race only. The `MotorStorm` construct holds `GAMEFLOWMANAGER` at `+0x48`
+(row 23 of the body reads it). The state word of the manager at `+0x68` is 12
+(Load) from the start of the load to the end of its streams, with the vehicles
+on the grid and T1 unpaused; `onMsgUpdate` writes 13 (Countdown) at 0x00391E08
+and 14 (Race) at 0x00391FB8. The wrapper loops when the state is 13 or 14.
+The menus, the preview of the vehicle, the load of the level and the placement
+of the vehicles keep the update once per frame.
+Cause of the null call of builds cand30 (7d036588) and cand32 (71d736f2): the
+loop did not put the construct in r3 before a pass. The lifted body returns
+void and leaves the r3 of its last call in the context. The last call is
+`GAMEFLOWMANAGER::onMsgUpdate` 0x00390BD4 (return address 0x004EBFA0). Its
+last call is `Timer::Step` 0x00673704 with the Timer of the manager
+(`manager + 0x30`, return address 0x00390D54), and the epilogue
+`loc_00390E58` restores no r3. So the body of a pass returns with
+`manager + 0x30` in r3. Without the fix, the body of the second pass of a
+frame took that word as `this`. In the rides of cand32
+(`play-20261218T185705Z`, `play-20261218T190000Z`) the manager is 0x538BBA70:
+0x538BBAA0 is its Timer, not a construct. The tail of
+`HavokUpdate(Construct*)` 0x004F0BF0 read the vtable word of the Timer (0),
+then `+0x14` of address 0, and called NULL (return address 0x004F0CD4).
+Build cand30 stopped at its first frame of two ticks (ride
+`play-20261218T124246Z`, the fifth tick of the loop, in the state Load) and
+cand32 at the first frame of two ticks after the countdown start (frame 327,
+pass 1). The window did not remove the cause. With the switch off the body
+runs once per frame: `ConstructManager::Update` 0x004E78F0 loads the
+construct (`*(this + 4)`, unit 002 lines 213570 to 213578) and passes it in r3
+at each frame. The game never calls the update twice in a frame. The wrapper
+now sets r3 to the construct before each pass, and `argfix` in the `[update]`
+line counts the passes whose r3 was not the construct. [inference] The null
+reads of the rows after the crash (`DebrisSystem::Evolve` 0x00292584,
+`GameObjectManager::UpdateLevel` 0x00107E80) are the members of `MotorStorm`
+read from the Timer. No ride has run with the fix.
+
+Outside the window, a paused game, a time rate that is not positive, a plan
+without a tick, or a session without the plan (`MS_FRAME_TICKS=0`) passes the
+lifted body once with its dt and keeps the plan for the Havok entry. The
+lifted units hold no direct call of 0x004EBD10. The only caller is the virtual
+call of `ConstructManager::Update` (return address 0x004E795C), so the wrapper
+runs for the `MotorStorm` construct only.
+
+What stays per frame: the render record (`MotorStormRender::Render`
+0x00284564), the flip, the audio and the five ticker words (the wall time of
+the frame). The pad gives one sample per frame.
+
+The switch needs `MS_FRAME_TICKS=1` with `MS_PHYSICS_HZ=30`. It does not run
+together with `MS_CHARACTER_PER_TICK=1`, `MS_CHARACTER_SYNC_PER_TICK=1` or the
+arm ragdoll tick switches: a pass runs the sync and the character update of
+the game, and `character_tick::tick` does not run. The countdown timer of
+`GAMEFLOWMANAGER::onMsgUpdate` takes one tick in a pass.
+
+`MS_UPDATE_LOG=1` (environment only) prints one line per second of host time,
+after the loop and after the plain body:
+`[update] passes= ticks= havok= sync= char= cam= flow= publish= tid= loops= fallback= paused= rate= prev_ticks= pass= flow_state= argfix=`.
+`passes` counts the calls of the lifted body through the wrapper, `ticks` the
+ticks of the plans that the Havok entries ran, `havok` the calls of
+`HavokSystem::Update` 0x004F05D0, `sync` the calls of
+`MotorStormRender::SyncWorldTransforms` 0x0026C4F8, `char` the calls of the
+lifted `CharacterSystem::Update` 0x005BB7A4, `cam` the calls of the lifted
+`CameraSystem::Update` 0x00217168, `flow` the calls of
+`GAMEFLOWMANAGER::onMsgUpdate` 0x00390BD4, and `publish` the publications of
+the present plan. `loops` counts the frames of the loop and `fallback` the
+frames with the plain body while the switch is on. The last fields hold the
+state of the last call of the wrapper: `paused` is the pause byte at
+`GlobalVars + 0x6C`, `rate` is the time rate of T1 in thousandths,
+`prev_ticks` is the ticks of the plan that the call took, `pass` is -1 outside
+the loop, and `flow_state` is the state of `GAMEFLOWMANAGER` (12 Load, 13
+Countdown, 14 Race; -1 without a flow manager). `argfix` counts the passes that
+did not start with the construct in r3: each pass after the first of a frame,
+because the lifted body leaves the r3 of its last call. The line does not print in the
+menus and in the preview: the construct there is not `MotorStorm`. The
+contract "once per tick" reads from this line: with the
+switch on, `passes`, `ticks`, `havok`, `sync`, `char`, `cam` and `flow` are
+equal in a ride, and `publish` is lower because a frame can hold two ticks.
+
+The other logs with the switch on. `[fid]` and `[fidv]` stay one per tick.
+`[vstep]` and `[vskip]` count one entry per frame; a later pass adds its
+sub-steps to the entry and prints nothing. `[vcamf]` stays one line per frame;
+its `calls` counts the passes of the frame. `[pose]` stays one line per
+vehicle and present. `[chartick]` prints `mode=off` once per session.
+
+Risks. R1: the AI thread hand-shake runs once more in a frame of two ticks;
+the main thread waits for the AI thread in each pass. R2: a frame of two ticks
+runs the constraint evaluation and the transform job twice; the console ran
+them the same number of times. R3: the `[fid]` hashes differ from the ones
+without the switch in each frame of two ticks; that is the purpose of the
+change, not a proof of a gain or of a regression. R4: both ticks of a frame
+read the same pad sample. R5: UI clocks keep the wall time.
+
+`python scripts/check_update_per_tick.py` proves the switch with a fixture
+and a stand-in `ppu_recomp.h`: the switch off is the behavior of before; a
+plan of two ticks gives two passes with f1 = one tick each and the words of
+one tick in each pass; the first pass gets `firstSeconds`; a plan without a
+tick makes no body call; a paused game and a time rate of 0 pass the body
+once; the publication comes once after the last pass; the state Load with a
+plan of two ticks passes the body once; the loop runs in the states Countdown
+and Race only, not without a flow manager; each pass of a frame of three
+ticks starts with the construct in r3 although the stand-in of the body
+leaves a foreign r3; the `[update]` line counts a frame of two ticks, and the
+line of the plain body holds the state of the last call; bad values and bad
+combinations throw. Mutants
+of the header, the module, the call sites, the binding row, the cmake source
+list, the launcher and the workflow step must fail. With `--generated DIR` the
+check compiles the header and the module with the lifted `ppu_recomp.h` and
+compares the sha256 of the lifted body of 0x004EBD10 with the binding row.
+
+## Main thread split
+
+Problem (issue 333). A race frame of the Deck is about 42 ms with 24 presents
+per second. The main thread of the guest is 26 ms on the CPU in a frame. No
+line of a ride measures where the other 16 ms goes. No line splits the 26 ms
+between the game logic, the Havok step and the render record. A sampling
+profile of `perf` gives the CPU part. It needs a reader script, and it gives no
+wall time.
+
+Change. `MS_MAIN_SPLIT=1` prints one `[mainsplit]` line per second of host
+time. The line holds the wall time and the CPU time of six sections of the
+race frame on the main thread. The module is the header
+`src/motorstorm/main_split.h`. It has no source file. An unset value or 0
+switches it off: no line prints, and a mark then costs one load and one
+branch. A value other than 0 or 1 prints
+`[mainsplit] MS_MAIN_SPLIT must be 0 or 1, got '<value>'; the split is off`
+and switches it off. The launcher has no option: set the environment variable.
+
+Sections. Each pair of numbers in the line is `wall_us/cpu_us`. The values are
+the sums of the second, from the enter to the leave of the section. The time of
+a section is inclusive: the inner sections ran inside it. Wall minus CPU of a
+section is the time of the main thread off the CPU in that section.
+
+| Section | Guest code | Hook of the host code |
+|---|---|---|
+| `frame` | `ApplicationProcessing` 0x00011238, one per game frame | `motorstorm_frame_time` in `src/motorstorm/frame_time.cpp` |
+| `logic` | from the call of `HavokUpdate` 0x004F0BF0 in `MotorStorm::Update` 0x004EBD10 (return address 0x004EBE68) to the enter of `render` | `motorstorm_observe_havok_update` in `src/motorstorm/vehicle_step_log.cpp` |
+| `havok` | `HavokUpdate` 0x004F0BF0: all the world steps of the frame | `motorstorm_observe_havok_update` |
+| `step` | `HavokSystem::Update` 0x004F05D0: one world step | `motorstorm_observe_havok_system_update` in `src/motorstorm/vehicle_step_log.cpp` |
+| `render` | `MotorStormRender::Render` 0x00284564: the command record of the RSX | `motorstorm_pose_render` in `src/motorstorm/pose_interpolation.cpp` |
+| `flip` | `cellGcmSetWaitFlip`: the wait of the guest for the flip | `cellGcmSetWaitFlip` in `vendor/ps3recomp/libs/video/cellGcmSys.c` |
+
+The lifted tree reaches the first five hooks through the bound stubs of
+`scripts/native_game_binding.py`: `func_00011238` in `ppu_recomp.cpp_000.cpp`,
+`func_004F0BF0` and `func_004F05D0` in `ppu_recomp.cpp_002.cpp`, and
+`func_00284564` in `ppu_recomp.cpp_001.cpp`. The lifted import stub of
+`cellGcmSetWaitFlip` is `func_00D2A800` in `ppu_recomp.cpp_006.cpp`. Its one
+caller is `Ice::Render::KickAndDisplayRenderTarget` 0x00C8F9F0 (return address
+0x00C8FAB8). `MotorStorm::Update` 0x004EBD10 and `MotorStormRender::Render`
+0x00284564 have no direct call in the lifted tree: a vtable or a function
+pointer reaches them.
+
+Rule of the sections. `logic` starts only at the race site, with lr
+0x004EBE68. The other caller of `HavokUpdate`, `VehicleViewer::Update`
+0x004ED6E4 (return address 0x004ED72C), starts no `logic`. `logic` ends at the
+enter of `render` or at the end of the frame. A section ends at its leave, or
+when a section that is not its child starts. Parent of each section: `frame`
+has none; `logic`, `render` and `flip` have `frame`; `havok` has `logic` or
+`frame`; `step` has `havok`. A new frame closes the sections of the frame
+before. The first thread that enters a frame is the owner. The marks of the
+other threads do nothing. The scope of C++ (`MainSplitScope`) ends on each
+return path.
+
+Lines. One line prints at the end of a frame that ends one second of host
+time or more after the last line. The first frame only starts the second.
+
+```
+[mainsplit] frames=24 havok=24 steps=30 flips=24 wall_us=1002132 frame=1002100/625200 logic=204000/146900 havok=146400/115200 step=150000/131700 render=487400/302900 flip=31000/24 tid=348
+```
+
+The line above is an example of the format, not a measurement. `frames`,
+`havok`, `steps` and `flips` are the closes of each section in the second.
+`steps` divided by `havok` is the number of world steps per Havok entry of the
+frame. `wall_us` is the length of the second. `tid` is the owner thread.
+
+Cost. About 9 clock readings per frame at 1.25 ticks per frame: one reading
+of the monotonic clock and one of the CPU clock of the thread at each enter
+and each leave. Windows reads `QueryPerformanceCounter` and `GetThreadTimes`.
+Linux reads `clock_gettime` with `CLOCK_MONOTONIC` and
+`CLOCK_THREAD_CPUTIME_ID`, the calls of the vendor tree, and prints the kernel
+tid of the thread. The CPU time has the resolution of the host. Risk. The flip
+mark is in
+a unit of `vendor/ps3recomp`. `src/motorstorm/native_world.cmake` gives that
+unit the compile definition `MOTORSTORM_MAIN_SPLIT=1` and the include path of
+`src`. A build of the runtime without this project compiles the unit without
+the marks.
+
+Check: `python scripts/check_main_split.py`. The fixture of
+`scripts/fixtures/main_split_fixture.cpp` with
+`scripts/fixtures/main_split_fixture_flip.c` rides the frames of two seconds
+with a fake clock. The modes `off`, `off with 0` and `on` pass. `reject value
+2` and `reject empty value` print the message. The C file without
+`MOTORSTORM_MAIN_SPLIT` builds and counts no flip. The mutants `switch on by
+default`, `bad value accepted`, `line before one second`, `second not reset`,
+`line start not moved`, `render under the logic`, `step under the frame`,
+`havok under the logic only`, `frame keeps the sections open`, `closes not
+counted`, `section time not summed`, `enter of another thread counts`, `leave
+of another thread closes`, `leave closes nothing`, `line at a flip outside a
+frame`, `scope does not close`, `state per translation unit` and `switch not read`
+must fail a mode. Each mark removed from a hook of the fixture must
+fail the on mode. The call sites in the five files are `pending` or `applied`.
+The mutants of the call sites must fail the audit.
+
+Measured result: no ride has the line on this commit.
+
+### Parts of the render record (MS_RENDER_SPLIT)
+
+Problem (issue 333). The `render` section is the largest CPU part of the race
+frame on the Deck: 6.3 ms of the 17 ms of the main thread in ride 997, 8.1 ms
+in ride 40. The `[mainsplit]` line does not say how much of it is lifted guest
+code and how much is host code or a wait.
+
+Change. `MS_RENDER_SPLIT=1` prints one `[rendersplit]` line after each
+`[mainsplit]` line. The parts need `MS_MAIN_SPLIT=1`. Without it a hook of a
+part costs one load and one branch. An unset value or 0 switches the parts
+off. A value other than 0 or 1 prints
+`[rendersplit] MS_RENDER_SPLIT must be 0 or 1, got '<value>'; the parts are off`
+and switches them off. The launcher has no option: set the environment
+variable.
+
+Parts. A part is host code that runs inside the `render` section of the owner
+thread. The parts do not overlap: the time of a part inside another part
+belongs to the inner part. `guest` is the `render` section minus the five
+parts: lifted guest code and the PPU runtime. A part has the wall clock only.
+
+| Part | Guest code of the part | Hook of the host code |
+|---|---|---|
+| `shadow` | `ShadowMapModule::GenShadowMap` 0x00259880 and `RenderList::Render` 0x00778E08 through the bindings of the native shadow pass producer | `native_shadow_pass_scope` and `native_shadow_pass_list` in `src/motorstorm/shadow_pass.cpp` |
+| `bindauto` | `Technique::BindAutoParams` 0x007BC040 through its binding, in each mode of the module | `native_bind_auto` in `src/motorstorm/bind_auto.cpp` |
+| `wait` | the wait for a job marker, with its poll loop and its `cooperate` | `motorstorm_job_marker_wait` in `src/motorstorm/job_wait_adapter.cpp` |
+| `hle` | the HLE calls of the guest | `ps3_hle_call` in `vendor/ps3recomp/runtime/ppu/ppu_hle.cpp` |
+| `host` | the FIFO walker on the calling thread and the guest handlers that the pump delivers | `ppu_gcm_pump` and `cellGcm_with_fifo_boundary` in `vendor/ps3recomp/libs/video/cellGcmSys.c` |
+
+The hooks of `shadow` and `bindauto` exist only in a build with the options of
+`scripts/project.py build`: `--native-shadow-pass 1` and `--native-bind-auto`.
+The hook of `wait` is in a default build (`--native-job-wait`). A binding that
+is not in the build gives its part 0: that time stays in `guest`. The mode `off`
+of the two modules still passes through the hook, so a ride with the modes `off`
+measures the lifted code of the parts. A wait with no part stays in `guest`: the
+read of a CPU surface (`cpu_surface_request` in
+`vendor/ps3recomp/libs/video/rsx_cpu_surface.inc`). `RSX_CPU_SURFACE_PROFILE=1`
+prints one line per request of that read.
+
+Rule of the parts. A hook starts a part only when the main split is on, the
+`render` section is open, the thread is the owner and fewer than
+`MS_PART_DEPTH_MAX` (8) parts are open. Otherwise the token is 0 and the hook
+does nothing. A part that is still open ends with its `render` section. The
+C++ scope (`MainSplitPart`) ends on each return path. A unit of C uses the
+token: `main_split_part_enter` gives it and `main_split_part_leave` takes it.
+
+Lines. One line prints after each `[mainsplit]` line. `frames` is the closes
+of the `frame` section in the second. `render` is the `render` section of that
+second. The values are the sums of the second.
+
+```
+[mainsplit] frames=4 havok=0 steps=0 flips=0 wall_us=1097900 frame=2750/2270 logic=0/0 havok=0/0 step=0/0 render=2600/2200 flip=0/0 tid=1
+[rendersplit] frames=4 render=2600/2200 shadow=270,4 bindauto=120,3 wait=520,4 hle=150,5 host=70,2 guest=1470 tid=1
+```
+
+The lines above are the output of the fixture, not a measurement. `render` is
+the pair `wall_us/cpu_us` of the `render` section. A part and `guest` hold the
+wall time of the second. A part is followed by the number of its closes in the
+second. The microseconds of a field divided by `frames` give the time of a
+frame. The parts have no CPU time. Wall minus CPU of the `render` section is
+the time of the main thread off the CPU in the section, the parts included.
+
+Cost. One reading of the wall clock per hook that starts a part and one per
+close, and one thread check per hook that does not start a part. The hook of
+`bindauto` runs once per call of `Technique::BindAutoParams` (1000 to 3800
+calls in a race frame, 55 in a menu frame) and the hook of `hle` runs once per
+HLE call. A part reads no CPU clock. The first version read the CPU time of
+the thread two times per part. That cost changed the frame that the line
+measured (Measured result).
+
+Risk. The marks of `hle` and `host` are in units of `vendor/ps3recomp`.
+`src/motorstorm/native_world.cmake` gives `cellGcmSys.c` and `ppu_hle.cpp` the
+compile definition `MOTORSTORM_MAIN_SPLIT=1` and the include path of `src`. A
+build of the runtime without this project compiles the units without the marks.
+
+Check: `python scripts/check_render_split.py`. The fixtures
+`scripts/fixtures/render_split_fixture.cpp` (C++17) and
+`scripts/fixtures/render_split_fixture_c.c` (C11) ride the frames of the
+fixture of the main split with a fake clock and share one state object. The
+modes `off`, `off with 0` and `on` pass. `reject value 2` and `reject empty
+value` print the message. `main split off` prints no line. The 20 mutants of
+the header (the switch, the enter rules, the exclusive time, the close at the
+end of the render section, the line, the state per translation unit) must fail
+a mode or the link. The 2 text mutants (a reading of the CPU clock in the enter
+or in the leave of a part) must fail the audit. The 26 mutants of the call
+sites in the six files and the 3 mutants of the workflow step must fail the
+audit.
+
+Measured result (2026-12-18, Deck, build cand32, 19 rides with
+`MS_RENDER_SPLIT=1` and 950 race windows; the parts had the CPU clock then).
+One reading of the CPU clock of the thread costs about 22 us on the Deck. The
+regression of the frame time outside the `logic` section is 7.67 ms + 46.9 us x
+timed hooks of the frame (R2 0.997). The own time of `bindauto` is 22.07 us per
+call (R2 0.999). A race frame has 1000 to 3800 timed hooks. The race frame took
+128 to 180 ms (5 to 8 frames per second). Probe R on cand32 (bind-auto `off`,
+memory copy 0, no present limit) gave a race frame of 33.0 ms with
+`MS_MAIN_SPLIT=1` and `MS_RENDER_SPLIT=0` (ride R2) and 142.7 ms with
+`MS_RENDER_SPLIT=1` (ride R3): the parts cost 110 ms per frame there. The
+rides without the parts on the builds cand28 and cand31 took 29 to 31 ms. The
+menu frame took 20.4 ms against 16.7 ms. The tick plan of the slow frame ran 4
+to 6 steps per frame, so `logic` took 42 ms per frame against 14 ms. The mode
+`off` of `MS_NATIVE_BIND_AUTO` costs the same: the hook is in every mode. The
+parts with the wall clock only have no ride on this commit.
+
+## Physics fidelity test
+
+The reference. There is no PlayStation 3. The reference is the lifted game
+code itself under the console cadence: one 1/30 s tick per frame, 30 updates
+per second, every native replacement off. Two classes of defects exist. The
+Deck presents 25 frames per second with the plan 1,1,1,2, so the per-frame
+game logic and the ragdoll drive run outside that cadence. And a native
+replacement can change a physics result. This test measures both classes.
+
+`MS_TICK_PATTERN=<list>` (default off), for example `1` or `1,1,1,2`. With it
+`planFrame` takes the ticks of each frame from the list, cycling, and the
+wall time does not take part in the plan: `frameUs` is ticks x tickUs,
+`droppedUs` is 0, and `firstSeconds` and `tickSeconds` are one tick of the
+time rate. The simulation is then a function of the inputs and the pattern,
+not of the frame time. The switch needs `MS_FRAME_TICKS=1` and
+`MS_PHYSICS_HZ=30`. Another state stops with an error that names the switch.
+A 0 in the list and a value above 8 are refused. An empty value is the switch
+off. The first plan prints one line `[physics] pattern=1,1,1,2`. Source:
+`src/motorstorm/physics_clock.h`.
+The launcher sets the switch with `--tick-pattern 1` (an empty value removes
+the switch from the environment) and stops before the launch when
+`--physics-hz 30` or `--frame-ticks 1` is missing.
+
+`MS_FIDELITY_LOG=1` (default off). After each tick of the world step
+(`advanceWorld` and `advancePlannedWorld` of `src/motorstorm/vehicle_step_log.cpp`)
+the Havok wrapper prints the state of the tick with raw floats (`%.9g`), so
+that the compare is exact:
+
+- `[fid] k=<tick> h=<hash>`: the tick and FNV-1a 64 over the raw bytes of
+  the fields of the lines below, in their order.
+- `[fidv] k= id= px py pz qx qy qz qw vx vy vz wx wy wz`: one line for each
+  vehicle of the vehicle batch (each active slot of the vehicle system:
+  player and AI). The position is in m. The orientation is the quaternion of
+  the rotation matrix of the body. The linear velocity is in m/s and the
+  angular velocity in rad/s.
+- `[fidb] k= id= ch= b0 b1 b2 b3`: one line for each rider, a Character on a
+  vehicle of the batch. `b0` and `b1` are the mid bone and the end bone of
+  the first arm, `b2` and `b3` those of the second arm, in the pose, in m.
+  The Havok wrapper collects the riders when `Character::IKFixUp` (0x236920)
+  runs inside the world step. The word +0x310 of the Character is the EID of
+  its vehicle: the driver entry with that EID (`+0x78`) names the vehicle
+  (`+0x7C`). The lines are the same with `MS_ARM_TRACE` off and on.
+- `[fidc] k= px py pz dx dy dz`: the chase camera after its last update.
+  [INFERENCE] `px py pz` is the second spring of the camera (`+0x3D0`) and
+  `dx dy dz` goes from there to the look target (`+0x3C0`).
+
+`k` is 0 at the first tick after the `[dt5] countdown end` line: the frame
+wrapper (`src/motorstorm/frame_time.cpp`) sets the tick counter to 0 there
+and the Havok wrapper takes one count for each tick. With the pattern the
+countdown takes the time of the plan (section Frame time with whole ticks,
+Countdown), so [INFERENCE] GO has the same `k` in each ride. The lines come
+from one thread-local buffer: there is no heap allocation per tick. Source:
+`src/motorstorm/fidelity_log.h`. The launcher sets the switch with
+`--fidelity-log 1`.
+
+Compare. `python scripts/fid_compare.py RUN_A RUN_B
+[--align go|countdown|block] [--pos-m 0.001] [--speed-m 0.001] [--deg 0.01]
+[--dead-m 0.002 0.01] [--brief] [--json FILE]`. A run is a folder that holds
+`native.err`, or a file. The tool uses the last block of each log (the ticks
+after the last `[dt5] countdown end` marker) and aligns the two runs in one
+of three modes. `go`: `k` is 0 at GO, the first tick of the last block at
+which the median speed of the vehicles is above 0.2 m/s. `countdown`: `k` is
+0 at the countdown end before the race. `block`: `k` as logged. Per field
+group (vehicle position in m, vehicle speed in m/s, vehicle orientation in
+degrees, rider bones in m, camera in m) the tool prints the maximum and the
+mean absolute difference, the first `k` above the limit and the count of the
+equal ticks. The chaos report prints the largest difference over the 80
+ticks before GO, the difference over the 10 ticks before GO, the position
+difference of each vehicle at GO, the growth of the mean difference per tick
+(least squares of log10 over GO+3 to GO+30) and the first ticks at which the
+mean difference passes 0.01 m, 0.1 m and 1 m. Per run it prints one jitter
+summary line and one jitter table per dead band: the sign reversals of the
+second difference per 100 ticks for each vehicle position component and each
+rider bone component, in m. `python scripts/fid_compare.py --test` runs ten
+cases with authored logs.
+
+Matrix of the runs on the Deck:
+
+| run | switches | result read |
+|---|---|---|
+| T0 determinism | `MS_TICK_PATTERN=1`, `PAD_SCRIPT_CLOCK=plan`, `MS_RNG_PIN_AT_COUNTDOWN=1`, two rides, same exe and the same pad script | the two logs are equal tick by tick (section Input clock by the plan) |
+| T1 cadence | `MS_TICK_PATTERN=1` against `1,1,1,2`, and against the measured plan (switch off) | the deviation per tick and the jitter tables |
+| T2 native replacements | `MS_TICK_PATTERN=1`, each switch on against off: `MS_NATIVE_VEHICLE_UPDATE`, `MS_NATIVE_VISIBILITY_BATCH`, `MS_NATIVE_PARTICLE_KERNEL`, `MS_ARM_RAGDOLL_DT_PLAN` | bit-identical for a module that must not change physics |
+
+Check: `python scripts/check_frame_time.py` runs `scripts/fixtures/physics_pattern.cpp`
+with `physics_clock.h` and `scripts/fixtures/fidelity_log.cpp` with
+`fidelity_log.h`, then one text mutant of a header at a time. The pattern
+fixture covers the list `1`, the list `1,1,1,2`, the wall time that does not
+take part, the plan of the switch off against the wall-time planner, a 0, a
+value above 8, the switch without the clock, and the one pattern line.
+`python scripts/check_vehicle_step_log.py` runs the Havok wrapper with the
+pattern `1` and the fidelity log (case `fidelity log`): the frames 2, 3 and
+4 run one tick each, with the tick numbers 7, 8 and 9, and the lines hold
+the two vehicles with a body. The cases `fidelity riders in the step` and
+`fidelity riders, arm trace` run `IKFixUp` inside each world step, with
+`MS_ARM_TRACE` off and on: each tick prints the rider of the car and the
+rider of the bike, and a rider whose vehicle is not in the batch prints no
+line.
+
+### Input clock by the plan and seed pin at the countdown start
+
+Two rides with one profile do not give equal logs for three reasons. The
+menu driver sends its presses at wall-clock times (`scripts/menu_replay.py`
+and `scripts/race_restart.py` use `time.monotonic()`), so the race starts at
+a different tick of each ride. `PAD_SCRIPT` fires its events at wall-clock
+seconds from the first pad poll (`GetTickCount64()` in
+`vendor/ps3recomp/libs/input/cellPad.c`). And `main` seeds the random
+generator of Evolution once (`ppu_recomp.cpp_000.cpp` lines 3895 to 3900:
+`GetHiResTime_Ticks` 0x0067319C, then `evo::math::SeedRandomNumberGenerator`
+0x0067A8BC), so the generator starts a race with the state after the draws
+of the menu and of the races before.
+
+`PAD_SCRIPT_CLOCK=plan` (default `wall`) puts `PAD_SCRIPT` on the clock of
+the plan. With `wall` the script is unchanged: `<sec>:<mask>,...` at
+wall-clock seconds from the first poll. With `plan` each event is
+`@<field>=<n>[,r=<race>]:<mask>[:<hold>]` and fires on the first pad poll at
+or after the tick `n` of its field:
+
+- `k=<n>`: tick `n` of the race block, the `k` of the `[fid]` line. The
+  clock reads `k` after the tick with that number ran. `k=0` fires in the
+  frame of GO, also before the first tick of the race.
+- `c=<n>`: tick `n` of the countdown. The clock reads 1 after the first tick
+  of the countdown ran.
+- `f=<n>`: frame `n` of the plan, counted from the first frame that the
+  frame wrapper plans. Use it in the menu. The receipt of `PAD_FILE` prints
+  the frame of its poll.
+- `r=<race>`: only in race `<race>`. The count starts at 1 with the first
+  countdown of the process. An event without `r` fires in each race.
+- `<hold>`: the number of ticks of the same field that the button stays
+  pressed. The default is 1. The hold ends when the field has no value: at
+  the countdown end for `c`, at the countdown start for `k`.
+
+The clock is on only with `MS_FRAME_TIME=1`, `MS_PHYSICS_HZ=30` with
+`MS_FRAME_TICKS=1`, and `MS_FIDELITY_LOG=1`: the frame wrapper must plan
+its frames, and `k` is the counter of the `[fid]` lines. The launcher sets
+these with `--physics-hz 30 --frame-ticks 1 --fidelity-log 1`. The clock is
+on from the first planned frame of the process, with a `MS_TICK_PATTERN`
+and with the measured plan. Without them the pad prints one line
+`[cellPad] PAD_SCRIPT plan: the plan clock is off; no event fires` and
+`PAD_FILE` stays available. The pad reads the clock through one hook,
+`motorstorm_plan_clock()` in
+`vendor/ps3recomp/include/ps3emu/plan_clock.h`. `src/motorstorm/frame_time.cpp`
+provides the hook. The default of the runtime
+(`vendor/ps3recomp/libs/input/plan_clock_weak.c`) returns -1. The lines of
+the pad are `[cellPad] PAD_SCRIPT plan: <n> event(s)` and
+`[cellPad] PAD_SCRIPT plan k=30 race=1 press 0x0200`. A malformed event
+prints `[cellPad] PAD_SCRIPT plan: event <n> is malformed; PAD_SCRIPT is
+off`. These events are malformed: a field that is not `k`, `c`, `f` or `r`,
+two time fields, a value below 0 for `k` or below 1 for `c`, `f` and `r`, a
+mask of 0, a hold below 1, and a character after an event. The launcher
+sets the three switches with `--pad-script "<events>"`,
+`--pad-script-clock plan` and `--rng-pin-at-countdown 1`, and records them.
+
+Pattern and measured plan. With `MS_TICK_PATTERN=1` each frame plans one
+tick, so each event fires at the same tick in each ride of one build: the
+events are wall-deterministic. With a list that has a frame of two ticks or
+more, and with the measured plan (no pattern), the pad can poll after the
+counter has stepped over the value of an event. The event then fires at
+that poll, one or more ticks after its value. With a pattern that step is
+the same in each ride. With the measured plan the plan takes the frame time
+of the host, so the step can differ between two rides. There `@c` and `@k`
+count the ticks from the countdown start and from GO, so they fire after a
+fixed number of ticks, within that step. `@f` counts the frames of the
+process, and that count follows the frame pacing of the host: `@f` is not
+repeatable between rides.
+
+`MS_RNG_PIN_AT_COUNTDOWN=1` (default 0). At each countdown start (the state
+of `GAMEFLOWMANAGER` goes from Load to Countdown, section Frame time with
+whole ticks, Countdown) the frame wrapper calls the lifted
+`evo::math::SeedRandomNumberGenerator` (0x0067A8BC,
+`ppu_recomp.cpp_003.cpp` line 77010) with the seed of `PS3_TIMEBASE_PIN=1`.
+The time base pin holds the time at 79800000 ticks (`LV2_TIMEBASE_PIN_BASE`
+in `vendor/ps3recomp/runtime/syscalls/sys_timer.c`) until the first guest
+frame, so `main` passes the low word 79800000 and the high word 0. The
+wrapper passes the words in r3 and r4 with the TOC of the game in r2, and
+puts r2, r3, r4 and r9 back after the call. The line
+`[dt5] rng pin race=<n> seed=0000000004C1A6C0` shows each call.
+
+State that a race takes from the wall time and from the race before. The
+generator is one part. The compare of two rides with one profile
+(`PS3_TIMEBASE_PIN=1`, `MS_TICK_PATTERN=1`, Deck, 2026-12-17 19:25 and 19:27
+UTC) shows these other parts:
+
+- The 15 vehicles are bit-identical at the placement on the grid and for the
+  first 150 ticks after it.
+- The countdown starts 152 ticks after the placement in one ride and 401
+  ticks after it in the other, because the load takes the wall time. At the
+  first tick of the countdown the vehicles differ: position up to 6.1e-5 m,
+  quaternion up to 1.0e-2 (AI vehicles 00F0C101 and 00F0C105), speed up to
+  2.1e-3 m/s. The differences at GO are the same.
+- The arm bones of some AI riders differ from the third tick after the
+  placement (0.02 m to 0.03 m, 0.1 m after 150 ticks). The camera line
+  differs at each tick. [INFERENCE] An animation and the camera run on the
+  wall time or on the frame count.
+- The restart places the vehicles two ticks before the countdown start. The
+  pin is after the placement.
+
+So the pin gives the same draws to each race. [INFERENCE] Equal `[fid]` lines
+for 600 ticks need also a countdown start at the same tick after the
+placement. The gate of two rides is
+`python scripts/fid_compare.py RUN_A RUN_B --align block`.
+
+The pause menu stops the plan: the main timer is paused and the fields `f`
+and `k` stop there. So no event of the plan can time Continue and Restart
+after a pause. The driver keeps these two presses behind their screens. Set
+`race_restart.pause_by_script` to `true` in the profile when the pad script
+presses START (`@k=<n>:0x0008`). Then `scripts/race_restart.py` does not
+press START. It waits for the Continue screen, then sends Continue and
+Restart through `PAD_FILE`.
+
+Limits. The section above shows that two rides do not give equal `[fid]`
+lines with these two switches alone. The load between the grid placement and
+the countdown start takes the wall time, so the countdown starts 152 ticks
+after the placement in one ride and 401 ticks after it in the other. [INFERENCE]
+The vehicles settle on the grid during that phase, so the lean at the first
+countdown tick differs (quaternion up to 1.0e-2). The arm bones of some AI
+riders and the camera differ from the third tick after the placement and
+carry the difference through the countdown. The `f` values of the menu
+presses differ from ride to ride until a calibration ride prints them: the
+frames of the menu are wall-clock frames. So the first ride with plan-timed
+input is a calibration ride ([OPERATIONS.md](OPERATIONS.md), section Race
+input on the clock of the plan).
+
+Check: `python scripts/check_plan_input.py` builds the real `cellPad.c` with
+`scripts/fixtures/plan_pad_harness.c` and a fake plan clock. The eleven modes
+cover the script text, the fire tick, the race filter, the end of a hold,
+the counters of the measured plan (a frame without a tick holds `c`, the
+frame of GO counts one tick), the clock that is off and the clock that
+comes late, the receipt of
+`PAD_FILE` with the clock, a wrong value of the switch, and the wall clock
+with and without `PAD_SCRIPT_CLOCK`. Fifteen malformed scripts must print
+the malformed line. The text audits cover the header and the default of the
+hook, the hook and the seed pin in `src/motorstorm/frame_time.cpp`, the
+launcher, the receipts of `scripts/native_pad.py`, and the seed against
+`sys_timer.c`. With `--generated DIR` the script also compares the lifted
+body of the seeder and the call in `main`. `python scripts/check_frame_time.py`
+runs the hook of `src/motorstorm/frame_time.cpp` in its fixture with the
+pattern, with the measured plan (frames of 70000 us and 25000 us), without
+the log, without the wrappers and with `MS_FRAME_TICKS=0`: the clock is on
+from the first planned frame in the first two arms and is off in the other
+three.
+
+### Load hold of the intro (MS_LOAD_HOLD_TICKS, MS_LOAD_HOLD_UNTIL)
+
+The wait between the grid placement and the countdown is `GAME_MODE_INTRO`,
+state 9 of `GAMEFLOWMANAGER`. It is not `INIT_COUNTDOWN` (state 12).
+`GAMEFLOWMANAGER::onMsgUpdate` (0x390BD4) runs one state step per call. INTRO
+stays while `CameraSystem::CurrentCameraIsAtEndOfPath()` (0x1ECB98) returns
+0 and the skip byte at GAMEFLOWMANAGER + 0xAE is 0 (0x392028 to 0x39203C).
+The exit (0x392044 to 0x392074) writes 1 to the byte at + 0x6C, 10 to the
+state word at + 0x68, 0 to the skip byte and 1 to the byte at CameraSystem
++ 0x900. `INIT_COUNTDOWN` lasts one call. It leaves when the byte at
+GlobalVars + 0x209 is 0 (0x391E0C). `MotorStorm::Update` (0x4EBD84) writes
+that 0 once per process, ten updates after `MotorStorm::Finalise`
+(0x4EB698). No write of that byte ends a load. [INFERENCE] The path of the
+intro camera takes the time of the host: the two rides of the section above
+start the countdown 152 and 401 ticks after the placement, and INTRO ends
+two calls before the countdown.
+
+`MS_LOAD_HOLD_TICKS=<n>` (default off) holds the end of INTRO in the host.
+The wrapper of `onMsgUpdate` (`motorstorm_countdown_time` in
+`src/motorstorm/frame_time.cpp`) reads the four values before each call. A
+call that leaves INTRO puts them back when the plan tick is before the
+release tick. base is the plan tick of the call that enters INTRO (the
+store of 9 at 0x391704). The plan tick is the counter of the `[fid]` lines
+(`MS_FIDELITY_LOG=1`), so the hold needs that log. The guest writes the four
+values again at its next call, so the hold loses no write: the exit that
+stays is an exit of the guest. `src/motorstorm/load_hold.h` holds the rule.
+The release tick has two forms:
+
+- `MS_LOAD_HOLD_TICKS=<n>`: base + n. The form makes the length of INTRO
+  equal in two rides.
+- `MS_LOAD_HOLD_UNTIL=<tick>` (default off): the plan tick `<tick>`. The form
+  does not depend on the entry into INTRO.
+- With both switches: the larger of base + n and `<tick>`.
+
+When the guest leaves INTRO at the release tick or later, nothing is
+delayed. An unset switch and 0 are off: the wrapper does not read. Each end
+of INTRO prints one line to stderr:
+
+```
+[loadhold] signal_tick=20 release_tick=40 held_ticks=20 state=10 until=0 entry_tick=10
+```
+
+`signal_tick` is the plan tick of the first exit of the guest.
+`release_tick` is the tick of the exit that stays. `held_ticks` is their
+difference. `state` is the state after that call. `until` is the value of
+`MS_LOAD_HOLD_UNTIL`. `entry_tick` is the base. `POST_INTRO`,
+`INIT_COUNTDOWN` and `COUNTDOWN_321` follow in the next three calls.
+
+A restart of the race goes from `PRE_INTRO` to `POST_INTRO` without INTRO
+(the mode lines of `native.log` after `GAME_MODE_PRE_RESTART_RACE`), so the
+switches do nothing there. The restart places the vehicles two ticks before
+the countdown start.
+
+The hold runs with and without `MS_FRAME_TIME`. The launcher sets the
+switches with `--load-hold-ticks <n>` and `--load-hold-until <tick>`. Each
+value must be 0 or more. A value of 1 or more requires `--fidelity-log 1`
+and a matching `--frame-time` build, as for `--rng-pin-at-countdown 1`. The
+launcher records each switch in the environment of the run.
+
+Equal rides. Plan ticks run during INTRO (cand32 ride: `ticks=90` at the
+countdown start; the two rides above: 563 and 814), so the vehicles settle
+for a number of ticks that differs between two rides. `base + n` keeps the
+length of INTRO equal. It does not keep the number of ticks since the
+spawn of the vehicles equal, when the entry into INTRO is at a different
+plan tick in the two rides. The absolute form makes two rides equal when the
+spawn of the vehicles is at a fixed plan tick. [INFERENCE] A pad script on
+the plan clock (`PAD_SCRIPT_CLOCK=plan`) puts the input that starts the race
+at a fixed tick of the plan. So use the absolute form for two rides with a
+plan-timed pad script. Take `<tick>` above the largest `signal_tick` of the
+rides, so that each ride is held.
+
+Limits. [INFERENCE] The audio of the load end and the camera cut follow the
+time of the host. They can still differ between two rides. No ride with a
+switch ran at the time of this section.
+
+Check: `python scripts/check_load_hold.py` builds
+`scripts/fixtures/load_hold_harness.cpp` with `src/motorstorm/load_hold.h`
+on a fake guest memory. The sixteen modes cover both switches off, the value
+0 of each switch, an exit before base + n, an exit at base + n, an exit after
+base + n, a second race with INTRO and a plan tick that starts again, a
+restart without INTRO, the skip byte, an entry that the wrapper did not see,
+an exit outside the wrapper, the absolute form alone, the absolute form with
+a later exit of the guest, both switches with the later form, and the text of
+the switches. A bad value of a switch stops the harness with its message.
+Each mutant of the header must fail a mode or the build. The text audits
+cover the wiring in `src/motorstorm/frame_time.cpp`,
+the launcher, the step `Load hold ticks (MS_LOAD_HOLD_TICKS)` of the two jobs
+of `source-audit.yml` after `Input by the plan clock (PAD_SCRIPT_CLOCK)`,
+the adjacency in `scripts/check_update_per_tick.py`, this section and the
+switch page. `--generated DIR` also compares the lifted code of the exit of
+INTRO, of the entry into INTRO, of `INIT_COUNTDOWN` and of the writers of
+the byte at GlobalVars + 0x209. `--old-tree DIR` runs the text audits on the
+files of another tree. The text of `959a6363` has no `MS_LOAD_HOLD_UNTIL`
+and the text of `71d736f2` has no switch, so those runs exit with 1.

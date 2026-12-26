@@ -1931,6 +1931,82 @@ int spu_taskset_wait_signal(uint32_t taskset_ea, uint32_t taskId)
     return 0;
 }
 
+/* ---- SPU_TASK_FINGERPRINT_MEMO: the fingerprint of the task image --------------- */
+/* The task dispatch of cellSpursCreateTask hashes the whole task image for each create. One
+ * create of the Havok step hashes 124150 bytes on a PPU worker (docs/research/HAVOK_STEP.md,
+ * section 3.1). With SPU_TASK_FINGERPRINT_MEMO=1 an unchanged image reuses its hash after an
+ * exact byte comparison; the other callers of the fingerprint keep the full hash. Each calling
+ * thread prints one line per second of its creates:
+ * [task-fp-memo] thread= calls= hits= misses= bytes= hit_p50_us= hit_p90_us= miss_p50_us= miss_p90_us=
+ * A time is the time of the create in its class, as the upper bound of its bin. */
+static unsigned long long memo_now_us(void) {
+#ifdef _WIN32
+    LARGE_INTEGER t, f;
+    QueryPerformanceCounter(&t); QueryPerformanceFrequency(&f);
+    return (unsigned long long)(t.QuadPart / f.QuadPart) * 1000000ULL +
+           (unsigned long long)(t.QuadPart % f.QuadPart) * 1000000ULL / (unsigned long long)f.QuadPart;
+#else
+    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (unsigned long long)ts.tv_sec * 1000000ULL + (unsigned long long)ts.tv_nsec / 1000ULL;
+#endif
+}
+static const unsigned memo_bins[] = { 5, 10, 20, 50, 100, 200, 500, 1000, 5000 };
+#define MEMO_BIN_COUNT ((int)(sizeof(memo_bins) / sizeof(memo_bins[0])) + 1)
+typedef struct {
+    unsigned long long calls, hits, misses, bytes, line_us;
+    unsigned long long hit_bins[MEMO_BIN_COUNT], miss_bins[MEMO_BIN_COUNT];
+} task_memo_counters;
+static SPU_FP_THREAD_LOCAL task_memo_counters s_task_memo;
+static void memo_bin_add(unsigned long long* bins, unsigned long long us) {
+    int i = 0;
+    while (i + 1 < MEMO_BIN_COUNT && us >= memo_bins[i]) i++;
+    bins[i]++;
+}
+static unsigned memo_bound(const unsigned long long* bins, unsigned percent) {
+    unsigned long long total = 0, seen = 0;
+    int i;
+    for (i = 0; i < MEMO_BIN_COUNT; i++) total += bins[i];
+    if (!total) return 0;
+    for (i = 0; i < MEMO_BIN_COUNT; i++) {
+        seen += bins[i];
+        if (seen * 100 >= total * percent) return i + 1 < MEMO_BIN_COUNT ? memo_bins[i] : 10000;
+    }
+    return 0;
+}
+/* One create of the thread: its class, its time, and the line of a closed second. */
+static void memo_count(int hit, unsigned long long spent_us, size_t n) {
+    task_memo_counters* m = &s_task_memo;
+    const unsigned long long now = memo_now_us();
+    m->calls++; m->bytes += (unsigned long long)n;
+    memo_bin_add(hit ? m->hit_bins : m->miss_bins, spent_us);
+    if (hit) m->hits++; else m->misses++;
+    if (!m->line_us) { m->line_us = now; return; }
+    if (now - m->line_us < 1000000ULL) return;
+    m->line_us = now;
+#ifdef _WIN32
+    { const unsigned long thread_id = (unsigned long)GetCurrentThreadId();
+#else
+    { const unsigned long thread_id = (unsigned long)(uintptr_t)pthread_self();
+#endif
+      fprintf(stderr, "[task-fp-memo] thread=%lu calls=%llu hits=%llu misses=%llu bytes=%llu "
+              "hit_p50_us=%u hit_p90_us=%u miss_p50_us=%u miss_p90_us=%u\n", thread_id,
+              (unsigned long long)m->calls, (unsigned long long)m->hits, (unsigned long long)m->misses,
+              (unsigned long long)m->bytes, memo_bound(m->hit_bins, 50), memo_bound(m->hit_bins, 90),
+              memo_bound(m->miss_bins, 50), memo_bound(m->miss_bins, 90)); }
+    memset(m, 0, sizeof(*m)); m->line_us = now;
+}
+uint64_t spu_workload_fingerprint_task(const void* data, size_t n)
+{
+    if (!spu_fp_task_memo_on()) return spu_workload_fingerprint(data, n);
+    spu_fp_cache* c = spu_fp_thread_get();
+    const uint64_t hits = c ? c->hits : 0;
+    const unsigned long long start = memo_now_us();
+    const uint64_t hash = spu_fp_cached_on(data, n, spu_workload_fingerprint_raw);
+    c = spu_fp_thread_get();
+    memo_count(c && c->hits != hits, memo_now_us() - start, n);
+    return hash;
+}
+
 int spu_workload_dispatch_owned(const uint8_t* image, uint32_t image_size,
     uint32_t args_ea, const uint32_t* task_arg, const spu_task_owner* owner)
 {
@@ -1938,7 +2014,7 @@ int spu_workload_dispatch_owned(const uint8_t* image, uint32_t image_size,
     uint32_t taskset_ea = owner ? owner->taskset_ea : 0, taskid = owner ? owner->taskid : 0;
     if (!image || image_size == 0) return 0;
 
-    uint64_t fp = spu_workload_fingerprint(image, image_size);
+    uint64_t fp = spu_workload_fingerprint_task(image, image_size);
     spu_lifted_entry_fn fn = NULL;
     int image_id = 0;
     for (unsigned i = 0; i < s_registry_count; i++)

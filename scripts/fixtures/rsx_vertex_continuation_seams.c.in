@@ -61,6 +61,8 @@ static u32 current_rt_off(u32* width,u32* height,u32* mrt) {
 }
 static void cpu_surface_capture(D3D12DrawRecord* dr) { (void)dr; }
 static void vp_record_cb(u32 index,int vs,D3D12DrawRecord* dr) { (void)index;(void)vs;(void)dr; }
+static void vp_record_cb_reuse(u32 index,D3D12DrawRecord* dr) { dr->cb_slot = index; vp_record_cb(index,0,dr); }
+static int vp_draw_merge(D3D12DrawRecord* dr, u32 first, u32 count, int indexed, u32 primitive) { (void)dr;(void)first;(void)count;(void)indexed;(void)primitive; return 0; }
 static int vp_raw_on(void) { return 0; }
 static const void* upload_strip_vp_raw(const rsx_state* s, u32 f, u32 c, u32 p, u32 slot)
 { (void)s; (void)f; (void)c; (void)p; (void)slot; return NULL; }

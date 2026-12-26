@@ -173,10 +173,15 @@ static void unexpected(const char* what)
 static const char* wait_begin_kind;
 void ps3_spu_job_complete_pending(void) {}
 void ppu_thread_wait_begin(ppu_context* c, const char* kind, uint64_t a, uint64_t b) { (void)c; (void)a; (void)b; wait_begin_kind = kind; }
+/* The wait of sys_semaphore.c calls this pair; a Linux link keeps every function of the object. */
+void ppu_thread_wait_end(ppu_context* c) { (void)c; }
 void lbp_breadcrumb_dump(const char* tag) { (void)tag; unexpected("lbp_breadcrumb_dump"); }
 void ppu_log_host_chain(const char* tag) { (void)tag; unexpected("ppu_log_host_chain"); }
 int64_t lv2_usec_deadline(uint64_t usec) { (void)usec; unexpected("lv2_usec_deadline"); abort(); }
 int lv2_deadline_passed(int64_t deadline) { (void)deadline; unexpected("lv2_deadline_passed"); abort(); }
+/* The thread names of SEMAPHORE_WAIT_TRACE: the switch is off here. */
+int ppu_prof_snapshot(int idx, unsigned* tid, unsigned* cia, const char** name)
+{ (void)idx; (void)tid; (void)cia; (void)name; unexpected("ppu_prof_snapshot"); abort(); }
 
 /* ---- Link-only boundaries of the SPU runtime outside this fixture. Fail if
  * any is reached. The fixture runs its own contexts: no LV2 SPU thread, no

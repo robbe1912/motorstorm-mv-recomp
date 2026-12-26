@@ -20,6 +20,7 @@
 #include "../../runtime/platform/win32_compat.h"   /* GetTickCount64 on POSIX */
 #include "../../runtime/ppu/ppu_memory.h"   /* GUEST_PTR, vm_write*: guest EA -> host */
 #include "ps3emu/loadtime_trace.h"   /* #11 load-stage timing (observer) */
+#include "ps3emu/plan_clock.h"   /* PAD_SCRIPT_CLOCK=plan: the clock of the plan */
 
 /* ---------------------------------------------------------------------------
  * Backend selection
@@ -553,6 +554,81 @@ void cellPad_poll(void)
  * were fixed.) These used to be redeclared here with a 64-bit address
  * parameter, which conflicts with the header now that it is included. */
 
+/* PAD_SCRIPT_CLOCK: the clock of the events of PAD_SCRIPT. wall, or unset:
+ * seconds of the host clock since the first poll. plan: the counters of the
+ * physics plan (the block in cellPadGetData). Another value turns PAD_SCRIPT
+ * off, with one line. */
+static int pad_script_clock(void)
+{
+    static int state = -1;
+    if (state < 0) {
+        const char* e = getenv("PAD_SCRIPT_CLOCK");
+        state = 0;
+        if (e && *e && strcmp(e, "wall") != 0) {
+            if (!strcmp(e, "plan")) state = 1;
+            else {
+                printf("[cellPad] PAD_SCRIPT_CLOCK=%s is not wall or plan; PAD_SCRIPT is off\n", e);
+                fflush(stdout);
+                state = 2;
+            }
+        }
+    }
+    return state;
+}
+
+/* One event of PAD_SCRIPT with PAD_SCRIPT_CLOCK=plan. */
+struct pad_plan_event {
+    int field;          /* 'k': tick of the race; 'c': tick of the countdown;
+                         * 'f': frame of the plan */
+    long long at;       /* the value of the counter at which the event fires */
+    long long hold;     /* in ticks of the field: the press ends at at + hold */
+    long long race;     /* 0: any race; 1, 2, ...: that race */
+    unsigned mask;      /* (DIGITAL2 << 8) | DIGITAL1, as PAD_FILE */
+};
+
+/* Parses one event at *p, behind the '@':
+ * <field>=<value>[,<field>=<value>]:<mask>[:<hold>]. Returns 0 and leaves *p
+ * behind the event. Returns -1 on a malformed event. */
+static int pad_plan_parse(const char** p, struct pad_plan_event* e)
+{
+    const char* q = *p;
+    char* end;
+    e->field = 0; e->at = 0; e->hold = 1; e->race = 0; e->mask = 0;
+    for (;;) {
+        const char field = *q++;
+        long long value;
+        if (*q++ != '=') return -1;
+        value = strtoll(q, &end, 10);
+        if (end == q) return -1;
+        q = end;
+        if (field == 'r') {
+            if (value < 1) return -1;
+            e->race = value;
+        } else {
+            /* k counts from 0 (GO); c and f count from 1. One time field. */
+            if ((field != 'k' && field != 'c' && field != 'f') || e->field) return -1;
+            if (value < (field == 'k' ? 0 : 1)) return -1;
+            e->field = field; e->at = value;
+        }
+        if (*q == ',') { q++; continue; }
+        break;
+    }
+    if (!e->field || *q++ != ':') return -1;
+    e->mask = (unsigned)strtoul(q, &end, 0);
+    if (end == q || !e->mask) return -1;
+    q = end;
+    if (*q == ':') {
+        q++;
+        e->hold = strtoll(q, &end, 10);
+        if (end == q || e->hold < 1) return -1;
+        q = end;
+    }
+    /* The event ends at the end of the script or at a separator. */
+    if (*q && *q != ',' && *q != ' ') return -1;
+    *p = q;
+    return 0;
+}
+
 s32 cellPadGetData(u32 port_no, CellPadData* data_guest)
 {
     { static int _once = 0;
@@ -661,7 +737,8 @@ skip_inject: ;
       } }
 
     /* PAD_SCRIPT="<sec>:<mask>,<sec>:<mask>,..." -- press a NAMED button at a
-     * given wall-clock second, each held ~250 ms. PAD_AUTOPRESS only pulses
+     * given wall-clock second, each held ~250 ms. PAD_SCRIPT_CLOCK=wall, the
+     * default. PAD_SCRIPT_CLOCK=plan is the block after this one. PAD_AUTOPRESS only pulses
      * CROSS and START, which is enough to clear a "press start" screen but not
      * to navigate a menu: You Don't Know Jack needs DOWN to move off its name
      * field before CROSS means anything. Masks are CELL_PAD_CTRL_* packed as
@@ -673,7 +750,7 @@ skip_inject: ;
       static unsigned long long t0 = 0;   /* not ULONGLONG: this builds on POSIX too */
       if (s_sc < 0) {
           s_sc = 0;
-          const char* e = getenv("PAD_SCRIPT");
+          const char* e = pad_script_clock() == 0 ? getenv("PAD_SCRIPT") : NULL;
           if (e && *e) {
               s_sc = 1; t0 = GetTickCount64();
               const char* p = e;
@@ -709,6 +786,90 @@ skip_inject: ;
           }
       } }
 
+    /* PAD_SCRIPT_CLOCK=plan: the events of PAD_SCRIPT hold a counter of the
+     * physics plan, not a second of the host clock. With MS_TICK_PATTERN the
+     * plan does not read the wall time, so the game gets an input at the same
+     * tick in each ride of one build, whatever the wall time of its load
+     * screens. Without a pattern the plan takes the measured frame time. The
+     * clock is on from the first planned frame there too, but its counters
+     * follow the frame pacing of the host: a frame without a tick holds them,
+     * a frame with two ticks moves them by two, so a poll can step over the
+     * value of an event. The counters come from the host through
+     * motorstorm_plan_clock (ps3emu/plan_clock.h).
+     *
+     *   PAD_SCRIPT="@f=402:0x4000,@c=85:0x0200:6,@k=30:0x0200:600,@r=1,k=650:0x0008"
+     *
+     * Each event is @<field>=<value>[,<field>=<value>]:<mask>[:<hold>]. One
+     * field gives the time. k is the tick of the race: 0 at GO, the k of the
+     * [fid] lines. c is the tick of the countdown: 1 is the first tick after
+     * the countdown start. f is the frame of the plan since the first planned
+     * frame, for the menu before the first race. The field r selects the race:
+     * 1 is the first race, 2 the race after the first restart. An event
+     * without r fires in the first race whose counter reaches its time. The
+     * mask is as PAD_FILE. The hold is in ticks of the field (frames for f),
+     * 1 without the field.
+     *
+     * The event fires on the first poll at or after its time and holds until
+     * the first later poll at or after time + hold. Each event fires once. The
+     * countdown of the next race ends the hold of a k event. Without the plan
+     * clock no event fires, and the pad prints one line. A malformed event
+     * turns the script off, with one line. */
+    { static int s_pc = -1;
+      static struct pad_plan_event pe[32]; static int n_pe = 0;
+      if (s_pc < 0) {
+          s_pc = 0;
+          if (pad_script_clock() == 1) {
+              const char* e = getenv("PAD_SCRIPT");
+              const char* p = e ? e : "";
+              s_pc = 1;
+              while (*p && n_pe < 32) {
+                  if (*p++ != '@' || pad_plan_parse(&p, &pe[n_pe]) != 0) {
+                      printf("[cellPad] PAD_SCRIPT plan: event %d is malformed; PAD_SCRIPT is off\n",
+                             n_pe + 1);
+                      fflush(stdout);
+                      s_pc = 0; n_pe = 0; break;
+                  }
+                  n_pe++;
+                  while (*p == ',' || *p == ' ') p++;
+              }
+              if (s_pc) {
+                  printf("[cellPad] PAD_SCRIPT plan: %d event(s)\n", n_pe);
+                  fflush(stdout);
+              }
+          }
+      }
+      if (s_pc && port_no == 0) {
+          static struct plan_clock state;
+          static int fired[32], held[32], since[32], said_off = 0;
+          if (motorstorm_plan_clock(&state) != 0) {
+              if (!said_off++)
+                  printf("[cellPad] PAD_SCRIPT plan: the plan clock is off; no event fires "
+                         "(MS_FRAME_TIME=1, MS_PHYSICS_HZ=30 with MS_FRAME_TICKS=1, MS_FIDELITY_LOG=1)\n");
+          } else {
+              for (int i = 0; i < n_pe; i++) {
+                  const struct pad_plan_event* e = &pe[i];
+                  if (e->field != 'f' && (!state.race || (e->race && state.race != e->race))) continue;
+                  long long now = e->field == 'k' ? state.race_tick
+                                : e->field == 'c' ? state.countdown_tick : state.frame;
+                  if (now < 0) { held[i] = 0; continue; }   /* the countdown ends a hold */
+                  if (!fired[i]) {
+                      if (now < e->at) continue;
+                      fired[i] = 1; held[i] = 1; since[i] = 0;
+                      printf("[cellPad] PAD_SCRIPT plan %c=%lld race=%lld press 0x%04X\n",
+                             e->field, now, state.race, e->mask);
+                      fflush(stdout);
+                  }
+                  /* Latch, do not window: a poll that comes after the whole
+                   * hold still sees the press once, as with the wall clock. */
+                  if (held[i] && since[i]++ > 0 && now >= e->at + e->hold) held[i] = 0;
+                  if (held[i]) {
+                      data->button[CELL_PAD_BTN_OFFSET_DIGITAL1] |= (u16)(e->mask & 0xFF);
+                      data->button[CELL_PAD_BTN_OFFSET_DIGITAL2] |= (u16)((e->mask >> 8) & 0xFF);
+                  }
+              }
+          }
+      } }
+
     /* PAD_FILE=<path> -- closed-loop input. Each poll, if the file holds a
      * button mask (same encoding as PAD_SCRIPT), press it for a fixed number
      * of polls and empty the file. A driver outside the process can then look
@@ -737,7 +898,13 @@ skip_inject: ;
                       int n = (int)strtol(rest, 0, 0);
                       if (m) { held_mask = m; held_n = n > 0 ? n : 40;
                                rsx_capture_pad_notify(m);
-                               printf("[cellPad] PAD_FILE press 0x%04X\n", m); fflush(stdout);
+                               struct plan_clock pc;
+                               if (motorstorm_plan_clock(&pc) == 0)
+                                   printf("[cellPad] PAD_FILE press 0x%04X plan f=%lld r=%lld k=%lld c=%lld\n",
+                                          m, pc.frame, pc.race, pc.race_tick, pc.countdown_tick);
+                               else
+                                   printf("[cellPad] PAD_FILE press 0x%04X\n", m);
+                               fflush(stdout);
                                if (loadtime_on()) { char d[64];
                                    snprintf(d, sizeof d, "mask=0x%04X polls=%d", m, held_n);
                                    loadtime_event("pad_press", d); } }

@@ -151,6 +151,11 @@ u64 rsx_fp_structural_hash(const u8* ucode, u32 max_bytes, u64 seed);
  * the hash is 0. */
 u64 rsx_fp_structural_hash_sized(const u8* ucode, u32 max_bytes, u64 seed,
                                  u32* out_size);
+/* 1 when a and b hold the same 16-byte instruction words up to PROGRAM_END at
+ * exact byte length size (inline CONST slots may differ). When 1, both have
+ * the same rsx_fp_structural_hash_sized result and extent == size. */
+int rsx_fp_same_structure(const u8* a, const u8* b, u32 size);
+
 
 /* Hash the exact legacy HLSL literal spellings (%g) for a program while also
  * retaining structural identity. This is intended for aggregate diagnostics;

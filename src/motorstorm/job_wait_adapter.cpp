@@ -25,12 +25,13 @@ extern "C" void spurs_wait_priority_set(std::uint64_t (*job_list)(void*), void* 
 #ifndef MOTORSTORM_JOB_WAIT_FIXTURE
 #include "ps3emu/spu_host_line_commit.h"   // SPURS_MARKER_WAKE=1: each commit of a guest line
 #endif
+#include "main_split.h"          /* MS_RENDER_SPLIT: the parts of the render section */
 
 void game_original_job_marker_wait(ppu_context*);
 namespace {
 struct State {
     bool enabled = true;
-    bool profile = false;
+    bool profile = false; std::uint64_t spin_us = 0;   // MS_JOB_WAIT_SPIN_US, the spin part in us
     std::atomic<std::uint64_t> calls{0}, polls{0}, cooperations{0}, fallbacks{0};
     State() {
         const char* mode = std::getenv("MS_NATIVE_JOB_WAIT");
@@ -44,6 +45,17 @@ struct State {
         const char* wake = std::getenv("SPURS_MARKER_WAKE");
         if (wake && std::strcmp(wake, "0") && std::strcmp(wake, "1") && std::strcmp(wake, "2"))
             throw std::runtime_error("SPURS_MARKER_WAKE must be 0, 1 or 2");
+        // MS_JOB_WAIT_SPIN_US=1..60000: the first microseconds of each marker wait spin on the
+        // CPU in steps of the timer path, then the wait blocks as before. 0 or unset: off.
+        // A wait that spins sees a completion at its next poll and does not wait for a wake.
+        const char* spin = std::getenv("MS_JOB_WAIT_SPIN_US");
+        if (spin && std::strcmp(spin, "0")) {
+            char* end = nullptr;
+            const unsigned long long us = spin[0] >= '0' && spin[0] <= '9' ? std::strtoull(spin, &end, 10) : 0;
+            if (!us || end != spin + std::strlen(spin) || us > 60000)
+                throw std::runtime_error("MS_JOB_WAIT_SPIN_US must be 0 or 1 to 60000");
+            spin_us = us;
+        }
         std::fprintf(stderr, "[native-job-wait] enabled=%d profile=%d\n", enabled ? 1 : 0, profile ? 1 : 0);
     }
 };
@@ -75,6 +87,154 @@ std::uint64_t profile_thread() noexcept {
 #else
     return std::hash<std::thread::id>{}(std::this_thread::get_id());
 #endif
+}
+// MS_JOB_WAIT_SPIN_US: the spin part of a marker wait and its counter line.
+// Clock of both, in microseconds: the clock of the profile rows.
+std::uint64_t now_us() noexcept {
+#ifdef MOTORSTORM_JOB_WAIT_FIXTURE
+    static const std::uint64_t frequency = [] { Tick tick; return native_job_wait_fixture_clock(tick.value, tick.frequency) ? tick.frequency : 0; }();
+#else
+    static const std::uint64_t frequency = [] { Tick tick; return profile_clock(tick) ? tick.frequency : 0; }();
+#endif
+    if (!frequency) return 0;
+    Tick tick;
+#ifdef MOTORSTORM_JOB_WAIT_FIXTURE
+    if (!native_job_wait_fixture_clock(tick.value, tick.frequency)) return 0;
+#else
+    if (!profile_clock(tick)) return 0;
+#endif
+    return tick.value / frequency * 1000000ULL + tick.value % frequency * 1000000ULL / frequency;
+}
+void cpu_pause() noexcept {
+#if defined(__x86_64__) || defined(__i386__) || defined(_M_X64) || defined(_M_IX86)
+    __builtin_ia32_pause();
+#endif
+}
+// Upper bounds of the time bins of the counter line, in microseconds. The last bin is open.
+constexpr std::uint64_t spin_bins[] = {50, 100, 150, 200, 300, 400, 500, 600, 800, 1000, 1500, 2000, 3000,
+                                       5000, 10000, 20000, 40000};
+constexpr unsigned spin_bin_count = sizeof(spin_bins) / sizeof(spin_bins[0]) + 1;
+constexpr std::uint64_t spin_open_bin = 80000;   // the printed bound of the open bin
+void bin_add(std::atomic<std::uint64_t>* bins, std::uint64_t us) noexcept {
+    unsigned index = 0;
+    while (index + 1 < spin_bin_count && us >= spin_bins[index]) ++index;
+    bins[index].fetch_add(1, std::memory_order_relaxed);
+}
+// Takes the bins of a closed second into `taken`. The line prints more than one percentile of
+// the same bins, so the take and the percentiles are separate steps.
+void bin_take(std::atomic<std::uint64_t>* bins, std::uint64_t* taken) noexcept {
+    for (unsigned i = 0; i < spin_bin_count; ++i) taken[i] = bins[i].exchange(0, std::memory_order_relaxed);
+}
+// The bound above the percentile of taken bins; 0 for no sample.
+std::uint64_t bin_percentile(const std::uint64_t* taken, unsigned percent) noexcept {
+    std::uint64_t total = 0;
+    for (unsigned i = 0; i < spin_bin_count; ++i) total += taken[i];
+    if (!total) return 0;
+    std::uint64_t seen = 0;
+    for (unsigned i = 0; i < spin_bin_count; ++i)
+        if ((seen += taken[i]) * 100 >= total * percent) return i + 1 < spin_bin_count ? spin_bins[i] : spin_open_bin;
+    return 0;
+}
+// Counters of the spin switch. `on` is set by the first marker wait with the switch.
+struct SpinStats {
+    std::atomic<bool> on{false};
+    std::atomic<std::uint64_t> waits{0}, steps{0}, spin_steps{0}, park_steps{0}, event_ends{0}, timer_ends{0},
+        long_waits{0}, spin_cpu_us{0}, max_wait_us{0}, max_wait_thread{0}, line_at_us{0};
+    std::atomic<std::uint64_t> timer_bins[spin_bin_count]{}, wake_bins[spin_bin_count]{}, offcpu_bins[spin_bin_count]{};
+};
+SpinStats spin_stats;
+// Time of the last signal of the commit hook of the marker wake; 0 for none.
+std::atomic<std::uint64_t> marker_wake_signal_us{0};
+// The spin part of the current marker wait of this thread: the time it ends, 0 when the
+// switch is off. `spin_parked_us` is the time the wait blocked, in `spin_wait_steps` steps.
+thread_local std::uint64_t spin_until = 0, spin_parked_us = 0, spin_wait_steps = 0;
+constexpr std::uint64_t spin_step_us = 100;   // the step of the timer path
+// Sets the spin part of one wait. `start` is 0 without the switch.
+struct SpinPart {
+    SpinPart(std::uint64_t start, std::uint64_t budget) : start(start), budget(budget) {
+        spin_until = start && budget ? start + budget : 0;
+        spin_parked_us = 0, spin_wait_steps = 0;
+    }
+    ~SpinPart() { spin_until = 0; }
+    SpinPart() = delete;
+    SpinPart(const SpinPart&) = delete;
+    SpinPart& operator=(const SpinPart&) = delete;
+    const std::uint64_t start, budget;
+};
+// One step of the spin part: the CPU polls the clock for one step or up to the end of
+// the spin part. Returns false when the wait has no spin part left: the caller blocks.
+bool spin_step() noexcept {
+    const std::uint64_t until = spin_until;   // 0 without a spin part: then no clock read
+    if (!until) return false;
+    const std::uint64_t start = now_us();
+    if (start >= until) return false;
+    const std::uint64_t end = until < start + spin_step_us ? until : start + spin_step_us;
+    do { cpu_pause(); } while (now_us() < end);
+    ++spin_wait_steps;
+    spin_stats.steps.fetch_add(1, std::memory_order_relaxed);
+    spin_stats.spin_steps.fetch_add(1, std::memory_order_relaxed);
+    spin_stats.spin_cpu_us.fetch_add(now_us() - start, std::memory_order_relaxed);
+    return true;
+}
+// One blocking step of a wait with a spin part; `park` is the time the step began. A
+// step that the marker wake ended measures the time since the signal of the committing thread.
+void spin_park(std::uint64_t park, bool event) noexcept {
+    if (!spin_until || !park) return;
+    const std::uint64_t back = now_us(), spent = back - park;
+    spin_parked_us += spent, ++spin_wait_steps;
+    spin_stats.steps.fetch_add(1, std::memory_order_relaxed);
+    spin_stats.park_steps.fetch_add(1, std::memory_order_relaxed);
+    if (event) {
+        const std::uint64_t signal = marker_wake_signal_us.load(std::memory_order_relaxed);
+        spin_stats.event_ends.fetch_add(1, std::memory_order_relaxed);
+        bin_add(spin_stats.wake_bins, signal && back >= signal ? back - signal : spent);
+    } else {
+        spin_stats.timer_ends.fetch_add(1, std::memory_order_relaxed);
+        bin_add(spin_stats.timer_bins, spent);
+    }
+}
+// End of a marker wait with a spin part: counts the wait and prints the line of a closed second.
+// One line per second of waits, none without a wait:
+//   steps: blocking and spinning steps. timer_p50_us, timer_p90_us: length of the steps the
+//   timer ended. wake_p50_us, wake_p90_us: time from the signal of the committing thread to
+//   the return of the waiter. offcpu_p50_us, offcpu_p90_us: blocked time per wait that had a step;
+//   0 when the second had no such wait. waits_ge_1ms: waits of one millisecond or more.
+//   spin_cpu_us: time on the CPU in spin steps.
+void spin_wait_end(const SpinPart& part) noexcept {
+    if (!part.start) return;
+    const std::uint64_t now = now_us(), spent = now - part.start;
+    spin_stats.waits.fetch_add(1, std::memory_order_relaxed);
+    if (spent >= 1000) spin_stats.long_waits.fetch_add(1, std::memory_order_relaxed);
+    // The blocked time of the waits that blocked; a wait that ends at its first poll, or that
+    // completes inside its spin part, has none.
+    if (spin_parked_us) bin_add(spin_stats.offcpu_bins, spin_parked_us);
+    std::uint64_t top = spin_stats.max_wait_us.load(std::memory_order_relaxed);
+    while (spent > top && !spin_stats.max_wait_us.compare_exchange_weak(top, spent, std::memory_order_relaxed)) {}
+    if (spent >= top) spin_stats.max_wait_thread.store(profile_thread(), std::memory_order_relaxed);
+    std::uint64_t last = spin_stats.line_at_us.load(std::memory_order_relaxed);
+    if (!last) { spin_stats.line_at_us.store(now, std::memory_order_relaxed); return; }
+    if (now - last < 1000000 || !spin_stats.line_at_us.compare_exchange_strong(last, now, std::memory_order_relaxed)) return;
+    // Each percentile takes the bins of its second, and the order of the arguments of a call is
+    // not fixed: the values go into named locals first, in the order of the line.
+    const auto take = [](std::atomic<std::uint64_t>& value) {
+        return static_cast<unsigned long long>(value.exchange(0, std::memory_order_relaxed));
+    };
+    std::uint64_t taken[spin_bin_count];
+    const unsigned long long waits = take(spin_stats.waits), steps = take(spin_stats.steps);
+    const unsigned long long spin_steps = take(spin_stats.spin_steps), park_steps = take(spin_stats.park_steps);
+    const unsigned long long event_ends = take(spin_stats.event_ends), timer_ends = take(spin_stats.timer_ends);
+    bin_take(spin_stats.timer_bins, taken);
+    const unsigned long long timer_p50 = bin_percentile(taken, 50), timer_p90 = bin_percentile(taken, 90);
+    bin_take(spin_stats.wake_bins, taken);
+    const unsigned long long wake_p50 = bin_percentile(taken, 50), wake_p90 = bin_percentile(taken, 90);
+    const unsigned long long long_waits = take(spin_stats.long_waits);
+    bin_take(spin_stats.offcpu_bins, taken);
+    const unsigned long long offcpu_p50 = bin_percentile(taken, 50), offcpu_p90 = bin_percentile(taken, 90);
+    const unsigned long long max_wait = take(spin_stats.max_wait_us);
+    const unsigned long long max_thread = take(spin_stats.max_wait_thread), spin_cpu = take(spin_stats.spin_cpu_us);
+    std::fprintf(stderr, "[job-wait-spin] spin_us=%llu waits=%llu steps=%llu spin_steps=%llu park_steps=%llu event_ends=%llu timer_ends=%llu timer_p50_us=%llu timer_p90_us=%llu wake_p50_us=%llu wake_p90_us=%llu waits_ge_1ms=%llu offcpu_p50_us=%llu offcpu_p90_us=%llu max_wait_us=%llu max_wait_thread=%llu spin_cpu_us=%llu\n",
+        static_cast<unsigned long long>(part.budget), waits, steps, spin_steps, park_steps, event_ends, timer_ends,
+        timer_p50, timer_p90, wake_p50, wake_p90, long_waits, offcpu_p50, offcpu_p90, max_wait, max_thread, spin_cpu);
 }
 void report_wait(std::uint64_t caller, std::uint64_t object, std::uint32_t marker,
                  const motorstorm::game::JobWaitResult& result, const Tick& start, bool start_ok) noexcept {
@@ -188,7 +348,10 @@ void marker_wake_commit(std::uint32_t line) noexcept {
     // Order the generation update and the waiting flag in the same order
     // as the wait, so at least one thread sees the other's update.
     marker_wake_generation.fetch_add(1, std::memory_order_seq_cst);
-    if (marker_wake_waiting.load(std::memory_order_seq_cst)) SetEvent(marker_wake_event);
+    const bool waiting = marker_wake_waiting.load(std::memory_order_seq_cst);
+    // The time of the signal feeds the wake lag of the counter line.
+    if (waiting && spin_stats.on.load(std::memory_order_relaxed)) marker_wake_signal_us.store(now_us(), std::memory_order_relaxed);
+    if (waiting) SetEvent(marker_wake_event);
 }
 // Ends when a job list line commits, or when `timer` ends the fallback time.
 // Returns true when a signal ended the step, also a commit during the polls before it.
@@ -209,6 +372,7 @@ bool marker_wake_wait(HANDLE timer) {
 #else
     due.QuadPart = -1000;   // Relative 100 microseconds, the step of the timer path.
 #endif
+    const std::uint64_t park = spin_until ? now_us() : 0;
     if (!SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE)) {
         marker_wake_waiting.store(false, std::memory_order_release);
         throw std::runtime_error("Native job timer setup failed: " + std::to_string(GetLastError()));
@@ -219,6 +383,7 @@ bool marker_wake_wait(HANDLE timer) {
     if (wait != WAIT_OBJECT_0 && wait != WAIT_OBJECT_0 + 1)
         throw std::runtime_error("Native job timer wait failed: " + std::to_string(GetLastError()));
     seen = marker_wake_generation.load(std::memory_order_acquire);
+    spin_park(park, wait == WAIT_OBJECT_0);
     return wait == WAIT_OBJECT_0;
 }
 // Installs the hook before any SPU thread runs.
@@ -252,6 +417,8 @@ std::uint16_t active(void*, std::uint32_t owner, unsigned lane) {
 }
 void cooperate(void*) {
 #ifdef MOTORSTORM_JOB_WAIT_FIXTURE
+    // MS_JOB_WAIT_SPIN_US: the spin part of the wait runs on the CPU; the blocking step follows it.
+    if (spin_step()) return;
     native_job_wait_fixture_cooperate();
 #elif defined(_WIN32)
     struct Timer {
@@ -265,6 +432,8 @@ void cooperate(void*) {
         ~Timer() { CloseHandle(handle); }
     };
     thread_local Timer timer;
+    // The spin part of the wait runs on the CPU; the timer path follows it.
+    if (spin_step()) return;
     if (marker_wake_owned) {
         // A signal ends a step without a timer step: the wake count of the log line.
         if (marker_wake_wait(timer.handle)) marker_wake_wakes.fetch_add(1, std::memory_order_relaxed);
@@ -273,15 +442,22 @@ void cooperate(void*) {
     LARGE_INTEGER due; due.QuadPart = -1000; // Relative 100 microseconds.
     if (!SetWaitableTimer(timer.handle, &due, 0, nullptr, nullptr, FALSE))
         throw std::runtime_error("Native job timer setup failed: " + std::to_string(GetLastError()));
+    const std::uint64_t park = spin_until ? now_us() : 0;
     if (WaitForSingleObject(timer.handle, INFINITE) != WAIT_OBJECT_0)
         throw std::runtime_error("Native job timer wait failed: " + std::to_string(GetLastError()));
+    spin_park(park, false);
 #else
+    // The spin part of the wait runs on the CPU; the sleep follows it.
+    if (spin_step()) return;
+    const std::uint64_t park = spin_until ? now_us() : 0;
     std::this_thread::sleep_for(std::chrono::microseconds(100));
+    spin_park(park, false);
 #endif
 }
 }
 
 void motorstorm_job_marker_wait(ppu_context* ctx) {
+    const MainSplitPart main_split_part(MS_PART_WAIT);   /* MS_RENDER_SPLIT */
     State* runtime = nullptr;
     try {
         runtime = &state();
@@ -294,12 +470,16 @@ void motorstorm_job_marker_wait(ppu_context* ctx) {
             const auto caller = ctx->lr, object = ctx->gpr[3];
             Tick start;
             const bool start_ok = runtime->profile && profile_clock(start);
+            // MS_JOB_WAIT_SPIN_US: the spin part of this wait.
+            const SpinPart part(runtime->spin_us ? now_us() : 0, runtime->spin_us);
+            if (runtime->spin_us) spin_stats.on.store(true, std::memory_order_relaxed);
 #if defined(_WIN32) && !defined(MOTORSTORM_JOB_WAIT_FIXTURE)
             const MarkerWakeScope wake(marker);
 #endif
             const WaitPriority priority;   // the waited job list is cleared when the wait ends
             const auto result = motorstorm::game::wait_for_job_marker(
                 {ctx, begin, barrier, active, cooperate}, marker);
+            spin_wait_end(part);
             if (runtime->profile) report_wait(caller, object, marker, result, start, start_ok);
             // Preserve the actual AOT return state as well as the game ABI.
             ctx->gpr[0] = ctx->gpr[11] = result.minimum;

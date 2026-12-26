@@ -30,6 +30,22 @@ jobs:
         run: python scripts/check_death_cam.py
       - name: Vehicle step rate observers
         run: python scripts/check_vehicle_step_log.py
+      - name: Pinned guest time base (PS3_TIMEBASE_PIN)
+        run: python scripts/check_timebase_pin.py
+      - name: Character update per tick (MS_CHARACTER_PER_TICK)
+        run: python scripts/check_character_tick.py
+      - name: Main thread split (MS_MAIN_SPLIT)
+        run: python scripts/check_main_split.py
+      - name: Render split timers (MS_RENDER_SPLIT)
+        run: python scripts/check_render_split.py
+      - name: Input by the plan clock (PAD_SCRIPT_CLOCK)
+        run: python scripts/check_plan_input.py
+      - name: Load hold ticks (MS_LOAD_HOLD_TICKS)
+        run: python scripts/check_load_hold.py
+      - name: Update per tick (MS_UPDATE_PER_TICK)
+        run: python scripts/check_update_per_tick.py
+      - name: Native PVS kernel entry 1 (the job main)
+        run: python scripts/check_pvs_body_entry.py
       - name: Explicit native resource budgets
         run: python scripts/check_native_resource_guard.py
       - name: Native mode admission
@@ -90,6 +106,10 @@ jobs:
         run: python scripts/check_rsx_perf_accounting.py
       - name: Exact SPU fingerprint cache and worker cleanup
         run: python scripts/check_spu_fingerprint_cache.py
+      - name: Blocking lock waits, no lost wake-up and the old spin path
+        run: python scripts/check_lock_wait.py
+      - name: Semaphore wait trace (SEMAPHORE_WAIT_TRACE)
+        run: python scripts/check_semaphore_wait_trace.py
       - name: Stage-probe hash skipping differential and byte accounting
         run: python scripts/check_spu_stage_probe.py --iterations 400 --mutants
       - name: SPU host diet of the drain call and admission cache oracle
@@ -187,6 +207,14 @@ jobs:
         run: python scripts/check_native_vehicle_batch.py
       - name: Native BindAutoParams binding, fixture and negative controls
         run: python scripts/check_native_bind_auto.py
+      - name: Native shadow pass producer, wiring, fixture and negative controls
+        run: python scripts/check_native_shadow_pass.py
+      - name: Native render pose interpolation binding, fixture and negative controls
+        run: python scripts/check_pose_interpolation.py
+      - name: Pose uniformity reader self test
+        run: python scripts/pose_uniformity.py --test
+      - name: Fidelity reader self test
+        run: python scripts/fid_compare.py --test
       - name: Guarded native leaf interpreter dispatch
         run: python scripts/check_native_leaf_dispatch.py
       - name: Ordered record batches and retirement controls
@@ -201,6 +229,7 @@ jobs:
           python scripts/check_rsx_surface_upload.py
           python scripts/check_flip_limit.py
           python scripts/check_rt_feedback_copy.py
+          python scripts/check_gpu_clock.py
           python scripts/check_rsx_rt_cube.py
       - name: Actual indexed strip restart regression
         run: python scripts/check_rsx_restart.py
@@ -228,6 +257,8 @@ jobs:
         run: python scripts/check_rsx_read_sync_edge.py
       - name: Native depth textures, packed depth reads and B8 remap
         run: python scripts/check_rsx_native_depth.py
+      - name: RSX record masks in both arms and the prefetch bound
+        run: python scripts/check_rsx_record_masks.py
       - name: Fragment depth export from R1.z (RSX_FP_DEPTH_EXPORT)
         run: python scripts/check_rsx_fp_depth_export.py
       - name: Depth reads keep the shader resource state (RSX_DEPTH_READ_KEEP)
@@ -270,6 +301,8 @@ jobs:
         run: python scripts/check_fps_csv_persistence.py
       - name: Actual AA surface layout regression
         run: python scripts/check_rsx_surface_layout.py
+      - name: RSX pass timer, constant slot reuse and draw merge
+        run: python scripts/check_rsx_draw_merge.py
       - name: Memory capacity contract
         run: python scripts/check_memory_capacity.py
       - name: Container allocation ABI and accounting
@@ -416,6 +449,10 @@ jobs:
         run: python scripts/check_spu_ls_inline.py
       - name: Scoped SPU SIMD float helpers
         run: python scripts/check_spu_simd_helpers.py
+      - name: SPU float trust scope switch
+        run: python scripts/check_spu_float_trust_scope.py
+      - name: SPU float trust scope build switch
+        run: python scripts/check_spu_float_trust_scope_build.py
       - name: Explicit SPURS dispatch identity
         run: python scripts/check_task_dispatch_identity.py
       - name: Check task exit lifecycle and runner reason
@@ -458,6 +495,8 @@ jobs:
         run: python scripts/check_rsx_read_sync_edge.py
       - name: Native depth textures, packed depth reads and B8 remap
         run: python scripts/check_rsx_native_depth.py
+      - name: RSX record masks in both arms and the prefetch bound
+        run: python scripts/check_rsx_record_masks.py
       - name: Fragment depth export from R1.z (RSX_FP_DEPTH_EXPORT)
         run: python scripts/check_rsx_fp_depth_export.py --warp-only
       - name: Depth reads keep the shader resource state (RSX_DEPTH_READ_KEEP)
@@ -478,6 +517,16 @@ jobs:
         run: python scripts/check_rsx_depth_contract.py
       - name: Guest stencil write mask decode, PSO key and D3D12 write mask
         run: python scripts/check_rsx_stencil_write_mask.py
+      - name: RSX decode table and the cold half of the method ladder
+        run: python scripts/check_rsx_decode_table.py
+      - name: RSX FIFO trace ring only with GCM_RECDBG
+        run: python scripts/check_rsx_fifo_trace.py
+      - name: Attachment slots after allocation failure and replacement
+        run: python scripts/check_rsx_batch_targets.py
+      - name: Transform constant packet against the per-word decoder path
+        run: python scripts/check_rsx_const_packets.py
+      - name: Native shadow pass consumer, FIFO walk and compare mode
+        run: python scripts/check_rsx_native_pass.py
       - name: Depth admission, explicit clears and compatible fallbacks (WARP)
         run: python scripts/check_rsx_depth_admission.py --warp-only
       - name: Vertex homogeneous clipping pixel regression (WARP)
@@ -504,6 +553,22 @@ jobs:
         run: python scripts/check_death_cam.py
       - name: Vehicle step rate observers
         run: python scripts/check_vehicle_step_log.py
+      - name: Pinned guest time base (PS3_TIMEBASE_PIN)
+        run: python scripts/check_timebase_pin.py
+      - name: Character update per tick (MS_CHARACTER_PER_TICK)
+        run: python scripts/check_character_tick.py
+      - name: Main thread split (MS_MAIN_SPLIT)
+        run: python scripts/check_main_split.py
+      - name: Render split timers (MS_RENDER_SPLIT)
+        run: python scripts/check_render_split.py
+      - name: Input by the plan clock (PAD_SCRIPT_CLOCK)
+        run: python scripts/check_plan_input.py
+      - name: Load hold ticks (MS_LOAD_HOLD_TICKS)
+        run: python scripts/check_load_hold.py
+      - name: Update per tick (MS_UPDATE_PER_TICK)
+        run: python scripts/check_update_per_tick.py
+      - name: Native PVS kernel entry 1 (the job main)
+        run: python scripts/check_pvs_body_entry.py
       - name: Explicit native resource budgets
         run: python scripts/check_native_resource_guard.py
       - name: Native mode admission
@@ -541,6 +606,7 @@ jobs:
           python scripts/check_rsx_surface_upload.py
           python scripts/check_flip_limit.py
           python scripts/check_rt_feedback_copy.py
+          python scripts/check_gpu_clock.py
           python scripts/check_rsx_rt_cube.py
       - name: Actual indexed strip restart regression
         run: python scripts/check_rsx_restart.py
@@ -590,6 +656,8 @@ jobs:
         run: python scripts/check_fps_csv_persistence.py
       - name: Actual AA surface layout regression
         run: python scripts/check_rsx_surface_layout.py
+      - name: RSX pass timer, constant slot reuse and draw merge
+        run: python scripts/check_rsx_draw_merge.py
       - name: Load-time observer/report regression
         run: python scripts/check_loadtime.py
       - name: Latest-five retention filesystem safety
@@ -628,10 +696,16 @@ jobs:
         run: python scripts/check_gcm_flip_prompt.py
       - name: Sleep spin clock reads (TSC path reads no QPC)
         run: python scripts/check_sys_timer_clock_reads.py
+      - name: GCM sync wait (GCM_SYNC_WAIT)
+        run: python scripts/check_gcm_sync_wait.py
       - name: Full render-batch accounting and submission errors
         run: python scripts/check_rsx_perf_accounting.py
       - name: Exact SPU fingerprint cache and worker cleanup
         run: python scripts/check_spu_fingerprint_cache.py
+      - name: Blocking lock waits, no lost wake-up and the old spin path
+        run: python scripts/check_lock_wait.py
+      - name: Semaphore wait trace (SEMAPHORE_WAIT_TRACE)
+        run: python scripts/check_semaphore_wait_trace.py
       - name: Checked baseline SPU shuffle dispatch and fallback
         run: python scripts/check_spu_shufb_dispatch.py --require-simd-code
       - name: Exact native SPU call return boundaries
@@ -720,10 +794,22 @@ jobs:
         run: python scripts/check_native_vehicle_batch.py
       - name: Native BindAutoParams binding, fixture and negative controls
         run: python scripts/check_native_bind_auto.py
+      - name: Native shadow pass producer, wiring, fixture and negative controls
+        run: python scripts/check_native_shadow_pass.py
+      - name: Native render pose interpolation binding, fixture and negative controls
+        run: python scripts/check_pose_interpolation.py
+      - name: Pose uniformity reader self test
+        run: python scripts/pose_uniformity.py --test
+      - name: Fidelity reader self test
+        run: python scripts/fid_compare.py --test
       - name: SPURS marker wake on a job commit, fallback and launcher
         run: python scripts/check_spurs_marker_wake.py
       - name: SPURS marker wake filter, concurrent signaler and launcher
         run: python scripts/check_spurs_marker_wake_filter.py
+      - name: Marker wait spin part, counter line, bad value and launcher
+        run: python scripts/check_job_wait_spin.py
+      - name: Task image fingerprint memo, counter line and launcher
+        run: python scripts/check_spu_task_fingerprint_memo.py
       - name: SPURS lane count override, one-lane instances and launcher
         run: python scripts/check_spurs_lane_count.py
       - name: Guarded native leaf interpreter dispatch
@@ -886,6 +972,10 @@ jobs:
         run: python scripts/check_spu_ls_inline.py
       - name: Scoped SPU SIMD float helpers
         run: python scripts/check_spu_simd_helpers.py
+      - name: SPU float trust scope switch
+        run: python scripts/check_spu_float_trust_scope.py
+      - name: SPU float trust scope build switch
+        run: python scripts/check_spu_float_trust_scope_build.py
       - name: Explicit SPURS dispatch identity
         run: python scripts/check_task_dispatch_identity.py
       - name: Check task exit lifecycle and runner reason

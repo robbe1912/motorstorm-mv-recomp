@@ -612,9 +612,16 @@ static inline __m128i spu__csflt_lanes(__m128i x, int k, uint32_t csr) {
  * form above, with no MXCSR write, no exp2 and no rounding by the host.
  * The MXCSR is read first: the read is slow and serial, and it overlaps
  * the thread-local reads and the lanes. */
+#if defined(__clang__) || defined(__GNUC__)
+__attribute__((always_inline))
+#endif
 SPU_SF_HOST_FN u128 spu_csflt(u128 a, int i8) { SPU_SF_HOST_ARITHMETIC u128 r;
+#if SPU_SF_TRUST_SCOPE
+    if (__builtin_expect(g_spu_sf_simd_scope && (unsigned)i8 < 256u, 1)) {
+#else
     uint32_t csr = _mm_getcsr();
     if (spu_sf_csr_is_spu(csr) && g_spu_sf_simd_scope && (unsigned)i8 < 256u) {
+#endif
         __m128i v = spu__csflt_lanes(_mm_loadu_si128((const __m128i *)a._u32), i8 - 155, g_spu_sf_host_csr);
         r._u64[0] = (uint64_t)_mm_cvtsi128_si64(v); r._u64[1] = (uint64_t)_mm_cvtsi128_si64(_mm_unpackhi_epi64(v, v)); return r;
     }

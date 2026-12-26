@@ -3,7 +3,8 @@
 Windows only. The check compiles the production code that carries the mask
 with the fixture scripts/fixtures/rsx_stencil_write_mask.c.in and runs it:
   - vendor/ps3recomp/libs/video/rsx_commands.c: rsx_state_init (reset value
-    0xFF) and the decode of NV4097_SET_STENCIL_MASK in rsx_process_method
+    0xFF) and the decode of NV4097_SET_STENCIL_MASK in the cold half of the
+    method ladder (rsx_process_method_cold, the rest of rsx_process_method)
   - vendor/ps3recomp/libs/video/rsx_d3d12_backend.c: rsx_depth_stencil_key
     and the depth-stencil block of vp_get_fp_pso
 The fixture runs the production rsx_state. It asserts the reset value, the
@@ -39,6 +40,9 @@ FIXTURE = ROOT / 'scripts/fixtures/rsx_stencil_write_mask.c.in'
 COMMANDS = VIDEO / 'rsx_commands.c'
 BACKEND = VIDEO / 'rsx_d3d12_backend.c'
 
+# The stencil methods stand in the cold half of the method ladder. The
+# definition line is unique; the forward declaration of the function has no brace.
+DECODE_FUNCTION = 'int rsx_process_method_cold(rsx_state* state, u32 method, u32 data)\n{'
 DECODE_START = '    if (method == NV4097_SET_STENCIL_MASK) {\n'
 DECODE_END = '    if (method == NV4097_SET_STENCIL_FUNC) {\n'
 PSO_START = ('    pd.DepthStencilState.DepthEnable =\n'
@@ -82,8 +86,7 @@ def unit_source(commands, backend):
                      if line.startswith('#define RSX_DSK_'))
     blocks = {
         '@STATE_INIT@': function(commands, 'void rsx_state_init(rsx_state* state)'),
-        '@DECODE@': block(function(commands, 'int rsx_process_method('),
-                          DECODE_START, DECODE_END, False),
+        '@DECODE@': block(function(commands, DECODE_FUNCTION), DECODE_START, DECODE_END, False),
         '@CMP_D3D@': function(backend, 'static D3D12_COMPARISON_FUNC rsx_cmp_d3d(u32 func)'),
         '@STENCIL_OP_D3D@': function(backend, 'static D3D12_STENCIL_OP rsx_stencil_op_d3d(u32 op)'),
         '@DEPTH_KEYS@': keys,

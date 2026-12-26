@@ -1,9 +1,11 @@
+#include "main_split.h"          /* MS_RENDER_SPLIT: the parts of the render section */
 #ifdef MOTORSTORM_BIND_AUTO_FIXTURE
 #include "native_bind_auto_api.h"
 #else
 #include "ppu_recomp.h"
 #endif
 #include <atomic>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -63,6 +65,9 @@ extern "C" void ps3_indirect_call(ppu_context* ctx);
 
 #if !defined(PPU_VX_SCALAR) && (defined(__SSE2__) || defined(_M_X64) || defined(_M_AMD64))
 #include <emmintrin.h>
+#if defined(__FMA__)
+#include <immintrin.h>
+#endif
 #define BIND_AUTO_VX_SSE 1
 #else
 #define BIND_AUTO_VX_SSE 0
@@ -131,8 +136,10 @@ inline void set_cr_unsigned(ppu_context* ctx, int shift, uint64_t a, uint64_t b)
     ctx->cr = (ctx->cr & ~(0xFu << shift)) | (v << shift);
 }
 
-/* Host 4-lane float vector. Every arithmetic operation keeps exact non-FMA
- * IEEE-754 single-precision rounding identical to ppu_vx_* [003:111-164]. */
+/* Host 4-lane float vector. Every arithmetic operation has the rounding of the lifted
+ * helpers ppu_vx_* of the console float lift: vmaddfp and vnmsubfp are fused (one
+ * rounding), with FMA3 under __FMA__ and with fmaf per lane otherwise; a NaN result of
+ * vnmsubfp is not negated. */
 #if BIND_AUTO_VX_SSE
 struct Vec4 {
     __m128 v;
@@ -156,8 +163,28 @@ struct Vec4 {
     }
     static inline Vec4 add(Vec4 a, Vec4 b) { return Vec4{_mm_add_ps(a.v, b.v)}; }
     static inline Vec4 sub(Vec4 a, Vec4 b) { return Vec4{_mm_sub_ps(a.v, b.v)}; }
-    static inline Vec4 madd(Vec4 a, Vec4 b, Vec4 c) { return Vec4{_mm_add_ps(_mm_mul_ps(a.v, c.v), b.v)}; }
-    static inline Vec4 nmsub(Vec4 a, Vec4 b, Vec4 c) { return Vec4{_mm_sub_ps(b.v, _mm_mul_ps(a.v, c.v))}; }
+#if defined(__FMA__)
+    static inline Vec4 madd(Vec4 a, Vec4 b, Vec4 c) { return Vec4{_mm_fmadd_ps(a.v, c.v, b.v)}; }
+    static inline Vec4 nmsub(Vec4 a, Vec4 b, Vec4 c) {
+        const __m128 r = _mm_fmsub_ps(a.v, c.v, b.v);
+        const __m128 nan = _mm_cmpunord_ps(r, r);
+        const __m128 neg = _mm_xor_ps(r, _mm_set1_ps(-0.0f));
+        return Vec4{_mm_or_ps(_mm_and_ps(nan, r), _mm_andnot_ps(nan, neg))};
+    }
+#else
+    static inline Vec4 madd(Vec4 a, Vec4 b, Vec4 c) {
+        float x[4], y[4], z[4], r[4];
+        _mm_storeu_ps(x, a.v); _mm_storeu_ps(y, b.v); _mm_storeu_ps(z, c.v);
+        for (int i = 0; i < 4; i++) r[i] = fmaf(x[i], z[i], y[i]);
+        return Vec4{_mm_loadu_ps(r)};
+    }
+    static inline Vec4 nmsub(Vec4 a, Vec4 b, Vec4 c) {
+        float x[4], y[4], z[4], r[4];
+        _mm_storeu_ps(x, a.v); _mm_storeu_ps(y, b.v); _mm_storeu_ps(z, c.v);
+        for (int i = 0; i < 4; i++) { const float t = fmaf(x[i], z[i], -y[i]); r[i] = (t != t) ? t : -t; }
+        return Vec4{_mm_loadu_ps(r)};
+    }
+#endif
     static inline Vec4 recip(Vec4 a) { return Vec4{_mm_div_ps(_mm_set1_ps(1.0f), a.v)}; }
     template <int L>
     static inline Vec4 splat(Vec4 a) { return Vec4{_mm_shuffle_ps(a.v, a.v, _MM_SHUFFLE(L, L, L, L))}; }
@@ -216,12 +243,13 @@ struct Vec4 {
         return Vec4{{a.f[0] - b.f[0], a.f[1] - b.f[1], a.f[2] - b.f[2], a.f[3] - b.f[3]}};
     }
     static inline Vec4 madd(Vec4 a, Vec4 b, Vec4 c) {
-        return Vec4{{a.f[0] * c.f[0] + b.f[0], a.f[1] * c.f[1] + b.f[1],
-                     a.f[2] * c.f[2] + b.f[2], a.f[3] * c.f[3] + b.f[3]}};
+        return Vec4{{fmaf(a.f[0], c.f[0], b.f[0]), fmaf(a.f[1], c.f[1], b.f[1]),
+                     fmaf(a.f[2], c.f[2], b.f[2]), fmaf(a.f[3], c.f[3], b.f[3])}};
     }
     static inline Vec4 nmsub(Vec4 a, Vec4 b, Vec4 c) {
-        return Vec4{{b.f[0] - a.f[0] * c.f[0], b.f[1] - a.f[1] * c.f[1],
-                     b.f[2] - a.f[2] * c.f[2], b.f[3] - a.f[3] * c.f[3]}};
+        Vec4 r;
+        for (int i = 0; i < 4; i++) { const float t = fmaf(a.f[i], c.f[i], -b.f[i]); r.f[i] = (t != t) ? t : -t; }
+        return r;
     }
     static inline Vec4 recip(Vec4 a) {
         return Vec4{{1.0f / a.f[0], 1.0f / a.f[1], 1.0f / a.f[2], 1.0f / a.f[3]}};
@@ -1589,6 +1617,7 @@ void shadow_run(ppu_context* ctx) {
 }  // namespace
 
 void native_bind_auto(ppu_context* ctx) {
+    const MainSplitPart main_split_part(MS_PART_BINDAUTO);   /* MS_RENDER_SPLIT */
     State& s = state();
     if (s.mode == State::Mode::off) {
         s.fallbacks.fetch_add(1, std::memory_order_relaxed);

@@ -50,6 +50,10 @@ def main():
         video / "rsx_cpu_surface.inc",
         video / "rsx_surface_readback.h",
         video / "rsx_cpu_surface_profile.h",
+        video / "rsx_texture_layout.c",
+        video / "rsx_vp_decompiler.c",
+        video / "rsx_vertex_fetch.c",
+        ROOT / "vendor/ps3recomp/runtime/memory/vm_watch.c",
         fixture,
         Path(__file__),
     ]
@@ -121,6 +125,11 @@ def main():
             "/I" + str(video),
             str(folder / "gpu.c"),
             str(video / "rsx_texture_layout.c"),
+            # Production units that the backend calls since the renderer chain
+            # commit (c93956c3): shader decompile, vertex fetch, VM watch.
+            str(video / "rsx_vp_decompiler.c"),
+            str(video / "rsx_vertex_fetch.c"),
+            str(ROOT / "vendor/ps3recomp/runtime/memory/vm_watch.c"),
             "/Fo" + str(folder) + "/",
             "/Fe" + str(exe),
             "/link",

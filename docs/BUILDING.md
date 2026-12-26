@@ -52,7 +52,7 @@ python scripts/project.py setup --elf 'D:/YourDump/EBOOT_MSMVdbgUS.ELF' --disc '
 
 This validates ELF/disc/FFmpeg presence and writes local.json. The public example describes the schema. Presence is not executable/disc compatibility; verify identities.
 
-Install the local staged-source protection once: `python scripts/install_hooks.py`. Before committing, run `python scripts/check_repository.py` and `python scripts/check_docs.py`; see [repository audit](REPOSITORY.md).
+Install the local staged-source protection once: `python scripts/install_hooks.py`. Before committing, run `python scripts/check_repository.py`, `python scripts/check_docs.py` and `python scripts/list_switches.py --check`; the hook runs the three. A new script goes into the index before `python scripts/list_switches.py` writes the page, because the scan reads tracked files only. See [repository audit](REPOSITORY.md).
 
 ## Generate
 
@@ -74,7 +74,9 @@ retail table. Each entry holds the `address`, the word of the ELF (`expect`), th
 `word` and a `name`. The lifter reads these four fields. It stops when the ELF
 holds a different word at the address, so a table cannot patch a wrong build.
 The lifted tree holds the comment `/* patch <name>: was 0x........ */` before
-each patched statement. `--no-patches` lifts the ELF words as they are.
+each patched statement. `--no-patches` lifts the ELF words as they are. The key
+`"no_patches": true` of `config/local.json` has the same effect for the generate
+and the build of that checkout.
 
 An entry can also name its instructions for the check: `was` is the
 instruction of `expect` and `now` is the instruction of `word`, in the text of
@@ -486,10 +488,17 @@ Each run preserves source and binary hashes plus build/run logs under
 dispatch APIs with an authored fingerprint adapter that publishes another
 caller's identity before capture. It checks 256 owner-preserving dispatches,
 unowned generic work, copied arguments, invalid slots, registry misses and
-spawn refusal. Thread creation, phantom registration and diagnostic timing
-are adapters; no guest code or real host threads execute. Raw source, fixture
-and executable hashes and build/run logs remain under `temp/checks`. This
-checks dispatcher ownership, without proving task recycling or race entry.
+spawn refusal. The owned dispatcher calls the real task-image fingerprint
+owner, so the check extracts its definitions from the same production file into
+the link set and runs a second case with `SPU_TASK_FINGERPRINT_MEMO=1`: the
+fingerprint of the image must equal the value the check computes on its own,
+an unchanged image must reuse it, and a changed image must never reuse the
+stored hash. The first run keeps `SPU_TASK_FINGERPRINT_MEMO` off, so the
+authored adapter still exercises the interleaving. Thread creation, phantom
+registration and diagnostic timing are adapters; no guest code or real host
+threads execute. Raw source, fixture and executable hashes and build/run logs
+remain under `temp/checks`. This checks dispatcher ownership, without proving
+task recycling or race entry.
 `--baseline f8d6a35 --expect-failure` reproduces both old ownership failures.
 
 The authored lifecycle regression, `python scripts/check_task_lifecycle.py`, links
@@ -640,3 +649,29 @@ have medians of 89.6 to 94.7 ms against 91.3 to 94.0 ms. The race frame time
 and the lane CPU per frame show no measurable change. The full oracle of the
 fast forms passes on the game files (`temp/checks/spu-float-fast-1795654048182753800`:
 4 builds, 21 mutants rejected).
+
+## SPU float trust scope
+
+The switch `SPU_FLOAT_TRUST_SCOPE` of the SPU float fast forms is off by
+default: each call of a fast form probes MXCSR. The vendor provenance has the
+description:
+[vendor provenance](VENDOR.md#spu-float-fast-forms-the-spu_float_trust_scope-switch).
+
+Build with `--spu-float-trust-scope 1` for a build whose fast forms trust
+the mode of a float scope:
+
+    python scripts/project.py build --spu-float-trust-scope 1
+
+The option takes `0` or `1`. The default is `0`. The option sets the CMake
+cache variable `PORT_SPU_FLOAT_TRUST_SCOPE`. The root `CMakeLists.txt`
+defines `SPU_FLOAT_TRUST_SCOPE=1` for each unit of the build only when the
+option is `1`, so that one program holds one definition of the always-inline
+functions of `spu_float_simd.h` and `spu_helpers.h`. The default `0` adds no
+definition. The headers compile the code before the switch, and the compile
+command of no unit changes at the default. The build identity and the launch
+record hold `spu_float_trust_scope` `0` or `1`. A change from `0` to `1`, or
+from `1` to `0`, compiles each unit of the build again.
+`python scripts/check_spu_float_trust_scope_build.py` checks the option. It
+needs no game input.
+
+Measured result: none. A/B pending.

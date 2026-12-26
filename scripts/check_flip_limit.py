@@ -10,6 +10,10 @@ from check_rsx_submit_draws import VIDEO, compile_c, function
 
 ROOT = Path(__file__).resolve().parents[1]
 FPS = 'GCM_FLIP_LIMIT_FPS'
+SEQ = 'MS_TEST_FLIP_SEQUENCE'
+ARM = 'MS_TEST_FLIP_ARM'
+# Values of MS_TEST_FLIP_SEQUENCE that keep the diagnostic off.
+SEQ_OFF_VALUES = ('', '0', '2', '01', ' 1', '1 ', 'yes', 'true', '-1', 'x')
 GRID = 'GCM_FLIP_LIMIT_GRID'
 REPORT = 'GCM_FLIP_LIMIT_FPS must be a decimal 1..240'
 LAUNCH_RANGE = 'Frame limit must be 0 (off) or 1..240'
@@ -30,23 +34,31 @@ TAKE = 'int cellGcm_take_flip_pending_synced(void)'
 INTERVAL = 'static u64 gcm_flip_min_interval_ns(void)'
 LIMIT_NAME = ' * Present limit\n'
 LIMIT_END = '/* One fast-cadence iteration of the frame loop'
+SEQUENCE_NAME = ' * Flip sequence diagnostic (MS_TEST_FLIP_SEQUENCE)'
+FRAME_CLOCK = 'static DWORD WINAPI frame_clock(LPVOID)'
 PRESENT = 'static void present_guest_frame(void)'
 ITERATION = 'static int frame_clock_iteration(int rsx_ok, unsigned flip_limit_fps)'
-# The loop of src/main.cpp: what each change must keep.
+# The loop of src/main.cpp: what each change must keep. Each pass waits the
+# slice of the rate of its last pass, then takes the rate of MS_TEST_FLIP_SEQUENCE
+# for its iteration and for its next slice.
 LOOP = (
     ('read once', 'const unsigned flip_limit_fps = cellGcm_flip_limit_fps();', 1),
-    ('slice', 'const unsigned slice = flip_limit_slice_100ns(flip_limit_fps, hrtimer ? 10000u : 20000u);', 1),
+    ('diagnostic start', 'flip_sequence_begin(flip_limit_fps);', 1),
+    ('last rate', 'unsigned fps = flip_limit_fps;', 1),
+    ('rate of the pass', 'fps = flip_limit_rate(flip_limit_fps);', 2),
+    ('slice', 'const unsigned slice = flip_limit_slice_100ns(fps, hrtimer ? 10000u : 20000u);', 1),
     ('timer', 'due.QuadPart = -(LONGLONG)slice;', 1),
     ('kick wait', 'WaitForSingleObject(kick, (slice + 9999) / 10000);', 1),
     ('sleep', 'Sleep((slice + 9999) / 10000);', 1),
-    ('POSIX sleep', 'Sleep((flip_limit_slice_100ns(flip_limit_fps, 20000) + 9999) / 10000);', 1),
-    ('iteration', 'if (!frame_clock_iteration(rsx_ok, flip_limit_fps)) rsx_ok = 0;', 2),
+    ('POSIX sleep', 'Sleep((flip_limit_slice_100ns(fps, 20000) + 9999) / 10000);', 1),
+    ('iteration', 'if (!frame_clock_iteration(rsx_ok, fps)) rsx_ok = 0;', 2),
 )
 SEP = '\n\n'
-ITERATION_CALL = 'if (!frame_clock_iteration(rsx_ok, flip_limit_fps)) rsx_ok = 0;'
+ITERATION_CALL = 'if (!frame_clock_iteration(rsx_ok, fps)) rsx_ok = 0;'
 # The GCM state and the host backend that the production code reads. The frame
 # clock time is authored: clock_ns is the time, clock_step_ns is what one read costs.
 HEAD = r'''#define _CRT_SECURE_NO_WARNINGS
+#include <stdarg.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -58,16 +70,54 @@ typedef uint64_t u64;
 #define MS 1000000ull
 static u64 clock_ns, clock_step_ns;
 static u64 clock_read(void) { u64 t = clock_ns; clock_ns += clock_step_ns; return t; }
-#ifdef _WIN32
+/* One tick is 1 ns. The counter is the clock of the frame clock and, read
+   from zero, the host time of MS_TEST_FLIP_SEQUENCE. */
 typedef union { long long QuadPart; } LARGE_INTEGER;
-static void QueryPerformanceFrequency(LARGE_INTEGER* value) { value->QuadPart = (long long)GIGA; }   /* one tick is 1 ns */
+static void QueryPerformanceFrequency(LARGE_INTEGER* value) { value->QuadPart = (long long)GIGA; }
 static void QueryPerformanceCounter(LARGE_INTEGER* value) { value->QuadPart = (long long)clock_read(); }
-#else
+#ifndef _WIN32
 typedef unsigned long long ULONGLONG;
 static ULONGLONG GetTickCount64(void) { return (ULONGLONG)(clock_read() / MS); }   /* whole ms, as the POSIX build */
 #endif
 static unsigned env_reads;
 static const char* rsx_env_once(const char* name) { env_reads++; return getenv(name); }
+/* The environment reads of src/main.cpp: main_env_reads counts each one,
+   main_test_env_reads those of the MS_TEST_ names (GCM_FLIP_LIMIT_GRID is read
+   once in the loop, at the first present of a limited run). */
+static unsigned main_env_reads, main_test_env_reads;
+static const char* main_getenv(const char* name) {
+    main_env_reads++;
+    if (!strncmp(name, "MS_TEST_", 8)) main_test_env_reads++;
+    return getenv(name);
+}
+#define getenv main_getenv
+/* MS_TEST_FLIP_ARM: the arm file. file_checks counts each look at it. */
+#define INVALID_FILE_ATTRIBUTES 0xFFFFFFFFu
+static unsigned file_checks;
+static int arm_file;
+static unsigned GetFileAttributesA(const char* path) { (void)path; file_checks++; return arm_file ? 0u : INVALID_FILE_ATTRIBUTES; }
+/* All that the production code writes to stderr. The text also goes to
+   stderr: the test reads the lines of MS_TEST_FLIP_SEQUENCE from the copy. */
+static char log_text[65536];
+static size_t log_len;
+static int log_fprintf(FILE* stream, const char* format, ...)
+{
+    char text[512];
+    va_list args;
+    int n;
+    va_start(args, format);
+    n = vsnprintf(text, sizeof text, format, args);
+    va_end(args);
+    if (n > 0) {
+        size_t size = (size_t)n;
+        if (size >= sizeof log_text - log_len) size = sizeof log_text - log_len - 1;
+        memcpy(log_text + log_len, text, size);
+        log_len += size;
+        log_text[log_len] = 0;
+    }
+    return fputs(text, stream);
+}
+#define fprintf(stream, ...) log_fprintf(stream, __VA_ARGS__)
 #define GCM_CONTROL_GUEST_ADDR 0u
 static u32 control[2];                    /* put at +0, get at +4; get == put once the drain reached the flip */
 static u32 vm_read32(u32 address) { return control[address / 4]; }
@@ -84,6 +134,7 @@ static int event_count;
 static void note(char event) { events[event_count++] = event; events[event_count] = 0; }
 static void cellGcm_flip_lat_present(int phase) { note(phase ? 'b' : 'a'); }
 static void gcm_flip_complete_taken(u64 min_interval_ns) { (void)min_interval_ns; note('k'); }
+static void lv2_timebase_frame(void) {}   /* PS3_TIMEBASE_PIN: sys_timer.c is not part of this fixture */
 '''
 MIDDLE = r'''
 /* The host backend and the loop around the production iteration. */
@@ -96,6 +147,7 @@ static void cellGcm_rsx_process_fifo(void) { drains++; }
 static unsigned cellGcm_flip_request_count(void) { return (unsigned)flips; }
 '''
 TEST = r'''
+#undef fprintf   /* the messages of the test go to stderr */
 static void at(u64 ns) { clock_ns = ns; }
 static long presented(void) { return g_frames_presented; }
 static void frame_ready(int drained) {     /* the guest ended a frame and waits in cellGcmSetWaitFlip */
@@ -306,6 +358,204 @@ static void state_no_block(void) {
     expect_u64("the drain ran in each iteration", (u64)drains, (u64)(i + 2));
 }
 
+/* ---- MS_TEST_FLIP_SEQUENCE ------------------------------------------------
+ * The loop of src/main.cpp around the production rate. The wait of a pass is
+ * the slice of the rate of the last pass; then the pass takes its rate and
+ * runs the iteration with it. The guest ends a frame before each pass that
+ * has no flip waiting. The arm file is written between two passes. The first
+ * read of the frame clock is at 1 ms, so t_ns counts from there. */
+static const unsigned sequence_rates[] = { 30, 5, 60, 30 };   /* frames a second, in the order of the run */
+static unsigned loop_fps;             /* the rate of the last pass */
+static unsigned loop_passes;          /* the passes of the loop */
+static unsigned loop_number;          /* the changes of the rate so far */
+static u64 change_t_ns[16];           /* the time of each change */
+static long change_frames[16];        /* the guest frames presented before the pass of each change */
+static struct { unsigned number, count; u64 t_ns, host_ns; long frames; } writes[16];   /* the passes that wrote change lines */
+static unsigned write_count;
+
+/* A change line has two clocks. The host clock has ns. The frame clock has ns
+   on Windows and whole ms (GetTickCount64) in the POSIX build. */
+#ifdef _WIN32
+#define FRAME_NS(t) (t)
+#else
+#define FRAME_NS(t) ((t) / MS * MS)
+#endif
+
+/* The rate from the n-th change on: 1..4 are the rates of the sequence, then the configured rate. */
+static unsigned sequence_rate(unsigned configured, unsigned n) {
+    return n >= 1 && n <= 4 ? sequence_rates[n - 1] : configured;
+}
+
+static void loop_start(unsigned configured) {     /* the start of the frame clock */
+    at(MS); (void)frame_clock_ns();
+    flip_sequence_begin(configured);
+    loop_fps = configured;
+}
+
+static void loop_pass(unsigned configured) {
+    event_count = 0;
+    if (!s_flip_pending) frame_ready(1);
+    clock_ns += (u64)flip_limit_slice_100ns(loop_fps, 10000u) * 100u;
+    const size_t written = log_len;
+    const u64 t_ns = FRAME_NS(clock_ns - MS), host_ns = clock_ns;   /* the two clocks of the change line */
+    const long frames = presented();
+    loop_fps = flip_limit_rate(configured);
+    if (log_len != written) {                     /* the pass wrote lines: count its change lines */
+        unsigned count = 0;
+        for (const char* p = strstr(written ? log_text + written - 1 : log_text, "\n[FLIPSEQ] seg=");
+             p; p = strstr(p + 1, "\n[FLIPSEQ] seg=")) count++;
+        if (count) {
+            writes[write_count].number = loop_number + 1;
+            writes[write_count].count = count;
+            writes[write_count].t_ns = t_ns;
+            writes[write_count].host_ns = host_ns;
+            writes[write_count].frames = frames;
+            write_count++;
+            for (unsigned n = loop_number + 1; n <= loop_number + count; n++)
+                if (n < 16) { change_t_ns[n] = t_ns; change_frames[n] = frames; }
+            loop_number += count;
+        }
+    }
+    (void)frame_clock_iteration(1, loop_fps);
+    loop_passes++;
+}
+
+static void run_before(unsigned configured, u64 t_ns) {   /* the passes that act before the time t_ns of the frame clock */
+    /* A pass acts at the end of its wait: the slice of the rate of the last pass. */
+    while (clock_ns - MS + (u64)flip_limit_slice_100ns(loop_fps, 10000u) * 100u < t_ns) loop_pass(configured);
+}
+static void run_until(unsigned configured, u64 t_ms) { run_before(configured, t_ms * MS); }
+
+/* Each change line: the rate that starts, the two rates, the two times and the frames presented before the pass. */
+static void check_lines(unsigned configured) {
+    char line[16][200];
+    unsigned count = 0, index = 0;
+    for (const char* p = strstr(log_text, "[FLIPSEQ] seg="); p && count < 16; p = strstr(p + 1, "[FLIPSEQ] seg=")) {
+        size_t n = strcspn(p, "\n");
+        if (n >= sizeof line[0]) n = sizeof line[0] - 1;
+        memcpy(line[count], p, n);
+        line[count][n] = 0;
+        count++;
+    }
+    expect_u64("the number of change lines", (u64)count, (u64)loop_number);
+    for (unsigned w = 0; w < write_count; w++)
+        for (unsigned j = 0; j < writes[w].count && index < count; j++, index++) {
+            const unsigned number = writes[w].number + j;
+            char want[200];
+            snprintf(want, sizeof want, "[FLIPSEQ] seg=%u fps=%u->%u t_ns=%llu host_ns=%llu frames=%u",
+                     number, sequence_rate(configured, number - 1), sequence_rate(configured, number),
+                     (unsigned long long)writes[w].t_ns, (unsigned long long)writes[w].host_ns, (unsigned)writes[w].frames);
+            if (strcmp(line[index], want) && bad++ < 8)
+                fprintf(stderr, "FAIL %s: change line %u is \"%s\"; want \"%s\"\n", state, number, line[index], want);
+        }
+    expect_u64("one line per change", (u64)index, (u64)count);
+}
+
+/* The diagnostic is off: the rate is the configured one, and the loop reads no file and no
+   diagnostic switch, also when the arm file exists. The one environment read of a limited
+   run is the first read of GCM_FLIP_LIMIT_GRID. */
+static void check_sequence_off(unsigned configured) {
+    loop_start(configured);
+    const unsigned reads = main_env_reads, test_reads = main_test_env_reads;
+    run_until(configured, 5001);                  /* the passes at 1..5000 ms */
+    expect_u64("the rate is the configured one", (u64)loop_fps, (u64)configured);
+    expect_u64("looks at the arm file", (u64)file_checks, 0);
+    expect_u64("reads of the environment in the loop", (u64)(main_env_reads - reads), (u64)(configured ? 1 : 0));
+    expect_u64("reads of a diagnostic switch in the loop", (u64)(main_test_env_reads - test_reads), 0);
+    expect("writes no line of the diagnostic", !strstr(log_text, "[FLIPSEQ]"));
+    if (configured)
+        expect("the limit holds as before: 140..156 presents in 5 s", presented() >= 140 && presented() <= 156);
+    else {
+        expect_u64("a present in each pass", (u64)presented(), 5000);
+        expect_u64("passes", (u64)loop_passes, 5000);
+    }
+}
+
+/* MS_TEST_FLIP_SEQUENCE=1 with a path: the frame clock looks for the arm file once per 250 ms. Nothing else changes. */
+static void state_seq_wait(void) {
+    loop_start(0);
+    expect("the first line is the wait line", !strncmp(log_text, "[FLIPSEQ] wait fps=0 arm=", 24));
+    run_until(0, 5001);                           /* the passes at 1..5000 ms; the looks at 1, 251, .. 4751 ms */
+    expect_u64("one look at the arm file per 250 ms", (u64)file_checks, 20);
+    expect_u64("the rate stays the configured one", (u64)loop_fps, 0);
+    expect_u64("a present in each pass", (u64)presented(), 5000);
+    expect_u64("no change line", (u64)loop_number, 0);
+}
+
+/* The sequence of one run. The arm file comes at 3 s. The rates change at the
+ * arm and then each 10 s. Then the configured rate is back, and the sequence
+ * does not start again. */
+static void check_sequence_run(unsigned configured) {
+    loop_start(configured);
+    run_until(configured, 2999);
+    expect_u64("no arm file: no change", (u64)loop_number, 0);
+    arm_file = 1;                                 /* written at 2999 ms, between two looks */
+    run_until(configured, 3014);                  /* the 13th look is at 3001..3013 ms: a pass waits at most 1 ms */
+    expect_u64("the arm starts the first rate in the pass of the look", (u64)loop_number, 1);
+    expect_u64("t of the first change", (u64)(change_t_ns[1] >= 3001 * MS && change_t_ns[1] < 3014 * MS), 1);
+    expect_u64("the first rate", (u64)loop_fps, 30);
+    const unsigned looks = file_checks;           /* 13; the last one saw the arm file */
+    expect_u64("looks up to the arm", (u64)looks, 13);
+    const u64 arm = change_t_ns[1];
+    arm_file = 0;                                 /* the launcher removes its marker: the sequence goes on */
+    for (unsigned n = 2; n <= 5; n++) {
+        const u64 due = arm + (n - 1) * 10 * GIGA;
+        run_before(configured, due);
+        expect_u64("no change before the end of the rate", (u64)loop_number, (u64)(n - 1));
+        run_before(configured, due + 2 * MS);
+        expect_u64("the change at the end of the rate", (u64)loop_number, (u64)n);
+        expect_u64("the change is in the first pass after the end of the rate",
+                   (u64)(change_t_ns[n] >= due && change_t_ns[n] < due + 2 * MS), 1);
+    }
+    for (unsigned n = 1; n <= 4; n++) {           /* the presents of each rate of the sequence */
+        const long shown = change_frames[n + 1] - change_frames[n];
+        const unsigned nominal = sequence_rates[n - 1] * 10;
+        char what[80];
+        /* The clock of the POSIX build has whole ms: a period of 16.67 ms is 17 ms there. */
+        snprintf(what, sizeof what, "the presents of rate %u in 10 s are %ld; want %u..%u",
+                 n, shown, nominal * 97 / 100, nominal + 2);
+        expect(what, shown >= (long)(nominal * 97 / 100) && shown <= (long)nominal + 2);
+    }
+    expect_u64("the configured rate is back", (u64)loop_fps, (u64)configured);
+    const long frames = presented();
+    const unsigned passes = loop_passes;
+    run_before(configured, arm + 40 * GIGA + 1002 * MS);   /* 1 s with the configured rate */
+    if (configured)
+        expect("the limit holds again: 28..32 presents in 1 s", presented() - frames >= 28 && presented() - frames <= 32);
+    else
+        expect_u64("unrestricted again: a present in each pass", (u64)(presented() - frames), (u64)(loop_passes - passes));
+    arm_file = 1;                                 /* a new marker after the sequence */
+    run_before(configured, arm + 92 * GIGA);      /* 52 s: a second sequence would be complete */
+    expect_u64("the sequence does not start again", (u64)loop_number, 5);
+    expect_u64("no look at the arm file after the sequence", (u64)file_checks, (u64)looks);
+    check_lines(configured);
+}
+
+/* The frame clock runs nothing for 35 s inside the sequence. The pass that
+ * returns reports the three changes that it missed, at its own time. */
+static void state_seq_late(void) {
+    loop_start(0);
+    run_until(0, 2999);
+    arm_file = 1;
+    run_until(0, 5002);                           /* 2 s into the first rate */
+    expect_u64("one change", (u64)loop_number, 1);
+    clock_ns += 35 * GIGA;
+    run_until(0, 40005);
+    expect_u64("the pass that returns reports the three changes", (u64)loop_number, 4);
+    expect_u64("in one pass", (u64)(write_count == 2 && writes[1].count == 3), 1);
+    expect_u64("at the time of that pass", (u64)(change_t_ns[4] >= 40002 * MS && change_t_ns[4] < 40005 * MS), 1);
+    run_until(0, 53005);
+    expect_u64("then the configured rate", (u64)loop_number, 5);
+    expect_u64("the rate", (u64)loop_fps, 0);
+    check_lines(0);
+}
+
+static void state_seq_off(void) { arm_file = 1; check_sequence_off(0); }      /* MS_TEST_FLIP_SEQUENCE is unset */
+static void state_seq_value(void) { arm_file = 1; check_sequence_off(30); }   /* a value that is not 1 */
+static void state_seq_noarm(void) { arm_file = 1; check_sequence_off(0); }    /* no path: no look at any file */
+static void state_seq_run(void) { check_sequence_run(0); }
+static void state_seq_configured30(void) { check_sequence_run(30); }
+
 /* GCM_FLIP_LIMIT_FPS=60. All times are whole ms, which the POSIX frame clock
  * reads exactly. A present taken 18 ms after the previous one, less than one
  * eighth of a period late (18.75 ms), moves the grid by one period (to
@@ -358,6 +608,9 @@ int main(int argc, char** argv) {
         {"beat_none", state_beat_none}, {"beat_take", state_beat_take}, {"beat_limit", state_beat_limit},
         {"beat_unrequested", state_beat_unrequested}, {"beat_taken", state_beat_taken},
         {"no_block", state_no_block},
+        {"seq_off", state_seq_off}, {"seq_value", state_seq_value}, {"seq_noarm", state_seq_noarm},
+        {"seq_wait", state_seq_wait}, {"seq_run", state_seq_run}, {"seq_configured30", state_seq_configured30},
+        {"seq_late", state_seq_late},
         {"grid", state_grid}, {"nogrid", state_nogrid}, {"grid_rejected", state_nogrid},
     };
     if (argc != 2) return 2;
@@ -386,11 +639,18 @@ STATES = (
     ('beat_none', {}), ('beat_take', {'GCM_FLIP_AT_TAKE': '1'}), ('beat_limit', {FPS: '30'}),
     ('beat_unrequested', {FPS: '30'}), ('beat_taken', {FPS: '30'}),
     ('no_block', {FPS: '30'}),
+    ('seq_off', {ARM: 'flip-sequence.arm'}),
+    ('seq_value', [{SEQ: value, ARM: 'flip-sequence.arm'} for value in SEQ_OFF_VALUES]),
+    ('seq_noarm', [{SEQ: '1'}, {SEQ: '1', ARM: ''}]),
+    ('seq_wait', {SEQ: '1', ARM: 'flip-sequence.arm'}),
+    ('seq_run', {SEQ: '1', ARM: 'flip-sequence.arm'}),
+    ('seq_configured30', {SEQ: '1', ARM: 'flip-sequence.arm', FPS: '30'}),
+    ('seq_late', {SEQ: '1', ARM: 'flip-sequence.arm'}),
     ('grid', {FPS: '60', GRID: '1'}), ('nogrid', {FPS: '60'}),
     ('grid_rejected', [{FPS: '60', GRID: value} for value in ('10', '1 ', ' 1', '', '0', '2', 'true', 'on')]),
 )
 # The run log line of the first hold: state: frames a second.
-HELD = {'hold30': 30, 'hold60': 60, 'hold120': 120, 'first': 30, 'pause': 30, 'no_block': 30,
+HELD = {'hold30': 30, 'hold60': 60, 'hold120': 120, 'first': 30, 'pause': 30, 'no_block': 30, 'seq_value': 30,
         'grid': 60, 'nogrid': 60, 'grid_rejected': 60}
 # name, part, original, replacement, state that must fail
 MUTANTS = (
@@ -420,6 +680,25 @@ MUTANTS = (
      'fps = n ? (int)n : 30;   /* 0 stays off */', 'zero'),
     ('peek ignores the drain hold', 'PEEK', 'return get == put || (gcm_flip_hold_enabled() && s_flip_hold);',
      'return get == put;', 'peek_limit'),
+    ('sequence without MS_TEST_FLIP_SEQUENCE=1', 'SEQUENCE', 'if (!value || strcmp(value, "1")) return;',
+     'if (!value) return;', 'seq_value'),
+    ('sequence without MS_TEST_FLIP_ARM', 'SEQUENCE', 'if (!s_flip_sequence_arm || !*s_flip_sequence_arm) return;',
+     '', 'seq_noarm'),
+    ('arm file looked at in each pass', 'SEQUENCE', 's_flip_sequence_next_ns = now + FLIP_SEQUENCE_POLL_NS;',
+     '', 'seq_wait'),
+    ('first rate starts at the next poll', 'SEQUENCE', 's_flip_sequence_next_ns = now;', '', 'seq_run'),
+    ('rate of 1 s', 'SEQUENCE', '#define FLIP_SEQUENCE_SEGMENT_NS 10000000000ull',
+     '#define FLIP_SEQUENCE_SEGMENT_NS 1000000000ull', 'seq_run'),
+    ('rates in the order 30, 60, 5, 30', 'SEQUENCE', '{ 30, 5, 60, 30 }', '{ 30, 60, 5, 30 }', 'seq_run'),
+    ('configured rate does not return', 'SEQUENCE', ': configured_fps;', ': s_flip_sequence_rates[0];', 'seq_run'),
+    ('sequence can start again', 'SEQUENCE', 's_flip_sequence_state = FLIP_SEQUENCE_DONE;',
+     's_flip_sequence_state = FLIP_SEQUENCE_WAITING;', 'seq_run'),
+    ('late pass reports one change', 'SEQUENCE', 'while (now >= s_flip_sequence_next_ns) {',
+     'if (now >= s_flip_sequence_next_ns) {', 'seq_late'),
+    ('line has not the time of the change', 'SEQUENCE', 'flip_sequence_log(from, now);',
+     'flip_sequence_log(from, s_flip_sequence_next_ns);', 'seq_run'),
+    ('line has not the frames presented', 'SEQUENCE', 'now, flip_sequence_host_ns(), (unsigned)g_frames_presented);',
+     'now, flip_sequence_host_ns(), s_flip_sequence_number);', 'seq_run'),
     ('grid on by default', 'LIMIT', "on = e && e[0] == '1' && !e[1];", "on = !e || (e[0] == '1' && !e[1]);", 'nogrid'),
     ('grid value not exact', 'LIMIT', "on = e && e[0] == '1' && !e[1];", "on = e && e[0] == '1';", 'grid_rejected'),
     ('grid off', 'ITERATION', 'if (flip_limit_grid_on() && s_flip_limit_presents &&',
@@ -441,11 +720,24 @@ def parts():
         return found.group(0)
     # The present-limit block: its comment head to the comment of the iteration.
     start = main.rindex('/*', 0, main.index(LIMIT_NAME))
-    loop = main[main.index('static DWORD WINAPI frame_clock(LPVOID)'):]
+    loop = main[main.index(FRAME_CLOCK):]
     for name, line, count in LOOP:
         assert loop.count(line) == count, f'{name}: {loop.count(line)} times'
     assert 'due.QuadPart = -10000;' not in loop
-    assert loop.index('cellGcmTickFlip();') < loop.index(ITERATION_CALL)
+    assert ('flip_limit_slice_100ns(flip_limit_fps' not in loop
+            and 'frame_clock_iteration(rsx_ok, flip_limit_fps)' not in loop)
+    # Each platform block of the loop: the slice, the beats, the rate of the pass, the iteration with it.
+    for block in (loop[:loop.index('#else')], loop[loop.index('#else'):]):
+        marks = [block.index(mark) for mark in (
+            'flip_limit_slice_100ns(fps,', 'cellGcmTickFlip();', 'fps = flip_limit_rate(flip_limit_fps);', ITERATION_CALL)]
+        assert marks == sorted(marks) and block.count(ITERATION_CALL) == 1, 'loop: slice, beats, rate, iteration'
+    # The flip sequence diagnostic: its comment head to the frame clock. Its one
+    # file access is the arm file, and the rate of a pass reaches it only after
+    # the poll time. No other code of the frame clock reads a file or MS_TEST_.
+    sequence = main[main.rindex('/*', 0, main.index(SEQUENCE_NAME)):main.index(FRAME_CLOCK)]
+    clock = main[main.index(LIMIT_NAME):]
+    assert clock.count('GetFileAttributes') == 1 and clock.count('getenv("MS_TEST_') == 2
+    assert sequence.index('if (now < s_flip_sequence_next_ns) return configured_fps;') < sequence.index('GetFileAttributesA(')
     # Each switch variable has one reader; the limit turns both on through that one read.
     assert gcm.count('"GCM_FLIP_PROMPT"') == 1 and gcm.count('"GCM_FLIP_AT_TAKE"') == 1
     # A flip request records its wait for the beat rule, under the lock.
@@ -461,14 +753,14 @@ def parts():
         'REQUESTED': function(gcm, REQUESTED), 'BEAT': function(gcm, BEAT),
         'PEEK': function(gcm, PEEK), 'TAKE': function(gcm, TAKE), 'INTERVAL': function(gcm, INTERVAL),
         'LIMIT': main[start:main.index(LIMIT_END)], 'PRESENT': function(main, PRESENT),
-        'ITERATION': function(main, ITERATION),
+        'ITERATION': function(main, ITERATION), 'SEQUENCE': sequence,
     }
 
 
 def build(found, out, name):
     order = ('VBLANK', 'INTERVAL', 'FALLBACK', 'PARSER', 'LIMIT_ON', 'SWITCH', 'PROMPT', 'AT_TAKE', 'HOLD_ENABLED',
              'REQUESTED', 'BEAT', 'PEEK', 'TAKE')
-    host = ('LIMIT', 'PRESENT', 'ITERATION')
+    host = ('LIMIT', 'PRESENT', 'ITERATION', 'SEQUENCE')   # the diagnostic is after MIDDLE: it reads g_frames_presented
     unit = out / (name + '.c')
     exe = out / (name + '.exe' if os.name == 'nt' else name)
     unit.write_text(HEAD + SEP.join(found[key] for key in order) + MIDDLE + SEP.join(found[key] for key in host) + TEST,
@@ -478,13 +770,23 @@ def build(found, out, name):
 
 
 def run(exe, state, environment):
-    env = {key: value for key, value in os.environ.items() if not key.startswith('GCM_')}
+    env = {key: value for key, value in os.environ.items() if not key.startswith(('GCM_', 'MS_TEST_FLIP'))}
     env.update(environment)
     return subprocess.run([str(exe), state], capture_output=True, text=True, timeout=20, env=env)
 
 
+# A state with the diagnostic on, and the number of its changes of the rate.
+# Its run log: the wait line, then one line per change. The line of the first
+# hold of the limit can be between.
+SEQ_CHANGES = {'seq_wait': 0, 'seq_run': 5, 'seq_configured30': 5, 'seq_late': 5}
+
+
 def lines_ok(name, environment, lines):
-    """The run log of a state: the line of the first hold, one report, or nothing."""
+    """The run log of a state: the line of the first hold, one report, the lines of the diagnostic, or nothing."""
+    if name in SEQ_CHANGES:
+        wait = f'[FLIPSEQ] wait fps={environment.get(FPS, "0")} arm={environment[ARM]}'
+        return (lines[0] == wait and sum(line.startswith('[FLIPSEQ] seg=') for line in lines) == SEQ_CHANGES[name]
+                and all(line.startswith('[FLIPSEQ] seg=') or line == '[FPSLIMIT] fps=30 prompt=1' for line in lines[1:]))
     if name in HELD:
         return lines == [f'[FPSLIMIT] fps={HELD[name]} prompt=1']
     if name in ('above240', 'rejected'):
@@ -612,9 +914,9 @@ def main():
         states = check_states(Path(directory))
         check_fixture(Path(directory))
     launches = check_launcher()
-    print(f'PASS: GCM_FLIP_LIMIT_FPS holds only the present of an early flip (GCM_FLIP_LIMIT_GRID: deadline grid); {states} states, '
-          f'{len(MUTANTS)} mutants exposed; the flip fixture in mode both with the limit only; '
-          f'launcher: {launches} launches')
+    print(f'PASS: GCM_FLIP_LIMIT_FPS holds only the present of an early flip (GCM_FLIP_LIMIT_GRID: deadline grid) '
+          f'and MS_TEST_FLIP_SEQUENCE changes its rate in one run; {states} states, {len(MUTANTS)} mutants exposed; '
+          f'the flip fixture in mode both with the limit only; launcher: {launches} launches')
 
 
 if __name__ == '__main__':
