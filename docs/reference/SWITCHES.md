@@ -16,8 +16,8 @@ name as one complete token, in repository path order. A mention only helps you
 navigate. It can belong to another command that uses the same flag name, and it does
 not establish that the page documents the switch, its default, or its effect.
 
-Scan result: 1216 switch names in 4 tables.
-512 rows have a complete mention. 704 rows have none.
+Scan result: 1217 switch names in 4 tables.
+513 rows have a complete mention. 704 rows have none.
 
 Exclusions of the scan:
 
@@ -636,6 +636,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `MS_VEHICLE_SUBSTEPS` | env | src/motorstorm/frame_time.cpp:121 |  | `docs/OPERATIONS.md` |
 | `MS_VEHICLE_SUBSTEP_UNCAP` | env | src/motorstorm/frame_time.cpp:134 |  | `docs/OPERATIONS.md` |
 | `MS_VEHICLE_TRAJECTORY` | env | src/motorstorm/vehicle_step_log.cpp:120 |  | `docs/OPERATIONS.md` |
+| `MS_VEHICLE_WORKERS` | env | src/motorstorm/vehicle_batch_adapter.cpp:641 |  | `docs/NATIVE_GAME.md` |
 | `MVPDBG` | env | vendor/ps3recomp/libs/video/rsx_commands.c:717 |  |  |
 | `MVP_BASE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:11434 |  |  |
 | `NO_ALPHATEST` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3939 |  | `docs/VENDOR.md` |

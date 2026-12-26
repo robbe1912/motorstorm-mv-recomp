@@ -201,8 +201,15 @@ def build_fixture(compiler, adapter_src, out_exe, ppu_fm4):
         )
 
 
-def run_case(exe, mode_env, arg, cwd):
+# (MS_VEHICLE_WORKERS, helper threads of the direct batches before the limit of the host)
+WORKER_RUNS = ((None, 3), ("0", 0), ("1", 1), ("5", 5), ("11", 11), ("12", 3), ("5x", 3), ("-1", 3))
+
+
+def run_case(exe, mode_env, arg, cwd, workers=None):
     env = os.environ.copy()
+    env.pop("MS_VEHICLE_WORKERS", None)
+    if workers is not None:
+        env["MS_VEHICLE_WORKERS"] = workers
     if mode_env is None:
         env.pop("MS_VEHICLE_BATCH", None)
     else:
@@ -254,6 +261,16 @@ def main():
                     f"stdout:\n{res.stdout}\nstderr:\n{res.stderr}"
                 )
 
+            if ppu_fm4:
+                for workers, wanted in WORKER_RUNS:
+                    res = run_case(exe, "direct", "direct", tmp_dir, workers)
+                    count = min(wanted, max((os.cpu_count() or 1) - 1, 0))
+                    invalid = workers in ("12", "5x", "-1")
+                    assert (res.returncode == 0
+                            and f"[vehicle-batch] direct workers={count}\n" in res.stderr
+                            and ("invalid MS_VEHICLE_WORKERS=" in res.stderr) == invalid), (
+                        f"MS_VEHICLE_WORKERS={workers}: expected {count} workers\n{res.stdout}\n{res.stderr}")
+
         # Each concrete adapter mutant must fail in verify mode and in direct mode.
         for name, (old, new) in ADAPTER_MUTANTS.items():
             assert old in adapter_text, f"adapter mutant anchor missing: {name}"
@@ -268,7 +285,7 @@ def main():
     print(
         f"PASS native vehicle batch: {len(LAUNCHER_MUTANTS)} launcher mutants, "
         f"{len(REG_CHECKS)} registration checks, PPU_FM4=1/0 fixtures "
-        f"({'/'.join(arg for _, arg in FIXTURE_RUNS)}), "
+        f"({'/'.join(arg for _, arg in FIXTURE_RUNS)}), {len(WORKER_RUNS)} worker counts, "
         f"{len(ADAPTER_MUTANTS)} adapter mutants in verify and direct"
     )
 

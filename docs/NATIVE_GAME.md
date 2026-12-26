@@ -1190,6 +1190,12 @@ matching wait. It restores the vehicle pointers and clears the job count
 after it writes all results. Unsupported batches use the original path.
 `direct_jobs` counts published jobs, not attempts or shadow comparisons.
 
+`MS_VEHICLE_WORKERS=<0..11>` sets how many helper threads share the vehicles
+of a batch with the game thread. The default is 3, and there is never more
+than one thread per logical processor. With 12 vehicles, 3 helpers give each
+thread three vehicles in turn and 5 helpers give two. The log line
+`[vehicle-batch] direct workers=` shows the count.
+
 Template capture. On the first verified SPU entry into image 219 in
 `src/motorstorm/vehicle_update_adapter.cpp`, the adapter snapshots the static
 image range `[0x04000..0x21400)` and initial ABI registers (`r1`, `r3`, `r5`,

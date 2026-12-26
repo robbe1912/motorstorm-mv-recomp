@@ -633,8 +633,33 @@ void direct_wave_worker(ScratchStore& store, void* raw_user) noexcept {
     }
 }
 
-motorstorm::vehicle_detail::VehicleWorkerPool<ScratchStore>& direct_worker_pool() {
-    static motorstorm::vehicle_detail::VehicleWorkerPool<ScratchStore> pool;
+using DirectPool = motorstorm::vehicle_detail::VehicleWorkerPool<ScratchStore>;
+
+/* MS_VEHICLE_WORKERS: the helper threads of the direct batches, 0 to
+   kMaxWorkers. The game thread is always one more. */
+uint32_t direct_workers_wanted() noexcept {
+    const char* text = std::getenv("MS_VEHICLE_WORKERS");
+    if (!text || !*text) return DirectPool::kDefaultWorkers;
+    uint32_t value = 0u;
+    const char* at = text;
+    for (; *at >= '0' && *at <= '9' && value <= DirectPool::kMaxWorkers; ++at)
+        value = value * 10u + static_cast<uint32_t>(*at - '0');
+    if (*at || value > DirectPool::kMaxWorkers) {
+        std::fprintf(stderr,
+                     "[vehicle-batch] invalid MS_VEHICLE_WORKERS=%s (expected 0 to %u), using %u\n",
+                     text, DirectPool::kMaxWorkers, DirectPool::kDefaultWorkers);
+        return DirectPool::kDefaultWorkers;
+    }
+    return value;
+}
+
+DirectPool& direct_worker_pool() {
+    static DirectPool pool(direct_workers_wanted());
+    static const bool logged = [] {
+        std::fprintf(stderr, "[vehicle-batch] direct workers=%u\n", pool.worker_count());
+        return true;
+    }();
+    (void)logged;
     return pool;
 }
 #endif
@@ -980,8 +1005,7 @@ void direct_process(ppu_context* ctx) {
     wave.slots = batch->slots;
     wave.count = count;
 
-    const uint32_t max_pool_threads =
-        motorstorm::vehicle_detail::VehicleWorkerPool<ScratchStore>::kMaxWorkers + 1u;
+    const uint32_t max_pool_threads = direct_worker_pool().worker_count() + 1u;
     uint32_t max_threads = 1u;
     if (count > 1u && active_work_jobs > 1u &&
         !(batch_mask == 1u && active_work_jobs <= 2u)) {

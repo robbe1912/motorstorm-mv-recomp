@@ -35,7 +35,8 @@ inline void cpu_relax() noexcept {
 template <typename Scratch>
 class VehicleWorkerPool {
 public:
-    static constexpr uint32_t kMaxWorkers = 3u;
+    static constexpr uint32_t kMaxWorkers = 11u;
+    static constexpr uint32_t kDefaultWorkers = 3u;
     static constexpr uint32_t kWaitSpinLimit = 256u;
 
     struct WaveTask {
@@ -44,8 +45,8 @@ public:
         void* user = nullptr;
     };
 
-    VehicleWorkerPool() noexcept {
-        const uint32_t target = compute_worker_count();
+    explicit VehicleWorkerPool(uint32_t wanted = kDefaultWorkers) noexcept {
+        const uint32_t target = compute_worker_count(wanted);
         if (target == 0u) return;
         try {
             workers_.reserve(target);
@@ -126,12 +127,13 @@ public:
     }
 
 private:
-    static uint32_t compute_worker_count() noexcept {
+    static uint32_t compute_worker_count(uint32_t wanted) noexcept {
         const unsigned hw = std::thread::hardware_concurrency();
-        if (hw == 0u) return kMaxWorkers;
+        const uint32_t limit = wanted < kMaxWorkers ? wanted : kMaxWorkers;
+        if (hw == 0u) return limit;
         if (hw <= 1u) return 0u;
         const uint32_t desired = static_cast<uint32_t>(hw - 1u);
-        return desired < kMaxWorkers ? desired : kMaxWorkers;
+        return desired < limit ? desired : limit;
     }
 
     void worker_main(uint32_t slot, std::unique_ptr<Scratch> scratch) noexcept {
