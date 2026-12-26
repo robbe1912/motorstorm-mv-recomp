@@ -61,19 +61,19 @@ VEHICLE_STEP_HAVOK_UPDATE = Contract(PRODUCTION.elf_sha256,
     '0568fc562eb761b591ad6dbd6a75bd6a495f8a8c3d0d7d4b71de4ebabd1ef2a5',
     'func_004F0BF0', 'game_original_havok_update', 'motorstorm_observe_havok_update')
 VEHICLE_STEP_SYSTEM_UPDATE = Contract(PRODUCTION.elf_sha256,
-    '65f37d10d31738e52984aab5e4108e9cc43ea04671acb670795f4e06b1419dab',
+    '79b244172eeadd6fe61d29808bad6edc6ddd222adbc9d0173786da7116109729',
     'func_004F05D0', 'game_original_havok_system_update', 'motorstorm_observe_havok_system_update')
 VEHICLE_STEP_PRE_UPDATE = Contract(PRODUCTION.elf_sha256,
-    '2a3cad3dc9b47ffe723d6fa135f0f92b25a4f6af2a507c3360974a1afaa111d8',
+    'ee3a2ac1b060dba94db9dd531ea8646be9c27edea44769b74ddb95a5151bb95c',
     'func_008A34BC', 'game_original_action_pre_update', 'motorstorm_observe_action_pre_update')
 VEHICLE_STEP_POST_POST_UPDATE = Contract(PRODUCTION.elf_sha256,
-    'f42db138711d9a27ff00d4218949ae9cb9fcfb9f1c6b613cb0c1f83d35d1bd27',
+    '0d8b741b55d1fab4e6d6fd0c4e001aa8009a5ef7de6df05d104000a912c26b33',
     'func_008A3CEC', 'game_original_action_post_post_update', 'motorstorm_observe_action_post_post_update')
 VEHICLE_STEP_CAR_ACTION = Contract(PRODUCTION.elf_sha256,
     '41f2f6cf9c93332e11fffb1f82b90524582ed27b32e93eb22175a0b23eb1f152',
     'func_00655258', 'game_original_apply_car_action', 'motorstorm_observe_apply_car_action')
 VEHICLE_STEP_BIKE_ACTION = Contract(PRODUCTION.elf_sha256,
-    '8170e84c8028fc4ec03216e4595880dc9d5dc384048560caf36fa090eb875151',
+    'b26734d5f7a0f30c3896d03219d93df17a1554d72103d3c1414bc7be7594d5c4',
     'func_00655B2C', 'game_original_apply_bike_action', 'motorstorm_observe_apply_bike_action')
 VEHICLE_STEP_OBSERVERS = (VEHICLE_STEP_HAVOK_UPDATE, VEHICLE_STEP_SYSTEM_UPDATE,
     VEHICLE_STEP_PRE_UPDATE, VEHICLE_STEP_POST_POST_UPDATE, VEHICLE_STEP_CAR_ACTION,
@@ -92,8 +92,8 @@ BIND_AUTO = Contract(PRODUCTION.elf_sha256,
     '203a15257df7bc7443579bc982db81a7ae062158da9554f641ee1e8a3b174590',
     'func_007BC040', 'game_original_bind_auto', 'native_bind_auto',
     companions=(
-        ('func_007BBB24', '685e709d92854eb8233556bdd2726ea262facb525805d7b4d351ada1e8ac1aa4'),
-        ('func_007BB774', 'c358bd75d86049df459827a7ec4207fa04be0fd3110575ca3f1b13fb70973833'),
+        ('func_007BBB24', '96fe7d856b9f820dc9ce7ea9e4dffd637db6392fc3d99fa7c64bf7c9edecb970'),
+        ('func_007BB774', '5ba53e3f9e4bb8206ceb68b8aa6f4e6df7e56592fdbaac4ecc6eeadfda783d35'),
         ('func_007BADD4', 'eafd6ab60db8725f010c3bed820e2279fc56af3892d1bf73e42f1d605472f1cc'),
         ('func_00C8DE50', '7ff25e26364776e850dfab1ca68a3592ec58b6ca8794ce65a1aded4d2fb5d64c'),
         ('func_00C8E008', '46c00da085dfc71ae654ab429a6c71989a70b100c36e418f29a4fe3a535cad1e'),
@@ -104,7 +104,7 @@ BIND_AUTO = Contract(PRODUCTION.elf_sha256,
 # DT4 and DT5 of issue #341: the main game timer, the countdown and the 1/60 s UI
 # step use measured time.
 FRAME_COUNTDOWN = Contract(PRODUCTION.elf_sha256,
-    '54378b3d16dbea3295edb165dbd3359f02b592c6645e4109fa6ae9e61de047b2',
+    '1bf91774f3eb3a61dfa6f4e89060a61c791d2f0e980069b2e055486be6a8aa31',
     'func_00390BD4', 'game_original_game_flow_update', 'motorstorm_countdown_time')
 FRAME_TIME = Contract(PRODUCTION.elf_sha256,
     'f8053fc18bfb9a8a0a86290504c1db792dad89a624878263bde18fd606544470',
