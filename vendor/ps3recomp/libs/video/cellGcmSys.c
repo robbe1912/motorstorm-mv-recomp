@@ -1827,6 +1827,46 @@ void cellGcm_fifo_kick_wait(unsigned ms)
     else    Sleep(ms);
 }
 
+/* GCM_PUT_KICK=1 (default off): the walker starts when the title submits.
+ *
+ * The present thread sleeps in slices of 1 ms between two drains. A store of
+ * `put` signals nothing, so each frame starts up to one slice late. The title
+ * waits for the frame before it, so its next frame is late too.
+ *
+ * cellGcm_put_kick: the port calls it after the title stored `put`.
+ * cellGcm_fifo_ready: the present thread asks it before it sleeps. 1 when
+ * commands wait already: a drain stops at a flip, and after the present the
+ * commands behind that flip are ready. A walker that stands at the same place
+ * as at the last answer 1 waits for a patch of that word and sleeps. */
+static int gcm_put_kick_on(void)
+{
+    static _Atomic int cached = -1;
+    int on = atomic_load_explicit(&cached, memory_order_relaxed);
+    if (on < 0) {
+        const char* e = getenv("GCM_PUT_KICK");
+        on = e && e[0] == '1' && !e[1];
+        atomic_store_explicit(&cached, on, memory_order_relaxed);
+    }
+    return on;
+}
+
+void cellGcm_put_kick(void)
+{
+    if (gcm_put_kick_on() && s_gcm_kick_ev) SetEvent(s_gcm_kick_ev);
+}
+
+int cellGcm_fifo_ready(void)
+{
+    static u32 answered = 0xFFFFFFFFu;     /* the present thread only */
+    if (!gcm_put_kick_on()) return 0;
+    const u32 get = s_fifo_getoff;
+    if (get == vm_read32(GCM_CONTROL_GUEST_ADDR + 0)) { answered = 0xFFFFFFFFu; return 0; }
+    if (s_flip_hold && s_flip_pending) return 0;   /* the flip limit holds this frame */
+    if (get == answered) return 0;
+    answered = get;
+    return 1;
+}
+
 
 /* Serializes fence publication between the present ticker and every guest
  * thread poll-reading the ref register (REFPOLL default-on made this path

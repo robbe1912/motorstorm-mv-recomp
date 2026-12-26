@@ -35,6 +35,7 @@ PS3 = ROOT / 'vendor/ps3recomp'
 SOURCE = PS3 / 'libs/video/cellGcmSys.c'
 FIXTURE = ROOT / 'scripts/fixtures/gcm_flip_prompt.c'
 SYNC = PS3 / 'runtime/memory/guest_read_sync.c'
+POSIX_EXTRA = []   # more sources for a POSIX build (check_gcm_put_kick.py)
 MODES = {'off': {}, 'prompt': {'GCM_FLIP_PROMPT': '1'}, 'take': {'GCM_FLIP_AT_TAKE': '1'},
          'both': {'GCM_FLIP_PROMPT': '1', 'GCM_FLIP_AT_TAKE': '1'},
          'take-uncapped': {'GCM_FLIP_AT_TAKE': '1', 'GCM_FLIP_MIN_INTERVAL_US': '0'},
@@ -99,7 +100,7 @@ def build(out, label, source_text):
         cc = env.get('CC') or shutil.which('cc')
         cmd = [cc, '-std=gnu17', '-O1', '-Wall', '-ffunction-sections', '-fdata-sections',
                *('-I' + str(p) for p in includes), f'-DGCM_SOURCE="{src}"',
-               str(FIXTURE), str(SYNC), '-pthread', '-Wl,--gc-sections', '-o', str(exe)]
+               str(FIXTURE), str(SYNC), *map(str, POSIX_EXTRA), '-pthread', '-Wl,--gc-sections', '-o', str(exe)]
     b = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=300)
     (d / 'build.log').write_text(b.stdout + b.stderr, encoding='utf-8')
     (d / 'command.json').write_text(json.dumps(cmd, indent=2), encoding='utf-8')

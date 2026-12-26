@@ -54,6 +54,12 @@ MENU_LANGUAGE = Contract(PRODUCTION.elf_sha256,
 HAVOK_THREADS = Contract(PRODUCTION.elf_sha256,
     '9a263a15562ae116cbd6d9c252383733477e82c9811a7f8b7f27bc74622e443e',
     'func_00A01220', 'game_original_init_multithreading', 'motorstorm_havok_threads')
+# The end of a frame in libgcm. It links the command buffer of the frame into
+# the ring and stores `put`. The hook wakes the FIFO walker after the store
+# (GCM_PUT_KICK, src/motorstorm/frame_submit.cpp).
+FRAME_SUBMIT = Contract(PRODUCTION.elf_sha256,
+    '0337703cc192897bf309c05bcbb088d878eab117530e23a32df5e4c0411b4b7b',
+    'func_00C8F9F0', 'game_original_frame_submit', 'motorstorm_frame_submit')
 # Observers of the vehicle step rate (docs/research/VEHICLE_STEP_RATE.md).
 # Each wrapper counts one call and then runs the lifted function.
 # The lifted bodies of the tree build/generated/ppu5-mainlift-20261204.
@@ -367,7 +373,7 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
     known = tuple(known_contracts) if known_contracts is not None else (
         (*VEHICLE_STEP_OBSERVERS, PRODUCTION, JOB_WAIT, VISIBILITY, VISIBILITY_BATCH, PCM_CUBIC, PARTICLE_RANDOM, PARTICLE_RANDOM_INIT, PARTICLE_COLLISION, VEHICLE_UPDATE,
          PARTICLE_KERNEL, PVS_JOB, DEPTH_OBSERVER, QUEUE_RESET, QUEUE_RESET_MULTI, QUEUE_INIT, QUEUE_ADD_JOB, FRAME_COUNTDOWN, FRAME_TIME, BIND_AUTO, MENU_VIDEO, MEMCPY, FW_MEMCPY, MENU_LANGUAGE, HAVOK_THREADS)
-        + (VEHICLE_BATCH_PROCESS, VEHICLE_BATCH_WAIT) if elf_sha == PRODUCTION.elf_sha256 else selected)
+        + (VEHICLE_BATCH_PROCESS, VEHICLE_BATCH_WAIT, FRAME_SUBMIT) if elf_sha == PRODUCTION.elf_sha256 else selected)
     # Older observer copies used the same verified body without byte tracing.
     # Admit only that exact legacy recipe when enabling/disabling this feature.
     known = tuple(dict.fromkeys((*known, *selected,
@@ -557,7 +563,7 @@ def main():
     if args.menu_boot:
         selected.extend((MENU_VIDEO, MENU_LANGUAGE))
     if args.frame_time:
-        selected.extend((FRAME_COUNTDOWN, FRAME_TIME))
+        selected.extend((FRAME_COUNTDOWN, FRAME_TIME, FRAME_SUBMIT))
     if args.havok_threads:
         selected.append(HAVOK_THREADS)
     if args.vehicle_step_log:

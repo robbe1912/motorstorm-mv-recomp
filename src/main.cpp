@@ -115,6 +115,7 @@ unsigned cellGcm_flip_request_count(void);
 /* A guest thread whose fence wait found the FIFO dry sets this; waiting on it
  * here instead of a blind sleep services fence/label polls at ~0ms latency. */
 void*    cellGcm_fifo_kick_event(void);
+int      cellGcm_fifo_ready(void);            /* GCM_PUT_KICK: commands wait for the next drain */
 }
 
 /* ppu_loader.cpp: the opt-in PS3_SAMPLE profiler over the guest and runtime
@@ -376,7 +377,9 @@ static DWORD WINAPI frame_clock(LPVOID)
          * at the end of the period, and the take follows there. Each slice
          * ticks the beats and drains. */
         const unsigned slice = flip_limit_slice_100ns(flip_limit_fps, hrtimer ? 10000u : 20000u);
-        if (hrtimer) {
+        if (cellGcm_fifo_ready()) {
+            /* GCM_PUT_KICK: the next frame is in the FIFO already. */
+        } else if (hrtimer) {
             LARGE_INTEGER due; due.QuadPart = -(LONGLONG)slice;
             SetWaitableTimer(hrtimer, &due, 0, NULL, NULL, FALSE);
             WaitForMultipleObjects(n_waits, waits, FALSE, 2);

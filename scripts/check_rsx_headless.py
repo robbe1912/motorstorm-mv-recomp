@@ -573,6 +573,7 @@ u32 cellGcmResolveOffset(u32 offset) { return offset; }
 u32 cellGcmResolveIO(u32 offset) { return offset; }
 u32 cellGcmResolveLocated(u32 offset, u32 loc) { (void)loc; return offset; }
 void* cellGcm_fifo_kick_event(void) { return NULL; }
+int cellGcm_fifo_ready(void) { return 0; }
 u64 cellGcm_flip_request_count(void) { return 0; }
 void cellGcm_set_drain_boundary(void* fn, void* ctx) { (void)fn; (void)ctx; }
 int cellGcm_with_fifo_boundary(int (*fn)(void*), void* ctx) { return fn ? fn(ctx) : 0; }

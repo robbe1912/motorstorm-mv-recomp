@@ -291,6 +291,7 @@ def main():
         identity['native_compressor_block']=args.native_compressor_block
         identity['menu_boot']=menu_boot
         identity['frame_time']=frame_time
+        identity['frame_submit']=frame_time
         identity['native_job_wait_profile']=args.native_job_wait
         identity['job_capture']=args.capture_jobs
         identity['queue_call_observation']=args.capture_jobs
