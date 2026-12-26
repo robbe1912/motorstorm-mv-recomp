@@ -61,6 +61,7 @@ struct FramePlan {
     std::int64_t droppedUs = 0; // wall time above the cap
     float firstSeconds = 0;    // world time of the first tick
     float tickSeconds = 0;     // world time of each later tick
+    double phase = 0;          // the unfinished tick after this plan (Clock::phase)
 };
 
 // The world clock of a thread. Units are 1/30 microsecond, so one tick is
@@ -71,13 +72,15 @@ struct FramePlan {
 // `plan` is the plan of the current frame. `previous` is the plan of the
 // frame before, as the entry of the Havok wrapper of that frame left it: the
 // entry takes `previous`, never `plan`, so an entry leaves the plan of its
-// own frame whole for the next frame.
+// own frame whole for the next frame. `before` is the same plan, and no entry
+// takes it: its phase belongs to the ticks that ran up to this frame.
 struct Clock {
     double phase = 0;
     double scaled = 0;
     double micro = 0;
     FramePlan plan;
     FramePlan previous;
+    FramePlan before;
     unsigned plannedTicks = 0;  // ticks of the last plan; takePrevious() keeps this count
     std::int64_t lastWallUs = 0; // wall time of the last plan
     double lastRate = 0;         // time rate of the last plan
@@ -176,8 +179,10 @@ inline std::int64_t patternFrameUs(unsigned ticks) { return static_cast<std::int
 // ticks for the next frame. Every plan ends here: the plan of the wall time
 // and a plan of the list.
 inline void keepPlan(Clock& c, const FramePlan& plan, std::int64_t wallUs, double rate) {
+    c.before = c.plan;
     c.previous = c.plan;
     c.plan = plan;
+    c.plan.phase = c.phase;
     c.plannedTicks = plan.ticks;
     c.lastWallUs = wallUs;
     c.lastRate = rate;

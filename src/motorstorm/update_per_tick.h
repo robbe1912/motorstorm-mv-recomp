@@ -18,13 +18,27 @@
 // each frame (ConstructManager::Update 0x004E78F0). The wrapper does the same
 // before each pass.
 //
+// A frame between two ticks (a plan without a tick in the unpaused race) runs
+// no pass. The lifted update then skips all its systems but the camera, and
+// the springs of the camera would take a step for each frame. The hook of
+// CameraSystem::Update (pose_interpolation.cpp) leaves that step out: the
+// camera runs once per tick, as each other system.
+//
 // The loop runs in the window of the race only: the countdown and the race of
 // the game flow. The menus, the load of a level and the placement of the
 // vehicles keep the update once per frame. The window and the pause and rate
 // tests are in src/motorstorm/update_per_tick.cpp.
 //
-// What stays per frame: the frame words, the pad, the render record, the
-// present and the audio.
+// What stays per frame: the camera of a paused game, the frame words, the pad,
+// the render record and the present.
+//
+// The pad update writes a press as a flag of one frame. A press on a frame
+// between two ticks waits for the next tick (press_hold and press_give).
+//
+// The audio (MotorStormRender::audioUpdate 0x00271168) does not run on a frame
+// between two ticks. Its dt is the step of T1, which is 0 there, and
+// Listener::SetFrameTime 0x005D0860 divides by it for the doppler of each
+// sound. The hook of MotorStormRender::Render drops it (pose_interpolation.cpp).
 //
 // The header holds the state that the host files read: the pass of the
 // wrapper on the calling thread, and the counters of MS_UPDATE_LOG. It also
@@ -38,7 +52,7 @@
 // cam, flow and publish count the calls of a system in the second; loop and
 // fallback count the frames of the loop and the frames with the plain body.
 // argfix counts the passes whose r3 was not the construct before the wrapper
-// set it. The contract "once per tick" holds for a system when its field
+// set it, and presses the button presses that waited for a tick. The contract "once per tick" holds for a system when its field
 // equals `ticks` in each line of the race.
 
 #pragma once
@@ -62,6 +76,7 @@ enum Field : unsigned {
     flow,       // calls of GAMEFLOWMANAGER::onMsgUpdate 0x00390BD4
     publish,    // publications of the present plan
     argfix,     // passes that did not start with the construct in r3
+    presses,    // button presses of a frame between two ticks, given to a tick
 
     loop,       // frames of the loop of the wrapper
     fallback,   // frames with the plain body while the switch is on
@@ -74,6 +89,8 @@ namespace detail {
 inline std::atomic<std::uint64_t> counts[field_count]{};
 // The pass of the loop of the wrapper on this thread: -1 outside the loop.
 inline thread_local std::int64_t pass = -1;
+// True from the update of a frame between two ticks to the next update.
+inline thread_local bool between = false;
 
 } // namespace detail
 
@@ -116,6 +133,10 @@ inline bool pass_active() { return detail::pass >= 0; }
 inline bool later_pass() { return detail::pass > 0; }
 inline void set_pass(unsigned tick) { detail::pass = static_cast<std::int64_t>(tick); }
 inline void end_pass() { detail::pass = -1; }
+// True in a frame between two ticks: the switch is on, the race runs, and the
+// plan of the frame has no tick. The last sync still holds.
+inline bool between_ticks() { return detail::between; }
+inline void set_between(bool value) { detail::between = value; }
 
 // Adds to a field of the [update] line.
 inline void count(Field field, std::uint64_t n = 1) {

@@ -177,13 +177,53 @@ bool in_race(std::uint32_t construct) {
 
 // The game pauses at GlobalVars + 0x6C and reads the time rate of its time
 // mode at GlobalVars + 0x68 (TimeMode + 0x14), as advancePlannedWorld does.
-bool loops(std::uint32_t globals, const physics_clock::FramePlan& plan) {
-    if (!globals || plan.ticks == 0 || vm_read8(globals + 0x6Cu)) return false;
+bool runs(std::uint32_t globals) {
+    if (!globals || vm_read8(globals + 0x6Cu)) return false;
     const auto mode = vm_read32(globals + 0x68u);
     const auto bits = mode ? vm_read32(mode + 0x14u) : 0x3F800000u;
     float rate = 0.0f;
     std::memcpy(&rate, &bits, sizeof(rate));
     return rate > 0.0f;
+}
+
+// The plan of the frame has a tick, and the game runs.
+bool loops(std::uint32_t globals, const physics_clock::FramePlan& plan) {
+    return plan.ticks != 0 && runs(globals);
+}
+
+// The one-frame button flags of GlobalVars. The pad update of the frame
+// (ClientHandler::updateInput 0x00456DA4) runs before the wrapper and writes 1
+// on the frame of a press and 0 on the next one. DRIVER::Update reads +0x1EC
+// (the reset to the track) and GagActionDeathCam::Update reads +0x1F4 (the
+// button that ends the view of a crash). Both run once per tick, so a press on
+// a frame between two ticks was lost. The console read the pad once per tick.
+constexpr std::uint32_t kPressFlags[] = {0x1ECu, 0x1F4u};
+constexpr std::size_t kPressCount = sizeof(kPressFlags) / sizeof(kPressFlags[0]);
+// A press that no tick has seen yet, for each flag.
+thread_local bool pressHeld[kPressCount] = {};
+
+void press_forget() {
+    for (auto& held : pressHeld) held = false;
+}
+
+// A frame between two ticks: the presses wait for the next tick.
+void press_hold(std::uint32_t globals) {
+    for (std::size_t i = 0; i < kPressCount; ++i)
+        if (vm_read8(globals + kPressFlags[i])) pressHeld[i] = true;
+}
+
+// Before a pass. The first tick of the frame sees the presses that waited; a
+// further tick sees none, because one press belongs to one tick.
+void press_give(std::uint32_t globals, unsigned tick) {
+    for (std::size_t i = 0; i < kPressCount; ++i) {
+        if (tick) {
+            vm_write8(globals + kPressFlags[i], 0);
+        } else if (pressHeld[i]) {
+            pressHeld[i] = false;
+            count(presses);
+            vm_write8(globals + kPressFlags[i], 1);
+        }
+    }
 }
 
 // The guest words of the last call of the wrapper on this thread, for the
@@ -223,7 +263,7 @@ void line() {
     std::fprintf(UPDATE_PER_TICK_OUT(),
                  "[update] passes=%llu ticks=%llu havok=%llu sync=%llu char=%llu cam=%llu flow=%llu "
                  "publish=%llu tid=%llu loops=%llu fallback=%llu paused=%u rate=%lld prev_ticks=%u "
-                 "pass=%lld flow_state=%lld argfix=%llu\n",
+                 "pass=%lld flow_state=%lld argfix=%llu presses=%llu\n",
                  static_cast<unsigned long long>(detail::counts[passes].load(std::memory_order_relaxed)),
                  static_cast<unsigned long long>(detail::counts[ticks].load(std::memory_order_relaxed)),
                  static_cast<unsigned long long>(detail::counts[havok].load(std::memory_order_relaxed)),
@@ -240,7 +280,8 @@ void line() {
                  static_cast<unsigned>(callState.prevTicks),
                  static_cast<long long>(detail::pass),
                  static_cast<long long>(flowState),
-                 static_cast<unsigned long long>(detail::counts[argfix].load(std::memory_order_relaxed)));
+                 static_cast<unsigned long long>(detail::counts[argfix].load(std::memory_order_relaxed)),
+                 static_cast<unsigned long long>(detail::counts[presses].load(std::memory_order_relaxed)));
     for (auto& value : detail::counts) value.store(0, std::memory_order_relaxed);
     lineState.startUs = now;
 }
@@ -263,7 +304,10 @@ void run(ppu_context* context, float dt) {
     // Outside the window of the race, a paused game, a time rate of 0 or a
     // plan without a tick: the update of the game runs as without the switch,
     // and its Havok entry takes the plan.
+    set_between(plan.ticks == 0 && in_race(construct) && runs(globals));
     if (!in_race(construct) || !loops(globals, plan)) {
+        if (between_ticks()) press_hold(globals);
+        else press_forget();
         physics_clock::give_back(plan);
         count(passes);
         count(fallback);
@@ -280,6 +324,7 @@ void run(ppu_context* context, float dt) {
         physics_clock::set_pass_tick(seconds);
         frame_time_update_words(globals, seconds);
         context->fpr[1] = seconds;
+        press_give(globals, tick);
         // The lifted update returns void and leaves the r3 of its last call in
         // the context: its last row calls GAMEFLOWMANAGER::onMsgUpdate
         // 0x00390BD4, which returns with the Timer of the game flow manager in

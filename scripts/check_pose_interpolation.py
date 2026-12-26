@@ -54,11 +54,11 @@ VENDOR = ROOT / "vendor/ps3recomp/include"
 
 VARIABLE = "MS_POSE_INTERPOLATION"
 LOG_VARIABLE = "MS_POSE_INTERPOLATION_LOG"
-MESSAGE = "MS_POSE_INTERPOLATION must be 0, 1 or 2"
+MESSAGE = "MS_POSE_INTERPOLATION must be 0, 1, 2 or 3"
 LOG_MESSAGE = "MS_POSE_INTERPOLATION_LOG must be 0 or 1"
 NEEDS_MESSAGE = "MS_POSE_INTERPOLATION requires MS_FRAME_TICKS=1 with MS_PHYSICS_HZ=30"
 
-# The nine lifted guests: the attribute of the binding script, the lifted
+# The ten lifted guests: the attribute of the binding script, the lifted
 # symbol, the name of the renamed definition, the native entry, the identity
 # of the lifted body.
 GUESTS = (
@@ -87,10 +87,13 @@ GUESTS = (
      "66e250f06bf56222287ea46d322164005f76ef83feac921eeeac1be37164905b"),
     ("POSE_RENDER", "func_00284564", "game_original_pose_render", "motorstorm_pose_render",
      "704b5072da2f3af50f987b306ffad7f8e01b5a751eeec5ed42484a7c044b4aa7"),
+    ("POSE_PREPARE", "func_005BB924", "game_original_pose_prepare_characters",
+     "motorstorm_pose_prepare_characters",
+     "bd35502c50466c2b9f65d772729ff1c10578ac9be35e368e02888fb5578c8ee6"),
 )
 
 # 1. Launcher lines.
-ARGUMENT = "    ap.add_argument('--pose-interp',choices=('0','1','2'),default='0',"
+ARGUMENT = "    ap.add_argument('--pose-interp',choices=('0','1','2','3'),default='0',"
 ARGUMENT_LOG = "    ap.add_argument('--pose-interp-log',choices=('0','1'),default='0',"
 GUARD = ("    if args.pose_interp != '0' or args.pose_interp_log != '0':\n"
          "        identity=admitted['build_identity']\n"
@@ -111,9 +114,10 @@ LAUNCHER_LINES = (("argument", ARGUMENT), ("log argument", ARGUMENT_LOG), ("buil
                   ("record", RECORD), ("record log", RECORD_LOG))
 LAUNCHER_MUTANTS = {
     "no-argument": (ARGUMENT, "    # removed\n"),
-    "argument-default-one": ("'--pose-interp',choices=('0','1','2'),default='0',",
-                             "'--pose-interp',choices=('0','1','2'),default='1',"),
-    "argument without mode two": (ARGUMENT, ARGUMENT.replace("('0','1','2')", "('0','1')")),
+    "argument-default-one": ("'--pose-interp',choices=('0','1','2','3'),default='0',",
+                             "'--pose-interp',choices=('0','1','2','3'),default='1',"),
+    "argument without mode two": (ARGUMENT, ARGUMENT.replace("('0','1','2','3')", "('0','1','3')")),
+    "argument without mode three": (ARGUMENT, ARGUMENT.replace("('0','1','2','3')", "('0','1','2')")),
     "no-log-argument": (ARGUMENT_LOG, ""),
     "log-argument-default-one": ("'--pose-interp-log',choices=('0','1'),default='0',",
                                  "'--pose-interp-log',choices=('0','1'),default='1',"),
@@ -149,14 +153,14 @@ def audit_launcher(text):
 
 
 # 2. Registration lines.
-CMAKE_OPTION = ('option(PORT_NATIVE_POSE_INTERPOLATION "Bind the nine render pose '
+CMAKE_OPTION = ('option(PORT_NATIVE_POSE_INTERPOLATION "Bind the ten render pose '
                 'interpolation hooks of issue 333" OFF)')
 CMAKE_RETURN = "        if(NOT PORT_NATIVE_VEHICLE_BATCH AND NOT PORT_NATIVE_POSE_INTERPOLATION)"
 CMAKE_BINDING_OPTION = "        list(APPEND binding_options --pose-interpolation)"
 CMAKE_REQUIRE = '            message(FATAL_ERROR "Pose interpolation requires PORT_NATIVE_FRAME_TIME")'
 CMAKE_SOURCE = ('        list(APPEND baseline_sources '
                 '"${MOTORSTORM_NATIVE_SOURCE_DIR}/pose_interpolation.cpp")')
-BUILD_OPTION = "b.add_argument('--pose-interp',choices=('0','1','2'),default='0',"
+BUILD_OPTION = "b.add_argument('--pose-interp',choices=('0','1','2','3'),default='0',"
 BUILD_REQUEST = ("pose_interpolation = args.pose_interp != '0' and frame_time and "
                  "hashlib.sha256(c['elf'].read_bytes()).hexdigest() == PRODUCTION.elf_sha256")
 BUILD_DEFINE = "f'-DPORT_NATIVE_POSE_INTERPOLATION={\"ON\" if pose_interpolation else \"OFF\"}',"
@@ -164,7 +168,7 @@ BUILD_FLAG = "identity['pose_interpolation']=pose_interpolation"
 KNOWN = "(VEHICLE_BATCH_PROCESS, VEHICLE_BATCH_WAIT, *POSE_INTERPOLATION)"
 GUEST_LIST = ("POSE_INTERPOLATION = (POSE_SYNC, POSE_VEHICLE_SYNC, POSE_RIDER_SYNC, "
               "POSE_SET_LOCAL_TO_WORLD,\n"
-              "    POSE_SET_LOCAL_TO_PARENT, POSE_CHARACTER, POSE_CAMERA, POSE_EVALUATE, POSE_RENDER)")
+              "    POSE_SET_LOCAL_TO_PARENT, POSE_CHARACTER, POSE_CAMERA, POSE_EVALUATE, POSE_RENDER, POSE_PREPARE)")
 SCRIPT_OPTION = "parser.add_argument('--pose-interpolation', action='store_true'"
 SCRIPT_SELECT = "        selected.extend(POSE_INTERPOLATION)"
 CLOCK_FIELD = "    unsigned plannedTicks = 0;  // ticks of the last plan; takePrevious() keeps this count"
@@ -212,7 +216,7 @@ REGISTRATION_MUTANTS = [
     ("build without identity flag", "build", [(BUILD_FLAG, "")]),
     ("binding not known", "script", [(KNOWN, "(VEHICLE_BATCH_PROCESS, VEHICLE_BATCH_WAIT)")]),
     ("binding list without the render hook", "script",
-     [(GUEST_LIST, GUEST_LIST.replace(", POSE_EVALUATE, POSE_RENDER)", ", POSE_EVALUATE)"))]),
+     [(GUEST_LIST, GUEST_LIST.replace(", POSE_EVALUATE, POSE_RENDER, POSE_PREPARE)", ", POSE_EVALUATE, POSE_PREPARE)"))]),
     ("binding without option", "script", [(SCRIPT_OPTION, "")]),
     ("binding never selected", "script", [(SCRIPT_SELECT, "")]),
     ("clock without the plan count", "clock", [(CLOCK_FIELD, "")]),
@@ -237,7 +241,7 @@ for index, (attribute, symbol, original, native, body) in enumerate(GUESTS):
 
 def audit_registration(texts):
     """Each registration line occurs once. Both early returns of the CMake module
-    know the option. The binding script holds the nine guests with the identity
+    know the option. The binding script holds the ten guests with the identity
     of each lifted body."""
     lines = list(REGISTRATION_LINES)
     for attribute, symbol, original, native, body in GUESTS:
@@ -372,7 +376,7 @@ CASES["mode 1 in the order of the game"] = ("late-deck", "sync", {VARIABLE: "1",
 CASES["log without interpolation in the order of the game"] = ("late-deck", "sync",
                                                               {LOG_VARIABLE: "1", "FIXTURE_MODE": "0"}, "log")
 CASES["off"] = ("sixty", "sync", {VARIABLE: "0", LOG_VARIABLE: "0"}, "off")
-CASES["reject interpolation value 3"] = ("sixty", "sync", {VARIABLE: "3", LOG_VARIABLE: "1"},
+CASES["reject interpolation value 4"] = ("sixty", "sync", {VARIABLE: "4", LOG_VARIABLE: "1"},
                                          ("error", MESSAGE))
 CASES["reject log value 2"] = ("sixty", "sync", {VARIABLE: "0", LOG_VARIABLE: "2"},
                                ("error", LOG_MESSAGE))
@@ -520,8 +524,8 @@ def model(walls, frames, interpolate, log, per_tick=False, load=False, root=Fals
     first four syncs, and char_seq counts the syncs.
     `load`: frames 6 to 11 run Render without a sync. The x of the state
     transform, of the position and of the two matrices of the rider hold
-    REUSED. Those frames show the live bytes and blend nothing. The module
-    keys the plan of the last synced frame at the next sync.
+    REUSED. Those frames show the live bytes and blend nothing. The next sync
+    keys the plan of the frame before it, as each sync does.
     `root`: node 0 holds the pose without a setter. The arm adds it after
     the members of the setters.
     Every window shows the same pose x. The final restore of each active
@@ -532,11 +536,10 @@ def model(walls, frames, interpolate, log, per_tick=False, load=False, root=Fals
     p0 = p1 = 0.0
     history, intervals = [], []
     rule = False
-    previous_ticks = 0
-    # The plan of the last synced frame: what the module keys after a frame
-    # without a sync.
-    latched_ticks, latched_alpha = 0, 0.0
-    latched_blend = 0.0
+    # The plan of the frame before, and the ticks of the plan of the last sync:
+    # a frame without a sync prints these.
+    previous_ticks, previous_alpha = 0, 0.0
+    latched_ticks = 0
     syncs, evaluates = 0, 0
     pending_wall = 0
     expected_frames, poses, facts, vehicles, nodes = [], [], [], [], []
@@ -545,10 +548,9 @@ def model(walls, frames, interpolate, log, per_tick=False, load=False, root=Fals
         # The ticks that the Havok entry of the frame ran, and the unfinished
         # tick of the plan of the frame before.
         ran = previous_ticks if late else ticks
-        keyed_ticks = latched_ticks if late else ticks
-        blend_latched = latched_alpha if late else alpha
+        blend_alpha = previous_alpha if late else alpha
         if late:
-            previous_ticks = ticks
+            previous_ticks, previous_alpha = ticks, alpha
         pending_wall += wall
         quiet = load and k in QUIET
         # The rule of mode 1, and the facts, see the first sync of a frame.
@@ -558,7 +560,7 @@ def model(walls, frames, interpolate, log, per_tick=False, load=False, root=Fals
             if syncs:
                 intervals.append(pending_wall)
             pending_wall = 0
-            latched_ticks, latched_alpha = ticks, alpha
+            latched_ticks = ticks
             rate = min(4, len(history))
             plans = min(8, len(history))
             zeros = sum(1 for t in history[-rate:] if t == 0)
@@ -573,7 +575,7 @@ def model(walls, frames, interpolate, log, per_tick=False, load=False, root=Fals
                 later = per_tick and index > 0
                 # Mode 1 keys the pair on the plan of the frame, mode 2 on the
                 # ticks that ran. A later pass keeps p0.
-                keyed = keyed_ticks if interpolate == 2 else ticks
+                keyed = ran if interpolate == 2 else ticks
                 if keyed and not later:
                     has_p0, p0, span = has_p1, p1, keyed
                 # A pass runs one tick. One sync runs the ticks of the entry.
@@ -592,10 +594,8 @@ def model(walls, frames, interpolate, log, per_tick=False, load=False, root=Fals
                                                dropped=0, node=0 if root else 1, node_kind=3 if root else 1))
             if interpolate == 2:
                 active = has_p0
-                weight = alpha_weight(blend_latched, span)
-                x = min(p1, max(p0, tick_total - 1.0 + blend_latched)) if active else float(tick_total)
-                # The weight of a later frame without a sync is the weight of this sync.
-                latched_blend = blend_latched
+                weight = alpha_weight(blend_alpha, span)
+                x = min(p1, max(p0, tick_total - 1.0 + blend_alpha)) if active else float(tick_total)
             else:
                 active = interpolate == 1 and rule and has_p0
                 weight = alpha_weight(alpha, span)
@@ -606,9 +606,9 @@ def model(walls, frames, interpolate, log, per_tick=False, load=False, root=Fals
                                         tx=x, rtx=x, rpx=x, ktx=x, kpx=x, r=1, e=active_frames,
                                         w0=x if root else 0.0))
         else:
-            # Render alone: the live bytes, with the weight of the last sync.
+            # Render alone: the live bytes. The line prints the weight of the clock.
             active = False
-            weight = alpha_weight(latched_blend if interpolate == 2 else alpha, span)
+            weight = alpha_weight(blend_alpha if interpolate == 2 else alpha, span)
             x = float(tick_total)
             expected_frames.append(dict(k=k, t=ticks, a=alpha, rx=x, cx=-1.0, kx=-1.0, cr=-1.0, c2=-1.0,
                                         sx=REUSED, tx=-1.0, rtx=REUSED, rpx=REUSED, ktx=-1.0, kpx=-1.0,
@@ -620,7 +620,7 @@ def model(walls, frames, interpolate, log, per_tick=False, load=False, root=Fals
         # The first Render has no earlier Render: its present time is 0.
         # A frame without a sync prints the plan of the last sync.
         poses.append(dict(f=k + 1, i=0, present_us=wall if k else 0,
-                          ticks=keyed_ticks if quiet else ticks, span=span,
+                          ticks=latched_ticks if quiet else ticks, span=span,
                           alpha=alpha, active=int(active), w=15 if active else 0, n=4 if active else 0,
                           px=x, py=0.0, pz=0.0, a=weight))
         # Without "root" the fixture sets node 0 never: its world matrix stays
@@ -628,7 +628,7 @@ def model(walls, frames, interpolate, log, per_tick=False, load=False, root=Fals
         # evaluate window and one character update window end in each synced
         # frame.
         if quiet:
-            nodes.append(dict(f=k + 1, i=0, present_us=wall if k else 0, ticks=keyed_ticks, eval=0,
+            nodes.append(dict(f=k + 1, i=0, present_us=wall if k else 0, ticks=latched_ticks, eval=0,
                               eval_open=0, eval_seq=evaluates, char_seq=syncs, riders=1, n=3,
                               vr=identity(REUSED),
                               hw=[0.0] * 16, rr=identity(REUSED), rs=identity(REUSED),
@@ -751,7 +751,7 @@ def failing_cases(exe, environment):
 
 MODULE_MUTANTS = {
     # Run 982: a Render without a sync must show the live bytes and blend nothing.
-    "frame-active-survives-render": [("    s.frame_active = false;\n}\n", "}\n")],
+    "frame-active-survives-render": [("    s.frame_active = false;\n    s.ticked = false;\n    s.shown_runs", "    s.ticked = false;\n    s.shown_runs")],
     # The node of the component holds the pose in a race.
     "component-node-not-recorded": [
         ("        if (v) record(*s, *v, v->hierarchy, vm_read32(v->component + component_node), kind_component);\n",
@@ -794,20 +794,19 @@ MODULE_MUTANTS = {
                                      "    if (track) evaluate_started.fetch_add(1, std::memory_order_relaxed);")],
     "nodes-members-skipped": [("    for (unsigned k = 0; k < root->members && k < max_members; ++k) {",
                                "    for (unsigned k = 0; k < 0u * root->members && k < max_members; ++k) {")],
-    "log-mode-interpolates": [("    s.frame_active = mode() == 2 ? has_pair(s) : mode() == 1 && s.rule_active && has_pair(s);",
+    "log-mode-interpolates": [("    s.frame_active = every_present() ? has_pair(s) : mode() == 1 && s.rule_active && has_pair(s);",
                                "    s.frame_active = has_pair(s);")],
-    "mode-two-keeps-the-rule": [("    s.frame_active = mode() == 2 ? has_pair(s) : mode() == 1 && s.rule_active && has_pair(s);",
+    "mode-two-keeps-the-rule": [("    s.frame_active = every_present() ? has_pair(s) : mode() == 1 && s.rule_active && has_pair(s);",
                                  "    s.frame_active = s.rule_active && has_pair(s);")],
     "mode-two-reads-as-one": [("        return static_cast<unsigned>(text[0] - '0');",
                                "        return 1u;")],
-    "mode-value-accepted": [('        if (std::strcmp(text, "1") && std::strcmp(text, "2"))',
+    "mode-value-accepted": [('        if (std::strcmp(text, "1") && std::strcmp(text, "2") && std::strcmp(text, "3"))',
                              "        if (false)")],
     "mode-two-phase-of-the-frame": [
-        ("    const double phase = mode() == 2 ? s.blend_phase : physics_clock::clock().phase;",
+        ("    const double phase = every_present() ? physics_clock::clock().before.phase : physics_clock::clock().phase;",
          "    const double phase = physics_clock::clock().phase;")],
-    "mode-two-phase-not-kept": [("        s.previous_phase = physics_clock::clock().phase;", "")],
     "mode-two-key-on-plan": [
-        ("        s.ran_ticks = physics_clock::clock().previous.ticks == 0 ? s.previous_ticks : 0;",
+        ("        s.ran_ticks = physics_clock::clock().previous.ticks == 0 ? physics_clock::clock().before.ticks : 0;",
          "        s.ran_ticks = s.frame_ticks;")],
     "clamp-above-removed": [("    return static_cast<float>(std::clamp(a, 0.0, 1.0));",
                              "    return static_cast<float>(std::max(a, 0.0));")],
@@ -816,11 +815,13 @@ MODULE_MUTANTS = {
     "pose-a-is-alpha": [("    const double a = weight(s);\n", ""),
                         ("            translation[1], translation[2], a);",
                          "            translation[1], translation[2], alpha);")],
-    "state-transform-ignored": [("blend(transform, matrix_floats, v.transform_p0.v, a)", "1")],
+    "state-transform-ignored": [("blend_pose(transform, v.transform_p0.v, a)", "1")],
     "state-position-ignored": [("blend(position, 4, v.position_p0, a)", "1")],
-    "rider-second-ignored": [("blend(second, matrix_floats, r.second_p0.v, a)", "1")],
-    "rider-base-ignored": [("blend(base, matrix_floats, r.base_p0.v, a)", "1")],
-    "hierarchy-ignored": [("blend(address, matrix_floats, m.p0.v, a)", "1")],
+    "rider-second-ignored": [("blend_pose(second, r.second_p0.v, a)", "1")],
+    "rider-base-ignored": [("blend_pose(base, r.base_p0.v, a)", "1")],
+    # The base is in place at Character + 0x10. Its first word is a float.
+    "rider-base-as-pointer": [("    return r.self + rider_base;", "    return vm_read32(r.self + rider_base);")],
+    "hierarchy-ignored": [("blend_pose(address, m.p0.v, a)", "1")],
     "p0-keeps-zero": [("        v.transform_p0 = v.transform_p1;", ""),
                       ("        std::memcpy(v.position_p0, v.position_p1, vector_bytes);", "")],
     "window-restore-skipped": [
@@ -833,8 +834,8 @@ MODULE_MUTANTS = {
     "hierarchy-restore-skipped": [("            copy_to_guest(h.matrix[i].address, h.matrix[i].bytes, "
                                    "matrix_bytes);", "            break;")],
     "final-restore-writes-no-matrix": [
-        ("    for (unsigned i = 0; i < h.matrices; ++i) copy_to_guest(h.matrix[i].address, "
-         "h.matrix[i].bytes, matrix_bytes);", "")],
+        ("        if (!std::memcmp(now, node.shown, matrix_bytes)) copy_to_guest(node.address, "
+         "node.bytes, matrix_bytes);\n        else ++s.nodes_kept;", "")],
     "final-restore-sets-no-flag": [
         ("    for (unsigned i = 0; i < h.flags; ++i) vm_write8(h.flag[i].hierarchy + hierarchy_flag, 1);",
          "")],

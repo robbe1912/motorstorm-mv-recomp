@@ -13,6 +13,7 @@
 // passed since its start. MS_LOAD_HOLD_UNTIL=<tick> holds it until that plan
 // tick (load_hold.h).
 #include "ppu_recomp.h"
+#include "chosen_step.h"
 #include "physics_clock.h"
 #include "main_split.h"
 #include "update_per_tick.h"
@@ -378,6 +379,7 @@ void seedRandomGenerator(ppu_context* context) {
 constexpr std::uint64_t kGlobalVarsPointerSlot = 0xE829CCu; // TOC 0xE8A6C0 - 0x7CF4
 constexpr std::uint32_t kMainTimer = 0x50u;
 constexpr std::uint32_t kTimerStep = 0x10u;
+constexpr std::uint32_t kTimerSum = 0x08u;
 constexpr std::uint32_t kTimerPaused = 0x1Cu;
 
 // One line for each second of the thread that calls the frame function: wall
@@ -859,6 +861,16 @@ void motorstorm_frame_time(ppu_context* context) {
         last = now;
         lastValid = true;
         game_original_application_processing(context);
+        // GameUnPause 0x38DFB8 runs inside the call, and Timer::Step at the end
+        // of the frame then gives T1 a measured step. The clock has no plan for
+        // it: the next frame would update the characters by that step while
+        // Havok runs no tick, and the rider jumps up from the seat. T1 gives
+        // the step back. The first planned frame starts the time.
+        if (wholeTicks && !vm_read8(globals + kMainTimer + kTimerPaused)) {
+            const auto timer = globals + kMainTimer;
+            vm_write64(timer + kTimerSum, vm_read64(timer + kTimerSum) - vm_read64(timer + kTimerStep));
+            vm_write64(timer + kTimerStep, 0);
+        }
         if (log)
             logMainTimer(0, 0);
         if (deathCamLogging())
@@ -909,10 +921,13 @@ void motorstorm_frame_time(ppu_context* context) {
                 vm_write32(mode + kTimeModeStepMode, kStepModeFixed);
             vm_write64(mode + kTimeModeStep,
                        static_cast<std::uint64_t>(fixedStepUs(plan.frameUs, stepRate)));
+            // A change of the time rate in the frame keeps the time of the ticks.
+            chosen_step::current() = {mode, plan.frameUs};
         } else {
             forceMeasuredStep(mode);
         }
         game_original_application_processing(context);
+        chosen_step::current() = {};
         if (timed) {
             vm_write64(mode + kTimeModeStep, savedModeStep);
             // The mode keeps the measured step outside this call. A timer on
@@ -970,7 +985,9 @@ void motorstorm_frame_time(ppu_context* context) {
         vm_write32(mode + kTimeModeStepMode, kStepModeFixed);
     vm_write64(mode + kTimeModeStep,
                static_cast<std::uint64_t>(fixedStepUs(steps * grid->stepUs, stepRate)));
+    chosen_step::current() = {mode, steps * grid->stepUs};
     game_original_application_processing(context);
+    chosen_step::current() = {};
     vm_write64(mode + kTimeModeStep, savedModeStep);
     // Frame pacing at the end of a 1-step frame. Account for the wall time
     // spent inside ApplicationProcessing so we wait only the remaining part

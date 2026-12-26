@@ -778,6 +778,14 @@ full rate before the original, and the step of T1 uses that rate.
 `MS_DEATH_CAM_LOG=1` prints its line on each path; on a fixed grid its
 `stepmode` is `0`.
 
+The ramp calls `SetTimeRate` inside each frame of its 0.5 s, and
+`updateValues` then writes `rate x 1/60 s` over the step of the wrapper. T1
+stepped by 1/60 s per frame there, whatever the frame held: up to three times
+too fast at 175 frames per second. `src/motorstorm/chosen_step.cpp` runs after
+`updateValues` and writes `rate x` the step that the wrapper chose, on a fixed
+grid and with whole ticks (`MS_FRAME_TICKS=1`). The measured step stays.
+`python scripts/check_chosen_step.py` checks it.
+
 `MS_DEATH_CAM_LOG=1` prints one line for each second on the thread of
 `ApplicationProcessing`:
 `[dc] wall_us=<W> t1_us=<S> frames=<N> t1_step_us min=<A> avg=<B> max=<C> rate=<R> stepmode=<M> cam=0x<X> state=<T> state_us=<U>`.

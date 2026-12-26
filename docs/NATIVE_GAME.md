@@ -1130,6 +1130,90 @@ the displayed step per present against the step per tick:
 `python scripts/pose_uniformity.py RUN`. `python scripts/pose_uniformity.py
 --test` runs its test.
 
+### One presentation time (mode 3)
+
+`MS_POSE_INTERPOLATION=3` (`--pose-interp 3`) shows the vehicle, the rider and
+the chase camera at the same time of the simulation. It continues mode 2 for
+issue 561: with mode 2 the bike moved against the rider and the camera.
+
+Three causes in the code of modes 1 and 2:
+
+- The base matrix of a rider is in place at `Character + 0x10`
+  (`Character::UpdatePosition` 0x002340CC writes 64 bytes there and
+  `Character::SetSceneObjectTransforms` 0x005B3614 reads them there). The
+  module read the first word of the matrix as an address, so it never blended
+  the base. The fix of the address applies to each mode.
+- The windows around `CharacterSystem::Update` and `CameraSystem::Update` put
+  the blended pose of the vehicle into the inputs of the simulation: the rider
+  ragdoll, the arm IK and the springs of the camera then step from a pose that
+  was only for the screen.
+- The outputs of these two updates (the scene nodes and the bone matrices of
+  the rider, and the matrix and the field of view of the camera) were not
+  blended. They stepped once per tick while the vehicle moved at each present.
+
+Mode 3 has no window around the two updates. They read true poses, and the
+bytes of the simulation are the same with the switch on and off. The module
+records the outputs per tick and blends them only for the evaluate of the scene
+and for the Render, with the span and the weight of the vehicle (the table of
+mode 2). It then restores each word.
+
+| Pose | Address | Window |
+| --- | --- | --- |
+| Vehicle and rider base | as in mode 2 | evaluate and Render |
+| Scene nodes of the rider | hierarchy at `*(Character + 0x90) + 0xC` | evaluate |
+| Bone matrices of the rider | `*(Character + 0x68)`, count at `+0x70` | in the Render, after `CharacterSystem::PrepareForRender` 0x005BB924 |
+| Camera | view record `*(*(TOC - 0x3040))`: field of view at `+0`, matrix at `+0x10` | Render |
+
+Rotations use a slerp on the shorter way, with a lerp of the scale and of the
+translation. A wheel turns above 90 degrees in one tick at race speed, and a
+lerp of its axes makes it thin. A step above 8 m per tick of the span, a cut of
+the camera and another view record show the new pose at once.
+
+A frame between two ticks. The lifted update runs no sync and no evaluate in a
+frame whose plan has no tick. At 120 presents per second these are three of four
+frames, and modes 1 and 2 show the live pose there: one blended present, then a
+jump to the pose of the last tick. Mode 3 needs `MS_UPDATE_PER_TICK=1` and
+blends these frames too. `update_per_tick::between_ticks()` names them: the race
+runs, no pause, a plan without a tick. The pair of the last sync still holds.
+Render first writes the blended nodes and calls the lifted
+`Hierarchy::Evaluate` 0x0085BEE0 for each hierarchy, and the final restore ends
+the window as usual. A Render without an update of its own ends the pair.
+
+Five more rules of mode 3:
+
+- The evaluate of the game places the exhaust flames on their vehicles
+  (`MotorStormRender::EvaluateWorldTransforms` 0x0026D0A8). The module keeps
+  the place of each flame on its vehicle and moves the flame with it.
+- The count of the ticks, and the weight of mode 2, come from the plan of the frame before
+  (`physics_clock::Clock::before`), not from the plan of the last sync.
+- Pacing. The shown time has its own clock (`advance_shown`). The clock of the
+  ticks gets the time of a frame one frame later, and a frame with a tick takes
+  longer than a frame between two ticks: a shown time from that clock runs too
+  fast in one present and too slow in the next. The presents follow the end of
+  `Render`, so the shown time moves on by the time between the ends of two
+  Renders. At the first blend of a frame that end is not known: the clock adds
+  the mean time from there to the end of `Render`, for each place after a tick. A
+  pull of 5 percent per frame keeps the shown time behind the clock of the ticks
+  by the mean time of a frame. The time rate has no part: slow motion makes a
+  tick shorter, not rarer. In two races each at about 135 presents per second the
+  place of a picture in the shown time missed its present by 1.7 and 1.9 ms (rms)
+  with the rule before, and by 1.5 and 1.6 ms with this one.
+- A thrown rider. The sync puts the base of the rider on the bike, and the
+  character update then moves it to the ragdoll. The pair of the base comes
+  from after the character update.
+- `CameraSystem::Update` is the one system that the lifted update still calls
+  without a tick. Its springs then took a step per frame. With
+  `MS_UPDATE_PER_TICK=1` the hook leaves this call out, so the camera runs once
+  per tick as each other system. The camera of a paused game still runs.
+
+Check: `python scripts/check_pose_presentation.py`. Its fixture has a small
+simulation (a bike that speeds up, a rider that leans, a camera on a spring, a
+wheel with 2.2 rad per tick). Each shown value must be the value at one time,
+and the hash of the simulation must equal the run with the switch off. Mode 2
+fails both tests there.
+
+`MS_POSE_INTERPOLATION_LOG=1` adds one `[pose-camera]` line per Render.
+
 ### Guest proof of the model of the pose module
 
 The first host run of the module printed no `[pose]` line while the fixture
@@ -2222,8 +2306,26 @@ call of `ConstructManager::Update` (return address 0x004E795C), so the wrapper
 runs for the `MotorStorm` construct only.
 
 What stays per frame: the render record (`MotorStormRender::Render`
-0x00284564), the flip, the audio and the five ticker words (the wall time of
-the frame). The pad gives one sample per frame.
+0x00284564), the flip and the five ticker words (the wall time of the frame).
+The pad gives one sample per frame.
+
+The audio runs on the frames with a tick only. `MotorStormRender::audioUpdate`
+0x00271168 takes its dt from the step of T1, which is 0 on a frame between two
+ticks. `AudioSystem::Render` then gives 0 to `Listener::SetFrameTime`
+0x005D0860, which divides by it for the doppler of the sounds: the effects
+crackled, and the music, a stream, did not. The lifted Render reaches
+`audioUpdate` with a tail call, so the hook of Render drops it there. In the
+modes of `MS_POSE_INTERPOLATION` the hook also takes this tail call before its
+final restore and gives it back at its end. The restore calls lifted code and
+ran the audio update early, with another r3 than the render object.
+
+A button press is a flag of one frame: `ClientHandler::updateInput` 0x00456DA4
+writes `GlobalVars + 0x1EC` (reset to the track, read by `DRIVER::Update`) and
+`GlobalVars + 0x1F4` (the button that ends the view of a crash, read by
+`GagActionDeathCam::Update`). Both readers run once per tick, so most presses
+were lost at a high frame rate. A press on a frame between two ticks now waits
+for the next tick, and one tick sees it. A pause and the end of the race drop
+it. `presses` in the `[update]` line counts the presses that waited.
 
 The switch needs `MS_FRAME_TICKS=1` with `MS_PHYSICS_HZ=30`. It does not run
 together with `MS_CHARACTER_PER_TICK=1`, `MS_CHARACTER_SYNC_PER_TICK=1` or the
@@ -2233,7 +2335,7 @@ the game, and `character_tick::tick` does not run. The countdown timer of
 
 `MS_UPDATE_LOG=1` (environment only) prints one line per second of host time,
 after the loop and after the plain body:
-`[update] passes= ticks= havok= sync= char= cam= flow= publish= tid= loops= fallback= paused= rate= prev_ticks= pass= flow_state= argfix=`.
+`[update] passes= ticks= havok= sync= char= cam= flow= publish= tid= loops= fallback= paused= rate= prev_ticks= pass= flow_state= argfix= presses=`.
 `passes` counts the calls of the lifted body through the wrapper, `ticks` the
 ticks of the plans that the Havok entries ran, `havok` the calls of
 `HavokSystem::Update` 0x004F05D0, `sync` the calls of

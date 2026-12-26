@@ -1,7 +1,7 @@
 // Fixture of scripts/check_pose_interpolation.py.
 //
 // The fixture is a model of the guest memory of one vehicle and one rider. The
-// stand-ins of the nine lifted guests write the pose of the current tick with
+// stand-ins of the ten lifted guests write the pose of the current tick with
 // the semantics of the lifted bodies. The harness runs frames and prints one
 // F line per frame and one X line at the end. The Python check builds the
 // expected lines with a model of the module that reads no module source.
@@ -67,6 +67,7 @@ void motorstorm_pose_character_update(ppu_context*);
 void motorstorm_pose_camera_update(ppu_context*);
 void motorstorm_pose_evaluate(ppu_context*);
 void motorstorm_pose_render(ppu_context*);
+void motorstorm_pose_prepare_characters(ppu_context*);
 
 namespace {
 
@@ -89,7 +90,7 @@ constexpr std::uint32_t table = memory_base + 0x6000;            // the slot rec
 constexpr std::uint32_t object = memory_base + 0x6200, object4 = memory_base + 0x6900;
 constexpr std::uint32_t transform = memory_base + 0x8000, position = memory_base + 0x9500;
 constexpr std::uint32_t transform4 = memory_base + 0x8100, position4 = memory_base + 0x9510;
-constexpr std::uint32_t rider = memory_base + 0x7000, base = memory_base + 0x7100;
+constexpr std::uint32_t rider = memory_base + 0x7000, base = rider + 0x10;  // the base is in place
 constexpr std::uint32_t second = rider + 0x2D0;
 constexpr std::uint32_t source = memory_base + 0xA000;  // the matrix that the sync hands to a setter
 constexpr std::uint32_t nodes = 4;
@@ -212,7 +213,6 @@ void setup(int mode) {
     put32(table + 0x14, object);
     put32(object + 4, transform - 0x12A0);  // the matrix of GetTransform
     put32(object + 8, position - 0xE0);      // the position of GetPosition
-    put32(rider + 0x10, base);               // Character::m_base
     put32(evaluate_mode_pointer, evaluate_mode);
     *host(evaluate_mode) = static_cast<std::uint8_t>(mode);
     tick = 0;
@@ -366,7 +366,10 @@ void frame(std::int64_t wall_us, int index) {
     // entry takes the plan of the frame before and runs its ticks. Without
     // "late-", the entry runs the plan of the frame.
     const physics_clock::FramePlan plan = physics_clock::planFrame(wall_us, 1.0);
-    if (inject_phase && index < 2) physics_clock::clock().phase = index ? -500000.0 : 1200000.0;
+    if (inject_phase && index < 2) {
+        physics_clock::Clock& clock = physics_clock::clock();
+        clock.phase = clock.plan.phase = index ? -500000.0 : 1200000.0;
+    }
     now_us += wall_us;
     if (per_tick) {
         passes(physics_clock::takePrevious());
@@ -420,6 +423,7 @@ std::uint8_t vm_read8(std::uint32_t address) { return *host(address); }
 std::uint32_t vm_read32(std::uint32_t address) { return get32(address); }
 void vm_write8(std::uint32_t address, std::uint8_t value) { *host(address) = value; }
 std::int64_t motorstorm_pose_fixture_now_us() { return now_us; }
+bool update_per_tick::on() { return true; }
 extern "C" {
 // The lifted tree defines this thread-local in ppu_recomp.cpp.
 PPU_THREAD_LOCAL void (*g_trampoline_fn)(void*) = nullptr;
@@ -460,11 +464,11 @@ void game_original_pose_vehicle_sync(ppu_context* ctx) {
     motorstorm_pose_set_local_to_world(ctx);
 }
 
-// Character::UpdatePosition: r3 = self. 64 bytes at *(self + 0x10) and 64 bytes
-// at self + 0x2D0.
+// Character::UpdatePosition: r3 = self. 64 bytes at self + 0x10 and 64 bytes at
+// self + 0x2D0.
 void game_original_pose_rider_sync(ppu_context* ctx) {
     const std::uint32_t self = static_cast<std::uint32_t>(ctx->gpr[3]);
-    put_matrix(get32(self + 0x10), static_cast<float>(tick));
+    put_matrix(self + 0x10, static_cast<float>(tick));
     put_matrix(self + 0x2D0, 2.0f * static_cast<float>(tick));
 }
 
@@ -517,6 +521,12 @@ void game_original_pose_render(ppu_context*) {
     rendered_transform = get_float(transform + 0x30);
     rendered_root = get_float(world + 0x30);
 }
+
+// CharacterSystem::PrepareForRender: mode 3 only, see check_pose_presentation.py.
+void game_original_pose_prepare_characters(ppu_context*) {}
+
+// MotorStormRender::audioUpdate: see check_pose_presentation.py.
+void func_00271168(ppu_context*) {}
 
 // evo::sceneresources::Hierarchy::Evaluate 0x0085BEE0: r3 = the hierarchy.
 void func_0085BEE0(ppu_context* ctx) {
