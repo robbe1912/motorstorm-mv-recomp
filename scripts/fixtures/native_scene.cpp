@@ -33,12 +33,14 @@ void prepare(ppu_context& ctx){
  matrix(0x4000,3,5,7);matrix(0x4040,11,13,17);matrix(0x5000,99,98,97);matrix(0x5040,96,95,94);
  calls=0;
 }
+void (*shadow_original)()=nullptr;
 void game_original_scene_list_evaluate(ppu_context*){
  check(bytes==before,"No partial native commit before original fallback");
  check(_mm_getcsr()==csr_before,"FP state at original fallback");++calls;
+ if(shadow_original)shadow_original();
 }
 void invoke(ppu_context& ctx){before=bytes;csr_before=_mm_getcsr();auto prior=ctx;motorstorm_scene_evaluate(&ctx);check(_mm_getcsr()==csr_before,"Adapter FP restoration");check(!std::memcmp(&prior,&ctx,sizeof ctx),"Context preservation");}
-int main(int argc,char**){try{
+int main(int argc,char** argv){try{
 
  constexpr unsigned required=(1u<<12)|(1u<<26)|(1u<<27)|(1u<<28);
  check(motorstorm::game::world_transform_features(7,required,32,6),"Complete native CPU features");
@@ -117,6 +119,15 @@ int main(int argc,char**){try{
  release(source_page);release(target_page);
  }
  ppu_context ctx;prepare(ctx);auto saved=bytes;
+ if(argc>1&&!std::strcmp(argv[1],"shadow")) {
+  // The original runs each time and its result stays. First it leaves the worlds as they are, then
+  // it writes the right ones; the caller reads the difference lines.
+  invoke(ctx);check(calls==1&&bytes==saved,"Shadow mode writes nothing");
+  prepare(ctx);shadow_original=[]{matrix(0x5000,3,5,7);matrix(0x5040,14,18,24);bytes[0x2028]=0;};
+  before=bytes;csr_before=_mm_getcsr();motorstorm_scene_evaluate(&ctx);
+  check(calls==1&&vm_read32(0x5070)==0x41600000,"Shadow mode keeps the original worlds");
+  std::puts("PASS shadow mode");return 0;
+ }
  if(argc>1){invoke(ctx);check(calls==1&&bytes==saved,"Disabled native path retains original");std::puts("PASS original reference mode");return 0;}
  matrix(0x5000,3,5,7);matrix(0x5040,14,18,24);bytes[0x2028]=0;auto expected=bytes;bytes=saved;vm_base=bytes.data();
  invoke(ctx);check(calls==0&&bytes==expected,"Native world/flag transaction");
@@ -131,6 +142,16 @@ int main(int argc,char**){try{
  prepare(ctx);word(0x202c,0x5000);saved=bytes;invoke(ctx);check(calls==1&&bytes==saved,"Overlapping scratch fallback without writes");
  prepare(ctx);word(0x105c,2);word(0x1804,0x2400);word(0x201c,0x2400);saved=bytes;
  invoke(ctx);check(calls==1&&bytes==saved,"Inactive object metadata cannot overlap world writes");
+ // An SPU result below the smallest normal number is +0, also a negative one; no fallback.
+ prepare(ctx);scalar(0x4000,0x1p-100f);scalar(0x4040,0x1p-100f);scalar(0x4014,-0x1p-100f);scalar(0x4054,0x1p-100f);invoke(ctx);
+ check(!calls&&vm_read32(0x5040)==0&&vm_read32(0x5054)==0&&vm_read32(0x5000)==0x0d800000&&!bytes[0x2028],"Underflow gives +0 without fallback");
+ // The translation of the root cancels the child up to a tiny negative rest.
+ prepare(ctx);matrix(0x4000,-0x1.000002p-126f,0,0);matrix(0x4040,0x1p-126f,0,0);invoke(ctx);
+ check(!calls&&vm_read32(0x5070)==0,"Tiny negative translation gives +0");
+ // A loose part is its own root, but the clean root table still names the old root. The world uses
+ // the root from the parents; the table keeps its bytes.
+ prepare(ctx);word(0x7004,1);invoke(ctx);
+ check(!calls&&vm_read32(0x6004)==0&&vm_read32(0x5070)==0x41300000&&!bytes[0x2028],"Stale root table does not fall back or change");
  prepare(ctx);word(0x4000,0x7f800000);saved=bytes;invoke(ctx);check(calls==1&&bytes==saved,"Numeric range fallback without writes");
  prepare(ctx);bytes[0x30000]=0;saved=bytes;invoke(ctx);check(calls==1&&bytes==saved,"Original CPU mode preserved");
  std::puts("PASS native adapter: real world/flag commit, no original on supported work, whole-list fallbacks without writes, clean/inactive/empty cases, context/FP preservation");return 0;

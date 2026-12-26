@@ -40,7 +40,7 @@ def main():
     core = compile_file(source/'world_transforms.cpp','world-vector',True)
     fixture_obj = compile_file(fixture/'native_scene.cpp','fixture-baseline')
 
-    def run(adapter, name, reference=False):
+    def run(adapter, name, reference=False, mode=None, core=core):
         obj = compile_file(adapter,name)
         exe = out/(name+('.exe' if windows else ''))
         command = [compiler,str(cpu),str(core),str(fixture_obj),str(obj)]
@@ -49,8 +49,8 @@ def main():
         (out/(name+'-link.log')).write_text(built.stdout+built.stderr)
         if built.returncode:
             raise SystemExit(built.stdout+built.stderr)
-        env = dict(os.environ,MS_NATIVE_HIERARCHY='0' if reference else '1')
-        result = subprocess.run([str(exe),*(['reference'] if reference else [])],env=env,capture_output=True,text=True)
+        env = dict(os.environ,MS_NATIVE_HIERARCHY=mode or ('0' if reference else '1'))
+        result = subprocess.run([str(exe),*(['reference'] if reference else [mode] if mode else [])],env=env,capture_output=True,text=True)
         (out/(name+'-run.log')).write_text(result.stdout+result.stderr)
         return result
 
@@ -60,6 +60,24 @@ def main():
         if result.returncode:
             raise SystemExit(result.stdout+result.stderr)
         print(result.stdout.strip())
+    result = run(actual,'shadow',mode='shadow')
+    assert result.returncode == 0 and result.stderr.count('SHADOW difference=') == 1, result.stdout+result.stderr
+    print(result.stdout.strip())
+    # The computation: underflow is +0 and no fallback, a stale root table neither falls back nor is used.
+    transforms = (source/'world_transforms.cpp').read_text(encoding='utf-8')
+    for name, token, replacement, label in (
+            ('underflow','_mm_getcsr() & 0x0du','_mm_getcsr() & 0x1du','Underflow gives +0 without fallback'),
+            ('minus-zero','''        result = _mm_andnot_ps(_mm_cmpeq_ps(result, _mm_setzero_ps()), result);
+        _mm_storeu_ps(h.world[i].row[3].value, result);''','        _mm_storeu_ps(h.world[i].row[3].value, result);',
+             'Tiny negative translation gives +0'),
+            ('table-root','{ h.root[i] = owner; h.stale_roots = true; }','h.stale_roots = true;',
+             'Stale root table does not fall back or change')):
+        assert transforms.count(token) == 1, name
+        changed = out/(name+'.cpp')
+        changed.write_text(transforms.replace(token,replacement),encoding='utf-8')
+        result = run(actual,'core-'+name,core=compile_file(changed,name,True))
+        assert result.returncode == 1 and 'FAIL: '+label in result.stderr, (name,result.stdout+result.stderr)
+        print(f'PASS {name} mutant is rejected')
     text = actual.read_text()
     token = 'native_commit_array(h.world_ea,h.expected_world)'
     assert text.count(token) == 1

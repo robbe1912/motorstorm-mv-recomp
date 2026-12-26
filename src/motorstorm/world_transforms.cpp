@@ -35,7 +35,7 @@ void evaluate_world_transforms(WorldTransforms& h) {
         const auto owner = h.parent[i] == i ? i : h.root[h.parent[i]];
         if (h.topology_dirty) h.root[i] = owner;
         else if (h.root[i] != owner)
-            throw std::invalid_argument("World transform root ownership");
+            { h.root[i] = owner; h.stale_roots = true; }
     }
     if (h.topology_dirty) {
         h.transforms_dirty = true;
@@ -76,10 +76,13 @@ void evaluate_world_transforms(WorldTransforms& h) {
     const auto mask_xyz = _mm_castsi128_ps(_mm_setr_epi32(-1, -1, -1, 0));
     for (std::uint32_t i = 0; i < h.count; ++i) {
         const auto root_t = _mm_and_ps(_mm_loadu_ps(h.local[h.root[i]].row[3].value), mask_xyz);
-        _mm_storeu_ps(h.world[i].row[3].value,
-            _mm_add_ps(_mm_loadu_ps(h.world[i].row[3].value), root_t));
+        auto result = _mm_add_ps(_mm_loadu_ps(h.world[i].row[3].value), root_t);
+        result = _mm_andnot_ps(_mm_cmpeq_ps(result, _mm_setzero_ps()), result);
+        _mm_storeu_ps(h.world[i].row[3].value, result);
     }
-    if (_mm_getcsr() & 0x1du)
+    // Invalid, divide by zero, overflow. Underflow (0x10) is no difference: an SPU
+    // result below the smallest normal number is +0, as here with flush-to-zero.
+    if (_mm_getcsr() & 0x0du)
         throw std::domain_error("World transform floating-point range");
     h.transforms_dirty = false;
 }

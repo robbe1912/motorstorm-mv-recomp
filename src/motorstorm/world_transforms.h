@@ -22,6 +22,11 @@ struct WorldTransforms {
     std::uint32_t* root;
     bool transforms_dirty;
     bool topology_dirty;
+    // Set by the evaluation. The root table is only right after a topology change
+    // that the PPU evaluated. The SPU job of the game takes the root from the
+    // parents and leaves the table as it is; the pending roots here are the right
+    // ones, and the caller must not write them back.
+    bool stale_roots = false;
 };
 
 // Requires x86 AVX/FMA and strict floating-point compilation. Updates host
