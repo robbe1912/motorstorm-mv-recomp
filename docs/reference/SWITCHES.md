@@ -335,7 +335,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--vehicle-step-log` | flag | scripts/native_game_binding.py:551 | `Bind the vehicle step rate observers of the [vstep] log` | `docs/BUILDING.md` |
 | `--vehicle-substep-uncap` | flag | scripts/run.py:109 | `1: MS_VEHICLE_SUBSTEP_UNCAP=1 stores +inf in GOT 0xE915B0 so vehicle sub-steps are not capped at 8 below 30 FPS; 0 keeps the cap (default unset)` | `docs/OPERATIONS.md` |
 | `--vehicle-substeps` | flag | scripts/run.py:106 | `8: MS_VEHICLE_SUBSTEPS=8 selects the count of the vehicle sub-steps of the console at each step time from 14 to 28 ms (experimental: a run shows 6, 8 or 10 iterations and a higher frame time); 0 keeps the count of the game (default unset)` | `docs/OPERATIONS.md` |
-| `--vendor` | flag | scripts/check_deform_cpu_buffer.py:635 | `folder of the runtime source` |  |
+| `--vendor` | flag | scripts/check_deform_cpu_buffer.py:654 | `folder of the runtime source` |  |
 | `--vertex-cache` | flag | scripts/run.py:128 | `Reuse converted indexed vertex uploads whose index and vertex guest pages are unwritten since conversion (guest write watch); verify also converts 1 in 512 hits again and reports differences (default 0: convert every draw)` | `docs/OPERATIONS.md` |
 | `--video-dir` | flag | scripts/check_rsx_surface_layout.py:17 |  |  |
 | `--visibility` | flag | scripts/native_game_binding.py:526 |  |  |

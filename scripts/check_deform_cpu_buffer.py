@@ -233,6 +233,9 @@ int main(void)
     const unsigned char other[4] = { 1, 2, 3, 4 };
     const uint32_t offsets[4] = { 0, 1, PITCH, PITCH + 1 };
     const uint32_t bottom[4] = { (ROWS - 1) * PITCH, (ROWS - 1) * PITCH + 1, ROWS * PITCH, ROWS * PITCH + 1 };
+    const uint32_t last_texel[4] = { (ROWS - 1) * PITCH + 31, (ROWS - 1) * PITCH + 31 + 1, ROWS * PITCH + 31, ROWS * PITCH + 31 + 1 };
+    const uint32_t padding[4] = { (ROWS - 1) * PITCH + 40, (ROWS - 1) * PITCH + 40 + 1, ROWS * PITCH + 40, ROWS * PITCH + 40 + 1 };
+    const uint32_t corner[4] = { (ROWS - 1) * PITCH + 63, (ROWS - 1) * PITCH + 63 + 1, ROWS * PITCH + 63, ROWS * PITCH + 63 + 1 };
     vm_base = memory;
     for (size_t i = 0; i < sizeof memory; i++) memory[i] = (unsigned char)(i * 7 + 3);
 
@@ -313,6 +316,15 @@ int main(void)
     CHECK(out[2] == memory[BASE + PITCH] && out[3] == memory[BASE + PITCH + 1]);
     CHECK(rsx_deform_sample(BASE, bottom, out) == 4);
     CHECK(out[2] == memory[MIP] && out[3] == memory[MIP + 1]);
+    /* The right half of the last row: the lower bytes are behind the texels
+     * of row 0 of level 1, and the first one can be its last texel. */
+    CHECK(rsx_deform_sample(BASE, last_texel, out) == 4);
+    CHECK(out[2] == memory[MIP + PITCH / 2 - 1] && out[3] == memory[MIP + PITCH / 2]);
+    CHECK(rsx_deform_sample(BASE, padding, out) == 4);
+    CHECK(out[0] == memory[BASE + (ROWS - 1) * PITCH + 40]);
+    CHECK(out[2] == memory[MIP + 40] && out[3] == memory[MIP + 41]);
+    /* Row 1 of level 1 is not in the buffer. */
+    CHECK(rsx_deform_sample(BASE, corner, out) == 3);
     CHECK(rsx_deform_sample(BASE + 1, offsets, out) == 0);
     /* The renderer changes the record now. The read waits for the end of
      * the change and takes the bytes. A change past the bound gives 0 and
@@ -356,6 +368,9 @@ int main(void)
     CHECK(rsx_deform_sequence() == 0 && rsx_deform_true_size(0x00A80500) == 1);
     CHECK(rsx_deform_sample(BASE, bottom, out) == 4);
     CHECK(out[0] == 0x5A && out[1] == 0x5A && out[2] == 0xC3 && out[3] == 0xC3);
+    unsigned char rest[4];
+    CHECK(rsx_deform_sample(BASE, padding, rest) == 4);
+    CHECK(rest[0] == 0x5A && rest[2] == memory[MIP + 40] && rest[3] == memory[MIP + 41]);
     rsx_deform_wheel_log(BASE, 0, "point", out, other);
     CHECK(log_text[0] == 0);      /* no compare found painted texels yet */
     atomic_store(&s->compared, 1);
@@ -549,6 +564,10 @@ RUNTIME_MUTANTS = [
      "    return vm_base + s->guest_address;"),
     ("sample-skips-mip-row",
      "            else if (at >= mip_begin && at < mip_end) out[count++] = mip[at - mip_begin];\n", ""),
+    ("sample-skips-the-padding",
+     "            else if (at >= mip_end && at < mip_begin + s->pitch) out[count++] = vm_base[at];\n", ""),
+    ("padding-from-the-texels", "out[count++] = vm_base[at];", "out[count++] = mip[(at - mip_begin) % s->mip_width];"),
+    ("padding-into-row-1", "at < mip_begin + s->pitch)", "at < mip_begin + 2 * (u64)s->pitch)"),
     ("wheel-line-in-mode-on", "    if (rsx_deform_mode() != 2) return;", "    if (rsx_deform_mode() != 1) return;"),
     ("wheel-line-unbounded",
      "    if (atomic_load_explicit(&s_deform_wheel_frames, memory_order_relaxed) > s_deform.log_frames) return;",
