@@ -58,6 +58,30 @@ def main():
  mutant=out/'mutant-integrity';mutant.mkdir();h=(video/'rsx_shader_disk_cache.h').read_text(encoding='utf-8');needle='memcmp(check,header+56,32)';assert needle in h
  (mutant/'rsx_shader_disk_cache.h').write_text(h.replace(needle,'0'),encoding='utf-8')
  broken=build(fixtures/'rsx_shader_disk_cache.c','broken-integrity',['d3dcompiler','bcrypt'],first=[mutant]);cache=out/'integrity-cache';cache.mkdir();run([broken,cache],1)
+ # Loaded programs compiled in the background, then read by the renderer as disk hits.
+ def prepare(name,first=()):return build(fixtures/'shader_prepare.c',name,['d3dcompiler','bcrypt'],first=first,sources=[video/'rsx_fp_decompiler.c',video/'rsx_vp_decompiler.c'])
+ exe=prepare('prepare')
+ for mode in ('on','off','no-disk'):run([exe,out/('prepare-cache-'+mode),mode])
+ h=(video/'rsx_shader_prepare_backend.h').read_text(encoding='utf-8')
+ for number,(needle,broken_text) in enumerate((
+   ('s_shader_prepare.compiling[slot]=hash;','s_shader_prepare.compiling[slot]=0;'),
+   ('rsx_fp_decompile_buffered_ex(job->ucode,job->bytes,job->ctrl,','rsx_fp_decompile_buffered_ex(job->ucode,job->bytes,0u,'),
+  ('cube_mask&=units|units<<16;',''),
+  ('if(depth && (!depth->width || !((units>>depth->unit)&1u)))depth=NULL;',''),
+  ('v->resource_width=job->depth.resource_width;','v->resource_width=job->depth.width;'),
+  ('(depth?0x165667B19E3779F9ull:0u)','0u'),
+   ('^((uint64_t)(ctrl&0x4Eu)*0x9E3779B97F4A7C15ull)',''),
+   ('int fresh=!s_shader_prepare.stopping &&','int fresh='),
+   ('if(*slot==id)return 0;','if(*slot==id)return 1;'),
+   ('job->ucode[i]=in[i+3];','job->ucode[i]=in[i];'),
+   ('job->vertex=1;job->slot=slot;','job->vertex=1;'),
+   ('job->vertex?"guest_vp2":"guest_fp"','"guest_fp"'),
+   ('*16u;\n    if(!job->bytes || !(job->ucode[job->bytes-4u]&1u))','*16u;\n    if(!job->bytes)'),
+   ('job->bytes=rsx_vp_program_extent_instrs(job->ucode,max_bytes,slot)*16u;','job->bytes=max_bytes;'),
+   ('    rsx_vp_set_branch_base(slot);\n',''))):
+  assert h.count(needle)==1,needle
+  mutant=out/f'mutant-prepare{number}';mutant.mkdir();(mutant/'rsx_shader_prepare_backend.h').write_text(h.replace(needle,broken_text),encoding='utf-8')
+  run([prepare(f'broken-prepare{number}',[mutant]),out/f'prepare-cache-mutant{number}','on'],1)
  # Actual Windows workers, shutdown/leases and exact bounded prefetch identities.
  exe=build(fixtures/'rsx_fxc_pool.c','pool');run([exe])
  exe=build(fixtures/'rsx_prefetch_seen.c','prefetch',sources=[video/'rsx_fp_decompiler.c']);run([exe])
@@ -108,7 +132,7 @@ def main():
  assert 'fp_compile_cached(fp_addr' in backend and 'shader_create_pso(&pd,hlsl,vs_idx' in backend
  build(video/'rsx_d3d12_backend.c','backend',syntax=True)
  files=[p for p in video.glob('rsx_shader*.h')]+list(fixtures.glob('*shader*'))
- files += [video/name for name in ['rsx_fxc_pool.h','rsx_prefetch_seen.h','rsx_fp_decompiler.c','rsx_fp_decompiler.h','rsx_d3d12_backend.c']]+[fixtures/'rsx_fxc_pool.c',fixtures/'rsx_prefetch_seen.c',Path(__file__)]
+ files += [video/name for name in ['rsx_fxc_pool.h','rsx_prefetch_seen.h','rsx_fp_decompiler.c','rsx_fp_decompiler.h','rsx_d3d12_backend.c']]+[fixtures/'rsx_fxc_pool.c',fixtures/'rsx_prefetch_seen.c',fixtures/'shader_prepare.c',Path(__file__)]
  result=dict(passed=True,consumer=consumer,default_prefetch_exercised=default_prefetch_exercised,default_owner_output=default_owner.stdout,commands=len(records),game_build=False,game_launch=False,private_game_inputs=False,inputs={str(p.relative_to(ROOT)):hashlib.sha256(p.read_bytes()).hexdigest() for p in files if p.is_file()})
  (out/'verification.json').write_text(json.dumps(result,indent=2)+'\n',encoding='utf-8');print('PASS shader cache/recovery; evidence:',out)
 if __name__=='__main__':main()

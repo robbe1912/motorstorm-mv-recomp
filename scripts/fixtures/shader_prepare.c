@@ -1,0 +1,204 @@
+/* Actual background preparation of loaded fragment and vertex programs with real FXC and
+ * the real disk cache. Authored microcode only; no graphics device. */
+#include <windows.h>
+#include <d3dcompiler.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "rsx_fp_decompiler.h"
+
+static DWORD owner_thread;static volatile LONG worker_compiles,owner_compiles;
+static HANDLE entered,release_worker;static volatile LONG hold;
+static HRESULT authored_compile(LPCVOID source,SIZE_T bytes,LPCSTR name,const D3D_SHADER_MACRO* defines,
+ ID3DInclude* include,LPCSTR entry,LPCSTR target,UINT flags1,UINT flags2,ID3DBlob** code,ID3DBlob** error)
+{
+ if(GetCurrentThreadId()==owner_thread)InterlockedIncrement(&owner_compiles);
+ else{
+  InterlockedIncrement(&worker_compiles);
+  if(hold){SetEvent(entered);WaitForSingleObject(release_worker,10000);}
+ }
+ return D3DCompile(source,bytes,name,defines,include,entry,target,flags1,flags2,code,error);
+}
+#define D3DCompile authored_compile
+#include "rsx_shader_prepare_backend.h"
+#include "rsx_shader_bytecode_backend.h"
+#undef D3DCompile
+
+#define CHECK(x) do{if(!(x)){fprintf(stderr,"FAIL prepare line=%d %s\n",__LINE__,#x);exit(1);}}while(0)
+static u8 code[4096];
+static void word(u8*p,u32 w){w=(w<<16)|(w>>16);p[0]=(u8)(w>>24);p[1]=(u8)(w>>16);p[2]=(u8)(w>>8);p[3]=(u8)w;}
+static u32 program(unsigned instructions,int constant,int value)
+{
+ memset(code,0,sizeof code);u32 off=0;
+ for(unsigned i=0;i<instructions;i++){
+  word(code+off,0x01001E00u|(i+1==instructions));
+  word(code+off+4,(constant?2u:1u)|0x1C9DC000u);
+  word(code+off+8,0);word(code+off+12,0);off+=16;
+  if(constant){memset(code+off,value,16);off+=16;}
+ }
+ return off;
+}
+static int compact;static int vp_compact_on(void){return compact;}
+static char text[262144];static rsx_fp_constant_block block;
+static const char* renderer_text(void)
+{ u32 n=0;CHECK(rsx_fp_decompile_buffered_ex(code,sizeof code,0x440u,0,text,sizeof text,&n,&block)>0);return text; }
+/* One texture read of `unit` with the first texture coordinates. */
+static u32 sampler(unsigned unit)
+{
+ memset(code,0,sizeof code);word(code,0x17000000u|(unit<<17)|(4u<<13)|0x1E01u);
+ word(code+4,1u|0x1C9DC000u);word(code+8,0);word(code+12,0);return 16;
+}
+static const rsx_shader_prepare_depth shadow={13,64,64,128,128};
+static const char* typed_text(u32 cube,const rsx_depth_sample_view* view)
+{
+ u32 n=0;int k=view?rsx_fp_decompile_buffered_native_depth(code,sizeof code,0x440u,cube,view,text,sizeof text,&n,&block)
+                   :rsx_fp_decompile_buffered_ex(code,sizeof code,0x440u,cube,text,sizeof text,&n,&block);
+ CHECK(k>0);CHECK(strstr(text,view?"SampleCmpLevelZero":"TextureCube"));return text;
+}
+static void drain(unsigned done)
+{
+ for(int i=0;i<2000;i++){
+  EnterCriticalSection(&s_shader_prepare.lock);
+  unsigned n=s_shader_prepare.cached+s_shader_prepare.compiled+s_shader_prepare.failed;
+  LeaveCriticalSection(&s_shader_prepare.lock);
+  if(n>=done)return;
+  Sleep(5);
+ }
+ CHECK(!"the workers finish");
+}
+static DWORD WINAPI let_go(LPVOID arg){(void)arg;Sleep(200);SetEvent(release_worker);return 0;}
+/* Guest words of a vertex program: MOV o0,v[input]; more moves; an optional
+ * branch to the last instruction, linked for a store slot. */
+static u8 vertex_code[4096];
+static void vertex_word(u8*p,u32 w){p[0]=(u8)(w>>24);p[1]=(u8)(w>>16);p[2]=(u8)(w>>8);p[3]=(u8)w;}
+static u32 vertex_program(unsigned instructions,unsigned input,int branch,u32 slot)
+{
+ memset(vertex_code,0,sizeof vertex_code);
+ for(unsigned i=0;i<instructions;i++){
+  u8* p=vertex_code+16*i;u32 to=slot+instructions-1;
+  if(branch && !i){
+   vertex_word(p,0x401F9C6Cu|((to>>9)&1u)<<23);vertex_word(p+4,0x09u<<27);
+   vertex_word(p+8,(to>>3)&0x3Fu);vertex_word(p+12,(to&7u)<<29);continue;
+  }
+  vertex_word(p,0x401F9C6Cu);vertex_word(p+4,0x0040000Du|input<<8);
+  vertex_word(p+8,0x8106C083u);vertex_word(p+12,0x6041FF80u|(i+1==instructions));
+ }
+ return instructions*16;
+}
+/* What the renderer translates: little-endian words from the start slot of its store. */
+static const char* vertex_text(u32 slot,u32* mask)
+{
+ static u8 store[8192+4096];memset(store,0xA5,sizeof store);
+ for(u32 i=0;i<4096 && slot*16+i<8192;i+=4)for(u32 k=0;k<4;k++)store[slot*16+i+k]=vertex_code[i+3-k];
+ u32 n=rsx_vp_program_extent_instrs(store+slot*16,8192-slot*16,slot);CHECK(n);
+ CHECK(vp_renderer_text(store+slot*16,n*16,slot,text,sizeof text,mask)>0);return text;
+}
+static void owner_gets_vertex(const char* source,int compiles)
+{
+ ID3DBlob *blob=NULL,*error=NULL,*direct=NULL;LONG before=owner_compiles;char* kept=NULL;
+ CHECK(SUCCEEDED(shader_compile_vs(source,&blob,&error,&kept)) && blob);
+ CHECK(owner_compiles-before==compiles);CHECK(compiles?!kept:(kept && !strcmp(kept,source)));shader_forget_vs_source(kept);
+ CHECK(SUCCEEDED(D3DCompile(source,strlen(source),"guest_vp2",NULL,NULL,"main","vs_5_0",0,0,&direct,&error)));
+ CHECK(blob->lpVtbl->GetBufferSize(blob)==direct->lpVtbl->GetBufferSize(direct));
+ CHECK(!memcmp(blob->lpVtbl->GetBufferPointer(blob),direct->lpVtbl->GetBufferPointer(direct),direct->lpVtbl->GetBufferSize(direct)));
+ blob->lpVtbl->Release(blob);direct->lpVtbl->Release(direct);
+}
+static void vertex_programs(void)
+{
+ u32 mask;unsigned done=s_shader_prepare.cached+s_shader_prepare.compiled+s_shader_prepare.failed;
+ u32 bytes=vertex_program(3,2,0,0);
+ CHECK(rsx_shader_prepare_vertex(vertex_code,bytes,0));CHECK(!rsx_shader_prepare_vertex(vertex_code,bytes,0));
+ drain(++done);owner_gets_vertex(vertex_text(0,&mask),0);CHECK(mask==0xFFFFu);
+ /* Another input is another program. A program that was not handed over compiles as before. */
+ vertex_program(3,5,0,0);owner_gets_vertex(vertex_text(0,&mask),1);
+ /* A branch counts from the slot the program is linked for. */
+ bytes=vertex_program(5,3,1,40);CHECK(rsx_shader_prepare_vertex(vertex_code,bytes,40));drain(++done);
+ CHECK(strstr(vertex_text(40,&mask),"_pc"));owner_gets_vertex(text,0);
+ {char* moved=_strdup(text);CHECK(moved);vertex_program(5,3,1,0);CHECK(!strcmp(moved,vertex_text(0,&mask)));free(moved);}
+ /* The bytes after the end instruction are not part of the program. */
+ bytes=vertex_program(4,6,0,0);CHECK(rsx_shader_prepare_vertex(vertex_code,bytes+64,0));
+ CHECK(!rsx_shader_prepare_vertex(vertex_code,bytes,0));drain(++done);owner_gets_vertex(vertex_text(0,&mask),0);
+ /* Compact inputs give another text; both sides follow the same switch. */
+ compact=1;bytes=vertex_program(4,7,0,0);CHECK(rsx_shader_prepare_vertex(vertex_code,bytes,0));drain(++done);
+ owner_gets_vertex(vertex_text(0,&mask),0);CHECK(mask==1u<<7);compact=0;
+ /* The renderer needs a program while a worker compiles it: one compile in all. */
+ unsigned waits=s_shader_prepare.waits;bytes=vertex_program(6,1,0,0);hold=1;
+ CHECK(rsx_shader_prepare_vertex(vertex_code,bytes,0));CHECK(WaitForSingleObject(entered,10000)==WAIT_OBJECT_0);
+ HANDLE t=CreateThread(NULL,0,let_go,NULL,0,NULL);
+ owner_gets_vertex(vertex_text(0,&mask),0);CHECK(s_shader_prepare.waits==waits+1);
+ WaitForSingleObject(t,INFINITE);CloseHandle(t);hold=0;
+ /* Many at once on several threads, each with its own translation. */
+ for(unsigned i=8;i<40;i++){bytes=vertex_program(i,i&15u,1,i);CHECK(rsx_shader_prepare_vertex(vertex_code,bytes,i));}
+ drain(done+33);CHECK(!s_shader_prepare.failed);
+ for(unsigned i=8;i<40;i++){vertex_program(i,i&15u,1,i);owner_gets_vertex(vertex_text(i,&mask),0);}
+ /* Refusals: no bytes, no such slot, no end instruction. */
+ bytes=vertex_program(9,1,0,0);CHECK(!rsx_shader_prepare_vertex(NULL,bytes,0));CHECK(!rsx_shader_prepare_vertex(vertex_code,15,0));
+ CHECK(!rsx_shader_prepare_vertex(vertex_code,bytes,512));CHECK(!rsx_shader_prepare_vertex(vertex_code,bytes-16,0));
+ CHECK(!rsx_shader_prepare_vertex(vertex_code,bytes,508));
+}
+static void owner_gets(const char* source,int compiles)
+{
+ ID3DBlob *blob=NULL,*error=NULL,*direct=NULL;LONG before=owner_compiles;
+ CHECK(SUCCEEDED(fp_compile_cached(1,source,&blob,&error)) && blob);
+ CHECK(owner_compiles-before==compiles);CHECK(compiles || s_fp_disk_origin==1);
+ CHECK(SUCCEEDED(D3DCompile(source,strlen(source),"guest_fp",NULL,NULL,"main","ps_5_0",0,0,&direct,&error)));
+ CHECK(blob->lpVtbl->GetBufferSize(blob)==direct->lpVtbl->GetBufferSize(direct));
+ CHECK(!memcmp(blob->lpVtbl->GetBufferPointer(blob),direct->lpVtbl->GetBufferPointer(direct),direct->lpVtbl->GetBufferSize(direct)));
+ blob->lpVtbl->Release(blob);direct->lpVtbl->Release(direct);
+}
+int main(int argc,char** argv)
+{
+ CHECK(argc==3);owner_thread=GetCurrentThreadId();
+ int on=!strcmp(argv[2],"on"),disk=strcmp(argv[2],"no-disk")!=0;
+ CHECK(SetEnvironmentVariableA("RSX_SHADER_DISK_CACHE",disk?argv[1]:"0"));
+ CHECK(_putenv_s("RSX_SHADER_PREPARE",!strcmp(argv[2],"off")?"":"1")==0);
+ entered=CreateEventA(NULL,FALSE,FALSE,NULL);release_worker=CreateEventA(NULL,FALSE,FALSE,NULL);
+ u32 bytes=program(2,1,7);
+ if(!on){
+  CHECK(!rsx_shader_prepare_fragment(code,bytes,0x440u,0,NULL));CHECK(!s_shader_prepare.count);
+  CHECK(!rsx_shader_prepare_vertex(vertex_code,vertex_program(3,1,0,0),0));
+  owner_gets(renderer_text(),1);CHECK(worker_compiles==0);shader_prepare_finish();
+  printf("PASS shader prepare %s\n",argv[2]);return 0;
+ }
+ /* A handed-over program is an ordinary disk hit at its first draw. */
+ CHECK(rsx_shader_prepare_fragment(code,bytes,0x440u,0,NULL));
+ /* The caller may change the bytes at once. Other constants are the same program. */
+ bytes=program(2,1,9);CHECK(!rsx_shader_prepare_fragment(code,bytes,0x440u,0,NULL));
+ drain(1);CHECK(worker_compiles==1 && s_shader_prepare.compiled==1);owner_gets(renderer_text(),0);
+ CHECK(shader_prepare_was_seen(rsx_fp_structural_hash(code,sizeof code,0),0x440u,0,0));
+ CHECK(!shader_prepare_was_seen(rsx_fp_structural_hash(code,sizeof code,0),0x440u,4,0));
+ CHECK(!shader_prepare_was_seen(rsx_fp_structural_hash(code,sizeof code,0),0x440u,0,1));
+ /* Another shader control is another program. */
+ CHECK(rsx_shader_prepare_fragment(code,bytes,0x400u,0,NULL));drain(2);CHECK(s_shader_prepare.compiled==2);
+ /* The renderer needs a program while a worker compiles it: one compile in all. */
+ bytes=program(5,1,3);hold=1;CHECK(rsx_shader_prepare_fragment(code,bytes,0x440u,0,NULL));
+ CHECK(WaitForSingleObject(entered,10000)==WAIT_OBJECT_0);
+ HANDLE t=CreateThread(NULL,0,let_go,NULL,0,NULL);
+ owner_gets(renderer_text(),0);CHECK(worker_compiles==3 && s_shader_prepare.waits==1);
+ WaitForSingleObject(t,INFINITE);CloseHandle(t);hold=0;
+ /* Cube and depth marks count only for units that the program samples, as in the renderer. */
+ bytes=program(3,1,5);CHECK(rsx_shader_prepare_fragment(code,bytes,0x440u,0xC004u|1u<<17,&shadow));
+ drain(4);CHECK(!rsx_shader_prepare_fragment(code,bytes,0x440u,0,NULL));owner_gets(renderer_text(),0);
+ bytes=sampler(2);CHECK(rsx_shader_prepare_fragment(code,bytes,0x440u,0xC004u,NULL));drain(5);
+ owner_gets(typed_text(4u,NULL),0);
+ bytes=sampler(13);CHECK(rsx_shader_prepare_fragment(code,bytes,0x440u,0xC004u,&shadow));drain(6);
+ {rsx_depth_sample_view view[16];memset(view,0,sizeof view);
+  view[13].enabled=view[13].compare=1;view[13].width=view[13].height=64;view[13].resource_width=view[13].resource_height=128;
+  owner_gets(typed_text(0,view),0);
+  /* What the text does not hold does not matter: comparison function and filter. */
+  view[13].func=3;view[13].linear=1;owner_gets(typed_text(0,view),0);
+  view[13].width=32;owner_gets(typed_text(0,view),1);}
+ CHECK(shader_prepare_was_seen(rsx_fp_structural_hash(code,sizeof code,0),0x440u,0,1));
+ {rsx_shader_prepare_depth bad=shadow;bad.unit=16;CHECK(!rsx_shader_prepare_fragment(code,bytes,0x400u,0,&bad));}
+ /* A program that never came through the loader compiles as before. */
+ program(7,1,1);owner_gets(renderer_text(),1);
+ vertex_programs();
+ /* Refusals: no bytes, no end instruction. */
+ CHECK(!rsx_shader_prepare_fragment(NULL,16,0x440u,0,NULL));CHECK(!rsx_shader_prepare_fragment(code,0,0x440u,0,NULL));
+ program(9,1,1);CHECK(!rsx_shader_prepare_fragment(code,32,0x440u,0,NULL));
+ for(unsigned i=20;i<60;i++){bytes=program(i,1,1);CHECK(rsx_shader_prepare_fragment(code,bytes,0x440u,0,NULL));}
+ shader_prepare_finish();CHECK(!s_shader_prepare.head);
+ CHECK(!rsx_shader_prepare_fragment(code,program(80,1,1),0x440u,0,NULL));
+ printf("PASS shader prepare on\n");return 0;
+}
