@@ -5712,6 +5712,35 @@ port 0 with the keyboard fallback active, and re-init. It passes on Linux
 Docker and on Windows.
 
 Measured result: none. A/B pending.
+
+## Pad: the 2026 Steam Controller without Steam Input
+
+New files `vendor/ps3recomp/libs/input/pad_steam_controller.h` and `.c`, and
+`cellPad.c`. Vendor-only change.
+
+The Windows pad backend reads XInput. The Steam Controller of 2026 is not an
+XInput device: Steam shows it as one only to a game that Steam starts. One
+thread now reads the HID reports of the controller (USB, Bluetooth or puck,
+`28DE:1302` to `28DE:1305`), and `pad_poll_xinput` adds its state to port 0.
+
+- Buttons, sticks and triggers. No touchpads, gyro, paddles or rumble.
+- With a pad on XInput both play port 0: a button of either counts, and of a
+  stick or a trigger the farther one. So the controller also works while Steam
+  shows it as an XInput pad.
+- The controller is the mouse and the keyboard of the desktop when no program
+  reads it. The reader turns that off while the game is in front. The setting
+  ends on its own. While another program is in front the pad is at rest.
+- `PAD_STEAM_CONTROLLER=0` turns the reader off.
+
+Source of the report layout, the product ids and the setting: SDL
+(`src/joystick/hidapi/SDL_hidapi_steam_triton.c`,
+`src/joystick/hidapi/steam/controller_structs.h` and `controller_constants.h`),
+zlib licence. The code is new; the notice is in `pad_steam_controller.h`.
+
+Check: `python scripts/check_pad_steam_controller.py`. It runs the parser and
+the production `cellPad.c` on a fake XInput layer with 16 mutants. On Windows
+it also builds and runs the reader; `--live` shows the connected controller.
+
 ## SPU hot path: cached environment lookups and quiet stage logs
 
 Fork branch `perf/spu-argwatch-cache` on `combined`, commit

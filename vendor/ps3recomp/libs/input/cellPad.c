@@ -4,7 +4,8 @@
  * Reads real gamepad input from the host and translates to PS3 pad format.
  *
  * Backend selection:
- *   - Windows default: XInput (no extra dependencies)
+ *   - Windows default: XInput (no extra dependencies), and the 2026 Steam
+ *     Controller on port 0 (pad_steam_controller.h)
  *   - Everywhere else / if PS3RECOMP_PAD_USE_SDL2 is defined: SDL2 GameController
  *
  * Define PS3RECOMP_PAD_USE_SDL2 to force SDL2 backend on Windows.
@@ -43,6 +44,7 @@
   #include <windows.h>
   #include <xinput.h>
   #pragma comment(lib, "xinput.lib")
+  #include "pad_steam_controller.h"
 #endif
 
 #if PAD_BACKEND_SDL2
@@ -226,77 +228,124 @@ static void pad_poll_keyboard(void)
 static int s_xinput_connected[PAD_XINPUT_MAX_PORTS];
 static unsigned long long s_xinput_next_probe_ms[PAD_XINPUT_MAX_PORTS];
 
+/* One gamepad in the form of XInput -> the state of a PS3 pad. */
+static void pad_map_gamepad(PadHostState* hs, const XINPUT_GAMEPAD* gp)
+{
+    /* Map XInput buttons to PS3 CELL_PAD_CTRL_* */
+    u16 btns = 0;
+    if (gp->wButtons & XINPUT_GAMEPAD_BACK)           btns |= CELL_PAD_CTRL_SELECT;
+    if (gp->wButtons & XINPUT_GAMEPAD_LEFT_THUMB)     btns |= CELL_PAD_CTRL_L3;
+    if (gp->wButtons & XINPUT_GAMEPAD_RIGHT_THUMB)    btns |= CELL_PAD_CTRL_R3;
+    if (gp->wButtons & XINPUT_GAMEPAD_START)          btns |= CELL_PAD_CTRL_START;
+    if (gp->wButtons & XINPUT_GAMEPAD_DPAD_UP)        btns |= CELL_PAD_CTRL_UP;
+    if (gp->wButtons & XINPUT_GAMEPAD_DPAD_RIGHT)     btns |= CELL_PAD_CTRL_RIGHT;
+    if (gp->wButtons & XINPUT_GAMEPAD_DPAD_DOWN)      btns |= CELL_PAD_CTRL_DOWN;
+    if (gp->wButtons & XINPUT_GAMEPAD_DPAD_LEFT)      btns |= CELL_PAD_CTRL_LEFT;
+    if (gp->bLeftTrigger > PAD_TRIGGER_THRESHOLD)     btns |= CELL_PAD_CTRL_L2;
+    if (gp->bRightTrigger > PAD_TRIGGER_THRESHOLD)    btns |= CELL_PAD_CTRL_R2;
+    if (gp->wButtons & XINPUT_GAMEPAD_LEFT_SHOULDER)  btns |= CELL_PAD_CTRL_L1;
+    if (gp->wButtons & XINPUT_GAMEPAD_RIGHT_SHOULDER) btns |= CELL_PAD_CTRL_R1;
+    if (gp->wButtons & XINPUT_GAMEPAD_Y)              btns |= CELL_PAD_CTRL_TRIANGLE;
+    if (gp->wButtons & XINPUT_GAMEPAD_B)              btns |= CELL_PAD_CTRL_CIRCLE;
+    if (gp->wButtons & XINPUT_GAMEPAD_A)              btns |= CELL_PAD_CTRL_CROSS;
+    if (gp->wButtons & XINPUT_GAMEPAD_X)              btns |= CELL_PAD_CTRL_SQUARE;
+
+    hs->buttons = btns;
+
+    /* Analog sticks. PS3 Y axis is inverted vs XInput (up = 0). Reflect about
+     * 128 (256 - x), NOT 255 - x: the latter turns a centered stick into 127,
+     * whose bits (0x7F) alias SELECT+START and can make the guest self-exit.
+     * (via sagemono, PR #42) */
+    hs->analog_lx = pad_xinput_stick_to_u8(gp->sThumbLX, PAD_STICK_DEADZONE);
+    hs->analog_ly = (u8)(256 - pad_xinput_stick_to_u8(gp->sThumbLY, PAD_STICK_DEADZONE));
+    hs->analog_rx = pad_xinput_stick_to_u8(gp->sThumbRX, PAD_STICK_DEADZONE);
+    hs->analog_ry = (u8)(256 - pad_xinput_stick_to_u8(gp->sThumbRY, PAD_STICK_DEADZONE));
+
+    /* Triggers */
+    hs->trigger_l2 = gp->bLeftTrigger;
+    hs->trigger_r2 = gp->bRightTrigger;
+
+    /* Pressure-sensitive buttons: XInput has digital only, so 0 or 255 */
+    hs->press_up       = (btns & CELL_PAD_CTRL_UP)       ? 255 : 0;
+    hs->press_down     = (btns & CELL_PAD_CTRL_DOWN)     ? 255 : 0;
+    hs->press_left     = (btns & CELL_PAD_CTRL_LEFT)     ? 255 : 0;
+    hs->press_right    = (btns & CELL_PAD_CTRL_RIGHT)    ? 255 : 0;
+    hs->press_triangle = (btns & CELL_PAD_CTRL_TRIANGLE) ? 255 : 0;
+    hs->press_circle   = (btns & CELL_PAD_CTRL_CIRCLE)   ? 255 : 0;
+    hs->press_cross    = (btns & CELL_PAD_CTRL_CROSS)    ? 255 : 0;
+    hs->press_square   = (btns & CELL_PAD_CTRL_SQUARE)   ? 255 : 0;
+    hs->press_l1       = (btns & CELL_PAD_CTRL_L1)       ? 255 : 0;
+    hs->press_r1       = (btns & CELL_PAD_CTRL_R1)       ? 255 : 0;
+}
+
+/* The 2026 Steam Controller plays port 0 (pad_steam_controller.h). It adds to
+ * the XInput pad of the port: Steam can show the same controller as an XInput
+ * pad too, and another pad can stay plugged in. A pressed button of either
+ * counts, and of a stick or a trigger the farther one. The controller is also
+ * the mouse of the desktop, so it is at rest while another program is in
+ * front. Returns whether port 0 has a pad. */
+static short pad_farther(short a, short b)
+{
+    return abs((int)a) >= abs((int)b) ? a : b;
+}
+
+static int pad_add_steam_controller(XINPUT_GAMEPAD* gp, int have)
+{
+    static const struct { unsigned from; u16 to; } map[] = {
+        { PAD_STEAM_A,    XINPUT_GAMEPAD_A },          { PAD_STEAM_B,     XINPUT_GAMEPAD_B },
+        { PAD_STEAM_X,    XINPUT_GAMEPAD_X },          { PAD_STEAM_Y,     XINPUT_GAMEPAD_Y },
+        { PAD_STEAM_UP,   XINPUT_GAMEPAD_DPAD_UP },    { PAD_STEAM_DOWN,  XINPUT_GAMEPAD_DPAD_DOWN },
+        { PAD_STEAM_LEFT, XINPUT_GAMEPAD_DPAD_LEFT },  { PAD_STEAM_RIGHT, XINPUT_GAMEPAD_DPAD_RIGHT },
+        { PAD_STEAM_L1,   XINPUT_GAMEPAD_LEFT_SHOULDER }, { PAD_STEAM_R1, XINPUT_GAMEPAD_RIGHT_SHOULDER },
+        { PAD_STEAM_L3,   XINPUT_GAMEPAD_LEFT_THUMB }, { PAD_STEAM_R3,    XINPUT_GAMEPAD_RIGHT_THUMB },
+        { PAD_STEAM_BACK, XINPUT_GAMEPAD_BACK },       { PAD_STEAM_START, XINPUT_GAMEPAD_START },
+    };
+    PadSteamState steam;
+    if (!pad_steam_read(&steam)) return have;
+    if (!have) memset(gp, 0, sizeof(*gp));
+    if (!pad_host_window_focused()) return 1;
+    for (unsigned i = 0; i < sizeof map / sizeof map[0]; i++)
+        if (steam.buttons & map[i].from) gp->wButtons |= map[i].to;
+    u8 l2 = (u8)(steam.l2 > 0 ? steam.l2 >> 7 : 0), r2 = (u8)(steam.r2 > 0 ? steam.r2 >> 7 : 0);
+    if (l2 > gp->bLeftTrigger)  gp->bLeftTrigger = l2;
+    if (r2 > gp->bRightTrigger) gp->bRightTrigger = r2;
+    gp->sThumbLX = pad_farther(gp->sThumbLX, steam.lx);
+    gp->sThumbLY = pad_farther(gp->sThumbLY, steam.ly);
+    gp->sThumbRX = pad_farther(gp->sThumbRX, steam.rx);
+    gp->sThumbRY = pad_farther(gp->sThumbRY, steam.ry);
+    return 1;
+}
+
+/* XInput port i with the back off. Returns whether it has a pad. */
+static int pad_read_xinput(int i, unsigned long long now, XINPUT_GAMEPAD* gp)
+{
+    if (!s_xinput_connected[i] && s_xinput_next_probe_ms[i] &&
+        (long long)(now - s_xinput_next_probe_ms[i]) < 0)
+        return 0;
+
+    XINPUT_STATE state;
+    memset(&state, 0, sizeof(state));
+    if (XInputGetState((DWORD)i, &state) != ERROR_SUCCESS) {
+        s_xinput_connected[i] = 0;
+        s_xinput_next_probe_ms[i] = now + PAD_XINPUT_RESCAN_MS;
+        return 0;
+    }
+    s_xinput_connected[i] = 1;
+    s_xinput_next_probe_ms[i] = 0;
+    *gp = state.Gamepad;
+    return 1;
+}
+
 static void pad_poll_xinput(unsigned long long now)
 {
     int limit = PAD_MAX_HOST_PORTS < PAD_XINPUT_MAX_PORTS
               ? PAD_MAX_HOST_PORTS : PAD_XINPUT_MAX_PORTS;
     for (int i = 0; i < limit; i++) {
-        if (!s_xinput_connected[i] && s_xinput_next_probe_ms[i] &&
-            (long long)(now - s_xinput_next_probe_ms[i]) < 0) {
-            s_host_state[i].connected = 0;
-            continue;
-        }
-
-        XINPUT_STATE state;
-        memset(&state, 0, sizeof(state));
-
-        DWORD result = XInputGetState((DWORD)i, &state);
-        if (result != ERROR_SUCCESS) {
-            s_xinput_connected[i] = 0;
-            s_host_state[i].connected = 0;
-            s_xinput_next_probe_ms[i] = now + PAD_XINPUT_RESCAN_MS;
-            continue;
-        }
-
-        s_xinput_connected[i] = 1;
-        s_host_state[i].connected = 1;
-        s_xinput_next_probe_ms[i] = 0;
-        XINPUT_GAMEPAD* gp = &state.Gamepad;
-        /* Map XInput buttons to PS3 CELL_PAD_CTRL_* */
-        u16 btns = 0;
-        if (gp->wButtons & XINPUT_GAMEPAD_BACK)           btns |= CELL_PAD_CTRL_SELECT;
-        if (gp->wButtons & XINPUT_GAMEPAD_LEFT_THUMB)     btns |= CELL_PAD_CTRL_L3;
-        if (gp->wButtons & XINPUT_GAMEPAD_RIGHT_THUMB)    btns |= CELL_PAD_CTRL_R3;
-        if (gp->wButtons & XINPUT_GAMEPAD_START)          btns |= CELL_PAD_CTRL_START;
-        if (gp->wButtons & XINPUT_GAMEPAD_DPAD_UP)        btns |= CELL_PAD_CTRL_UP;
-        if (gp->wButtons & XINPUT_GAMEPAD_DPAD_RIGHT)     btns |= CELL_PAD_CTRL_RIGHT;
-        if (gp->wButtons & XINPUT_GAMEPAD_DPAD_DOWN)      btns |= CELL_PAD_CTRL_DOWN;
-        if (gp->wButtons & XINPUT_GAMEPAD_DPAD_LEFT)      btns |= CELL_PAD_CTRL_LEFT;
-        if (gp->bLeftTrigger > PAD_TRIGGER_THRESHOLD)     btns |= CELL_PAD_CTRL_L2;
-        if (gp->bRightTrigger > PAD_TRIGGER_THRESHOLD)    btns |= CELL_PAD_CTRL_R2;
-        if (gp->wButtons & XINPUT_GAMEPAD_LEFT_SHOULDER)  btns |= CELL_PAD_CTRL_L1;
-        if (gp->wButtons & XINPUT_GAMEPAD_RIGHT_SHOULDER) btns |= CELL_PAD_CTRL_R1;
-        if (gp->wButtons & XINPUT_GAMEPAD_Y)              btns |= CELL_PAD_CTRL_TRIANGLE;
-        if (gp->wButtons & XINPUT_GAMEPAD_B)              btns |= CELL_PAD_CTRL_CIRCLE;
-        if (gp->wButtons & XINPUT_GAMEPAD_A)              btns |= CELL_PAD_CTRL_CROSS;
-        if (gp->wButtons & XINPUT_GAMEPAD_X)              btns |= CELL_PAD_CTRL_SQUARE;
-
-        s_host_state[i].buttons = btns;
-
-        /* Analog sticks. PS3 Y axis is inverted vs XInput (up = 0). Reflect about
-         * 128 (256 - x), NOT 255 - x: the latter turns a centered stick into 127,
-         * whose bits (0x7F) alias SELECT+START and can make the guest self-exit.
-         * (via sagemono, PR #42) */
-        s_host_state[i].analog_lx = pad_xinput_stick_to_u8(gp->sThumbLX, PAD_STICK_DEADZONE);
-        s_host_state[i].analog_ly = (u8)(256 - pad_xinput_stick_to_u8(gp->sThumbLY, PAD_STICK_DEADZONE));
-        s_host_state[i].analog_rx = pad_xinput_stick_to_u8(gp->sThumbRX, PAD_STICK_DEADZONE);
-        s_host_state[i].analog_ry = (u8)(256 - pad_xinput_stick_to_u8(gp->sThumbRY, PAD_STICK_DEADZONE));
-
-        /* Triggers */
-        s_host_state[i].trigger_l2 = gp->bLeftTrigger;
-        s_host_state[i].trigger_r2 = gp->bRightTrigger;
-
-        /* Pressure-sensitive buttons: XInput has digital only, so 0 or 255 */
-        s_host_state[i].press_up       = (btns & CELL_PAD_CTRL_UP)       ? 255 : 0;
-        s_host_state[i].press_down     = (btns & CELL_PAD_CTRL_DOWN)     ? 255 : 0;
-        s_host_state[i].press_left     = (btns & CELL_PAD_CTRL_LEFT)     ? 255 : 0;
-        s_host_state[i].press_right    = (btns & CELL_PAD_CTRL_RIGHT)    ? 255 : 0;
-        s_host_state[i].press_triangle = (btns & CELL_PAD_CTRL_TRIANGLE) ? 255 : 0;
-        s_host_state[i].press_circle   = (btns & CELL_PAD_CTRL_CIRCLE)   ? 255 : 0;
-        s_host_state[i].press_cross    = (btns & CELL_PAD_CTRL_CROSS)    ? 255 : 0;
-        s_host_state[i].press_square   = (btns & CELL_PAD_CTRL_SQUARE)   ? 255 : 0;
-        s_host_state[i].press_l1       = (btns & CELL_PAD_CTRL_L1)       ? 255 : 0;
-        s_host_state[i].press_r1       = (btns & CELL_PAD_CTRL_R1)       ? 255 : 0;
+        XINPUT_GAMEPAD gp;
+        int have = pad_read_xinput(i, now, &gp);
+        if (i == 0) have = pad_add_steam_controller(&gp, have);
+        s_host_state[i].connected = have;
+        if (have) pad_map_gamepad(&s_host_state[i], &gp);
     }
 }
 
@@ -304,6 +353,7 @@ static void pad_init_backend(void)
 {
     memset(s_xinput_connected, 0, sizeof(s_xinput_connected));
     memset(s_xinput_next_probe_ms, 0, sizeof(s_xinput_next_probe_ms));
+    pad_steam_start();
 }
 
 static void pad_shutdown_backend(void)
