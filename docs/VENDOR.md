@@ -4617,6 +4617,16 @@ Four changes reduce CPU work on `frame_clock`:
   `scripts/check_rsx_vertex_cache.py` verifies fill, hit, write invalidation,
   strip expansion, dynamic-buffer ring bypass, and 18 mutants across Windows
   and Linux.
+- **Growing vertex cache (`vendor/ps3recomp/libs/video/rsx_d3d12_backend.c`)**:
+  Without `RSX_VC_CACHE_MB` an arena that has no room for a conversion is
+  followed by one of twice the size (`vc_arena_grow`), from 256 to 1024 MiB,
+  when the budget of the process leaves 1 GiB to spare (`vc_budget_allows`). A
+  thread allocates the memory (`vc_arena_ready`); the arenas change at the first
+  present after that.
+  An explicit `RSX_VC_CACHE_MB` keeps a fixed size.
+  `scripts/check_rsx_vertex_cache.py` covers when the arenas grow, the wait
+  for the memory, the limit,
+  a growth that fails and the fixed size.
 
 Measured result: none. No run yet.
 

@@ -1252,7 +1252,13 @@ destinations. Textures that use those pages still need a hash.
 and `RSX_VC_CACHE=1`: an indexed triangle, strip or fan upload whose index
 span and vertex spans have not been written since it was converted is drawn
 from the stored conversion instead of converting it again. Stored output
-lives in two upload-heap arenas of `RSX_VC_CACHE_MB` MiB each (default 256).
+lives in two upload-heap arenas. They start at 256 MiB each. When a conversion
+finds no room, the next arena gets twice the size, up to 1024 MiB, as long as
+Windows leaves the process 1 GiB of memory of that kind to spare. A thread
+allocates it, because 1 GiB takes about 70 ms, and until it is there such
+conversions go to the ring. A `[VCACHE] arena grown to` line on stderr gives the
+size.
+`RSX_VC_CACHE_MB` sets one fixed size for both (16 to 1024) instead.
 `verify` also sets `RSX_VC_CACHE_VERIFY=1`: 1 in 512 hits is converted again
 and compared, and a difference is counted as `BAD=` in the stats line.
 `RSX_VC_CACHE_STATS=1` prints `[VCACHE]` counts every 600 presents. The
@@ -1265,8 +1271,8 @@ in the GPU upload heap (Resizable BAR) instead of the upload heap. They stay
 CPU-written and persistently mapped, but sit in video memory, so the GPU no
 longer reads the cached static meshes across PCIe on every draw; entries are
 written once, so the dearer CPU writes are paid on a miss only. The
-`[VCACHE] on` line then says `in video memory`, and each arena takes
-`RSX_VC_CACHE_MB` MiB of video memory. Without device support (no Resizable
+`[VCACHE] on` line then says `in video memory`, and each arena takes its size
+(see above) in video memory. Without device support (no Resizable
 BAR, older runtime) or when the allocation fails, the upload heap stays, with
 a note. `RSX_VC_CACHE_VERIFY` reads the arenas back, which is slow from video
 memory. The per-frame vertex ring stays in the upload heap: with it, the VP

@@ -117,6 +117,17 @@ static u32 vc_test_other(void);
 static void wait_for_gpu_required(void) { ++s_waits; s_other_top_at_wait = vc_test_other(); }
 
 @VC_DECLS@
+/* The allocator of the arenas: what it was asked for, whether it is done, and
+ * its answer. */
+static unsigned s_grown, s_asked; static u32 s_grow_bytes; static int s_grow_fails, s_grow_works;
+static int vc_arena_ready(u32 bytes) { ++s_asked; s_grow_bytes = bytes; return !s_grow_works; }
+static void vc_arena_grow(vc_arena* a)
+{
+    const u32 bytes = s_grow_bytes;
+    ++s_grown;
+    if (s_grow_fails) { s_vca_max = 0; return; }
+    free(a->mem); a->mem = (u8*)malloc(bytes); a->bytes = bytes;
+}
 @VC_FRAME@
 @VC_RING@
 @VC_UPLOAD@
@@ -162,7 +173,7 @@ int main(void)
     rsx_vp_layout_init(&s_vp_layout, 0x3);
     s_vc = (vc_ent*)calloc(VC_N, sizeof *s_vc);
     s_vca_bytes = 64u << 10;
-    for (int i = 0; i < 2; ++i) { s_vca[i].mem = (u8*)malloc(s_vca_bytes); s_vca[i].gen = 1; }
+    for (int i = 0; i < 2; ++i) { s_vca[i].mem = (u8*)malloc(s_vca_bytes); s_vca[i].gen = 1; s_vca[i].bytes = s_vca_bytes; }
     s_vc_on = 1;
     CHECK(s_vc && s_vca[0].mem && s_vca[1].mem && s_vp_layout.stride == 32);
     u32 rec, buf, rec0, buf0, n, e;
@@ -269,6 +280,62 @@ int main(void)
     CHECK(s_vcs.full == full + 1 && buf == 0 && !memcmp(at(rec, buf), expect, n * 32));
     s_vca[0].top = 0;
 
+    /* Arenas of a fixed size: a conversion without room asks for no memory. */
+    s_vc_last_switch = s_vc_frame; vc_frame();
+    CHECK(s_vc_over && s_grown == 0 && s_waits == 3 && s_vca_active == 0);
+
+    /* Arenas that may grow: the next present gives the other arena twice the
+     * size, inside the gap, after a drain and never with records pending. */
+    const u32 small = s_vca_bytes;
+    const u8* const kept = s_vca[0].mem;
+    s_vca_max = 4 * small;
+    s_vc_over = 0; n = call(0, 0, 6, &rec0, &buf0);
+    CHECK(buf0 == 1);
+    vc_frame();
+    CHECK(!s_asked && s_grown == 0 && s_waits == 3 && s_vca_active == 0);   /* room: no growth */
+    const u32 top0 = s_vca[0].top;
+    s_vca[0].top = s_vca_bytes - 64;
+    state.vertex_data4f[1][3] = 3.25f;
+    n = call(0, 0, 6, &rec, &buf);
+    CHECK(buf == 0 && s_vc_over);
+    s_d3d.draw_count = 1; vc_frame();
+    CHECK(s_grown == 0 && s_waits == 3 && s_vca_active == 0);
+    /* Until the memory is there nothing changes: no drain, no switch, and the
+     * full arena sends its conversions to the ring. */
+    s_grow_works = 1; s_d3d.draw_count = 0; vc_frame(); vc_frame();
+    CHECK(s_asked && s_grown == 0 && s_waits == 3 && s_vca_active == 0 && s_vc_over && s_vca_bytes == small);
+    n = call(0, 0, 6, &rec, &buf);
+    CHECK(buf == 0);
+    s_grow_works = 0; vc_frame();
+    CHECK(s_grown == 1 && s_grow_bytes == 2 * small && s_waits == 4 && s_vca_active == 1 && !s_vc_over);
+    CHECK(s_vca_bytes == 2 * small && s_vca[1].bytes == 2 * small && s_vca[0].bytes == small && s_vca[0].mem == kept);
+    n = call(0, 0, 6, &rec, &buf);
+    e = reference(0, tri2, 6);
+    CHECK(buf == 2 && !memcmp(at(rec, buf), expect, n * 32));
+    state.vertex_data4f[1][3] = 3.0f;   /* the arena that was full still serves */
+    up = s_uploads; n = call(0, 0, 6, &rec, &buf);
+    CHECK(s_uploads == up && buf == 1 && rec == rec0);
+    /* The new room counts: past the old size, still in the arena. */
+    s_vca[1].top = small + 64;
+    state.vertex_data4f[1][3] = 3.5f;
+    n = call(0, 0, 6, &rec, &buf);
+    CHECK(buf == 2 && rec >= small && !s_vc_over);
+    /* An ordinary switch brings the other arena up to the same size. */
+    s_vca[1].top = s_vca_bytes; s_vc_frame += VC_SWITCH_GAP; vc_frame();
+    CHECK(s_grown == 2 && s_grow_bytes == 2 * small && s_vca_active == 0 && s_vca_bytes == 2 * small);
+    /* Up to the maximum, and no further. */
+    s_vc_over = 1; vc_frame();
+    CHECK(s_grown == 3 && s_grow_bytes == 4 * small && s_vca_active == 1 && s_vca_bytes == 4 * small);
+    s_vc_over = 1; s_vca[1].top = s_vca_bytes; vc_frame();
+    CHECK(s_grown == 3 && s_vca_active == 1);
+    /* Without memory the arenas keep their size and the switch still happens. */
+    s_vca_max = 8 * small; s_grow_fails = 1;
+    vc_frame();
+    CHECK(s_grown == 4 && s_vca_active == 0 && s_vca_bytes == 2 * small && s_vca[0].top == 0 && !s_vca_max);
+    s_vc_over = 1; vc_frame();
+    CHECK(s_grown == 4 && s_vca_active == 0);
+    s_vc_over = 0; (void)top0;
+
     /* A refused watch never serves a hit. */
     s_refuse = 1; up = s_uploads;
     state.vertex_data4f[1][3] = 4.0f;
@@ -356,6 +423,6 @@ int main(void)
     CHECK(n == 9 && e == 9 && buf0 != 0 && s_uploads == up + 1 && !memcmp(at(rec0, buf0), expect, n * 32));
     n = call_arr(1, 20, 5, &rec, &buf);
     CHECK(n == 9 && s_uploads == up + 1 && rec == rec0 && buf == buf0);
-    puts("PASS production vertex cache: fill, hit, element/array/index writes, untouched pages, key constants, strip cursor and held spans, arena switch, room, refused watch, verify, non-indexed arrays");
+    puts("PASS production vertex cache: fill, hit, element/array/index writes, untouched pages, key constants, strip cursor and held spans, arena switch, room, growth, refused watch, verify, non-indexed arrays");
     return 0;
 }

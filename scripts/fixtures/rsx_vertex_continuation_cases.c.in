@@ -61,7 +61,7 @@ int main(int argc,char** argv) {
     s_d3d.vp_vs_n=2; s_d3d.vp_vs[0].input_mask=s_d3d.vp_vs[1].input_mask=3;
     s_vc_on=cache; s_vc=calloc(VC_N,sizeof *s_vc);
     s_vca_bytes=(full?12:64)*s_vp_layout.stride;
-    for(int i=0;i<2;i++) { s_vca[i].mem=calloc(1,s_vca_bytes);s_vca[i].gen=1; }
+    for(int i=0;i<2;i++) { s_vca[i].mem=calloc(1,s_vca_bytes);s_vca[i].gen=1; s_vca[i].bytes = s_vca_bytes; }
     assert(s_vc&&s_vca[0].mem&&s_vca[1].mem);
     if(cache && (hit || full)) {
         u32 rec=0,buf=0;

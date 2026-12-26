@@ -198,7 +198,7 @@ static void reset_env(int use_vc, u32 rt_off)
     for (int i = 0; i < 2; i++) {
         memset(s_arena_mem[i], 0, sizeof s_arena_mem[i]);
         s_vca[i].mem = s_arena_mem[i];
-        s_vca[i].gen = 1;
+        s_vca[i].gen = 1; s_vca[i].bytes = s_vca_bytes;
     }
     s_vc_on = use_vc;
     rsx_vp_layout_init(&s_vp_layout, s_d3d.vp_vs[0].input_mask);

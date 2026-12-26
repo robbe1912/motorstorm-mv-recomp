@@ -11918,7 +11918,9 @@ void rsx_d3d12_backend_present(void)
  * written once and never overwritten in place: when the active arena is
  * three-quarters full, at a present with no records pending, the GPU is
  * drained and the other arena is reset (its entries die) and becomes active.
- * Needs PS3RECOMP_VM_WRITE_WATCH=1. RSX_VC_CACHE_MB: arena size (default 256).
+ * Needs PS3RECOMP_VM_WRITE_WATCH=1. RSX_VC_CACHE_MB: a fixed arena size. Without
+ * it the arenas start at 256 MiB, and one that has no room for a conversion is
+ * followed by one of twice the size, up to 1024 MiB (vc_arena_grow).
  * RSX_VC_CACHE_VERIFY=1: every 64th hit is also converted into the ring and
  * compared. RSX_VC_CACHE_STATS=1: a [VCACHE] line every 600 presents. */
 enum { VC_N = 1u << 18, VC_PROBE = 16, VC_SWITCH_GAP = 120, VC_VERIFY_EVERY = 512 };
@@ -11935,7 +11937,7 @@ typedef struct {
 } vc_ent;
 _Static_assert(sizeof(vc_ent) == 256, "vc_ent cache-line layout");
 typedef struct { u32 offset, stride; u8 location; } vc_slot;
-typedef struct { ID3D12Resource* res; u8* mem; D3D12_GPU_VIRTUAL_ADDRESS gpu; u32 top, gen; } vc_arena;
+typedef struct { ID3D12Resource* res; u8* mem; D3D12_GPU_VIRTUAL_ADDRESS gpu; u32 top, gen, bytes; } vc_arena;
 #if defined(_MSC_VER) && !defined(__clang__)
 #define VC_NOINLINE __declspec(noinline)
 #elif defined(__GNUC__) || defined(__clang__)
@@ -11945,7 +11947,10 @@ typedef struct { ID3D12Resource* res; u8* mem; D3D12_GPU_VIRTUAL_ADDRESS gpu; u3
 #endif
 static vc_ent* s_vc;
 static vc_arena s_vca[2];
-static u32 s_vca_bytes, s_vca_active, s_vc_frame = 1, s_vc_last_switch;
+static u32 s_vca_bytes, s_vca_active, s_vc_frame = 1, s_vc_last_switch;   /* s_vca_bytes: of the active arena */
+static u32 s_vca_max;   /* the size that the arenas may grow to; 0: they keep their size */
+static int s_vca_heap = 1;   /* the kind of memory of the arenas, as vc_arena_allocate names it */
+static int s_vc_over;   /* a conversion found no room in the active arena */
 static int s_vc_on = -1, s_vc_verify, s_vc_stats;
 static struct { u64 calls, hit, hit_v, fill, fill_v, dirty, bypass, full, unwatched, noncontig, reemit, reemit_v, switches,
                 verified, bad, t_hit, t_fill; } s_vcs;
@@ -12045,7 +12050,7 @@ static VC_NOINLINE u32 vc_fill(vc_ent* e, vc_ent* victim, u64 key, const rsx_sta
     vc_arena* a = &s_vca[s_vca_active];
     const u64 need = (u64)(kind ? 3u : 1u) * count * stride;
     const u64 at = ((u64)a->top + stride - 1) / stride * stride;
-    if (at + need > s_vca_bytes) { s_vcs.full++; return vc_convert(state, first, count, kind); }
+    if (at + need > s_vca_bytes) { s_vcs.full++; s_vc_over = 1; return vc_convert(state, first, count, kind); }
     if (e) s_vcs.dirty++;
     else { e = victim; memset(e, 0, sizeof *e); e->key = key; }
     e->valid = 1; e->nspan = 0;
@@ -12165,7 +12170,7 @@ static VC_NOINLINE u32 vc_fill(vc_ent* e, vc_ent* victim, u64 key, const rsx_sta
 static void vc_arena_view(u32 arena, D3D12_GPU_VIRTUAL_ADDRESS* loc, UINT* size)
 {
     *loc = s_vca[arena & 1].gpu;
-    *size = s_vca_bytes;
+    *size = s_vca[arena & 1].bytes;
 }
 /* RSX_VC_CACHE_GPU_UPLOAD=1: the two RSX_VC_CACHE arenas live in the GPU
  * upload heap (Resizable BAR). They stay CPU-written and persistently mapped,
@@ -12220,6 +12225,84 @@ static int vc_arena_allocate(u32 bytes, rsx_upload_buffer* b)
     }
     return vp_upload_allocate(NULL, bytes, b);
 }
+/* 1 when the memory segment of the arenas has room for `more` bytes and
+ * VC_GROW_SPARE on top, by the budget that Windows gives this process. An
+ * unknown budget is no room. */
+#define VC_GROW_SPARE (1ull << 30)
+static int vc_budget_allows(u64 more, int heap)
+{
+    static IDXGIAdapter3* adapter;
+    static int tried;
+    if (!tried) {
+        tried = 1;
+        IDXGIFactory4* factory = NULL;
+        if (SUCCEEDED(CreateDXGIFactory1(&IID_IDXGIFactory4, (void**)&factory))) {
+            LUID luid = {0};
+            s_d3d.device->lpVtbl->GetAdapterLuid(s_d3d.device, &luid);
+            if (FAILED(factory->lpVtbl->EnumAdapterByLuid(factory, luid, &IID_IDXGIAdapter3, (void**)&adapter)))
+                adapter = NULL;
+            factory->lpVtbl->Release(factory);
+        }
+    }
+    DXGI_QUERY_VIDEO_MEMORY_INFO m = {0};
+    if (!adapter || FAILED(adapter->lpVtbl->QueryVideoMemoryInfo(adapter, 0,
+            heap == 2 ? DXGI_MEMORY_SEGMENT_GROUP_LOCAL : DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &m))) return 0;
+    return m.CurrentUsage + more + VC_GROW_SPARE <= m.Budget;
+}
+/* The next memory of an arena. A thread of its own makes it: 1 GiB takes about
+ * 70 ms. */
+enum { VC_NEXT_NONE, VC_NEXT_WORK, VC_NEXT_DONE };
+static struct { volatile LONG state; u32 bytes; int got; rsx_upload_buffer b; } s_vca_next;
+static DWORD WINAPI vc_next_main(LPVOID unused)
+{
+    (void)unused;
+    s_vca_next.got = vc_arena_allocate(s_vca_next.bytes, &s_vca_next.b);
+    InterlockedExchange(&s_vca_next.state, VC_NEXT_DONE);
+    return 0;
+}
+/* 1 when vc_arena_grow has an answer: the memory, or that there is none. The
+ * first call asks for `bytes`. Until the answer the arenas stay as they are,
+ * and a conversion without room goes to the ring. */
+static int vc_arena_ready(u32 bytes)
+{
+    const LONG state = InterlockedCompareExchange(&s_vca_next.state, VC_NEXT_NONE, VC_NEXT_NONE);
+    if (state != VC_NEXT_NONE) return state == VC_NEXT_DONE;
+    memset(&s_vca_next.b, 0, sizeof s_vca_next.b);
+    s_vca_next.bytes = bytes; s_vca_next.got = 0;
+    if (!vc_budget_allows(bytes, s_vca_heap)) {
+        fprintf(stderr, "[VCACHE] no memory to spare for %u MiB\n", bytes >> 20);
+        s_vca_next.state = VC_NEXT_DONE;
+        return 1;
+    }
+    s_vca_next.state = VC_NEXT_WORK;
+    const HANDLE thread = CreateThread(NULL, 0, vc_next_main, NULL, 0, NULL);
+    if (!thread) { vc_next_main(NULL); return 1; }
+    CloseHandle(thread);
+    return 0;
+}
+/* Gives an arena that no record and no submitted batch reads the memory of
+ * vc_arena_ready, of the same kind. Without that memory it keeps its own, and
+ * the arenas stop growing. The caller resets the arena, so its old content may
+ * go. */
+static void vc_arena_grow(vc_arena* a)
+{
+    ID3D12Resource* res = (ID3D12Resource*)s_vca_next.b.resource;
+    const u32 bytes = s_vca_next.bytes;
+    const int got = s_vca_next.got;
+    s_vca_next.state = VC_NEXT_NONE;
+    if (got != s_vca_heap) {
+        if (got) res->lpVtbl->Release(res);
+        fprintf(stderr, "[VCACHE] arena stays at %u MiB: no %u MiB\n", a->bytes >> 20, bytes >> 20);
+        s_vca_max = 0;
+        return;
+    }
+    a->res->lpVtbl->Release(a->res);
+    a->res = res;
+    a->mem = (u8*)s_vca_next.b.memory;
+    a->gpu = res->lpVtbl->GetGPUVirtualAddress(res);
+    a->bytes = bytes;
+    fprintf(stderr, "[VCACHE] arena grown to %u MiB\n", bytes >> 20);
+}
 static int vc_enabled(void)
 {
     if (s_vc_on >= 0) return s_vc_on;
@@ -12232,6 +12315,7 @@ static int vc_enabled(void)
     if (mb < 16) mb = 16;
     if (mb > 1024) mb = 1024;
     s_vca_bytes = mb << 20;
+    s_vca_max = m ? 0 : 1024u << 20;
     s_vc = (vc_ent*)calloc(VC_N, sizeof *s_vc);
     if (!s_vc) return 0;
     int heap = 1;
@@ -12244,7 +12328,9 @@ static int vc_enabled(void)
         s_vca[i].mem = (u8*)b.memory;
         s_vca[i].gpu = s_vca[i].res->lpVtbl->GetGPUVirtualAddress(s_vca[i].res);
         s_vca[i].gen = 1;
+        s_vca[i].bytes = s_vca_bytes;
     }
+    s_vca_heap = heap;
     e = getenv("RSX_VC_CACHE_VERIFY"); s_vc_verify = e && e[0] == '1';
     e = getenv("RSX_VC_CACHE_STATS"); s_vc_stats = e && e[0] == '1';
     fprintf(stderr, "[VCACHE] on: 2 x %u MiB arenas%s, %u entries%s\n", mb,
@@ -12259,12 +12345,22 @@ static void vc_frame(void)
     vc_arena* a = &s_vca[s_vca_active];
     /* Switches stay VC_SWITCH_GAP presents apart: a live set larger than
      * an arena would otherwise refill and switch every present. Until then
-     * a full arena sends fills to the ring, as with the cache off. */
-    if (a->top > s_vca_bytes / 4 * 3 && s_vc_frame - s_vc_last_switch >= VC_SWITCH_GAP && s_d3d.draw_count == 0) {
+     * a full arena sends fills to the ring, as with the cache off. A live set
+     * that found no room in an arena that may still grow does not wait: the
+     * next arena gets twice the size. */
+    const int grow = s_vc_over && s_vca_max > s_vca_bytes;
+    /* Never a smaller arena than the full one, while they may grow. */
+    const u32 want = grow ? s_vca_bytes * 2u : s_vca_bytes;
+    const int larger = s_vca_max && s_vca[s_vca_active ^ 1].bytes < want;
+    if ((grow || (a->top > s_vca_bytes / 4 * 3 && s_vc_frame - s_vc_last_switch >= VC_SWITCH_GAP)) &&
+        (!larger || vc_arena_ready(want)) && s_d3d.draw_count == 0) {
         /* Every record that could read the other arena has been submitted. */
         wait_for_gpu_required();
         s_vc_last_switch = s_vc_frame;
         s_vca_active ^= 1;
+        if (larger) vc_arena_grow(&s_vca[s_vca_active]);
+        s_vca_bytes = s_vca[s_vca_active].bytes;
+        s_vc_over = 0;
         s_vca[s_vca_active].top = 0;
         s_vca[s_vca_active].gen++;
         s_vcs.switches++;
@@ -12533,7 +12629,7 @@ static u32 vc_upload_arrays(const rsx_state* state, u32 first, u32 count, int ki
     const u64 out_v = kind ? (u64)(count - 2u) * 3u : (u64)count;
     const u64 arr_need = out_v * stride;
     const u64 arr_at = ((u64)arena->top + stride - 1u) / stride * stride;
-    if (arr_at + arr_need > s_vca_bytes) { s_vcs.full++; return vc_ring_arrays(state, first, count, kind); }
+    if (arr_at + arr_need > s_vca_bytes) { s_vcs.full++; s_vc_over = 1; return vc_ring_arrays(state, first, count, kind); }
     u8 streak = 0;
     if (ent) { streak = was_dirty ? ent->pad_[0] : 0u; s_vcs.dirty++; }
     else { ent = victim; memset(ent, 0, sizeof *ent); ent->key = key; }
