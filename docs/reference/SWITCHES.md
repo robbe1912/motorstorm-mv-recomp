@@ -416,7 +416,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `FPS_STATS_CSV` | env | vendor/ps3recomp/libs/video/rsx_fps_stats.c:183 |  |  |
 | `FP_DUMP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3995 |  |  |
 | `FP_FORCE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:4095 |  |  |
-| `FP_KDBG` | env | vendor/ps3recomp/libs/video/rsx_fp_decompiler.c:1408 |  |  |
+| `FP_KDBG` | env | vendor/ps3recomp/libs/video/rsx_fp_decompiler.c:1426 |  |  |
 | `FP_KILL` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:4075 |  |  |
 | `FP_LIST` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3979 |  |  |
 | `FP_OFF` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c:3822 |  |  |

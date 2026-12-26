@@ -3243,6 +3243,22 @@ the invalid-bytecode error. CI runs WARP; the portable third-source modifier
 check also remains in source audit. These tests do not prove that source
 negation caused the separate device hang or that a race reaches 30 FPS.
 
+### Fragment register copies keep packed halves
+
+A fragment program may write one half of an fp32 lane, copy the register (often
+onto itself) and write the other half afterwards. While the high half is still
+0, the copied lane read as one float is a denormal, which FXC folds to 0
+together with the half in it. An unmodified MOV between R registers now copies
+the raw bits (`uint4 _b = rb[n]`); every other instruction is emitted as before.
+
+Two of 120 MotorStorm programs change behaviour, the simple prop program and
+its alpha-tested twin: N.L was lost, and with it the sun term and three or four
+of the shadow samples. The other 118 compile to the same constants and lookups.
+
+`scripts/check_rsx_fp_raw_move.py` runs four authored programs (copy onto
+itself, to another register, swizzled, predicated) with six inputs each on
+WARP/hardware. The control with the previous text fails 19 of the 24 checks.
+
 ### Complete render-batch timing (#255)
 
 Own-fork modular branch `codex/issue-255-render-accounting` and combined commit
