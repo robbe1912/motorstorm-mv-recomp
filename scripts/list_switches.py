@@ -19,6 +19,8 @@ ignored or untracked file, never imports a scanned file, and never prints a key.
 Default mode writes docs/reference/SWITCHES.md. --check compares the page with
 the scan, prints the first 20 different lines, and exits 1 on any difference.
 Source-audit CI runs --check, so a changed switch requires a regenerated page.
+The page prints no line numbers: rows sort by name, so a merge of main moves
+no row, and two changes that add different switches do not conflict in the page.
 
 Run: python scripts/list_switches.py [--check]
 """
@@ -143,11 +145,6 @@ def read_tracked(rel, why):
         fail(f'{rel}: cannot read as {why}: {exc}')
 
 
-def line_of(text, start):
-    """The one-based line number of a character offset."""
-    return text.count('\n', 0, start) + 1
-
-
 def clip(text):
     text = ' '.join(text.split())
     return text if len(text) <= MAX_HELP else text[:MAX_HELP - 3] + '...'
@@ -262,7 +259,7 @@ def scan_flags():
             dynamic_calls += dynamic
             help_value = help_cell(next((keyword.value for keyword in node.keywords
                                          if keyword.arg == 'help'), None))
-            where = f'{rel}:{node.lineno}'
+            where = rel
             negative = boolean_optional(node)
             for option in options:
                 if not option.startswith('--'):
@@ -601,8 +598,8 @@ def scan_runtime_env():
         for offset, name in candidates:
             if ENV_NAME.fullmatch(name) and (name not in best or offset < best[name]):
                 best[name] = offset
-        for name, offset in best.items():
-            rows.setdefault(name, [name, 'env', f'{rel}:{line_of(text, offset)}', '', ''])
+        for name in best:
+            rows.setdefault(name, [name, 'env', rel, '', ''])
     return rows
 
 
@@ -689,7 +686,7 @@ def scan_python_env(root, kind):
                 continue
             name = key.value
             if WINDOWS_NAME.fullmatch(name):
-                rows.setdefault(name, [name, kind, f'{rel}:{key.lineno}', '', ''])
+                rows.setdefault(name, [name, kind, rel, '', ''])
     return rows
 
 
@@ -810,6 +807,11 @@ def render(tables, dynamic_calls):
         'name as one complete token, in repository path order. A mention only helps you',
         'navigate. It can belong to another command that uses the same flag name, and it does',
         'not establish that the page documents the switch, its default, or its effect.',
+        '',
+        'The `First read` column names the file of the first read or of the first call. It',
+        'prints no line number. A line number changes with every edit above it, so a merge of',
+        'main would change rows that the change did not touch, and two changes would conflict',
+        'in this page. Search the switch name in the named file to find its read.',
         '',
         'Scan result: {} switch names in {} tables.'.format(len(all_rows), len(tables)),
         '{} rows have a complete mention. {} rows have none.'.format(documented, len(all_rows) - documented),
