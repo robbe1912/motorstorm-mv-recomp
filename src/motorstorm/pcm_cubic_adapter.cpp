@@ -1,3 +1,7 @@
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+
 #include "spu_context.h"
 #include "spu_lockstep.h"
 #include "spu_native_owned.h"
