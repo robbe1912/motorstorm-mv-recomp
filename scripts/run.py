@@ -133,6 +133,7 @@ def main():
     ap.add_argument('--texture-retention',choices=('0','1'),default='0',help='Explicit reference or bounded persistent DX12 texture cache')
     ap.add_argument('--texture-watch',choices=('0','1','verify'),default='0',help='With --texture-retention 1: skip re-hashing held textures whose guest pages are unwritten since the last hash (guest write watch); verify also hashes every skip and reports misses, with strict OS-write checks (default 0: hash every held texture)')
     ap.add_argument('--vertex-cache',choices=('0','1','verify'),default='0',help='Reuse converted indexed vertex uploads whose index and vertex guest pages are unwritten since conversion (guest write watch); verify also converts 1 in 512 hits again and reports differences (default 0: convert every draw)')
+    ap.add_argument('--watch-compare',type=int,default=0,help='With --texture-watch or --vertex-cache: a guest page that faults this many times within two seconds stays writable and is compared with a copy (PS3RECOMP_VM_WATCH_COMPARE; 0 = off, the default; 8 is the tested value)')
     ap.add_argument('--texture-cache-mib',type=int,default=512,help='Default+upload allocation target, 0..4096 MiB; live batch pins may exceed it')
     ap.add_argument('--texture-mips',choices=('0','1'),default='0',help='Upload the guest mip chain below level 0 for 2D/cube textures (default 0: level 0 only)')
     ap.add_argument('--profile-renderer',action='store_true',help='CPU renderer phases and per-batch GPU timestamps, without broad asset/Havok probes')
@@ -195,6 +196,7 @@ def main():
     if args.flip_min_interval_us is not None and not 0<=args.flip_min_interval_us<=100000: raise SystemExit('Flip minimum interval must be 0..100000 us; no process launched')
     if args.flip_min_interval_us is not None and not (args.prompt_flip or args.fps_limit): raise SystemExit('--flip-min-interval-us needs --prompt-flip or --fps-limit; no process launched')
     if args.texture_watch!='0' and args.texture_retention!='1': raise SystemExit('Texture watch needs --texture-retention 1')
+    if args.watch_compare<0: raise SystemExit('--watch-compare must be 0 (off) or the number of faults that makes a page hot')
     resource_policy=limits(args.min_free_commit_gib, args.min_free_physical_gib)
     if not 0<=args.capture_burst_frames<=120: raise SystemExit('Capture burst must be 0 (disabled) or 1..120 frames')
     if not 0<=args.capture_on_pad<=0xffff: raise SystemExit('Capture event mask must be 0 (disabled) or 1..0xffff')
@@ -360,6 +362,7 @@ def main():
     env.pop('D3D12_DBG',None)
     env.pop('PERF',None)
     for key in ('PS3RECOMP_VM_WRITE_WATCH','PS3RECOMP_VM_WRITE_WATCH_STRICT'):env.pop(key,None)
+    env.pop('PS3RECOMP_VM_WATCH_COMPARE',None)
     if args.d3d12_debug != 'default':env['D3D12_DBG']=args.d3d12_debug
     # Clear inherited diagnostics before applying the documented booting configuration.
     for key in list(env):
@@ -474,6 +477,7 @@ def main():
     if args.texture_watch=='verify':env.update(RSX_TEX_WATCH_VERIFY='1',PS3RECOMP_VM_WRITE_WATCH_STRICT='1')
     if args.vertex_cache!='0':env.update(PS3RECOMP_VM_WRITE_WATCH='1',RSX_VC_CACHE='1')
     if args.vertex_cache=='verify':env['RSX_VC_CACHE_VERIFY']='1'
+    if args.watch_compare:env['PS3RECOMP_VM_WATCH_COMPARE']=str(args.watch_compare)
     if args.cpu_surface_flush != 'default':env['RSX_CPU_SURFACE_FLUSH']=args.cpu_surface_flush
     if args.profile_flip:
         env['FLIP_LAT'] = '1'
@@ -591,6 +595,7 @@ def main():
     record['replay_observe_seconds']=args.replay_observe_seconds
     record['environment'].update({k:v for k,v in env.items() if k in ('FLIP_LAT','GCM_PUT_KICK','GCM_FLIP_PROMPT','GCM_FLIP_AT_TAKE','GCM_FLIP_LIMIT_FPS','GCM_FLIP_LIMIT_GRID','PERF','D3D12_DBG','RSX_VSYNC','RSX_HEADLESS','RSX_TEXTURE_RETENTION','RSX_TEXTURE_CACHE_MIB','RSX_TEX_MIPS','RSX_CPU_SURFACE_PROFILE','MS_DEPTH_OBSERVER','GCM_FLIP_MIN_INTERVAL_US') or k.startswith(('MS_NATIVE_','PS3RECOMP_VM_WRITE_WATCH','RSX_VC_'))})
     record['environment'].update({k:env[k] for k in ('SPU_TASK_LIFECYCLE_TRACE','SPU_TASK_LIFECYCLE_IMAGE','SPU_INPLACE_MERGE','SPU_INPLACE_MERGE_IMAGES','SPU_DMA_FAST') if k in env})
+    if 'PS3RECOMP_VM_WATCH_COMPARE' in env:record['environment']['PS3RECOMP_VM_WATCH_COMPARE']=env['PS3RECOMP_VM_WATCH_COMPARE']
     (out/'launch.json').write_text(json.dumps(record,indent=2)); print('Owned native PID',p.pid,'output',out,flush=True)
     window_ready=False
     job_capture_armed = not args.capture_jobs

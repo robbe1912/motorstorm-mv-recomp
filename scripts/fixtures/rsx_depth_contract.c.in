@@ -5,6 +5,7 @@
 #include <d3d12.h>
 #include <d3dcompiler.h>
 #include "rsx_d3d12_fallback.h"
+#include "rsx_d3d12_atlas.h"
 #include "rsx_d3d12_depth.h"
 typedef uint32_t u32;
 @DEPTH_KEYS@
@@ -14,7 +15,7 @@ static struct {
     ID3D12RootSignature* vp_root_sig;
     ID3D12PipelineState *pipeline_state_vp, *pipeline_state_vp_color;
     ID3D12PipelineState *pipeline_state_vp_no_depth, *pipeline_state_vp_color_no_depth;
-    int tex_ready;
+    int tex_ready, tex_skipped;
 } s_d3d;
 static D3D12_GRAPHICS_PIPELINE_STATE_DESC captured[2];
 static ID3D12PipelineState objects[5];

@@ -358,6 +358,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--vsync` | flag | scripts/run.py | `Host D3D12 Present sync: 1 waits for vertical blank (default); 0 disables vsync and enables tearing when supported` | `docs/OPERATIONS.md` |
 | `--warp` | flag | scripts/check_rsx_headless.py | `Use the D3D12 WARP software adapter (default on Windows).` | `docs/VENDOR.md` |
 | `--warp-only` | flag | scripts/check_rsx_depth_admission.py |  |  |
+| `--watch-compare` | flag | scripts/run.py | `With --texture-watch or --vertex-cache: a guest page that faults this many times within two seconds stays writable and is compared with a copy (PS3RECOMP_VM_WATCH_COMPARE; 0 = off, the default; 8 is the tested value)` | `docs/OPERATIONS.md` |
 | `--width` | flag | scripts/check_spu_csflt.py | `width of the exhaustive sweeps: every magnitude below 2^width (default 32, every int32 value; without --quick the complete sweep runs at the scales 155 and 255)` | `docs/VENDOR.md` |
 | `--window` | flag | scripts/analysis/cpu_surface_report.py | `explicit half-open observation window in integer QPC ticks` | `docs/CPU_SURFACE_REPORT.md` |
 | `--window-state` | flag | scripts/run.py | `Window state of the run: shown keeps the window visible and active (default); minimized minimizes the ready window without activation; the D3D12 backend still needs a window` | `docs/OPERATIONS.md` |
@@ -667,6 +668,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `PS3RECOMP_SPU_SIGNAL_POLL_MS` | env | vendor/ps3recomp/runtime/spu/spu_workload.c |  | `docs/VENDOR.md` |
 | `PS3RECOMP_SPU_TASK_POOL` | env | vendor/ps3recomp/runtime/spu/spu_workload.c |  | `docs/OPERATIONS.md` |
 | `PS3RECOMP_VM_PRESERVE_POOL_MB` | env | vendor/ps3recomp/runtime/memory/vm_watch.c |  |  |
+| `PS3RECOMP_VM_WATCH_COMPARE` | env | vendor/ps3recomp/runtime/memory/vm_watch.c |  | `docs/OPERATIONS.md` |
 | `PS3RECOMP_VM_WRITE_WATCH` | env | vendor/ps3recomp/runtime/memory/vm_watch.c |  | `docs/OPERATIONS.md` |
 | `PS3RECOMP_VM_WRITE_WATCH_STRICT` | env | vendor/ps3recomp/runtime/memory/vm_watch.c |  | `docs/OPERATIONS.md` |
 | `PS3_ALLOCTAG` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp |  |  |
@@ -765,6 +767,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `RSX_A010_SURFACE_DUMP` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c |  |  |
 | `RSX_A010_SURFACE_EVERY` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c |  |  |
 | `RSX_ACCUM_FRAME` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  |  |
+| `RSX_ATLAS_ALWAYS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  | `docs/OPERATIONS.md` |
 | `RSX_BATCHES_IN_FLIGHT` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  | `docs/OPERATIONS.md` |
 | `RSX_BIND_REUSE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  |  |
 | `RSX_CAP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  | `docs/NATIVE_WORKFLOW.md` |

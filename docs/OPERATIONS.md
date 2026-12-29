@@ -1406,6 +1406,20 @@ launcher clears inherited `RSX_VC_*` selections and records them. Game-free
 coverage: [check_rsx_vertex_cache.py](../scripts/check_rsx_vertex_cache.py);
 see `docs/VENDOR.md` for the runtime source and measured result.
 
+`--watch-compare <n>` selects `PS3RECOMP_VM_WATCH_COMPARE=<n>` (off by
+default; `8` is the tested value). The launcher clears an inherited value and
+records the selection. The switch serves both watches above. A page that is
+written `n` times within two seconds is not protected any more. The watch
+compares it with a copy, only in the bytes of the texture or vertex span that
+asks. Static data that shares its first or last 4 KiB page with a value of
+every frame then stays valid. At most 1024 pages hold a copy (about 10.25 MiB
+in total, with the epochs and the two counters of the guest pages). A hot page
+that finds the table full keeps the normal watch, and
+`[vm-watch] compared page table full` says it once. `[vm-watch] ... compared
+pages` in the log shows that it is on. Game-free coverage:
+[check_vm_watch_compare.py](../scripts/check_vm_watch_compare.py), which
+writes a texel in the first, the middle and the last 128 bytes of a span.
+
 `RSX_VC_CACHE_GPU_UPLOAD=1` (with the vertex cache on) creates the two arenas
 in the GPU upload heap (Resizable BAR) instead of the upload heap. They stay
 CPU-written and persistently mapped, but sit in video memory, so the GPU no
@@ -1440,6 +1454,17 @@ ordinary copy. The launcher clears an inherited list and records the
 selection. `RSX_CPU_SURFACE_PREFETCH_LOG=1` prints used, waited, missed and
 copy counts. Game-free coverage:
 [check_cpu_surface_prefetch.py](../scripts/check_cpu_surface_prefetch.py).
+
+The backend uploads its legacy atlas texture (B8, descriptor 0) for a batch
+with a draw that samples it (a textured draw without a vertex program), and
+for a batch with no atlas resource for the size of the bound texture.
+MotorStorm has no draw that samples it. `RSX_ATLAS_ALWAYS=1` uploads it for
+each batch with a new B8 bind, as before, for a comparison. The line
+`[ATLASUPLOAD] batches=<n> skipped=<n> uploaded=<n> no_resource=<n>` counts
+the plan results of the process: batches that apply the plan, skips, uploads,
+and uploads made only because no atlas resource existed. It comes at the
+first skip or upload, then at each 4096th batch. Game-free coverage:
+[check_rsx_atlas.py](../scripts/check_rsx_atlas.py).
 
 `RSX_CPU_SURFACE_FAST=1` lets a client thread serve reads of current surface
 copies when no recorded surface write waits for submission. The default uses

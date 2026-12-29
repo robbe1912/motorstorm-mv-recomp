@@ -844,7 +844,7 @@ class ExecutionProfileTests(unittest.TestCase):
     def test_submit_draws_rejects_tiny_cap(self):
         self.rejected('Submit draw cap must be 0', '--submit-draws', '15')
 
-    WATCH_KEYS = ('PS3RECOMP_VM_WRITE_WATCH', 'PS3RECOMP_VM_WRITE_WATCH_STRICT', 'RSX_TEX_WATCH', 'RSX_TEX_WATCH_VERIFY')
+    WATCH_KEYS = ('PS3RECOMP_VM_WRITE_WATCH', 'PS3RECOMP_VM_WRITE_WATCH_STRICT', 'PS3RECOMP_VM_WATCH_COMPARE', 'RSX_TEX_WATCH', 'RSX_TEX_WATCH_VERIFY')
 
     def check_texture_watch(self, options, expected):
         with patch.dict(os.environ, {k: 'inherited' for k in self.WATCH_KEYS}):
@@ -865,10 +865,14 @@ class ExecutionProfileTests(unittest.TestCase):
                                  {'PS3RECOMP_VM_WRITE_WATCH': '1', 'RSX_TEX_WATCH': '1',
                                   'RSX_TEX_WATCH_VERIFY': '1', 'PS3RECOMP_VM_WRITE_WATCH_STRICT': '1'})
 
+    def test_texture_watch_compare_is_recorded(self):
+        self.check_texture_watch(('--texture-retention', '1', '--texture-watch', '1', '--watch-compare', '8'),
+                                 {'PS3RECOMP_VM_WRITE_WATCH': '1', 'RSX_TEX_WATCH': '1', 'PS3RECOMP_VM_WATCH_COMPARE': '8'})
+
     def test_texture_watch_requires_retention(self):
         self.rejected('Texture watch needs --texture-retention 1', '--texture-watch', '1')
 
-    VC_KEYS = ('PS3RECOMP_VM_WRITE_WATCH', 'RSX_VC_CACHE', 'RSX_VC_CACHE_VERIFY', 'RSX_VC_CACHE_MB')
+    VC_KEYS = ('PS3RECOMP_VM_WRITE_WATCH', 'PS3RECOMP_VM_WATCH_COMPARE', 'RSX_VC_CACHE', 'RSX_VC_CACHE_VERIFY', 'RSX_VC_CACHE_MB')
 
     def check_vertex_cache(self, options, expected):
         with patch.dict(os.environ, {k: 'inherited' for k in self.VC_KEYS}):
@@ -886,6 +890,13 @@ class ExecutionProfileTests(unittest.TestCase):
     def test_vertex_cache_verify(self):
         self.check_vertex_cache(('--vertex-cache', 'verify'),
                                 {'PS3RECOMP_VM_WRITE_WATCH': '1', 'RSX_VC_CACHE': '1', 'RSX_VC_CACHE_VERIFY': '1'})
+
+    def test_vertex_cache_compare_is_recorded(self):
+        self.check_vertex_cache(('--vertex-cache', '1', '--watch-compare', '8'),
+                                {'PS3RECOMP_VM_WRITE_WATCH': '1', 'RSX_VC_CACHE': '1', 'PS3RECOMP_VM_WATCH_COMPARE': '8'})
+
+    def test_watch_compare_rejects_a_negative_number(self):
+        self.rejected('--watch-compare must be 0', '--vertex-cache', '1', '--watch-compare', '-1')
 
     def test_pm_native_services_default_clears_inherited_selection(self):
         with patch.dict(os.environ, {'SPU_PM_NATIVE_SVC': '1', 'SPU_PM_SVC_VERIFY': '1'}):
