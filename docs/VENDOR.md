@@ -6973,11 +6973,11 @@ dodoflump/K2XPC (`docs/RENDERER.md`); no code of it is used.
 GPU that completes batches at random times, grows upload buffers of 2 to 4
 segments, checks that each shared rewrite has its guard, and rejects 24 broken
 versions.
-+
-+## Wake the FIFO walker at frame submit (#571)
-+
-+Fork `review/submit-571` carries `libs/video/cellGcmSys.c` in `9f24dae9`
-+and `4c555a1c`. With `GCM_PUT_KICK=1`, a frame submit signals the existing
-+event. A parked read pointer still waits. `scripts/check_gcm_put_kick.py`
-+checks the wake, the idle wait and the submit counters. No race time is
-+available for this version.
+
+## Wake the FIFO walker at frame submit (#571)
+
+Fork `review/submit-571` carries `libs/video/cellGcmSys.c` in `9f24dae9`
+and `4c555a1c`. With `GCM_PUT_KICK=1`, a frame submit signals the existing
+event. A parked read pointer still waits. `scripts/check_gcm_put_kick.py`
+checks the wake, the idle wait and the submit counters. No race time is
+available for this version.
