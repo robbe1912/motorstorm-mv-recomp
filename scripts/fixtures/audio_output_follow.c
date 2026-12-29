@@ -1067,7 +1067,17 @@ static void story(void)
     for (int i = 0; i < 12; i++) { choose(i & 1 ? a : b); Sleep(i * 7); }
     UNTIL(a->streams == 1 && open_streams() == 1, 2500);
     a->slow_ms = b->slow_ms = 0;                /* and faster than a block is played */
-    for (int i = 0; i < 400; i++) { choose(i & 1 ? a : b); if (i % 8 == 7) Sleep(1); }
+    /* Two outputs in a row, with no block between them: the mixing thread cannot
+     * take the first before the second replaces it. Each choice waits until the
+     * device thread opens that device. A slow PC makes all choices before the
+     * thread looks, and then the thread sees the last choice only. */
+    for (int i = 0; i < 64; i++) {
+        Device* const next = i & 1 ? a : b;
+        const LONG opened = next->opened;
+        choose(next);
+        for (double end = now_ms() + 1500; next->opened == opened && now_ms() < end;) SwitchToThread();
+        EXPECT(next->opened == opened + 1);
+    }
     UNTIL(a->streams == 1 && open_streams() == 1, 2500);
     before = a->blocks;
     UNTIL(a->blocks > before + 40, 1500);
