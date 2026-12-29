@@ -66,10 +66,17 @@ def shared_submit(out):
     (out / 'ppu_recomp.h').write_text('struct ppu_context { int value; };')
     source = out / 'submit.cpp'
     target = out / 'submit.exe'
-    compiler = os.environ.get('MV_CLANG') or os.environ.get('CXX') or shutil.which('c++')
-    command = [compiler, str(source), str(ROOT / 'src/motorstorm/frame_submit.cpp')]
-    command += (['/nologo', '/I' + str(out), '/Fe' + str(target)] if os.name == 'nt'
-                else ['-I' + str(out), '-o', str(target)])
+    env = os.environ.copy()
+    command = [str(source), str(ROOT / 'src/motorstorm/frame_submit.cpp')]
+    if os.name == 'nt':
+        # The compiler and the include paths of the game build: clang-cl of Visual Studio.
+        from project import build_environment
+        env = build_environment()
+        command = [env['MV_CLANG'], '/nologo', '/std:c++20', *command,
+                   '/I' + str(out), '/Fe' + str(target)]
+    else:
+        command = [os.environ.get('CXX') or shutil.which('c++'), *command,
+                   '-std=c++20', '-I' + str(out), '-o', str(target)]
     caller = b'''
 static ppu_context state;
 void motorstorm_observe_fifo_publish(ppu_context* ctx) {
@@ -89,7 +96,7 @@ int main() { func_00C8F9F0(&state); return state.value == 123 ? 0 : 1; }
         if bypass:
             code = code.replace(b'motorstorm_observe_fifo_publish(ctx);', b'game_original_fifo_publish(ctx);')
         source.write_bytes(b'#include "ppu_recomp.h"\n' + code + caller)
-        subprocess.run(command, cwd=out, check=True, timeout=60)
+        subprocess.run(command, cwd=out, env=env, check=True, timeout=60)
         if subprocess.run([str(target)], timeout=10).returncode != int(bypass):
             raise SystemExit('wrong submit, observer and wake order')
 
