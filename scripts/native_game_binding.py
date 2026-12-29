@@ -394,6 +394,9 @@ def known_copy(source, copied, symbols, elf):
         for entry in sorted(recipes, key=specificity, reverse=True):
             if (added(_entry_wrapper(entry))
                     and (not entry.byte_observer or added(_observer_prefix(entry)))):
+                # Two names for the saved body can share the same wrapper.
+                if len(recipes) > 1 and not _definitions(copied, entry.original, entry.context):
+                    continue
                 try:
                     source = transform(source, entry, read_windows(elf, entry))
                 except ValueError:

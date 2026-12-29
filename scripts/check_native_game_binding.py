@@ -196,6 +196,12 @@ def main():
         assert b'game_original_scene_list_evaluate' not in (same/'ppu/authored.cpp').read_bytes()
         prepare(source,same,elf,base/'same.json',contracts=catalog)
         assert (same/'ppu/authored.cpp').read_bytes()==combined and tu.read_bytes()==same_code
+        # An older copy can export the same wrapper but save the body under another name.
+        older = replace(contract, original='previous_entry')
+        names = (contract, older, second)
+        for choice in (older, contract):
+            prepare(source, same, elf, base/'same.json', contracts=(choice, second), known_contracts=names)
+            assert (same/'ppu/authored.cpp').read_bytes() == transform(transform(same_code, choice), second)
         # A legacy byte-observer recipe is an alternative for the same symbol.
         observer = replace(contract, byte_observer='authored_read8')
         variants = (contract, observer, second)
@@ -242,7 +248,7 @@ def main():
         large_copy = large/'ppu/authored.cpp'
         def select(entries):
             return prepare(source, large, elf, base/'large.json', contracts=entries, known_contracts=many)
-        for entries in (many[:6], many[6:], many):
+        for entries in (many[:6], many[6:], many, many[:6], many):
             result = select(entries)
             expected = tu.read_bytes()
             for entry in entries:
