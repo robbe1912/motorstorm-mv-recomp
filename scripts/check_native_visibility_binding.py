@@ -45,7 +45,8 @@ void authored_entry(spu_context*);
         other = Contract(digest(elf), hashlib.sha256(ppu_body).hexdigest(),
             'unused_entry', 'retained_unused', 'native_unused')
         output, manifest = base/'copy', base/'binding.json'
-        known = (contract, other)
+        short = replace(contract, windows=((32, 16, 3),))
+        known = (contract, short, other)
         def bind(selected=(contract,)):
             return prepare(source, output, elf, manifest, contracts=selected, known_contracts=known)
         result = bind()
@@ -104,6 +105,9 @@ int main(void) {
         stamp = copied.stat().st_mtime_ns
         bind()
         assert copied.stat().st_mtime_ns == stamp
+        # Same wrapper and saved name, but a different local-store guard.
+        bind((short,))
+        assert b'{0x20,0x21,0x22};' in copied.read_bytes() and table_check not in copied.read_bytes()
         bind((other,))
         assert copied.read_bytes() == code  # reference restoration
         bind()

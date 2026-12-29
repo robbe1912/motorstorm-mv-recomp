@@ -202,6 +202,14 @@ def main():
         for choice in (older, contract):
             prepare(source, same, elf, base/'same.json', contracts=(choice, second), known_contracts=names)
             assert (same/'ppu/authored.cpp').read_bytes() == transform(transform(same_code, choice), second)
+        # A definition in a comment must not select the wrong saved name.
+        commented = same_code + b'// void game_original_scene_list_evaluate(ppu_context* ctx) {}\n'
+        tu.write_bytes(commented)
+        alias = base/'alias'
+        prepare(source, alias, elf, base/'alias.json', contracts=(older,), known_contracts=names)
+        prepare(source, alias, elf, base/'alias.json', contracts=(second,), known_contracts=names)
+        assert (alias/'ppu/authored.cpp').read_bytes() == transform(commented, second)
+        tu.write_bytes(same_code)
         # A legacy byte-observer recipe is an alternative for the same symbol.
         observer = replace(contract, byte_observer='authored_read8')
         variants = (contract, observer, second)

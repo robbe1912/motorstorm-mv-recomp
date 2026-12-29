@@ -392,17 +392,23 @@ def known_copy(source, copied, symbols, elf):
 
     for recipes in symbols.values():
         for entry in sorted(recipes, key=specificity, reverse=True):
-            if (added(_entry_wrapper(entry))
-                    and (not entry.byte_observer or added(_observer_prefix(entry)))):
-                # Two names for the saved body can share the same wrapper.
-                if len(recipes) > 1 and not _definitions(copied, entry.original, entry.context):
+            wrapper = _entry_wrapper(entry)
+            if not added(wrapper) or (entry.byte_observer and not added(_observer_prefix(entry))):
+                continue
+            # Two names for the saved body can share the same wrapper.
+            if len(recipes) > 1 and not _definitions(copied, entry.original, entry.context):
+                continue
+            try:
+                candidate = transform(source, entry, read_windows(elf, entry))
+            except ValueError:
+                # A different recipe can still match this wrapper.
+                continue
+            if entry.matcher and len(recipes) > 1:
+                # The SPU wrapper ends with the guard for the selected windows.
+                if not added(candidate[candidate.rindex(wrapper):]):
                     continue
-                try:
-                    source = transform(source, entry, read_windows(elf, entry))
-                except ValueError:
-                    # An old selection must still match today's verified bodies.
-                    return False
-                break
+            source = candidate
+            break
     return source == copied
 
 
