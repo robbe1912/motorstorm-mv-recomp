@@ -46,7 +46,8 @@ void authored_entry(spu_context*);
             'unused_entry', 'retained_unused', 'native_unused')
         output, manifest = base/'copy', base/'binding.json'
         short = replace(contract, windows=((32, 16, 3),))
-        known = (contract, short, other)
+        plain = replace(contract, matcher='', windows=())
+        known = (plain, contract, short, other)
         def bind(selected=(contract,)):
             return prepare(source, output, elf, manifest, contracts=selected, known_contracts=known)
         result = bind()
@@ -108,6 +109,8 @@ int main(void) {
         # Same wrapper and saved name, but a different local-store guard.
         bind((short,))
         assert b'{0x20,0x21,0x22};' in copied.read_bytes() and table_check not in copied.read_bytes()
+        bind((plain,))
+        assert b'code_matches' not in copied.read_bytes() and forward in copied.read_bytes()
         bind((other,))
         assert copied.read_bytes() == code  # reference restoration
         bind()

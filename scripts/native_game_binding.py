@@ -1,5 +1,6 @@
 """Prepare a private generated-input copy and bind a verified native game entry."""
 import argparse
+from collections import Counter
 from dataclasses import dataclass, replace
 import hashlib
 import json
@@ -383,7 +384,8 @@ def known_copy(source, copied, symbols, elf):
     def specificity(recipe):
         # The combined submit starts with the plain submit wrapper.
         # A byte observer uses the same wrapper as its older form.
-        return bool(recipe.byte_observer), recipe == OBSERVED_SUBMIT
+        # A plain SPU wrapper is also a prefix of the guarded wrapper.
+        return bool(recipe.byte_observer), recipe == OBSERVED_SUBMIT, bool(recipe.matcher)
 
     def added(block):
         # Ignore copies of the emitted text already present in comments.
@@ -445,6 +447,7 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
          PARTICLE_KERNEL, PVS_JOB, DEPTH_OBSERVER, QUEUE_RESET, QUEUE_RESET_MULTI, QUEUE_INIT, QUEUE_ADD_JOB, AI_DRIVE, FRAME_COUNTDOWN, FRAME_TIME, BIND_AUTO, MENU_VIDEO, MEMCPY, FW_MEMCPY, MENU_LANGUAGE, HAVOK_THREADS)
         + (VEHICLE_BATCH_PROCESS, VEHICLE_BATCH_WAIT, FRAME_SUBMIT, FIFO_PUBLISH, OBSERVED_SUBMIT)
         if elf_sha == PRODUCTION.elf_sha256 else selected)
+    known = tuple(entry for entry in known if entry.elf_sha256 == elf_sha)
     # Older observer copies used the same verified body without byte tracing.
     # Admit only that exact legacy recipe when enabling/disabling this feature.
     known = tuple(dict.fromkeys((*known, *selected,
@@ -486,6 +489,7 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
                     except ValueError as error:
                         body_sha = error
                     companion_hashes.setdefault((directory, context, symbol), []).append((relative, body_sha))
+    recipe_count = Counter(entry.symbol for entry in known)
     originals, grouped = {}, {}
     for entry in known:
         candidates = definitions.get(entry, [])
@@ -511,6 +515,14 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
                 raise companion_error
             continue
         relative, source = candidates[0]
+        # The first valid recipe sets the wrapper order in older copies.
+        # Check an unused alias now only if it can set that order.
+        if (recipe_count[entry.symbol] > 1 and entry.symbol not in grouped.get(relative, ())
+                and entry not in selected):
+            try:
+                transform(source, entry, read_windows(elf, entry))
+            except ValueError:
+                continue
         originals[relative] = source
         grouped.setdefault(relative, {}).setdefault(entry.symbol, []).append(entry)
     changes, bindings = {}, []

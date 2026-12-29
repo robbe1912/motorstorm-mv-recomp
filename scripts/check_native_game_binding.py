@@ -196,6 +196,18 @@ def main():
         assert b'game_original_scene_list_evaluate' not in (same/'ppu/authored.cpp').read_bytes()
         prepare(source,same,elf,base/'same.json',contracts=catalog)
         assert (same/'ppu/authored.cpp').read_bytes()==combined and tu.read_bytes()==same_code
+        # An invalid recipe must not change the order of the valid wrappers.
+        legacy = base/'legacy-order'
+        recipes = (replace(contract, body_sha256='0'*64), second, contract)
+        prepare(source, legacy, elf, base/'legacy.json', contracts=(second, contract))
+        assert (legacy/'ppu/authored.cpp').read_bytes() == transform(transform(same_code, second), contract)
+        prepare(source, legacy, elf, base/'legacy.json', contracts=(second,), known_contracts=recipes)
+        assert (legacy/'ppu/authored.cpp').read_bytes() == transform(same_code, second)
+        # A recipe for a different ELF cannot authorize replacement of an existing copy.
+        foreign = replace(second, elf_sha256='0'*64)
+        rejects(lambda: prepare(source, legacy, elf, base/'legacy.json', contracts=(contract,),
+                                known_contracts=(foreign,)), 'changed or stale')
+        assert (legacy/'ppu/authored.cpp').read_bytes() == transform(same_code, second)
         # An older copy can export the same wrapper but save the body under another name.
         older = replace(contract, original='previous_entry')
         names = (contract, older, second)
