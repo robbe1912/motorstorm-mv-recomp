@@ -21,6 +21,35 @@ def rejects(action, text):
         raise AssertionError('Expected rejection: '+text)
 
 
+def check_submit_copies(source, base, elf, tu):
+    import native_game_binding as binding
+    from unittest.mock import patch
+
+    body = b'void func_00C8F9F0(ppu_context* ctx) { ctx->value += 7; }'
+    tu.write_bytes(body)
+    identity = dict(elf_sha256=digest(elf), body_sha256=hashlib.sha256(body).hexdigest())
+    frame, fifo, observed = (replace(entry, **identity) for entry in
+                             (binding.FRAME_SUBMIT, binding.FIFO_PUBLISH, binding.OBSERVED_SUBMIT))
+    output = base/'submit'
+    copied = output/'ppu/authored.cpp'
+
+    def select(entry):
+        prepare(source, output, elf, base/'submit.json', contracts=(entry,),
+                known_contracts=(frame, fifo, observed))
+        return copied.read_bytes()
+
+    # The combined wrapper calls both hooks. Either plain option must remove the other.
+    with patch.object(binding, 'OBSERVED_SUBMIT', observed):
+        for entry in (frame, observed, fifo, observed, frame, observed):
+            code = select(entry)
+            assert (b'motorstorm_frame_submit(ctx);' in code) == (entry != fifo)
+            assert (b'motorstorm_observe_fifo_publish(ctx);' in code) == (entry != frame)
+        changed = code.replace(b'ctx->value += 7;', b'ctx->value += 8;')
+        copied.write_bytes(changed)
+        rejects(lambda: select(frame), 'changed or stale')
+        assert copied.read_bytes() == changed and tu.read_bytes() == body
+
+
 def main():
     out = ROOT/'build/self-tests/native-game-binding'
     out.mkdir(parents=True, exist_ok=True)
@@ -183,6 +212,16 @@ def main():
         restored = (alternative/'ppu/authored.cpp').read_bytes()
         assert b'authored_read8' not in restored
         assert b'game_original_scene_list_evaluate' not in restored
+        # An observer name in a comment must not prevent a plain binding toggle.
+        commented = same_code + b'// authored_read8\n'
+        tu.write_bytes(commented)
+        collision = base/'collision'
+        prepare(source, collision, elf, base/'collision.json',
+                contracts=(contract, second), known_contracts=variants)
+        prepare(source, collision, elf, base/'collision.json',
+                contracts=(second,), known_contracts=variants)
+        assert (collision/'ppu/authored.cpp').read_bytes() == transform(commented, second)
+        tu.write_bytes(same_code)
         reversed_result=prepare(source,same,elf,base/'same.json',contracts=(second,contract),known_contracts=catalog)
         assert [item['symbol'] for item in reversed_result['bindings']]==[second.symbol,contract.symbol]
         tu.write_bytes(same_code.replace(b'ctx->value+=2',b'ctx->value+=3'))
@@ -192,6 +231,29 @@ def main():
         (same/'ppu/authored.cpp').write_bytes(combined+b'// unauthorized\n')
         rejects(lambda:prepare(source,same,elf,base/'same.json',contracts=(contract,),known_contracts=catalog),'changed or stale')
         assert tu.read_bytes()==same_code
+        # Ten synthetic functions share one file. Select groups of six and four, then all ten.
+        bodies = [f'void func_{i}(ppu_context* ctx) {{ ctx->value += {i}; }}'.encode()
+                  for i in range(10)]
+        many = tuple(Contract(contract.elf_sha256, hashlib.sha256(body).hexdigest(),
+                              f'func_{i}', f'original_{i}', f'native_{i}')
+                     for i, body in enumerate(bodies))
+        tu.write_bytes(b'\n'.join(bodies))
+        large = base/'large'
+        large_copy = large/'ppu/authored.cpp'
+        def select(entries):
+            return prepare(source, large, elf, base/'large.json', contracts=entries, known_contracts=many)
+        for entries in (many[:6], many[6:], many):
+            result = select(entries)
+            expected = tu.read_bytes()
+            for entry in entries:
+                expected = transform(expected, entry)
+            assert large_copy.read_bytes() == expected
+            assert [item['symbol'] for item in result['bindings']] == [entry.symbol for entry in entries]
+            assert {item['copied_tu_sha256'] for item in result['bindings']} == {digest(large_copy)}
+        large_copy.write_bytes(expected.replace(b'ctx->value += 9', b'ctx->value += 0'))
+        rejects(lambda: select(many[:6]), 'changed or stale')
+        check_submit_copies(source, base, elf, tu)
+        tu.write_bytes(same_code)
         # The actual CMake consumer must replace a shared TU exactly once.
         cmake = (Path(__file__).resolve().parents[1]/'src/motorstorm/native_world.cmake').read_text()
         start = cmake.index('    foreach(number RANGE 0 ${last})')

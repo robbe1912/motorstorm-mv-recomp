@@ -2,7 +2,6 @@
 import argparse
 from dataclasses import dataclass, replace
 import hashlib
-import itertools
 import json
 from pathlib import Path
 import re
@@ -299,6 +298,25 @@ def definition(source, symbol, context='ppu_context'):
     raise ValueError('Unterminated reference body')
 
 
+def _observer_prefix(contract):
+    reader = contract.original + '_read8'
+    return (f'\nuint8_t {contract.byte_observer}(uint64_t, uint8_t (*)(uint64_t));\n'
+            f'static uint8_t {reader}(uint64_t address) {{ return vm_read8(address); }}\n'
+            '#pragma push_macro("vm_read8")\n#undef vm_read8\n'
+            f'#define vm_read8(address) {contract.byte_observer}((address), {reader})\n').encode()
+
+
+def _entry_wrapper(contract):
+    wrapper = (f'\n// Handwritten game entry; preserve direct and registered callers.\n'
+               f'void {contract.native}({contract.context}*);\n'
+               f'void {contract.symbol}({contract.context}* ctx) {{ {contract.native}(ctx); }}\n').encode()
+    if contract == OBSERVED_SUBMIT:
+        # The submit hook calls the observer. Only the observer calls the game.
+        wrapper += (f'void {FIFO_PUBLISH.native}(ppu_context*);\n'
+                    f'void {FRAME_SUBMIT.original}(ppu_context* ctx) {{ {FIFO_PUBLISH.native}(ctx); }}\n').encode()
+    return wrapper
+
+
 def transform(source, contract, windows=()):
     for symbol in (contract.symbol, contract.original, contract.native, contract.context):
         if not re.fullmatch(r'[A-Za-z_]\w*', symbol):
@@ -317,20 +335,9 @@ def transform(source, contract, windows=()):
             raise ValueError('Invalid PPU byte observer')
         # Preserve this TU's actual fast/slow memory policy before temporarily
         # observing calls inside the exact verified function body only.
-        reader = contract.original + '_read8'
-        prefix = (f'\nuint8_t {contract.byte_observer}(uint64_t, uint8_t (*)(uint64_t));\n'
-                  f'static uint8_t {reader}(uint64_t address) {{ return vm_read8(address); }}\n'
-                  '#pragma push_macro("vm_read8")\n#undef vm_read8\n'
-                  f'#define vm_read8(address) {contract.byte_observer}((address), {reader})\n').encode()
-        renamed_body = prefix + renamed_body + b'\n#pragma pop_macro("vm_read8")\n'
+        renamed_body = _observer_prefix(contract) + renamed_body + b'\n#pragma pop_macro("vm_read8")\n'
     renamed = source[:match.start()] + renamed_body + source[end:]
-    wrapper = (f'\n// Handwritten game entry; preserve direct and registered callers.\n'
-               f'void {contract.native}({contract.context}*);\n'
-               f'void {contract.symbol}({contract.context}* ctx) {{ {contract.native}(ctx); }}\n').encode()
-    if contract == OBSERVED_SUBMIT:
-        # The submit hook calls the observer. Only the observer calls the game.
-        wrapper += (f'void {FIFO_PUBLISH.native}(ppu_context*);\n'
-                    f'void {FRAME_SUBMIT.original}(ppu_context* ctx) {{ {FIFO_PUBLISH.native}(ctx); }}\n').encode()
+    wrapper = _entry_wrapper(contract)
     if contract.matcher:
         if not re.fullmatch(r'[A-Za-z_]\w*', contract.matcher) or contract.context != 'spu_context':
             raise ValueError('Invalid local-store matcher')
@@ -361,6 +368,31 @@ def read_windows(elf, contract):
                 raise ValueError('Truncated original ELF window')
             result.append(data)
     return result
+
+
+def known_copy(source, copied, symbols, elf):
+    """Rebuild only the selection in the old copy. Never trust its contents."""
+    def specificity(recipe):
+        # The combined submit starts with the plain submit wrapper.
+        # A byte observer uses the same wrapper as its older form.
+        return bool(recipe.byte_observer), recipe == OBSERVED_SUBMIT
+
+    def added(block):
+        # Ignore copies of the emitted text already present in comments.
+        count = copied.count(block)
+        return count > 0 and count > source.count(block)
+
+    for recipes in symbols.values():
+        for entry in sorted(recipes, key=specificity, reverse=True):
+            if (added(_entry_wrapper(entry))
+                    and (not entry.byte_observer or added(_observer_prefix(entry)))):
+                try:
+                    source = transform(source, entry, read_windows(elf, entry))
+                except ValueError:
+                    # An old selection must still match today's verified bodies.
+                    return False
+                break
+    return source == copied
 
 
 def source_root(roots, relative):
@@ -436,7 +468,7 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
                     except ValueError as error:
                         body_sha = error
                     companion_hashes.setdefault((directory, context, symbol), []).append((relative, body_sha))
-    changes, allowed, bindings, grouped = {}, {}, [], {}
+    originals, grouped = {}, {}
     for entry in known:
         candidates = definitions.get(entry, [])
         if len(candidates) != 1:
@@ -461,46 +493,34 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
                 raise companion_error
             continue
         relative, source = candidates[0]
-        try:
-            changed = transform(source, entry, read_windows(elf, entry))
-        except ValueError:
-            if entry in selected:
-                raise
-            continue
+        originals[relative] = source
         grouped.setdefault(relative, {}).setdefault(entry.symbol, []).append(entry)
-    selected_symbols = {entry.symbol: entry for entry in selected}
+    changes, bindings = {}, []
     for relative, symbols in grouped.items():
-        if len(symbols) > 8:
-            raise ValueError('Too many bindings in one translation unit')
-        source = (source_root(roots, relative)/relative).read_bytes()
-        # Legacy and current recipes for the same symbol are alternatives.
-        # Each combination applies at most one verified recipe per function.
-        choices = [(None, *recipes) for recipes in symbols.values()]
-        wanted = tuple(selected_symbols.get(symbol) for symbol in symbols)
-        for combination in itertools.product(*choices):
-            changed = source
-            for entry in combination:
-                if entry is not None:
-                    changed = transform(changed, entry, read_windows(elf, entry))
-            sha = hashlib.sha256(changed).hexdigest()
-            allowed.setdefault(relative, set()).add(sha)
-            if combination == wanted and any(wanted):
-                changes[relative] = changed
-                for entry in combination:
-                    if entry is None:
-                        continue
-                    binding = dict(symbol=entry.symbol,
-                        original_tu=(source_root(roots, relative)/relative).as_posix(),
-                        copied_tu=(output/relative).as_posix(),
-                        reference_body_sha256=entry.body_sha256,
-                        copied_tu_sha256=sha, context=entry.context)
-                    if entry.byte_observer:
-                        binding['byte_observer'] = entry.byte_observer
-                    if entry.companions:
-                        binding['companions'] = [
-                            {'symbol': symbol, 'body_sha256': body_sha}
-                            for symbol, body_sha in entry.companions]
-                    bindings.append(binding)
+        # Apply the requested functions in catalog order. Do not generate every
+        # possible switch combination to recognize one previous selection.
+        wanted = [entry for recipes in symbols.values() for entry in recipes if entry in selected]
+        if not wanted:
+            continue
+        original = source_root(roots, relative)/relative
+        changed = originals[relative]
+        for entry in wanted:
+            changed = transform(changed, entry, read_windows(elf, entry))
+        sha = hashlib.sha256(changed).hexdigest()
+        changes[relative] = (sha, changed)
+        for entry in wanted:
+            binding = dict(symbol=entry.symbol,
+                original_tu=original.as_posix(),
+                copied_tu=(output/relative).as_posix(),
+                reference_body_sha256=entry.body_sha256,
+                copied_tu_sha256=sha, context=entry.context)
+            if entry.byte_observer:
+                binding['byte_observer'] = entry.byte_observer
+            if entry.companions:
+                binding['companions'] = [
+                    {'symbol': symbol, 'body_sha256': body_sha}
+                    for symbol, body_sha in entry.companions]
+            bindings.append(binding)
     order = {entry.symbol: index for index, entry in enumerate(selected)}
     bindings.sort(key=lambda binding: order[binding['symbol']])
     if not output.exists():
@@ -516,23 +536,22 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
         if not (output/entry).exists():
             (output/entry).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source_root(roots, entry)/entry, output/entry)
+    updates = {}
     for entry, sha in files.items():
         destination = output/entry
-        expected = hashlib.sha256(changes[entry]).hexdigest() if entry in changes else sha
+        expected = changes[entry][0] if entry in changes else sha
         actual = digest(destination)
-        if actual not in {expected, sha, *allowed.get(entry, ())}:
+        if actual == expected:
+            continue
+        if actual != sha and not (entry in grouped and known_copy(
+                originals[entry], destination.read_bytes(), grouped[entry], elf)):
             raise ValueError(f'Prepared input copy changed or stale: {entry}. '
                              'The generated tree changed, or an edit touched the copy. '
                              f'Move {output} away and configure again.')
-    # Feature changes may restore only a known, identity-verified transform.
-    # Unknown edits still fail before any copy is written.
-    for entry in allowed:
-        destination = output/entry
-        expected = changes.get(entry)
-        if expected is None:
-            expected = (source_root(roots, entry)/entry).read_bytes()
-        if destination.read_bytes() != expected:
-            destination.write_bytes(expected)
+        updates[destination] = changes[entry][1] if entry in changes else originals[entry]
+    # Check all copies before replacing any of them.
+    for destination, content in updates.items():
+        destination.write_bytes(content)
     if any(digest(source_root(roots, entry)/entry) != sha for entry, sha in files.items()):
         raise ValueError('Original inputs changed during preparation')
     result = dict(bindings[0], elf_sha256=elf_sha, bindings=bindings,
