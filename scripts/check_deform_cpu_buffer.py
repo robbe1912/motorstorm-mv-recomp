@@ -104,6 +104,8 @@ def wiring(backend, cpu, deform, header, query):
     init = function(deform, DEFORM_INIT)
     for hook in ("serve = rsx_deform_serve_range;", "owned = rsx_deform_owned;", "sequence = rsx_deform_sequence;"):
         assert "s_cpu_surface_deform." + hook in init, "rsx_deform_init installs " + hook
+    assert "atexit(deform_row_stats_print);" in init, \
+        "rsx_deform_init prints the count line of the row reads at the end of the process"
     assert "deform_shadow_compare(&s_deform_surface[i])" in function(deform, BATCH), "the batch hook compares each target"
     assert "static RsxDeformConfig s_deform = { -1, 0, { 0 }, 0, 0, 0, 0, 0, 0, 300, 0, 0 };" in deform, \
         "every switch is off by default"
@@ -227,12 +229,23 @@ static void finish_change(void)
     s_clock_tick = NULL;
 }
 
+/* The number of count lines of the row reads in the log. */
+static int row_lines(void)
+{
+    int lines = 0;
+    for (const char* p = log_text; (p = strstr(p, "[DEFORMROW]")) != NULL; p++) lines++;
+    return lines;
+}
+
 int main(void)
 {
     unsigned char out[4] = { 9, 9, 9, 9 };
     const unsigned char other[4] = { 1, 2, 3, 4 };
     const uint32_t offsets[4] = { 0, 1, PITCH, PITCH + 1 };
     const uint32_t bottom[4] = { (ROWS - 1) * PITCH, (ROWS - 1) * PITCH + 1, ROWS * PITCH, ROWS * PITCH + 1 };
+    const uint32_t last_texel[4] = { (ROWS - 1) * PITCH + 31, (ROWS - 1) * PITCH + 31 + 1, ROWS * PITCH + 31, ROWS * PITCH + 31 + 1 };
+    const uint32_t padding[4] = { (ROWS - 1) * PITCH + 40, (ROWS - 1) * PITCH + 40 + 1, ROWS * PITCH + 40, ROWS * PITCH + 40 + 1 };
+    const uint32_t corner[4] = { (ROWS - 1) * PITCH + 63, (ROWS - 1) * PITCH + 63 + 1, ROWS * PITCH + 63, ROWS * PITCH + 63 + 1 };
     vm_base = memory;
     for (size_t i = 0; i < sizeof memory; i++) memory[i] = (unsigned char)(i * 7 + 3);
 
@@ -313,6 +326,22 @@ int main(void)
     CHECK(out[2] == memory[BASE + PITCH] && out[3] == memory[BASE + PITCH + 1]);
     CHECK(rsx_deform_sample(BASE, bottom, out) == 4);
     CHECK(out[2] == memory[MIP] && out[3] == memory[MIP + 1]);
+    /* The right half of the last row: the lower bytes are behind the texels
+     * of row 0 of level 1, and the first one can be its last texel. */
+    CHECK(rsx_deform_sample(BASE, last_texel, out) == 4);
+    CHECK(out[2] == memory[MIP + PITCH / 2 - 1] && out[3] == memory[MIP + PITCH / 2]);
+    CHECK(rsx_deform_sample(BASE, padding, out) == 4);
+    CHECK(out[0] == memory[BASE + (ROWS - 1) * PITCH + 40]);
+    CHECK(out[2] == memory[MIP + 40] && out[3] == memory[MIP + 41]);
+    /* Row 1 of level 1 is not in the buffer. */
+    CHECK(rsx_deform_sample(BASE, corner, out) == 3);
+    /* The count line of the reads from there: rows counts the reads,
+     * from_cpu those of the buffer mode with four bytes. It prints at
+     * the first read and at the end of the process. */
+    CHECK(atomic_load(&s_deform_row_reads) == 3 && atomic_load(&s_deform_row_from_cpu) == 2);
+    CHECK(strstr(log_text, "[DEFORMROW] rows=1 from_cpu=1\n"));
+    deform_row_stats_print();
+    CHECK(strstr(log_text, "[DEFORMROW] rows=3 from_cpu=2\n"));
     CHECK(rsx_deform_sample(BASE + 1, offsets, out) == 0);
     /* The renderer changes the record now. The read waits for the end of
      * the change and takes the bytes. A change past the bound gives 0 and
@@ -340,8 +369,23 @@ int main(void)
     atomic_store(&s->sequence, 4);
     rsx_deform_wheel_log(BASE, 0, "point", out, other);
     CHECK(log_text[0] == 0);
-    printf("PASS mode on: level 0 and row 0 of level 1 served, a changing record ends the wait, "
-           "the bound gives 0, no wheel line\n");
+    /* The count line prints at the first read and then at each 1024th read:
+     * at read 1024, not one read later. A new process starts at the count 0. */
+    atomic_store(&s_deform_row_reads, 0);
+    atomic_store(&s_deform_row_from_cpu, 0);
+    log_text[0] = 0;
+    for (int read = 1; read <= 1024; read++) CHECK(rsx_deform_sample(BASE, padding, out) == 4);
+    CHECK(strstr(log_text, "[DEFORMROW] rows=1 from_cpu=1\n")
+          && strstr(log_text, "[DEFORMROW] rows=1024 from_cpu=1024\n") && row_lines() == 2);
+    CHECK(rsx_deform_sample(BASE, padding, out) == 4);     /* read 1025 prints no line */
+    CHECK(row_lines() == 2 && strstr(log_text, "rows=1025") == NULL);
+    for (int read = 1026; read <= 2048; read++) CHECK(rsx_deform_sample(BASE, padding, out) == 4);
+    CHECK(strstr(log_text, "[DEFORMROW] rows=2048 from_cpu=2048\n") && row_lines() == 3);
+    CHECK(atomic_load(&s_deform_row_reads) == 2048 && atomic_load(&s_deform_row_from_cpu) == 2048);
+    printf("PASS count line at reads 1, 1024 and 2048: [DEFORMROW] rows=1 from_cpu=1; "
+           "[DEFORMROW] rows=1024 from_cpu=1024; [DEFORMROW] rows=2048 from_cpu=2048\n");
+    printf("PASS mode on: level 0 and row 0 of level 1 served, the count line of the row reads, "
+           "a changing record ends the wait, the bound gives 0, no wheel line\n");
 
     /* The shadow mode: the game reads the GPU bytes, the sample reads the
      * private copy, and the wheel line stops after RSX_DEFORM_LOG frames. */
@@ -356,6 +400,17 @@ int main(void)
     CHECK(rsx_deform_sequence() == 0 && rsx_deform_true_size(0x00A80500) == 1);
     CHECK(rsx_deform_sample(BASE, bottom, out) == 4);
     CHECK(out[0] == 0x5A && out[1] == 0x5A && out[2] == 0xC3 && out[3] == 0xC3);
+    unsigned char rest[4];
+    /* A read of the shadow mode with four padding bytes counts in rows
+     * only. The game reads a snapshot there, so from_cpu stays at 0. */
+    atomic_store(&s_deform_row_reads, 0);
+    atomic_store(&s_deform_row_from_cpu, 0);
+    CHECK(rsx_deform_sample(BASE, padding, rest) == 4);
+    CHECK(rest[0] == 0x5A && rest[2] == memory[MIP + 40] && rest[3] == memory[MIP + 41]);
+    CHECK(atomic_load(&s_deform_row_reads) == 1 && atomic_load(&s_deform_row_from_cpu) == 0);
+    CHECK(strcmp(log_text, "[DEFORMROW] rows=1 from_cpu=0\n") == 0);
+    printf("PASS shadow mode: a read with four padding bytes counts in rows only: [DEFORMROW] rows=1 from_cpu=0\n");
+    log_text[0] = 0;                          /* the count line is checked above */
     rsx_deform_wheel_log(BASE, 0, "point", out, other);
     CHECK(log_text[0] == 0);      /* no compare found painted texels yet */
     atomic_store(&s->compared, 1);
@@ -549,6 +604,28 @@ RUNTIME_MUTANTS = [
      "    return vm_base + s->guest_address;"),
     ("sample-skips-mip-row",
      "            else if (at >= mip_begin && at < mip_end) out[count++] = mip[at - mip_begin];\n", ""),
+    ("sample-skips-the-padding",
+     "            else if (at >= mip_end && at < mip_begin + s->pitch) {\n"
+     "                out[count++] = vm_base[at];\n                from_row++;\n            }\n", ""),
+    ("padding-from-the-texels", "out[count++] = vm_base[at];", "out[count++] = mip[(at - mip_begin) % s->mip_width];"),
+    ("padding-into-row-1", "at < mip_begin + s->pitch)", "at < mip_begin + 2 * (u64)s->pitch)"),
+    ("row-counts-every-read", "        if (from_row) {\n", "        if (from_row || 1) {\n"),
+    ("row-four-bytes-not-counted",
+     "            if (mode == 1 && count == 4)\n"
+     "                atomic_fetch_add_explicit(&s_deform_row_from_cpu, 1, memory_order_relaxed);\n", ""),
+    ("row-line-not-at-the-first-read",
+     "            u64 reads = atomic_fetch_add_explicit(&s_deform_row_reads, 1, memory_order_relaxed) + 1;\n",
+     "            u64 reads = atomic_fetch_add_explicit(&s_deform_row_reads, 1, memory_order_relaxed);\n"),
+    ("row-counts-the-shadow-mode",
+     "            if (mode == 1 && count == 4)\n", "            if (count == 4)\n"),
+    ("row-line-one-read-late",
+     "            if (reads == 1 || reads % 1024 == 0) deform_row_stats_print();\n",
+     "            if ((reads & 1023) == 1) deform_row_stats_print();\n"),
+    ("row-line-swaps-its-counts",
+     "            (unsigned long long)atomic_load_explicit(&s_deform_row_reads, memory_order_relaxed),\n"
+     "            (unsigned long long)atomic_load_explicit(&s_deform_row_from_cpu, memory_order_relaxed));",
+     "            (unsigned long long)atomic_load_explicit(&s_deform_row_from_cpu, memory_order_relaxed),\n"
+     "            (unsigned long long)atomic_load_explicit(&s_deform_row_reads, memory_order_relaxed));"),
     ("wheel-line-in-mode-on", "    if (rsx_deform_mode() != 2) return;", "    if (rsx_deform_mode() != 1) return;"),
     ("wheel-line-unbounded",
      "    if (atomic_load_explicit(&s_deform_wheel_frames, memory_order_relaxed) > s_deform.log_frames) return;",
@@ -600,6 +677,8 @@ WIRING_MUTANTS = [
     ("backend-without-auto-note", {"backend": lambda text: text.replace(AUTO_NOTE, "")}),
     ("init-without-serve-hook",
      {"deform": lambda text: text.replace("    s_cpu_surface_deform.serve = rsx_deform_serve_range;\n", "")}),
+    ("init-without-row-line",
+     {"deform": lambda text: text.replace("    atexit(deform_row_stats_print);\n", "")}),
     ("copy-ignores-owned",
      {"cpu": lambda text: text.replace(function(text, "static void cpu_surface_copy("),
                                        function(text, "static void cpu_surface_copy(").replace(OWNED + ")return;", ""))}),
