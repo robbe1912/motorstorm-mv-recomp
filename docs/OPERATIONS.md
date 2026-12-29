@@ -904,6 +904,46 @@ rule is in [Native memory copy](NATIVE_GAME.md#native-memory-copy).
 `python scripts/check_native_memory_copy.py` checks the launcher lines, the
 registration, the adapter and the two lifted bodies.
 
+### Race camera by the time of the race
+
+`python scripts/run.py --camera-follow-time 1` (`MS_CAMERA_FOLLOW_TIME=1`, off by
+default) shortens the camera step above 30 FPS. At 30 FPS or below, the camera
+still takes one console step per picture. It does not catch up after a long frame.
+
+`CameraSystem::UpdateFinalChaseCamera` (`0x20AD84`) hangs the camera on two springs
+and moves them by 1/60 s in each call. It has no time in it, and the vehicle moves by
+the step of the race. At 60 FPS the springs are twice as fast as on the console, so
+the camera stands in another place. With uneven frames the distance to the vehicle
+jumps from frame to frame, and the view jitters. More numbers count per call: the way
+out of a collision of the camera and back (0.1 m and 1 m), the filter of the speed
+(0.05), and the camera of a crash (0.2 and 0.1). The wrappers of `UpdateCameraVehicle`
+(`0x216F1C`) and `UpdateFixedCamera` (`0x20E808`) in `src/motorstorm/camera_follow.cpp`
+give these numbers the value for the last step of T1, call the original and put the old
+values back. In a pause T1 has no step, and the camera moves by the real-time timer.
+
+With `MS_FRAME_TIME_LOG=1`, look in `native.err` after `[dt5] countdown end` for
+`[camera-follow] vehicle t1_frames=0.500010` or a `fixed` line. The value is the
+T1 step in console frames. Each camera logs its first short T1 step and every
+30th short step after that, up to 256 lines per camera per process. The count
+does not reset at GO. No line after GO means the test is inconclusive.
+The wrapper logs after the original call returns and it restores the old
+values. A `fixed` line does not show whether the eye moved. Nested calls,
+pauses, exceptions and steps that need no change produce no line.
+
+The view from a bike or an ATV moves the eye by 0.43 of its way per call: 0.43 m at
+30 m/s on the console, and 0.21 m at 60 FPS. The offset gets the way per 1/30 s.
+
+The camera uses at most 1/30 s of race time per picture at normal speed. The first
+spring becomes unstable at about 1.33 console frames per step. With this limit, the
+camera can stay farther from the vehicle at low frame rates. In the four-second
+weave test, the largest difference in camera position relative to the vehicle was
+1.088 m at 15 FPS and 0.654 m at 20 FPS compared with 30 FPS. These are test
+values on one axis, not distances measured in a race.
+
+`scripts/check_camera_follow.py` lets a vehicle weave for 4 s and a bike brake at 15,
+20, 30, 60 and 175 FPS and at uneven frame times, and compares the camera with the
+console.
+
 ### Native vehicle batch verify
 
 `--vehicle-batch {0,verify}` enables shadow verification of standalone host

@@ -100,6 +100,42 @@ class ExecutionProfileTests(unittest.TestCase):
             self.assertEqual(launch[key], final[key])
         return launch, self.calls[0][1]['env']
 
+    def test_camera_follow_requires_both_verified_hooks(self):
+        from native_game_binding import VEHICLE_CAMERA, FIXED_CAMERA
+        vehicle, fixed = [dict(symbol=c.symbol, reference_body_sha256=c.body_sha256)
+                          for c in (VEHICLE_CAMERA, FIXED_CAMERA)]
+        option = ('--camera-follow-time', '1')
+        required = '--camera-follow-time 1 requires'
+        self.rejected(required, *option)
+        for entries in ([vehicle], [fixed], [vehicle, dict(fixed, reference_body_sha256='0' * 64)]):
+            self.record.update(frame_time=True, native_world_binding={'bindings': entries})
+            self.save_record()
+            self.rejected(required, *option)
+        self.record.update(frame_time=False, native_world_binding={'bindings': [vehicle, fixed]})
+        self.save_record()
+        self.rejected(required, *option)
+        self.record.update(frame_time=True)
+        self.save_record()
+        launch, env = self.launch(*option)
+        self.assertEqual(env['MS_CAMERA_FOLLOW_TIME'], '1')
+        self.assertEqual(launch['environment']['MS_CAMERA_FOLLOW_TIME'], '1')
+
+    def test_camera_follow_rejects_stale_executable(self):
+        self.exe.write_bytes(b'changed executable')
+        self.rejected('executable does not match', '--camera-follow-time', '1')
+
+    def test_camera_follow_default_clears_inherited_setting(self):
+        with patch.dict(os.environ, {'MS_CAMERA_FOLLOW_TIME': '1'}):
+            launch, env = self.launch()
+        self.assertNotIn('MS_CAMERA_FOLLOW_TIME', env)
+        self.assertNotIn('MS_CAMERA_FOLLOW_TIME', launch['environment'])
+
+    def test_camera_follow_off_needs_no_hooks(self):
+        with patch.dict(os.environ, {'MS_CAMERA_FOLLOW_TIME': '1'}):
+            launch, env = self.launch('--camera-follow-time', '0')
+        self.assertNotIn('MS_CAMERA_FOLLOW_TIME', env)
+        self.assertNotIn('MS_CAMERA_FOLLOW_TIME', launch['environment'])
+
     def test_wait_profile_default_clears_inherited_selectors(self):
         with patch.dict(os.environ, {'MS_NATIVE_JOB_WAIT_PROFILE': '1',
                                      'MS_NATIVE_JOB_WAIT': '0'}):
