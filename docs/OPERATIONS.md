@@ -1375,7 +1375,10 @@ needs a copy still waits. Measured in a race: no gain (#326).
 its calling thread when no recorded draw targets a range and each range lies
 in one current surface that holds it fully, or in no surface. The client
 repeats the check after the read. Other requests take the FIFO boundary
-path. Measured in a race: it serves 95 percent of the requests and does not
+path. With `--cpu-surface-snapshot-fast 1`, the fast path prints the
+`[CPUSURFACE_SNAPSHOT_FAST]` served and queued counts after each 4,096
+requests it serves. This does not require `--profile-cpu-surfaces`.
+Measured in a race: it serves 95 percent of the requests and does not
 cut the frame time (#326). Game-free coverage:
 [check_cpu_surface_snapshot_fast.py](../scripts/check_cpu_surface_snapshot_fast.py).
 
@@ -1398,10 +1401,8 @@ served counts. The launcher records the list. Game-free coverage:
 
 `--profile-cpu-surfaces` prints one `[CPUSURFACE_PROFILE]` line per request:
 address, bytes, match and copy counts, and the times in QPC ticks (queue,
-service, copy fence, packing). With `--cpu-surface-snapshot-fast 1` it also
-prints the `[CPUSURFACE_SNAPSHOT_FAST]` served and queued counters. It adds
-timing and logging overhead: use it to find the slow requests, then run the
-timing arm without it.
+service, copy fence, packing). Use it to find slow requests. Turn it off
+before measuring frame times.
 
 `--profile-renderer-draws` needs `--profile-renderer`. It adds a GPU timestamp
 pair to each draw and writes `rsx_draws.csv` next to `rsx_phases.csv` (at most

@@ -969,8 +969,8 @@ keeps the lines of the job list that a marker wait waits on, and signals an
 event when one of these lines commits. The wait blocks on the event and on
 the timer, so a lost wake-up cannot hang. The runtime calls the hook only
 after a successful PUTLLC or PUTLLUC, after the coherence lock is released.
-The line filter and the event are shared by all threads. A second waiting
-thread gets the wake-ups of the first and the timer as its fallback.
+Only one waiting thread owns the line filter and event at a time. It clears
+the filter when its wait ends. Other waiting threads use the timer.
 
 `SPURS_MARKER_WAKE=2` adds a filter on the committing thread. The wait
 publishes its marker with the lines of its job list. The hook reads taken
@@ -987,6 +987,9 @@ mutants of `spu_channels.c`, 2 adapter audit mutants, 12 adapter mutants and
 5 launcher mutants. It builds the adapter with the wait core and compiles
 `spu_channels.c` syntax-only. `scripts/check_native_job_wait.py` passes with
 the changed adapter. Both pass.
+
+The timings in [#327](https://github.com/robbe1912/motorstorm-mv-recomp/issues/327)
+cover the original path, not the reviewed version.
 
 Measured result for value `1` alone (second host, exe `af9167f5`, run
 `20261129T211942` against control `20261129T203206`, Session Y options): no
@@ -4201,24 +4204,6 @@ job dump. It rejects 10 mutants, among them a wrong image size field, a header
 of another link base, a sort before the header lands, a byte order that is
 turned, and a mode that is ignored. `python scripts/check_spu_jobmod_identity.py`
 passes on the new block.
-
-## SPURS marker wake (#327)
-
-Own-fork `combined` commit `79e7bb4c` includes the host line commit
-hook from `ab8da921`. The game uses the same hook without a fork change.
-
-`SPURS_MARKER_WAKE=1` lets a successful PUTLLC or PUTLLUC signal
-the waiting thread after it releases the coherence lock. One waiting
-thread owns the line filter and event. Other threads use the timer.
-The owner clears the filter when its wait ends. The timer remains
-active if an event does not arrive. `SPURS_MARKER_WAKE=2` signals only when
-the committing thread reads the waited marker complete. The switch is off by
-default.
-
-`python scripts/check_spurs_marker_wake.py` compiles the adapter and
-checks the runtime hook, wait behavior, and launcher. The author
-reported timings for the original path in [#327](https://github.com/robbe1912/motorstorm-mv-recomp/issues/327).
-Those timings do not measure the reviewed version.
 
 ## Async SPU task thread pool
 
