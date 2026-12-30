@@ -53,6 +53,8 @@ u32 rsx_vp_program_extent_instrs(const u8* uc, u32 max, u32 start)
 int rsx_vp_decompile(const u8* uc, u32 n, char* out, u32 size)
 { (void)uc; (void)n; snprintf(out, size, "float4 main() : SV_Position { return 0; }"); return 1; }
 void rsx_vp_set_branch_base(u32 s) { (void)s; }
+/* The port of pull request 535 group F: vp_get_vs stores the constant extent of the program text (RSX_VP_CONST_EXTENT). */
+static u32 vp_hlsl_const_extent(const char* hlsl) { (void)hlsl; return 0; }
 static int vp_renderer_text(const u8* uc, u32 n, u32 slot, char* out, u32 size, u32* mask)
 { (void)slot; *mask = 0xFFFFu; return rsx_vp_decompile(uc, n, out, size); }
 static unsigned shader_disk_hits; static int shader_cache_stats(void) { return 0; }

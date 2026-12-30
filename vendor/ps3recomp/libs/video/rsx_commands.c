@@ -365,6 +365,10 @@ int rsx_process_method(rsx_state* state, u32 method, u32 data)
             float f;
             memcpy(&f, &data, 4);
             state->vertex_constants[slot][lane] = f;
+            /* Write counters of the slot (the constant compare of the draw
+             * merge in the D3D12 backend). The counters change no other
+             * state. */
+            state->vertex_constants_slot_seq[slot] = ++state->vertex_constants_seq;
             if (!state->vertex_constants_dirty) {
                 state->vertex_constants_lo = slot;
                 state->vertex_constants_hi = slot;

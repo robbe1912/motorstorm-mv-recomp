@@ -1989,6 +1989,57 @@ The first four batches print `[VPRAWFETCH]` counts: raw strip draws,
 refused draws, raw bytes, index bytes, draws with 32-bit indices. See
 [Raw vertex fetch region for indexed strips (stage D0)](VENDOR.md#raw-vertex-fetch-region-for-indexed-strips-stage-d0).
 
+The port of 535 group F has five switches. All are off by default. With all
+five off, the renderer runs the path of main. See
+[Segment merge, draw merge and indirect (535 group F ported)](VENDOR.md#segment-merge-draw-merge-and-indirect-535-group-f-ported).
+
+`RSX_SEG_MERGE=1` lets a draw merge into the previous record when its
+vertices do not follow that record without a gap. The record then gets one
+more range (a segment), and the replay draws the record and each range. With
+the switch off, only a draw whose vertices follow the last range of the
+previous record merges (the stream continuation of main). The merge needs
+`RSX_DRAW_MERGE=1`. The measured state on the Steam Deck is unknown (the
+A/B of wave 95 measures it). Game-free coverage:
+[check_rsx_draw_merge.py](../scripts/check_rsx_draw_merge.py).
+
+`RSX_DRAW_MERGE=1` lets a draw merge into the previous record when the state
+of the two records is equal (11 rules: record kind, triangle multiples,
+layout, range, program, raster, targets, resources, CPU surfaces, feedback,
+constants). With the switch off, no draw merges. The measured state on the
+Steam Deck is unknown (the A/B of wave 95 measures it). Game-free coverage:
+[check_rsx_draw_merge.py](../scripts/check_rsx_draw_merge.py).
+
+`RSX_CB_REUSE=1` lets a record bind the constant slot of the previous record
+when their constant bytes, programs and viewport are equal. With the switch
+off, each record writes its own slot. The measured state on the Steam Deck is
+unknown (the A/B of wave 95 measures it). Game-free coverage:
+[check_rsx_draw_merge.py](../scripts/check_rsx_draw_merge.py).
+
+`RSX_VP_CONST_EXTENT=1` makes the slot write copy the registers that the
+vertex program reads (at least 16) in place of the whole bank (512). With the
+switch off, the slot write copies the whole bank or the written extent of
+main. The measured state on the Steam Deck is unknown (the A/B of wave 95
+measures it). Game-free coverage:
+[check_rsx_record_cb_extent.py](../scripts/check_rsx_record_cb_extent.py).
+
+`RSX_SEG_INDIRECT=1` draws the ranges of a record through one
+`ExecuteIndirect` per vertex buffer in place of one draw per range. The
+arguments come from an upload ring with one segment per segment of the batch
+ring (`RSX_BATCHES_IN_FLIGHT` + 1). With the switch off, each range is one
+draw. The measured state on the Steam Deck is unknown (the A/B of wave 95
+measures it). Game-free coverage:
+[check_rsx_draw_merge.py](../scripts/check_rsx_draw_merge.py).
+
+Proof line: with one of the five backend switches on, the renderer prints one
+line per second next to `[RSXPHASE]`:
+`[SEGMENT] ms=<n> merged=<n> segments=<n> indirect=<n> indirect_args=<n> cb_reuse=<n> cb_copies=<n> refused=<n>:<n>...`
+`merged` and `segments` are the merged draws and the new ranges of the second,
+`indirect` the `ExecuteIndirect` calls, `indirect_args` their draws,
+`cb_reuse` the records that bind the slot of the previous record,
+`cb_copies` the slot writes with the compare state, and `refused` the draws
+that the merge refused by rule (11 counts). With all five switches off, no
+line prints.
+
 `--submit-draws N` (default `0`, off) sets `RSX_SUBMIT_DRAWS`. The renderer then
 submits the batch at the first draw boundary where it already holds `N` or
 more draws, through the same nonpresenting capacity path. Smaller batches can

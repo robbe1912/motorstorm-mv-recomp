@@ -11,6 +11,45 @@ The setup, the workflow and the current limits are in
 [runtime changes](RUNTIME_CHANGES.md). The sections below stay the
 record of both hashes and the measured result of each change.
 
+## Segment merge, draw merge and indirect (535 group F ported)
+
+The segment merge (`RSX_SEG_MERGE`), the merge of state-equal draws
+(`RSX_DRAW_MERGE`), the constant slot reuse (`RSX_CB_REUSE`), the constant
+extent of the vertex program (`RSX_VP_CONST_EXTENT`) and the indirect draws
+of the ranges of a record (`RSX_SEG_INDIRECT`) of pull request 535 (game
+branch `perf/direct-vehicle-batches`) onto the batch ring of main `891ed0b9d`.
+Every switch is off by default (`1` turns it on). The pull request has the
+five backend switches on by default. Blobs of the pull request head
+`ff5d63e1362a` (game tree): `libs/video/rsx_d3d12_backend.c`
+`13d05f845c31efb5795dc2ce3e8ecb91b06f9ec4`, `libs/video/rsx_d3d12_backend.h`
+`bfcff19a7228636a64ca2fa6b9d3cb92b0d19aa3`, `libs/video/rsx_commands.c`
+`0808ec970a30d57e0389b4094df9d12fe23358ed`, `libs/video/rsx_commands.h`
+`c3c961c48269d55186d4d26a0ab603c416600a6e`, `libs/video/cellGcmSys.c`
+`0b61d9ef9d38b8ccd788daa2f7259b17f2c50ff2`, `scripts/check_rsx_draw_merge.py`
+`ded34198cb858bb39d8dd8c1283664b0bad03f40`, `scripts/fixtures/rsx_draw_merge.c.in`
+`56ddeac3cd4ce84e61b8cb666df41472750ea9b4`, `scripts/check_rsx_record_cb_extent.py`
+`f86ed8dd0308690b4e34b79ce1497a613736d2d3`, `scripts/fixtures/rsx_record_cb_extent.c.in`
+`8c5fd1066d1375efaf48126e6e202eefcee5c289`, `scripts/check_rsx_draw_profile.py`
+`b54bf51c41a7c7218a565fc8d032b67c8c52b8cb`.
+Fork citation: pending (lead carries the blobs).
+
+Decisions of the port: main owns the batch ring. The argument ring of the
+indirect draws has `vp_segments()` segments (one per `vp_parity`), and the
+indirect draw holds its pipeline state through `gpu_pso_refs()` (the list of
+the batch). Not ported: the pass timer (group G), the join fast path of the
+native pass (group I), the record masks and `rsx_bytes.h` (group E), the
+batch targets include and `rsx_draw_window.h` (their callers are groups G and
+I). The proof counts of the port replace the pass counters: one `[SEGMENT]`
+line per second with any of the five backend switches on. The per-word path
+of `rsx_process_method` stores the write counter of each constant slot (one
+store per constant word; `vp_cb_equal` reads it).
+
+Game-free coverage: [check_rsx_draw_merge.py](../scripts/check_rsx_draw_merge.py)
+(42 modes, 108 mutants; the fixture case `argument ring: the segment of the
+parity` covers `RSX_BATCHES_IN_FLIGHT=3`),
+[check_rsx_record_cb_extent.py](../scripts/check_rsx_record_cb_extent.py)
+(12 mutants). Measured state on the Steam Deck: unknown (wave 95).
+
 ## Screen capture after a draw drain (#430)
 
 Carry `5e13b906cd` from `fix/430-screen-drains` on `combined` at `adbfef708c`.

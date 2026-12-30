@@ -398,6 +398,12 @@ typedef struct rsx_state {
     u32 vertex_constants_lo;
     u32 vertex_constants_hi;
     int vertex_constants_dirty;
+    /* Write counter of the bank and the counter value of the last write of
+     * each slot. The D3D12 backend learns which slots changed since a
+     * counter value (the copy of the bank of the draw merge). The counters
+     * change no other state. Port of 535 group F. */
+    u32 vertex_constants_seq;
+    u32 vertex_constants_slot_seq[RSX_MAX_VERTEX_CONSTANTS];
 
     /* Captured RSX vertex program microcode (NV40 ISA), filled by
      * NV4097_SET_TRANSFORM_PROGRAM. Words are host-endian (as delivered by the
