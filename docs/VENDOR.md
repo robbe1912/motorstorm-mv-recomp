@@ -33,7 +33,7 @@ Vendor blobs of this tree: `rsx_d3d12_backend.c`
 `90b4bf6f3bbbfa2406e815b1d00abfb8bc5cbc7e`, `rsx_commands.c`
 `6abb21966c73833d2935d1941f77132c523b430c`, `rsx_commands.h`
 `b8f2c34bd12b68d223c6b1748bbeacf774e61cf9`.
-Fork commit: TODO (lead)
+Fork branch `review/ready93-lead`, commit `8059c59a66b18c1a504906d77f5c588391c933e5` holds the three blobs above.
 
 Decisions of the port: main owns the batch ring. A merge needs equal
 constant bytes. The per-word path of `rsx_process_method` stores the write
