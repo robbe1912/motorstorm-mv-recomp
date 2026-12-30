@@ -31,7 +31,17 @@ five backend switches on by default. Blobs of the pull request head
 `f86ed8dd0308690b4e34b79ce1497a613736d2d3`, `scripts/fixtures/rsx_record_cb_extent.c.in`
 `8c5fd1066d1375efaf48126e6e202eefcee5c289`, `scripts/check_rsx_draw_profile.py`
 `b54bf51c41a7c7218a565fc8d032b67c8c52b8cb`.
-Fork citation: pending (lead carries the blobs).
+Fork citation (2026-12-30): the four vendor blobs of the port head `20df8702d`
+(game tree) are carried in the fork `robbe1912/ps3recomp` on branch
+`review/ready93-lead`: `cellGcmSys.c`
+`9281058e5d0ba65144a7a0daba9a921d488b771e` and `rsx_commands.h`
+`6c4b3212a1e5e6936962e709972d6a53a28aa6b9` since
+[`4a34c33f00864af17d3a879acda1898039d3df08`](https://github.com/robbe1912/ps3recomp/commit/4a34c33f00864af17d3a879acda1898039d3df08);
+`rsx_commands.c` `ad878623f854815c0e8f78f57bebaa8dcf70f5e4` and
+`rsx_d3d12_backend.c` `b45fa8a9e881017359ba5b92a03b332565539bfe` (with the
+SRV compare of main and the debug gate without `RSX_METHOD_STATS`) in
+[`de1e325559861609af9817c0e99775a7da53dbcd`](https://github.com/robbe1912/ps3recomp/commit/de1e325559861609af9817c0e99775a7da53dbcd)
+(`git log --all --find-object=<blob>` in the fork clone names the commit of each).
 
 Decisions of the port: main owns the batch ring. The argument ring of the
 indirect draws has `vp_segments()` segments (one per `vp_parity`), and the
