@@ -30,7 +30,7 @@ files that the port keeps: `libs/video/rsx_d3d12_backend.c`
 `ded34198cb858bb39d8dd8c1283664b0bad03f40`, `scripts/fixtures/rsx_draw_merge.c.in`
 `56ddeac3cd4ce84e61b8cb666df41472750ea9b4`.
 Vendor blobs of this tree: `rsx_d3d12_backend.c`
-`45837fb64f8118de40c6397573b47dc29ffebc3a`, `rsx_commands.c`
+`90b4bf6f3bbbfa2406e815b1d00abfb8bc5cbc7e`, `rsx_commands.c`
 `6abb21966c73833d2935d1941f77132c523b430c`, `rsx_commands.h`
 `b8f2c34bd12b68d223c6b1748bbeacf774e61cf9`.
 Fork commit: TODO (lead)
@@ -48,10 +48,14 @@ and I). The proof line is one `[DRAWMERGE]` line a second with
 `RSX_DRAWMERGE_LOG=1` (default off).
 
 Game-free coverage: [check_rsx_draw_merge.py](../scripts/check_rsx_draw_merge.py)
-(18 modes, 72 mutants). Measured state on the Steam Deck (wave 95, Mudpool
-AI race, 5 pairs, one exe): `RSX_DRAW_MERGE=1` with `RSX_SEG_MERGE=1`
-against neither gives +3.85 FPS (95 % range +3.33 to +4.37); median frame
-48.7 to 40.5 ms, p95 75.4 to 65.7 ms, draws per present 4540 to 2160.
+(18 modes, 74 mutants). Measured state on the Steam Deck (wave 95, Mudpool
+AI race, 5 pairs, one exe): the arm with `RSX_DRAW_MERGE=1` and
+`RSX_SEG_MERGE=1` against the control arm of the same exe with neither
+switch (the record path of main) gives +3.85 FPS (95 % range +3.33 to
++4.37); median frame 48.7 to 40.5 ms, p95 75.4 to 65.7 ms, draws per
+present 4540 to 2160. The segment merge made no segment in any ride of
+that arm (`segments: 0` in the proof sums of the five rides), so the gain
+is the draw merge.
 
 ## Screen capture after a draw drain (#430)
 
