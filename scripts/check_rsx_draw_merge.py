@@ -52,6 +52,9 @@ WRAPPER_HEAD = ('    const rsx_state* st = s_d3d.current_rsx_state;\n'
                 '    dr->cb_slot = slot;\n'
                 '    vp_record_cb(slot, dr->vs_idx, dr);\n'
                 '    if (!draw_merge_on() || !st) return;\n')
+# The proof counts a copy only under the condition that writes the slot: the
+# early return of vp_record_cb, without the state test the wrapper made.
+COPY_COUNT = '    if (s_d3d.vp_cb_mapped && slot < MAX_DRAWS) s_merge_stats.copies++;\n'
 # Parts of the port without a Deck gain: no text of them stays on main.
 REMOVED = ('RSX_SEG_MERGE', 'seg_merge_on', 'RSX_SEG_INDIRECT', 'seg_indirect_on', 'RSX_CB_REUSE',
            'cb_reuse_on', 'cb_compare_on', 'RSX_VP_CONST_EXTENT', 'vp_const_extent', 'vp_hlsl_const_extent',
@@ -183,7 +186,8 @@ MUTANTS = [
     ('merged-draw-keeps-the-stream-anchor', 'merge', '    s_d3d.merge_first_end = first + count;\n', ''),
     # The proof counts of the [DRAWMERGE] line.
     ('count-loses-merged-draws', 'merge', '    s_merge_stats.merged++;\n', ''),
-    ('count-loses-slot-copies', 'merge', '    s_merge_stats.copies++;\n', ''),
+    ('count-loses-slot-copies', 'merge', COPY_COUNT, ''),
+    ('count-copies-without-a-slot', 'merge', COPY_COUNT, '    s_merge_stats.copies++;\n'),
     ('count-rule-4-as-rule-3', 'merge', '        return merge_refused(dr, MR_CONTIGUOUS);',
      '        return merge_refused(dr, MR_LAYOUT);'),
     ('count-rule-11-as-rule-10', 'merge', MERGE_LAST,
@@ -342,7 +346,7 @@ def audit(backend, commands, header):
         'RSX_DRAWMERGE_LOG is read once, cached, and defaults to off'
     wrapper = function(merge, 'static void vp_record_cb_merge(')
     assert (WRAPPER_HEAD in wrapper and
-            '    s_merge_stats.copies++;\n    dr->cb_stable = (u8)vp_b1_fixed(dr);\n' in wrapper and
+            COPY_COUNT + '    dr->cb_stable = (u8)vp_b1_fixed(dr);\n' in wrapper and
             '    if (s_cb_bank_fresh) vp_bank_sync(st);\n    else vp_bank_store(st);\n    s_cb_bank_ok = 1;\n' in wrapper and
             ('    memcpy(dr->vp_epilogue, &st->viewport_scale[2], 4);\n'
              '    memcpy(dr->vp_epilogue + 1, &st->viewport_offset[2], 4);\n') in wrapper), \
@@ -351,6 +355,8 @@ def audit(backend, commands, header):
     assert 'guest_sampler_record(dr);\n    native_depth_clear(dr);\n    const rsx_state* st = s_d3d.current_rsx_state;\n' in record_cb and \
         'vp_record_cb_merge' not in record_cb and 'vertex_constants_seq' not in record_cb, \
         'vp_record_cb is the plain copy of the constants of main'
+    assert 'if (!s_d3d.vp_cb_mapped || !st || slot >= MAX_DRAWS) return;' in record_cb, \
+        'the copy count of the wrapper follows the early return of vp_record_cb'
     # The replay and the stream continuation are those of main: one draw per record.
     assert backend.count(OWN_DRAW) == 1 and backend.count('if (dr->index_count)') == 1 and \
         backend.count('                else\n                    ' + OWN_DRAW + '\n') == 1, \

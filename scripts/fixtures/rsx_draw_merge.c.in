@@ -61,14 +61,17 @@ static void rsx_deform_capture(const D3D12DrawRecord* dr, u32 first, u32 count, 
     (void)dr; (void)count; (void)first;
     deform_calls++; deform_prior = prior_vertices; deform_indexed = (u32)indexed; deform_primitive = primitive;
 }
-/* vp_record_cb of the fixture: its bookkeeping, then the whole bank into the
- * slot. The record site of the fixture calls the production wrapper below. */
+/* vp_record_cb of the fixture: the early return of the production copy (no
+ * constant heap, or a slot above the capacity), its bookkeeping, then the
+ * whole bank into the slot. The record site of the fixture calls the
+ * production wrapper below. */
 static void vp_record_cb(u32 slot, int vs_idx, D3D12DrawRecord* dr)
 {
     (void)vs_idx;
-    cb_calls++;
     guest_sampler_record(dr);
     native_depth_clear(dr);
+    if (!s_d3d.vp_cb_mapped || slot >= MAX_DRAWS) return;
+    cb_calls++;
     u8* b0 = s_d3d.vp_cb_mapped + (size_t)slot * VP_CB_STRIDE;
     memcpy(b0, g_state.vertex_constants, RSX_MAX_VERTEX_CONSTANTS * 16u);
     dr->fp_const_n = 5;
@@ -666,6 +669,14 @@ static void case_record(void)
     g_index_count = 6;
     draw(300, AFTER, 1, TRI);
     expect_rule(1);
+    g_case = "record: no constant heap, no copy";
+    reset();
+    s_d3d.vp_cb_mapped = NULL;      /* vp_record_cb writes no slot */
+    draw(300, 0, 1, TRI);
+    draw(300, AFTER, 1, TRI);
+    CHECK(cb_calls == 0 && s_d3d.draw_count == 2);
+    CHECK(s_merge_stats.merged == 0 && s_merge_stats.copies == 0);
+    CHECK(refused_total(&s_merge_stats) == 1 && s_merge_stats.refused[MR_CONSTANTS - 1] == 1);
 }
 /* One field of the second draw changes. rule: the rule that refuses the
  * merge for that field. */

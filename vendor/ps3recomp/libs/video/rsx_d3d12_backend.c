@@ -6163,7 +6163,10 @@ static void vp_record_cb_merge(u32 slot, D3D12DrawRecord* dr)
     dr->cb_slot = slot;
     vp_record_cb(slot, dr->vs_idx, dr);
     if (!draw_merge_on() || !st) return;
-    s_merge_stats.copies++;
+    /* The proof counts a copy only when vp_record_cb wrote the slot: it
+     * returns without a write when there is no constant heap or the slot is
+     * above the capacity. */
+    if (s_d3d.vp_cb_mapped && slot < MAX_DRAWS) s_merge_stats.copies++;
     dr->cb_stable = (u8)vp_b1_fixed(dr);
     /* The slot of this record holds the bank as it is now. */
     if (s_cb_bank_fresh) vp_bank_sync(st);
