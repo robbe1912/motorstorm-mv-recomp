@@ -356,7 +356,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--vehicle-batch` | flag | scripts/run.py | `Vehicle batch shadow verification mode: 0 off (default), verify runs native vehicle kernel on host and compares 0x1E20-byte state after SPU wait; requires matching --native-vehicle-batch build` | `docs/NATIVE_GAME.md` |
 | `--vehicle-step-log` | flag | scripts/native_game_binding.py | `Bind the vehicle step rate observers of the [vstep] log` | `docs/BUILDING.md` |
 | `--vehicle-substep-uncap` | flag | scripts/run.py | `1: MS_VEHICLE_SUBSTEP_UNCAP=1 stores +inf in GOT 0xE915B0 so vehicle sub-steps are not capped at 8 below 30 FPS; 0 keeps the cap (default unset)` | `docs/OPERATIONS.md` |
-| `--vehicle-substeps` | flag | scripts/run.py | `8: MS_VEHICLE_SUBSTEPS=8 selects the count of the vehicle sub-steps of the console at each step time from 14 to 28 ms (experimental: a run shows 6, 8 or 10 iterations and a higher frame time); 0 keeps the count of the game (default unset)` | `docs/OPERATIONS.md` |
+| `--vehicle-substeps` | flag | scripts/run.py | `all: the console count (8) at each step time up to 1/30 s, so the vehicles get the forces of the console at each frame rate; use it with MS_STEP_SMOOTH=1. 8: MS_VEHICLE_SUBSTEPS=8 selects the count of the vehicle sub-steps of the console...` | `docs/OPERATIONS.md` |
 | `--vendor` | flag | scripts/check_deform_cpu_buffer.py | `folder of the runtime source` |  |
 | `--vertex-cache` | flag | scripts/run.py | `Reuse converted indexed vertex uploads whose index and vertex guest pages are unwritten since conversion (guest write watch); verify also converts 1 in 512 hits again and reports differences (default 0: convert every draw)` | `docs/OPERATIONS.md` |
 | `--video-dir` | flag | scripts/check_rsx_surface_layout.py |  |  |
@@ -548,6 +548,8 @@ read consumes. A row gives the earliest read of the name in its file.
 | `MSGDIALOG_NOBUTTON_WAITS` | env | vendor/ps3recomp/libs/system/cellMsgDialog.c |  |  |
 | `MS_AI_DRIVE` | env | src/motorstorm/ai_drive.cpp |  | `docs/OPERATIONS.md` |
 | `MS_AI_STEER_TIME` | env | src/motorstorm/ai_steering.cpp |  | `docs/OPERATIONS.md` |
+| `MS_AI_TICK` | env | src/motorstorm/short_steps.cpp |  | `docs/OPERATIONS.md` |
+| `MS_BIKE_FILTER_TIME` | env | src/motorstorm/short_steps.cpp |  | `docs/OPERATIONS.md` |
 | `MS_BOOT_MENU` | env | src/motorstorm/menu_boot.cpp |  | `docs/OPERATIONS.md` |
 | `MS_CAMERA_FOLLOW_TIME` | env | src/motorstorm/camera_follow.cpp |  | `docs/OPERATIONS.md` |
 | `MS_CAMERA_LOG` | env | src/motorstorm/camera_log.h |  | `docs/OPERATIONS.md` |
@@ -588,10 +590,16 @@ read consumes. A row gives the earliest read of the name in its file.
 | `MS_NATIVE_VISIBILITY_BATCH` | env | src/motorstorm/visibility_batch_adapter.cpp |  |  |
 | `MS_NATIVE_VISIBILITY_INITIALIZE` | env | src/motorstorm/visibility_batch_adapter.cpp |  | `docs/OPERATIONS.md` |
 | `MS_NATIVE_VISIBILITY_OCCLUDERS` | env | src/motorstorm/visibility_batch_adapter.cpp |  | `docs/OPERATIONS.md` |
+| `MS_RIDER_FALL_LOG` | env | src/motorstorm/short_steps.cpp |  | `docs/OPERATIONS.md` |
+| `MS_RIDER_FALL_TIME` | env | src/motorstorm/short_steps.cpp |  | `docs/OPERATIONS.md` |
 | `MS_RIDER_LEAN_TIME` | env | src/motorstorm/rider_lean.cpp |  | `docs/OPERATIONS.md` |
+| `MS_RIDER_NEXT_STEP` | env | src/motorstorm/short_steps.cpp |  | `docs/OPERATIONS.md` |
 | `MS_SCREEN_MUD` | env | src/motorstorm/screen_mud.cpp |  | `docs/OPERATIONS.md` |
 | `MS_SCREEN_MUD_LOG` | env | src/motorstorm/screen_mud.cpp |  | `docs/OPERATIONS.md` |
+| `MS_SHORT_STEPS` | env | src/motorstorm/race_clock.h |  | `docs/OPERATIONS.md` |
+| `MS_STEP_SMOOTH` | env | src/motorstorm/step_smooth.h |  | `docs/OPERATIONS.md` |
 | `MS_VEHICLE_BATCH` | env | src/motorstorm/vehicle_batch_adapter.cpp |  | `docs/NATIVE_GAME.md` |
+| `MS_VEHICLE_GRAVITY_TIME` | env | src/motorstorm/short_steps.cpp |  | `docs/OPERATIONS.md` |
 | `MS_VEHICLE_STEP_LOG` | env | src/motorstorm/vehicle_step_log.cpp |  | `docs/OPERATIONS.md` |
 | `MS_VEHICLE_SUBSTEPS` | env | src/motorstorm/frame_time.cpp |  | `docs/OPERATIONS.md` |
 | `MS_VEHICLE_SUBSTEP_UNCAP` | env | src/motorstorm/frame_time.cpp |  | `docs/OPERATIONS.md` |

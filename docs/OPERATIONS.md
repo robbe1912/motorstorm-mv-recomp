@@ -716,11 +716,19 @@ console at each frame rate. The default is off. The mode is experimental (see
 | Value | Result |
 |---|---|
 | `0` or unset | Off. The wrapper does not write the word. With `MS_DYNAMIC_FPS=1` and the value unset, the preset turns mode `8` on. |
-| `8` | On. At each frame the wrapper stores one word at guest address `0xE915B8`. |
+| `8` | On for a step of T1 from 14 ms to 28 ms. At each frame the wrapper stores one word at guest address `0xE915B8`. |
+| `all` | On for each step of T1 up to the cap of the game (33.389 ms). Use it with `MS_STEP_SMOOTH=1`. |
 
-Another value stops the run with `MS_VEHICLE_SUBSTEPS must be 0 or 8`. The
-launcher flag is `--vehicle-substeps 8`. `launch.json` records the value in
-`environment`.
+Another value stops the run with `MS_VEHICLE_SUBSTEPS must be 0, 8 or all`. The
+launcher flag is `--vehicle-substeps 8` or `--vehicle-substeps all`.
+`launch.json` records the value in `environment`.
+
+The count sets the share of the forces that a vehicle gets. The part of a half
+step that adds the forces to the body runs `count - 1` times with the time
+`half / count`: the body gets `(count - 1) / count` of the forces of the wheels. That is 7/8 at the console step, 3/4 at 60 FPS and 1/2 at 175 FPS. At
+about 120 FPS the count changes between 2 and 3 from frame to frame, and the
+share between 1/2 and 2/3. With `all` the share is 7/8 at each frame rate. A
+measurement of a parked bike is in `docs/research/VEHICLE_STEP_RATE.md`.
 
 `applyActionPreUpdate` reads the word and computes
 `count = ceil(half x 479.2)`, with `half` = the step of T1 / 2. The count is 8
@@ -729,7 +737,8 @@ on and a step of T1 from 14 ms to 28 ms, the wrapper stores
 `7.5 / (0.5 x T1 step)`: the multiplier that gives the count 8 with that step.
 The count is 8 only when `applyActionPreUpdate` reads the step of T1 and the
 multiplier of the same frame. Outside that window the wrapper stores the
-constant of the ELF (479.2). At a time rate below 1.0 (the death cam slow
+constant of the ELF (479.2). The value `all` has the same multiplier and no
+lower limit. At a time rate below 1.0 (the death cam slow
 motion) the step of T1 is shorter than the frame time of the host.
 
 With `MS_FRAME_TIME_LOG=1` the `[dt5] t1` line holds `substep_k=<n>` when the
@@ -781,6 +790,60 @@ switch in `environment`. Runs `ph11`, `ph12`, `ph31` and `ph32` use
 `dynamic-fps-fixed-60`, `substeps-off` and `substep-uncap-off` of
 `python scripts/check_frame_time.py` check the handling of the two levers. The
 240 Hz grid becomes a default only after the visual check of the owner.
+
+### One physics step per frame of any length
+
+The game makes one Havok step per frame, and the step has the length of the frame
+before. Some code of the game assumes that a frame is 1/30 s, or that two frames
+in a row have the same length. Ten switches correct that code. **`MS_SHORT_STEPS=1`
+turns on eight of them**; a switch with a value of its own keeps that value. The
+other two, `MS_BIKE_FILTER_TIME` and `MS_VEHICLE_GRAVITY_TIME`, and
+`MS_VEHICLE_SUBSTEPS=all` (above) change the forces on a vehicle at each rate but
+30 frames per second, so the set leaves them off. Each switch is off by default (`0` or unset), takes `0` or `1`, and has no
+effect on the physics rate:
+
+| Switch | What it does |
+|---|---|
+| `MS_STEP_SMOOTH=1` | T1 gets an even step: the mean frame time plus 5 % of the distance to the wall clock, at most 15 % of the mean. The game keeps the time of the wall clock. `MS_FIXED_STEP` and `MS_DYNAMIC_FPS=1` have priority. |
+| `MS_RIDER_NEXT_STEP=1` | `Character::ApplyRagdoll` `0x237FC4` gives the rider's body the velocity that reaches the seat in the *next* Havok step, which is the step that applies it. The game uses the step of this frame. It needs a step that is known before the frame: `MS_STEP_SMOOTH=1`, `MS_FIXED_STEP` or `MS_DYNAMIC_FPS=1`. |
+| `MS_RIDER_FALL_TIME=1` | `RagDollController::ShouldRagdollDie` `0x240584` compares the mean velocity of the rider's chest over the last 1/30 s with that of the 1/30 s before. The game compares the velocity commands of two calls and multiplies by the constant 30, which is right only at 30 frames per second. |
+| `MS_RIDER_LEAN_TIME=1` | `Character::UpdateSteerWeights` `0x232BDC` moves the lean of the rider by the time of the frame. The game moves it by 5 % (6.5 %) of the way per frame, so at 175 frames per second riders throw their bodies from side to side almost six times faster, and that jolts them off. |
+| `MS_BIKE_FILTER_TIME=1` | Two filters of a bike keep the speed of the console: the steer (`Steering::setBikeSteering` `0x653AA8`, 0.9 / 0.1 per half step) and the weight shift of the rider (`Weightshift::CalculateNewCMPos` `0x656C00`, 0.8 / 0.2 per half step). The game has no time in them, so at 175 frames per second they run almost six times faster. |
+| `MS_CAMERA_SHAKE_TIME=1` | `CameraShake::Update` `0x1DDF7C` moves its phases, its strength and its decay by the step of T1. The game moves them by a fixed amount per frame. |
+| `MS_VEHICLE_GRAVITY_TIME=1` | The wheels see the vertical speed of the console (`GameVehicleAction::applyActionPhase3` `0x65495C` and `applyActionPhase7` `0x656ACC`). Havok adds the gravity of the whole step after the vehicle code, so inside a step a vehicle at rest seems to move up, and its dampers pull it down: 0.16 m/s at 30 frames per second and almost nothing at 175, where a parked bike stands 4.6 cm higher. Use it with `MS_VEHICLE_SUBSTEPS=all`. Not a part of `MS_SHORT_STEPS=1`, and not for a mode with a fixed number of ticks per frame. |
+| `MS_AI_TICK=1` | The AI drivers think once per 1/30 s of the race, as on the console: `AIRACEMANAGER::PreUpdate` `0x157C8C` and `Update` `0x15CDDC` rest in the frames between. Each vehicle keeps its inputs, and `Time::GetSeconds` `0x67173C` gives the AI the time since its last run. A press of SELECT (the reset to the track, one frame long) waits for the next run. Much of that code has no time in it: at 175 frames per second the drivers steer with a sixth of the damping (`FuzzyDriver_GetAction` `0x72A20`) and dodge six times faster (`DRIVER::GetAvoidanceForces` `0x8265C`). |
+| `MS_CAMERA_FOLLOW_TIME=1` | The race camera follows by the time of the frame. `UpdateFinalChaseCamera` `0x20AD84` moves its two springs by 1/60 s in each call and has no time input, but the vehicle moves by the time of the frame: with uneven frames the distance to it jumps, and at 120 frames per second the springs run four times too fast. The way in and out after a collision of the camera (0.1 m and 1 m per call), the filter of the speed and the camera of a crash (0.2 and 0.1 per call) are corrected too. In a pause, where T1 stands still, the camera moves by real time. The view from a bike or an ATV moves the eye forward by 0.43 x its way per call, 0.43 m at 30 m/s on the console and 0.09 m at 150 frames per second: the offset gets the way per 1/30 s. The wrappers of `UpdateCameraVehicle` `0x216F1C` and `UpdateFixedCamera` `0x20E808` write the numbers for the time of the frame and put the old ones back. A frame longer than 1/30 s gets the numbers of the game: with a longer step the first spring swings up by itself. |
+| `MS_CAMERA_PATH_TIME=1` | A camera on a path (the flight over the track before a race) keeps the speed of the console. `CameraSystem::Update` `0x217168` adds 1 to the place on the path in each call: 30 places per second on the console, 150 at 150 frames per second. The wrapper of `hkCamLocator::GetLocationAndOrientation` `0x202404` puts back the place for the step of this frame, the same even step that moves the vehicles. While the race stands still, the time that has passed counts. The game blends between two places. No step is longer than the 1 of the game. |
+
+`MS_VEHICLE_SUBSTEPS=all` (above) and `MS_VEHICLE_GRAVITY_TIME=1` belong together:
+with both the vehicles get the forces of the console at each frame rate. They are
+for one step per displayed frame, for example without a limit of the frame rate.
+
+In the slow motion of a crash a frame of the console holds less time of the race
+(the time rate of T1). The switches count such frames there, as the console does.
+
+The switches are for frames that are shorter than those of the console. With fewer
+than 30 frames per second they have limits:
+
+- `MS_AI_TICK=1` runs the AI at most once per frame, so it thinks as often as there
+  are frames, as in the game.
+- `MS_CAMERA_FOLLOW_TIME=1` gives the camera at most one frame of the console per
+  call, so it follows as slowly as in the game.
+- `HavokUpdate` cuts a step at 50.8 ms. Below 20 frames per second the race runs
+  slower than the wall clock, at 15 frames per second with 76 % of its speed. The
+  physics of the console needs two steps per frame there (#535).
+
+`MS_RIDER_FALL_LOG=1` prints one `[fall]` line per rider and second, and one per
+fall: `change` is the velocity change per second of the fall test, `most` the
+largest since the line before, `limit` the limit of the game and `away` the
+distance of the pelvis from the seat in metres (the limit is 1.06 m). With
+steps of 1/30 s the filters and the fall test give the bytes of the game.
+`python scripts/check_short_steps.py` checks the switches at five frame rates.
+The code is in `src/motorstorm/short_steps.cpp` and `src/motorstorm/step_smooth.h`.
+The lean, the shake, the camera of the race and the camera on a path are in
+`src/motorstorm/rider_lean.cpp`, `camera_shake.cpp`, `camera_follow.cpp` and
+`camera_path.cpp`. Each of the four files has its own check. The four read the set
+through `race_clock::correction` in `src/motorstorm/race_clock.h`.
 
 `python scripts/check_frame_time.py` checks the step mode of T1, the countdown,
 the five words, the three 1/30 s words, the accelerator ramp, the UI step rule
@@ -883,6 +946,14 @@ full rate before the original, and the step of T1 uses that rate.
 `MS_DEATH_CAM_LOG=1` prints its line on each path; on a fixed grid its
 `stepmode` is `0`.
 
+The ramp calls `SetTimeRate` inside each frame of its 0.5 s, and
+`updateValues` then writes `rate x 1/60 s` over the step of the wrapper. T1
+stepped by 1/60 s per frame there, whatever the frame held: up to three times
+too fast at 175 frames per second. `src/motorstorm/chosen_step.cpp` runs after
+`updateValues` and writes `rate x` the step that the wrapper chose on a fixed
+grid. The measured step stays.
+`python scripts/check_chosen_step.py` checks it.
+
 `MS_DEATH_CAM_LOG=1` prints one line for each second on the thread of
 `ApplicationProcessing`:
 `[dc] wall_us=<W> t1_us=<S> frames=<N> t1_step_us min=<A> avg=<B> max=<C> rate=<R> stepmode=<M> cam=0x<X> state=<T> state_us=<U>`.
@@ -906,6 +977,7 @@ switch values. Mutants of each rule must fail.
 `python scripts/run.py --camera-shake-time 1` (`MS_CAMERA_SHAKE_TIME=1`, off by
 default) lets the camera shake at the speed of the console at each frame rate.
 The launcher requires a matching `--frame-time` build with the camera shake binding.
+`MS_SHORT_STEPS=1` turns the shake on too when `MS_CAMERA_SHAKE_TIME` is not set.
 
 `CameraShake::Update` (`0x1DDF7C`) runs once per frame and has no time in it. Each
 call moves four phases by a fixed angle, takes 0.3 of the way from the strength to
@@ -1070,6 +1142,7 @@ registration, the hook and the lifted bodies.
 default) lets the rider lean at the speed of the console at each frame rate.
 The launcher requires a `--frame-time` build with a verified binding for
 `Character::UpdateSteerWeights`. Otherwise it stops before launch.
+`MS_SHORT_STEPS=1` turns the lean on too when `MS_RIDER_LEAN_TIME` is not set.
 
 `Character::UpdateSteerWeights` (`0x232BDC`) runs once per frame and has no time in
 it. Each call moves the two weights of the lean poses by 0.05 of the way to the
@@ -1126,6 +1199,7 @@ registration, the adapter and the two lifted bodies.
 `python scripts/run.py --camera-follow-time 1` (`MS_CAMERA_FOLLOW_TIME=1`, off by
 default) shortens the camera step above 30 FPS. At 30 FPS or below, the camera
 still takes one console step per picture. It does not catch up after a long frame.
+`MS_SHORT_STEPS=1` turns it on too when `MS_CAMERA_FOLLOW_TIME` is not set.
 
 `CameraSystem::UpdateFinalChaseCamera` (`0x20AD84`) hangs the camera on two springs
 and moves them by 1/60 s in each call. It has no time in it, and the vehicle moves by
@@ -1256,6 +1330,7 @@ present. The lifted part also compiles the adapter with the real header.
 default) adjusts the flight over the track before a race. The launcher requires a
 `--frame-time` build with the verified camera location binding. If you also use
 `--camera-follow-time 1`, the build needs both follow bindings too.
+`MS_SHORT_STEPS=1` turns it on too when `MS_CAMERA_PATH_TIME` is not set.
 Set `MS_FRAME_TIME_LOG=1` to see the first positive partial step that the hook
 reads back from the path. The `[camera-path]` line in `native.err` gives the
 clock (`T1` or `T3`), the original place (`moved`) and the new place (`applied`).

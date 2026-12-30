@@ -46,6 +46,10 @@ inline bool setting(const char* name) {
     return text && *text == '1';
 }
 
+// A correction for one physics step per frame: its own switch, or MS_SHORT_STEPS
+// when the player sets no switch of its own (docs/OPERATIONS.md).
+inline bool correction(const char* name) { return std::getenv(name) ? setting(name) : setting("MS_SHORT_STEPS"); }
+
 // The step of T1, or 0 before the game has its global variables.
 inline std::uint32_t step_address() {
     const std::uint32_t globals = vm_read32(kGlobalVars);

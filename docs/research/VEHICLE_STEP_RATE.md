@@ -4,7 +4,8 @@ Research of 2026-12-10. Scope: the path from the frame time to the vehicle
 physics, `HavokUpdate` to `GameVehicleAction`. Addresses are from the debug ELF
 with TOC `0xE8A6C0`. The lifted function names are from the tree
 `build/generated/ppu5-mainlift-20261204`. Quoted lines are disassembly of the
-debug ELF. No game run was made for this note.
+debug ELF. No game run was made for this note. Section 2.5 is a measurement of
+2026-12-24. It corrects result 3 and gives the mechanism that result 5 misses.
 
 ## 1. Result
 
@@ -19,7 +20,8 @@ debug ELF. No game run was made for this note.
 3. The code has no loop that applies a force to one substep too few. The PPU
    loop runs exactly `count` iterations. The two half steps have no condition
    on a substep index. The hypothesis of issue 481 (a chassis force on one
-   substep too few) is not shown by this code.
+   substep too few) is not shown by this code. **Corrected in section 2.5:** the
+   part that adds the forces to the body runs `count - 1` times.
 4. Two documents described the unreached loop: `FRAME_RATE.md` and
    `BUILDING.md`. This change set corrects both.
 5. The mechanism of the low grip above 30 FPS is **not proven**. The branch
@@ -116,7 +118,7 @@ The slots are:
 | `+0x24` | `applyActionPhase2` `0x6555B8` | grip factors |
 | `+0x28` | `applyActionPhase3` `0x65495C` | `applyActionPreUpdate(half)` `0x8A34BC` |
 | `+0x2c` | `applyActionPhase4` `0x654980` | `applyActionUpdate(bool)` `0x8A3418` |
-| `+0x34` | `0x654FDC` | not read |
+| `+0x34` | `applyActionPhase6` `0x6549C8` | `applyActionPostUpdate` `0x8A3474` (section 2.5) |
 | `+0x38` | `applyActionPhase7` `0x656ACC` | velocity write, chassis forces |
 
 The vehicle actions are not island actions. `hkSimulation::applyActions`
@@ -260,6 +262,53 @@ PR 472 and PR 480 change no function on the readback call path
 -> `vm_read_snapshot` -> `cpu_surface_snapshot_request`). Both change the
 first fill and the copy of the same 4096x4096 deformation target.
 
+### 2.5 The share of the wheel forces that reaches the body (2026-12-24)
+
+A half step has three calls of `Vehicle::update` (`0x8A2E54`). The last argument
+selects the parts of the loop body: 1 = positions, steering, brake, drivetrain
+and wheel forces, 2 = ray casts, `calculateForce` and `Wheel::update`, 4 =
+suspension, air resistance and the forces on the chassis.
+
+| Call | Parts | Iterations |
+| --- | --- | --- |
+| `applyActionPreUpdate` `0x8A34BC` | 1 | 1 |
+| `applyActionUpdate` `0x8A3418` | 2 | `count` (on the PPU) |
+| `applyActionPostUpdate` `0x8A3474` | 7 | `count - 1` (`0x8A32E8`: `addi r6, r6, -1`) |
+
+No call has part 4 alone. The place for it is `applyActionPostRaycast`
+(`0x8A3470`, called by `applyActionPhase5` `0x6549A4`): the function is one
+`blr`, and `StepVehicles` never calls the slot `+0x30` of phase 5. So
+`UpdateForces` (`0x89FEC0`), which adds the forces to the velocity
+`Vehicle + 0x1380`, runs `count - 1` times with the time `half / count`.
+The body gets `(count - 1) / count` of the impulse of the half step.
+
+A dump of the player's bike at rest on the bike selection screen (the vehicle
+structure at the start of each half step; `Vehicle + 0x13A0` is the mean force,
+the share is weight x time / sum of force x time):
+
+| Step | `count` | Force / weight | Share | Height of the chassis |
+| --- | --- | --- | --- | --- |
+| 33.3 ms (30 Hz ticks) | 8 | 1.142 | 0.876 (7/8) | 0.3549 |
+| 5.7 ms (175 FPS) | 2 | 1.998 | 0.501 (1/2) | 0.3011 |
+| 5.7 ms, `MS_VEHICLE_SUBSTEPS=all` | 8 | 1.142 | 0.876 (7/8) | 0.4008 |
+| 5.7 ms, `all` and `MS_VEHICLE_GRAVITY_TIME=1` | 8 | 1.142 | 0.876 (7/8) | 0.3571 |
+
+So above 30 FPS the wheels have to press harder for the same result: the
+vehicle sinks in (issue 540), and each sideways force of the tyres is weaker by
+the same factor (issue 481). Where the count changes between 2 and 3 from frame
+to frame (about 120 FPS), the forces change by a third.
+
+The third row has the forces of the console, but it stands 4.6 cm too high. The
+reason is the order of the step. The vehicle code runs before the Havok step,
+and Havok adds the gravity of the whole step at the end. Inside the step a
+vehicle at rest moves up, by `g x dt / 2` on average, and the dampers of the
+tyres push against that. `MS_VEHICLE_GRAVITY_TIME=1` gives the vehicle code the
+missing speed `g x (1/30 - dt) / 2` and takes it off the result.
+
+`calculateForce` has no accumulator: `0x8AB288` writes `Wheel + 0x20C` new in
+each call, and `0x8AB2B8` subtracts one term from it. The 0.2 at `0x8AB1CC` is the
+slope of a slip curve. More iterations have no such side effect.
+
 ## 3. Options
 
 | Layer | Change | Keeps the 30 FPS physics | Risk |
@@ -305,7 +354,7 @@ The telemetry proves the counts. It does not prove the cause of the low grip.
 
 ## 6. Gaps
 
-1. The cause of the low grip above 30 FPS is not proven. Two candidates stay:
+1. (Before section 2.5.) The cause of the low grip above 30 FPS is not proven. Two candidates stay:
    a term without a time factor in the stage 1 job (`Wheel::update` and the
    `upTorque` accumulator), and the rate of the chassis force calls per game
    second (60 at 30 FPS, 120 at 60 FPS).
@@ -314,7 +363,7 @@ The telemetry proves the counts. It does not prove the cause of the low grip.
   mutants, body identity of the six lifted functions in the tree
   `ppu5-mainlift-20261204`). The compile of the hook with its fixture did not
   run, because the host was owned by a measurement queue.
-3. The meaning of the vtable slot `+0x34` of `StepVehicles` is not read.
+3. (Closed.) The vtable slot `+0x34` of `StepVehicles` is `applyActionPhase6`.
 4. The SPU stage 1 job (`jobmod_8de1770ee613_e1cd40`, entry `0x11FE0`) is not
   read for a term without a time factor.
 5. The fill value of the deformation target after PR 480 is not compared

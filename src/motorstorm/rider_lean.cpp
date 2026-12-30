@@ -15,7 +15,7 @@ void game_original_steer_weights(ppu_context*);
 
 namespace {
 bool enabled() {
-    static const bool value = race_clock::setting("MS_RIDER_LEAN_TIME");
+    static const bool value = race_clock::correction("MS_RIDER_LEAN_TIME");
     return value;
 }
 

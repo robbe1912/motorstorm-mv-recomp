@@ -18,7 +18,7 @@ void game_original_camera_location(ppu_context*);
 
 namespace {
 bool enabled() {
-    static const bool value = race_clock::setting("MS_CAMERA_PATH_TIME");
+    static const bool value = race_clock::correction("MS_CAMERA_PATH_TIME");
     return value;
 }
 
