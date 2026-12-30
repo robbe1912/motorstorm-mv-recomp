@@ -12,8 +12,9 @@ of pull request 535 group F (HammerD72) onto the batch ring of main.
 2. Compiles the production record and merge helpers with an authored fixture:
    equal draws merge; one changed constant, the same bytes written again, the
    wrap of the write counter, a live fragment program, a feedback draw, a gap
-   in the vertex range and each compared field keep the records apart; the
-   debug camera, RSX_VP_RAW and the fallback projection change the result.
+   in the vertex range and each compared field keep the records apart; a
+   refused constant compare stays refused until a new record writes its slot;
+   the debug camera, RSX_VP_RAW and the fallback projection change the result.
    The mode off (RSX_DRAW_MERGE=0) keeps the records apart and writes the
    slot of each record. The mode unset (no switch in the environment) merges
    like the default: the merge is on by default.
@@ -132,6 +133,9 @@ MUTANTS = [
     # Rule 11: the programs and the constant bytes.
     ('merge-without-constants', 'merge', '    s_cb_bank_ok = vp_bank_sync(st);\n    return s_cb_bank_ok;',
      '    s_cb_bank_ok = 1;\n    return s_cb_bank_ok;'),
+    # After a refused compare the copy holds the state, not the bytes of the last slot: the
+    # next test refuses until a new record writes its slot (the guard of vp_cb_equal).
+    ('bank-ok-guard-removed', 'merge', '    if (!s_cb_bank_ok) return 0;\n', ''),
     ('write-counter-wrap-unseen', 'merge', '(int32_t)(st->vertex_constants_slot_seq[i] - s_cb_bank_seq) <= 0',
      'st->vertex_constants_slot_seq[i] <= s_cb_bank_seq'),
     ('bank-copy-skips-written-slot', 'merge',

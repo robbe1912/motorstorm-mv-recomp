@@ -250,6 +250,27 @@ static void case_constants(void)
     draw(300, AFTER, 1, TRI);
     if (ME) CHECK(refused_total(&s_merge_stats) == 1 && s_merge_stats.refused[MR_CONSTANTS - 1] == 1);
     expect_separate();
+    g_case = "constants: a refused compare, then no new record";
+    reset();
+    draw(300, 0, 1, TRI);            /* record 0: its slot holds the bank */
+    guest_write(3, 1, 9.0f);
+    {
+        /* The merge test of a draw whose site writes no record (the sites of
+         * the backend write one after every refusal). The compare sees the
+         * new bytes and refuses; the copy holds the state now, not the slot
+         * of record 0. No write follows, so the bytes compare equal: only
+         * the guard keeps the next draw from the slot of record 0, which
+         * holds the bytes from before the write. */
+        D3D12DrawRecord* other = &s_d3d.draws[s_d3d.draw_count];
+        fill(other, 300, AFTER);
+        CHECK(vp_draw_merge(other, AFTER / g_spec.vb_stride, 300, 0, TRI) == 0);
+        if (ME) CHECK(s_cb_bank_ok == 0);
+        fill(other, 300, AFTER);
+        CHECK(vp_draw_merge(other, AFTER / g_spec.vb_stride, 300, 0, TRI) == 0);
+        CHECK(s_d3d.draw_count == 1 && s_d3d.draws[0].vertex_count == 300);
+        CHECK(s_merge_stats.merged == 0);
+        CHECK(refused_total(&s_merge_stats) == 2 && s_merge_stats.refused[MR_CONSTANTS - 1] == 2);
+    }
     g_case = "constants: the same bytes written again";
     reset();
     draw(300, 0, 1, TRI);
