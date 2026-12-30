@@ -166,6 +166,7 @@ static void vp_record_slot_write(u32 slot, int vs_idx, D3D12DrawRecord* dr)
            RSX_MAX_VERTEX_CONSTANTS * 16u);
 }
 @HELPERS@
+@SRV@
 /* RSX_SEG_INDIRECT. The argument ring of the production, here a static
  * buffer of the size of the production ring; its resource; and whether the
  * production could create them. The GPU executes a batch after its record:
@@ -1118,6 +1119,25 @@ int main(int argc, char** argv)
                 !strcmp(variant, "garbage") ? 3 : !strcmp(variant, "nofix") ? 4 :
                 !strcmp(variant, "nob1") ? 5 : !strcmp(variant, "noind") ? 6 : -1;
     CHECK(g_variant >= 0);
+    /* The SRV table reuse of consecutive draws (RSX_SRV_REUSE, default on): srv_draw_tex_equal
+     * returns 1 when every texture slot of the set mask compares equal, else 0. A slot outside
+     * the mask does not count. An inverted compare gives a draw with other textures the SRV table
+     * of the draw before it (wrong textures on the screen). */
+    g_case = "srv texture compare";
+    {
+        D3D12DrawRecord sa, sb;
+        memset(&sa, 0, sizeof sa);
+        memset(&sb, 0, sizeof sb);
+        CHECK(srv_draw_tex_equal(&sa, &sb, 3u) == 1);
+        sb.tex[1].raw ^= 1u;
+        CHECK(srv_draw_tex_equal(&sa, &sb, 3u) == 0);
+        CHECK(srv_draw_tex_equal(&sa, &sb, 1u) == 1);
+        CHECK(srv_draw_tex_equal(&sa, &sb, 2u) == 0);
+        sb.tex[1].raw ^= 1u;
+        sb.tex[0].set ^= 1u;
+        CHECK(srv_draw_tex_equal(&sa, &sb, 2u) == 1);
+        CHECK(srv_draw_tex_equal(&sa, &sb, 3u) == 0);
+    }
     g_raw = g_variant == 2;
     RE = R && (g_variant == 0 || g_variant >= 4);
     ME = M && (g_variant == 0 || g_variant >= 4);

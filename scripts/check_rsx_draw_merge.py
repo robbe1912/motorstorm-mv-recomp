@@ -61,9 +61,17 @@ RING_WIDTH = '    bd.Width = (u64)vp_segments() * RSX_DRAW_ARGS_MAX * RSX_DRAW_A
 RESET = 'dr->seg_first = dr->seg_count = dr->seg_verts = 0;'
 POOL_RESET = "    s_draw_seg_count = 0;   /* the extra segments of the frame's records */\n"
 LOOP_HEAD = '            phase_draw_batch_begin();\n            for (u32 d = 0; d < s_d3d.draw_count && d < MAX_DRAWS; d++) {\n'
+# The SRV table reuse of consecutive draws (RSX_SRV_REUSE, default on): the fixture compiles the
+# compare of the texture slots with its helper. An inverted compare gives the next draw the SRV
+# table of the draw before it when the textures differ (the defect of the first port, 2026-12-30).
+CTZ_SIGNATURE = 'static unsigned rsx_ctz32(u32 x)\n'
+SRV_SIGNATURE = 'static int srv_draw_tex_equal(const D3D12DrawRecord* a, const D3D12DrawRecord* b, u32 set_mask)\n'
+SRV_EQUAL = '        if (memcmp(&a->tex[u], &b->tex[u], sizeof a->tex[u]) != 0) return 0;\n'
 
-# name, part, old text, new text. Part: merge or replay (the fixture compiles it).
+# name, part, old text, new text. Part: merge, replay or srv (the fixture compiles it).
 MUTANTS = [
+    ('srv-texture-compare-inverted', 'srv', SRV_EQUAL,
+     '        if (!memcmp(&a->tex[u], &b->tex[u], sizeof a->tex[u])) return 0;\n'),
     ('merge-without-contiguity', 'merge',
      '    if (!contiguous && (!seg_merge_on() || s_draw_seg_count >= RSX_DRAW_SEGS_MAX))\n'
      '        return merge_refused(dr, MR_CONTIGUOUS);\n',
@@ -567,11 +575,13 @@ def audit(backend, commands, header):
             'the fixture that compiles the record sites stubs the merge helpers: ' + name
 
 
-def source(backend, merge, replay):
+def source(backend, merge, replay, srv):
     record_start = backend.index('typedef struct {\n    u32 vb_byte_offset;')
     record = backend[record_start:backend.index('} D3D12DrawRecord;', record_start) + len('} D3D12DrawRecord;')]
     template = FIXTURE.read_text(encoding='utf-8')
-    return template.replace('@RECORD@', record).replace('@HELPERS@', merge).replace('@REPLAY@', replay)
+    assert template.count('@SRV@') == 1, 'the fixture needs one @SRV@ placeholder'
+    return (template.replace('@RECORD@', record).replace('@HELPERS@', merge).replace('@REPLAY@', replay)
+            .replace('@SRV@', srv))
 
 
 def compile(cc, env, out, name, text):
@@ -611,10 +621,11 @@ def main():
     audit(backend, commands, header)
     merge = section(backend, MERGE_BEGIN, MERGE_END)
     replay = backend[backend.index(REPLAY_BEGIN):backend.index(REPLAY_END, backend.index(REPLAY_BEGIN))]
+    srv = function(backend, CTZ_SIGNATURE) + '\n' + function(backend, SRV_SIGNATURE)
     failures = 0
     with tempfile.TemporaryDirectory(prefix='rsx_draw_merge_') as folder:
         out = Path(folder)
-        exe = compile(cc, env, out, 'current', source(backend, merge, replay))
+        exe = compile(cc, env, out, 'current', source(backend, merge, replay, srv))
         for mode in MODES:
             for variant in VARIANTS:
                 ok, output = run(exe, out, 'current', mode, variant)
@@ -623,12 +634,12 @@ def main():
                     print('FAIL %s %s\n%s' % (mode, variant, output))
         if not args.skip_mutants:
             for name, part, old, new in MUTANTS:
-                texts = {'merge': merge, 'replay': replay}
+                texts = {'merge': merge, 'replay': replay, 'srv': srv}
                 if texts[part].count(old) != 1:
                     raise RuntimeError('mutant control did not find its text once: ' + name)
                 texts[part] = texts[part].replace(old, new)
                 try:
-                    exe = compile(cc, env, out, 'mutant', source(backend, texts['merge'], texts['replay']))
+                    exe = compile(cc, env, out, 'mutant', source(backend, texts['merge'], texts['replay'], texts['srv']))
                 except RuntimeError as error:
                     failures += 1
                     print('MUTANT DID NOT COMPILE %s\n%s' % (name, error))
