@@ -11803,20 +11803,20 @@ static void d3d12_draw_arrays(void* ud, u32 primitive, u32 first, u32 count)
             dr->rt_fmt = s_d3d.current_rsx_state ? s_d3d.current_rsx_state->surface_format : 0;
             dr->zeta_off = s_d3d.current_rsx_state
                 ? s_d3d.current_rsx_state->surface_zeta_offset : 0;
-                /* The merge test compares the viewport (rule 7), so the
-                 * viewport comes first. */
-                if (s_d3d.current_rsx_state) {
-                    dr->vp_x = s_d3d.current_rsx_state->viewport_x;
-                    dr->vp_y = s_d3d.current_rsx_state->viewport_y;
-                    dr->vp_w = s_d3d.current_rsx_state->viewport_w;
-                    dr->vp_h = s_d3d.current_rsx_state->viewport_h;
-                } else { dr->vp_x = dr->vp_y = dr->vp_w = dr->vp_h = 0; }
-                cpu_surface_capture(dr);
-                if (vp_draw_merge(dr, first, count, 0, primitive)) { vp_vs_unref(dr->vs_idx); return; }
-                rsx_deform_capture(dr, first, count, 0, primitive, 0);
-                vp_record_cb_merge(s_d3d.draw_count, dr);
-                s_d3d.draw_count++;
-                /* Anchor for merging the next DRAW_ARRAYS batch of this stream. */
+            /* The merge test compares the viewport (rule 7), so the
+             * viewport comes first. */
+            if (s_d3d.current_rsx_state) {
+                dr->vp_x = s_d3d.current_rsx_state->viewport_x;
+                dr->vp_y = s_d3d.current_rsx_state->viewport_y;
+                dr->vp_w = s_d3d.current_rsx_state->viewport_w;
+                dr->vp_h = s_d3d.current_rsx_state->viewport_h;
+            } else { dr->vp_x = dr->vp_y = dr->vp_w = dr->vp_h = 0; }
+            cpu_surface_capture(dr);
+            if (vp_draw_merge(dr, first, count, 0, primitive)) { vp_vs_unref(dr->vs_idx); return; }
+            rsx_deform_capture(dr, first, count, 0, primitive, 0);
+            vp_record_cb_merge(s_d3d.draw_count, dr);
+            s_d3d.draw_count++;
+            /* Anchor for merging the next DRAW_ARRAYS batch of this stream. */
             s_d3d.merge_prev_draw  = (primitive == RSX_PRIMITIVE_TRIANGLES);
             s_d3d.merge_first_end  = first + count;
         }
@@ -11850,7 +11850,6 @@ static void d3d12_draw_arrays(void* ud, u32 primitive, u32 first, u32 count)
         s_d3d.draws[s_d3d.draw_count].textured       = 0;
         s_d3d.draws[s_d3d.draw_count].is_vp          = 0;
         s_d3d.draws[s_d3d.draw_count].is_clear       = 0;
-
         s_d3d.draws[s_d3d.draw_count].rt_off         = 0;
         s_d3d.draw_count++;
     }
