@@ -62,7 +62,6 @@ typedef struct {
     u8 depth_sampled_slot[16];
     u32 cb_slot;      /* constant slot of the record */
     u32 fp_const_n;   /* fragment constants in the b1 slot; 0xFFFF = refused */
-    u32 seg_verts;    /* vertices of the extra ranges of the record (RSX_SEG_MERGE) */
 } D3D12DrawRecord;
 static int s_phase_gpu_draws;
 static void* s_phase_readback;
@@ -509,19 +508,15 @@ def audit(source, launcher, samplers):
     indexed = function(source, "gpu_pso_draw_indexed")
     ibv_guard = ("if (bound->BufferLocation != view.BufferLocation || bound->SizeInBytes != view.SizeInBytes ||\n"
                  "        bound->Format != view.Format) {")
-    # The else branch is the draw of a record without index buffer: one draw,
-    # or the paths of the extra ranges of a record (RSX_SEG_MERGE, RSX_SEG_INDIRECT).
     indexed_issue = ("if (dr->index_count)\n"
-                     "                    gpu_pso_draw_indexed(next_pso, dr, vbv.BufferLocation, &bound_ibv);\n")
-    segment_branch = "                else if (dr->seg_count && seg_indirect_on() && vp_draw_args_ready()) {\n"
+                     "                    gpu_pso_draw_indexed(next_pso, dr, vbv.BufferLocation, &bound_ibv);\n"
+                     "                else\n")
     assert source.count("->IASetIndexBuffer(") == 1 and "->IASetIndexBuffer(s_d3d.cmd_list, &view);" in indexed, \
         "only gpu_pso_draw_indexed binds an index buffer"
     assert source.count("->DrawIndexedInstanced(") == 1 and "->DrawIndexedInstanced(" in indexed, \
         "gpu_pso_draw_indexed issues the one indexed draw"
     assert ibv_guard in indexed, "gpu_pso_draw_indexed binds the index buffer view only when it changed"
     assert indexed_issue in replay, "the replay loop draws an indexed record through gpu_pso_draw_indexed"
-    assert replay.count(segment_branch) == 1, \
-        "a record with extra ranges goes to the indirect path of RSX_SEG_INDIRECT, else to the loop of draws"
     capture = ("                        s_d3d.cmd_list->lpVtbl->OMSetRenderTargets(\n"
                "                            s_d3d.cmd_list, 1, &rtv_handle, FALSE, dsv);\n"
                "                        s_draw_cmds |= PHASE_DRAW_CMD_CAPTURE;\n")
@@ -584,15 +579,10 @@ def audit(source, launcher, samplers):
     assert text.count("#define PHASE_DRAW_B0_BYTES (RSX_MAX_VERTEX_CONSTANTS * 16 + 32)") == 1, \
         "b0 covers the vertex constants and the 8 floats of the viewport epilogue"
     record_cb = function(source, "vp_record_cb")
-    assert record_cb.count("vp_record_slot_write(") == 1 and \
-        record_cb.index("guest_sampler_record(") < record_cb.index("vp_record_slot_write(") and \
-        record_cb.index("native_depth_clear(") < record_cb.index("vp_record_slot_write("), \
-        "vp_record_cb keeps its record steps and writes the slot bytes through vp_record_slot_write"
-    slot_write = function(source, "vp_record_slot_write")
-    assert "u32 n = RSX_MAX_VERTEX_CONSTANTS;" in slot_write and "if (*w) n = mark < 16u ? 16u : mark;" in slot_write and \
-        "else *w = 1;" in slot_write and "memcpy(dst, st->vertex_constants, (size_t)n * 16u);" in slot_write and \
-        "float* vpx = (float*)(dst + RSX_MAX_VERTEX_CONSTANTS * 16);" in slot_write, \
-        "vp_record_slot_write writes the vertex constants (whole bank on a slot's first record) and the viewport epilogue of b0"
+    assert "u32 n = RSX_MAX_VERTEX_CONSTANTS;" in record_cb and "if (*w) n = mark < 16u ? 16u : mark;" in record_cb and \
+        "else *w = 1;" in record_cb and "memcpy(dst, st->vertex_constants, (size_t)n * 16u);" in record_cb and \
+        "float* vpx = (float*)(dst + RSX_MAX_VERTEX_CONSTANTS * 16);" in record_cb, \
+        "vp_record_cb writes the vertex constants (whole bank on a slot's first record) and the viewport epilogue of b0"
     b1 = function(source, "vp_record_fp_b1")
     assert "if (n) memcpy(ks, fpk.values, (size_t)n * 16u);" in b1 and \
         "u32 shader_n = n ? n : 1u;" in b1 and "memcpy(ks + shader_n * 4u, &ref, 4);" in b1, \

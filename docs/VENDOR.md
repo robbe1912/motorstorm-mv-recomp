@@ -11,54 +11,47 @@ The setup, the workflow and the current limits are in
 [runtime changes](RUNTIME_CHANGES.md). The sections below stay the
 record of both hashes and the measured result of each change.
 
-## Segment merge, draw merge and indirect (535 group F ported)
+## Draw merge (535 group F ported)
 
-The segment merge (`RSX_SEG_MERGE`), the merge of state-equal draws
-(`RSX_DRAW_MERGE`), the constant slot reuse (`RSX_CB_REUSE`), the constant
-extent of the vertex program (`RSX_VP_CONST_EXTENT`) and the indirect draws
-of the ranges of a record (`RSX_SEG_INDIRECT`) of pull request 535 (game
-branch `perf/direct-vehicle-batches`) onto the batch ring of main `891ed0b9d`.
-Every switch is off by default (`1` turns it on). The pull request has the
-five backend switches on by default. Blobs of the pull request head
-`ff5d63e1362a` (game tree): `libs/video/rsx_d3d12_backend.c`
-`13d05f845c31efb5795dc2ce3e8ecb91b06f9ec4`, `libs/video/rsx_d3d12_backend.h`
-`bfcff19a7228636a64ca2fa6b9d3cb92b0d19aa3`, `libs/video/rsx_commands.c`
+The merge of state-equal draws (`RSX_DRAW_MERGE`, on by default;
+`RSX_DRAW_MERGE=0` turns it off) of pull request 535 (author HammerD72,
+game branch `perf/direct-vehicle-batches`) onto the batch ring of main
+`b85c3e0a4`. The other parts of the port of wave 95 came without a Deck
+gain and are not on main: the segment merge (`RSX_SEG_MERGE`), the indirect
+draws (`RSX_SEG_INDIRECT`), the constant slot reuse (`RSX_CB_REUSE`), the
+constant extent of the vertex program (`RSX_VP_CONST_EXTENT`) and the
+constant packet (`RSX_CONST_PACKET`). They stay in the game tree on branch
+`review/wave95-lead` (commits `ca3cbb2c2`, `20df8702d`).
+Blobs of the pull request head `ff5d63e1362a` (game tree) for the five
+files that the port keeps: `libs/video/rsx_d3d12_backend.c`
+`13d05f845c31efb5795dc2ce3e8ecb91b06f9ec4`, `libs/video/rsx_commands.c`
 `0808ec970a30d57e0389b4094df9d12fe23358ed`, `libs/video/rsx_commands.h`
-`c3c961c48269d55186d4d26a0ab603c416600a6e`, `libs/video/cellGcmSys.c`
-`0b61d9ef9d38b8ccd788daa2f7259b17f2c50ff2`, `scripts/check_rsx_draw_merge.py`
+`c3c961c48269d55186d4d26a0ab603c416600a6e`, `scripts/check_rsx_draw_merge.py`
 `ded34198cb858bb39d8dd8c1283664b0bad03f40`, `scripts/fixtures/rsx_draw_merge.c.in`
-`56ddeac3cd4ce84e61b8cb666df41472750ea9b4`, `scripts/check_rsx_record_cb_extent.py`
-`f86ed8dd0308690b4e34b79ce1497a613736d2d3`, `scripts/fixtures/rsx_record_cb_extent.c.in`
-`8c5fd1066d1375efaf48126e6e202eefcee5c289`, `scripts/check_rsx_draw_profile.py`
-`b54bf51c41a7c7218a565fc8d032b67c8c52b8cb`.
-Fork citation (2026-12-30): the four vendor blobs of the port head `20df8702d`
-(game tree) are carried in the fork `robbe1912/ps3recomp` on branch
-`review/ready93-lead`: `cellGcmSys.c`
-`9281058e5d0ba65144a7a0daba9a921d488b771e` and `rsx_commands.h`
-`6c4b3212a1e5e6936962e709972d6a53a28aa6b9` since
-[`4a34c33f00864af17d3a879acda1898039d3df08`](https://github.com/robbe1912/ps3recomp/commit/4a34c33f00864af17d3a879acda1898039d3df08);
-`rsx_commands.c` `ad878623f854815c0e8f78f57bebaa8dcf70f5e4` and
-`rsx_d3d12_backend.c` `b45fa8a9e881017359ba5b92a03b332565539bfe` (with the
-SRV compare of main and the debug gate without `RSX_METHOD_STATS`) in
-[`de1e325559861609af9817c0e99775a7da53dbcd`](https://github.com/robbe1912/ps3recomp/commit/de1e325559861609af9817c0e99775a7da53dbcd)
-(`git log --all --find-object=<blob>` in the fork clone names the commit of each).
+`56ddeac3cd4ce84e61b8cb666df41472750ea9b4`.
+Vendor blobs of this tree: `rsx_d3d12_backend.c`
+`45837fb64f8118de40c6397573b47dc29ffebc3a`, `rsx_commands.c`
+`6abb21966c73833d2935d1941f77132c523b430c`, `rsx_commands.h`
+`b8f2c34bd12b68d223c6b1748bbeacf774e61cf9`.
+Fork commit: TODO (lead)
 
-Decisions of the port: main owns the batch ring. The argument ring of the
-indirect draws has `vp_segments()` segments (one per `vp_parity`), and the
-indirect draw holds its pipeline state through `gpu_pso_refs()` (the list of
-the batch). Not ported: the pass timer (group G), the join fast path of the
+Decisions of the port: main owns the batch ring. A merge needs equal
+constant bytes. The per-word path of `rsx_process_method` stores the write
+counter of each constant slot (one store per constant word). `vp_cb_equal`
+compares a copy of the guest bank in cached memory with the final bytes of
+each written slot. `vp_record_cb_merge` writes the slot of each record first
+(the copy of main), then keeps the compare state of the record when the
+merge is on. Not ported: the pass timer (group G), the join fast path of the
 native pass (group I), the record masks and `rsx_bytes.h` (group E), the
-batch targets include and `rsx_draw_window.h` (their callers are groups G and
-I). The proof counts of the port replace the pass counters: one `[SEGMENT]`
-line per second with any of the five backend switches on. The per-word path
-of `rsx_process_method` stores the write counter of each constant slot (one
-store per constant word; `vp_cb_equal` reads it).
+batch targets include and `rsx_draw_window.h` (their callers are groups G
+and I). The proof line is one `[DRAWMERGE]` line a second with
+`RSX_DRAWMERGE_LOG=1` (default off).
 
 Game-free coverage: [check_rsx_draw_merge.py](../scripts/check_rsx_draw_merge.py)
-(42 modes, 108 mutants; the fixture case `argument ring: the segment of the
-parity` covers `RSX_BATCHES_IN_FLIGHT=3`),
-[check_rsx_record_cb_extent.py](../scripts/check_rsx_record_cb_extent.py)
-(12 mutants). Measured state on the Steam Deck: unknown (wave 95).
+(18 modes, 72 mutants). Measured state on the Steam Deck (wave 95, Mudpool
+AI race, 5 pairs, one exe): `RSX_DRAW_MERGE=1` with `RSX_SEG_MERGE=1`
+against neither gives +3.85 FPS (95 % range +3.33 to +4.37); median frame
+48.7 to 40.5 ms, p95 75.4 to 65.7 ms, draws per present 4540 to 2160.
 
 ## Screen capture after a draw drain (#430)
 

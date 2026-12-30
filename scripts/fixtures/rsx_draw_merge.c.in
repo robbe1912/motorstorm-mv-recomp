@@ -1,8 +1,8 @@
-/* Production record, constant slot reuse, draw merge and segment merge of
- * the port of pull request 535 group F; authored guest state, constant heap
- * and adapters.
- * argv[1]  default | no-reuse | no-merge | no-both | no-seg | off   (RSX_CB_REUSE, RSX_DRAW_MERGE, RSX_SEG_MERGE)
- * argv[2]  none | zoom | raw | garbage | nofix | nob1 | noind   (RSX_SEG_INDIRECT) */
+/* Production record and draw merge of the port of pull request 535 group F
+ * (RSX_DRAW_MERGE, on by default); authored guest state, constant heap and
+ * adapters.
+ * argv[1]  default | off | unset   (RSX_DRAW_MERGE=1, RSX_DRAW_MERGE=0, not set)
+ * argv[2]  none | zoom | raw | garbage | nofix | nob1 */
 #define _CRT_SECURE_NO_WARNINGS
 #include "rsx_commands.h"
 #include "rsx_primitives.h"
@@ -15,29 +15,10 @@
 #define MAX_DRAWS 8
 #endif
 #define VP_CB_STRIDE 8448
-/* Values of the backend that stand outside the compiled sections. The two
- * addresses give the text of a constant buffer view of the replay. */
-#define MAX_VERTICES 393216
-#define VP_FPCB_STRIDE 2304
-#define vp_cb_gpu 0x10000000ull
-#define vp_fpcb_gpu 0x20000000ull
 
 /* rsx_d3d12_guest_sampler.h needs the D3D12 headers; the record only needs
  * its register layout. */
 typedef struct { u32 address, filter, control0, border; } rsx_guest_sampler_regs;
-/* The D3D12 calls of the production replay of the extra segments: a command
- * list with one method, recorded as text. */
-typedef unsigned long long D3D12_GPU_VIRTUAL_ADDRESS;
-typedef unsigned UINT;
-typedef struct { D3D12_GPU_VIRTUAL_ADDRESS BufferLocation; UINT SizeInBytes; UINT StrideInBytes; } D3D12_VERTEX_BUFFER_VIEW;
-typedef struct ID3D12CommandSignature ID3D12CommandSignature;
-typedef struct ID3D12Resource ID3D12Resource;
-typedef struct { void (*IASetVertexBuffers)(void* self, UINT slot, UINT count, const D3D12_VERTEX_BUFFER_VIEW* views);
-                 void (*ExecuteIndirect)(void* self, ID3D12CommandSignature* signature, UINT count, ID3D12Resource* args,
-                                         D3D12_GPU_VIRTUAL_ADDRESS offset, ID3D12Resource* count_args, UINT count_offset);
-                 void (*SetGraphicsRootConstantBufferView)(void* self, UINT param, D3D12_GPU_VIRTUAL_ADDRESS address);
-             } FakeVtbl;
-typedef struct { const FakeVtbl* lpVtbl; } FakeCmdList;
 @RECORD@
 static struct {
     u32 draw_count, vp_parity, merge_first_end, merge_prev_draw;
@@ -47,13 +28,12 @@ static struct {
     u8* vp_cb_mapped;
     void* vp_fpcb_mapped;
     void* vp_fpcb;
-    FakeCmdList* cmd_list;
     D3D12DrawRecord draws[MAX_DRAWS + 1];
 } s_d3d;
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL %s line %d: %s\n", g_case, __LINE__, #x); exit(1); } } while (0)
 static const char* g_case = "setup";
-/* R, M, S: the expected switch values. RE, ME, SE: what the variant leaves of them. */
-static int R, M, S, RE, ME, SE, I, g_variant, g_raw;
+/* M: the mode leaves the merge on. ME: what the variant leaves of it. */
+static int M, ME, g_variant, g_raw;
 static rsx_state g_state;
 static u8 g_heap[MAX_DRAWS * VP_CB_STRIDE];
 static rsx_guest_sampler_regs g_sampler[16];
@@ -81,49 +61,8 @@ static void rsx_deform_capture(const D3D12DrawRecord* dr, u32 first, u32 count, 
     (void)dr; (void)count; (void)first;
     deform_calls++; deform_prior = prior_vertices; deform_indexed = (u32)indexed; deform_primitive = primitive;
 }
-/* rsx_deform_surface.inc: the deformation paints one contiguous range of the
- * vertices of a record. */
-static struct { void* buffer; } s_deform;
-static int deform_on(void) { return s_deform.buffer != NULL; }
-/* The D3D12 calls of the replay of the extra segments, as text. The ring is
- * at 0x100000; arena k at 0x200000 + k * 0x10000, 0x8000 bytes. */
-static char g_calls[64][96];
-static u32 g_calls_n, g_kind[64];   /* kind 0: text of the call; kind 1: an ExecuteIndirect */
-static void fake_execute_indirect(void* self, ID3D12CommandSignature* signature, UINT count, ID3D12Resource* args,
-                                  D3D12_GPU_VIRTUAL_ADDRESS offset, ID3D12Resource* count_args, UINT count_offset);
-static void fake_ia_set_vertex_buffers(void* self, UINT slot, UINT count, const D3D12_VERTEX_BUFFER_VIEW* views)
-{
-    (void)self;
-    CHECK(slot == 0 && count == 1 && g_calls_n < 64);
-    g_kind[g_calls_n] = 0;
-    sprintf(g_calls[g_calls_n++], "VB %llu/%u/%u", views->BufferLocation, views->SizeInBytes, views->StrideInBytes);
-}
-/* A constant buffer view of a root parameter, as text: "CB <parameter> <address>". */
-static void fake_set_cbv(void* self, UINT param, D3D12_GPU_VIRTUAL_ADDRESS address)
-{
-    (void)self;
-    CHECK(g_calls_n < 64);
-    g_kind[g_calls_n] = 0;
-    sprintf(g_calls[g_calls_n++], "CB %u %llu", param, address);
-}
-static const FakeVtbl g_vtbl = { fake_ia_set_vertex_buffers, fake_execute_indirect, fake_set_cbv };
-static FakeCmdList g_cmd_list = { &g_vtbl };
-#define vp_ring_loc 0x100000ull
-#define vp_ring_size 0x10000u
-static void vc_arena_view(u32 arena, D3D12_GPU_VIRTUAL_ADDRESS* loc, UINT* size)
-{
-    *loc = 0x200000ull + (D3D12_GPU_VIRTUAL_ADDRESS)arena * 0x10000ull;
-    *size = 0x8000u;
-}
-static void gpu_pso_draw(void* pso, UINT verts, UINT first)
-{
-    (void)pso;
-    CHECK(g_calls_n < 64);
-    g_kind[g_calls_n] = 0;
-    sprintf(g_calls[g_calls_n++], "D %u %u", first, verts);
-}
 /* vp_record_cb of the fixture: its bookkeeping, then the whole bank into the
- * slot. The three record sites call the production wrapper below. */
+ * slot. The record site of the fixture calls the production wrapper below. */
 static void vp_record_cb(u32 slot, int vs_idx, D3D12DrawRecord* dr)
 {
     (void)vs_idx;
@@ -134,79 +73,8 @@ static void vp_record_cb(u32 slot, int vs_idx, D3D12DrawRecord* dr)
     memcpy(b0, g_state.vertex_constants, RSX_MAX_VERTEX_CONSTANTS * 16u);
     dr->fp_const_n = 5;
 }
-/* Stand-ins of the record path for the group fast path of the native pass
- * (issue 333). The layout the record path of the group selected; the vertex
- * cache; the vertex program; the slot writer (the slot it wrote, then the
- * whole bank of the state into the slot). */
-static struct { u32 stride; } s_vp_layout = { 48u };
-static int g_vc_on = 1, g_extent_on = 0, g_vs = 0;
-static u32 g_upload_n, g_upload_first, g_upload_count, g_upload_verts = 300u, g_upload_rec, g_upload_buf;
-static u32 g_slot_written = 0xFFFFFFFFu, g_slot_writes;
-static int vc_enabled(void) { return g_vc_on; }
-static u32 vc_upload(const rsx_state* state, u32 first, u32 count, int kind, int bypass, u32* rec, u32* buf)
-{
-    (void)bypass;
-    g_upload_n++; g_upload_first = first; g_upload_count = count;
-    if (kind != 0 || state != &g_state) {
-        fprintf(stderr, "FAIL %s line %d: the join uploads with kind %d\n", g_case, __LINE__, kind);
-        exit(1);
-    }
-    *rec = g_upload_rec; *buf = g_upload_buf;
-    return g_upload_verts;
-}
-static int vp_const_extent_on(void) { return g_extent_on; }
-static int vp_get_vs(const rsx_state* st) { (void)st; return g_vs; }
-static void vp_vs_unref(int idx) { (void)idx; }
-static void vp_record_slot_write(u32 slot, int vs_idx, D3D12DrawRecord* dr)
-{
-    (void)vs_idx; (void)dr;
-    CHECK(slot < MAX_DRAWS);
-    g_slot_written = slot; g_slot_writes++;
-    memcpy(s_d3d.vp_cb_mapped + (size_t)slot * VP_CB_STRIDE, g_state.vertex_constants,
-           RSX_MAX_VERTEX_CONSTANTS * 16u);
-}
 @HELPERS@
 @SRV@
-/* RSX_SEG_INDIRECT. The argument ring of the production, here a static
- * buffer of the size of the production ring; its resource; and whether the
- * production could create them. The GPU executes a batch after its record:
- * the fake ExecuteIndirect notes the offset and the count of the call, and
- * calls_expect reads the arguments when the record of all records of the
- * batch is complete. The arguments are final then. */
-/* RING_SEGMENTS = vp_segments() of the batch ring of main with RSX_BATCHES_IN_FLIGHT=3:
- * N batches in flight make N + 1 segments of the argument ring. */
-#define RING_SEGMENTS 4u
-#define RING_SEGMENT_BYTES ((u64)RSX_DRAW_ARGS_MAX * RSX_DRAW_ARG_BYTES)
-static u8 g_arg_ring[RING_SEGMENTS * RING_SEGMENT_BYTES];
-static char g_args_res[16];
-static ID3D12Resource* s_draw_args_res = (ID3D12Resource*)g_args_res;
-static u32 g_args_ready = 1;
-static int vp_draw_args_ready(void) { return g_args_ready != 0; }
-static u32 g_ei_n;
-static D3D12_GPU_VIRTUAL_ADDRESS g_ei_offset[64];
-static UINT g_ei_count[64];
-static void fake_execute_indirect(void* self, ID3D12CommandSignature* signature, UINT count, ID3D12Resource* args,
-                                  D3D12_GPU_VIRTUAL_ADDRESS offset, ID3D12Resource* count_args, UINT count_offset)
-{
-    (void)self; (void)signature;
-    CHECK(args == (ID3D12Resource*)g_args_res && offset % RSX_DRAW_ARG_BYTES == 0 && count_args == NULL && count_offset == 0);
-    CHECK(g_calls_n < 64 && count);
-    g_ei_n++;
-    g_kind[g_calls_n] = 1; g_ei_offset[g_calls_n] = offset; g_ei_count[g_calls_n] = count;
-    g_calls_n++;
-}
-/* The indexed draw of a record with an index buffer. It is the path of the
- * build before the segment merge; this fixture does not record it. */
-static void gpu_pso_draw_indexed(void* pso, UINT count, UINT first, UINT base)
-{
-    (void)pso; (void)count; (void)first; (void)base;
-}
-/* The ownership adapter of the production calls the method of the command list. */
-static void gpu_pso_draw_indirect(void* pso, UINT count, ID3D12Resource* args, D3D12_GPU_VIRTUAL_ADDRESS offset)
-{
-    (void)pso;
-    s_d3d.cmd_list->lpVtbl->ExecuteIndirect(s_d3d.cmd_list, NULL, count, args, offset, NULL, 0);
-}
 /* The guest writer of rsx_process_method: the same statements, with g_state
  * for state and bits for data. check_rsx_draw_merge.py holds the two equal. */
 static void guest_write(u32 slot, u32 lane, float f)
@@ -259,27 +127,6 @@ static void fill(D3D12DrawRecord* dr, u32 verts, u32 at)
     for (int i = 0; i < 4; i++) { dr->cpu_address[i] = g_spec.cpu_address; dr->cpu_pitch[i] = 4; }
     dr->begin_epoch = g_state.begin_epoch;
 }
-/* The flattened proof: the GPU draws of each record, as the production
- * vp_seg_at gives them (StartVertexLocation and VertexCountPerInstance per
- * range), equal the guest draws the record holds, in their order. That list
- * is the draw list of the path with RSX_SEG_MERGE=0, where every guest draw
- * keeps its own record. Checked after every draw. */
-static u32 g_flat[MAX_DRAWS + 1][64][2], g_flat_n[MAX_DRAWS + 1];
-static void flat_check(void)
-{
-    for (u32 r = 0; r < s_d3d.draw_count; r++) {
-        const D3D12DrawRecord* dr = &s_d3d.draws[r];
-        u32 n = 0, off, buf, verts, total = 0;
-        for (u32 i = 0; vp_seg_at(dr, i, &off, &buf, &verts); i++, n++) {
-            CHECK(n < g_flat_n[r]);
-            CHECK(g_flat[r][n][0] == off / dr->vb_stride && g_flat[r][n][1] == verts);
-            total += verts;
-        }
-        CHECK(n == g_flat_n[r]);
-        CHECK(dr->seg_count + 1u == n);
-        CHECK(dr->vertex_count + dr->seg_verts == total);
-    }
-}
 static void reset(void)
 {
     memset(&g_state, 0, sizeof g_state);
@@ -287,16 +134,8 @@ static void reset(void)
     memset(g_heap, 0, sizeof g_heap);
     memset(g_sampler, 0, sizeof g_sampler);
     memset(&g_spec, 0, sizeof g_spec);
-    memset(g_flat_n, 0, sizeof g_flat_n);
     g_index_count = 0;
-    s_draw_seg_count = 0;
-    s_draw_arg_count = 0; s_draw_args_cpu = g_arg_ring;
-    for (u32 s = 0; s < RING_SEGMENTS; s++) memset(g_arg_ring + s * RING_SEGMENT_BYTES, 0, 64);
-    memset(g_arg_ring, 0, 4096);
-    memset(&s_seg_stats, 0, sizeof s_seg_stats);
-    g_ei_n = 0; g_args_ready = 1;
-    s_deform.buffer = NULL;
-    s_d3d.cmd_list = &g_cmd_list;
+    memset(&s_merge_stats, 0, sizeof s_merge_stats);
     s_d3d.current_rsx_state = &g_state;
     s_d3d.vp_cb_mapped = g_heap;
     s_d3d.vp_fpcb_mapped = g_variant == 5 ? NULL : g_heap;
@@ -320,68 +159,44 @@ static void reset(void)
 }
 /* A draw callback of the record sites: the merge test, else a new record
  * with its constant slot. */
-static void draw_at(u32 verts, u32 at, int indexed, u32 primitive)
+static void draw(u32 verts, u32 at, int indexed, u32 primitive)
 {
     g_state.begin_epoch++;
     D3D12DrawRecord* dr = &s_d3d.draws[s_d3d.draw_count];
-    const u32 prior_ranges = s_d3d.draw_count ? s_d3d.draws[s_d3d.draw_count - 1u].seg_count + 1u : 0u;
     fill(dr, verts, at);
-    const int merged = vp_draw_merge(dr, at / g_spec.vb_stride, verts, indexed, primitive);
-    const u32 rec = merged ? s_d3d.draw_count - 1u : s_d3d.draw_count;
-    if (merged && s_d3d.draws[rec].seg_count + 1u == prior_ranges) {
-        /* A join: the draw continues the last range of the record. */
-        CHECK(g_flat_n[rec]);
-        g_flat[rec][g_flat_n[rec] - 1u][1] += verts;
-    } else {
-        CHECK(g_flat_n[rec] < 64);
-        g_flat[rec][g_flat_n[rec]][0] = at / g_spec.vb_stride;
-        g_flat[rec][g_flat_n[rec]][1] = verts;
-        g_flat_n[rec]++;
-    }
-    if (!merged) {
-        vp_record_cb_reuse(s_d3d.draw_count, dr);
-        s_d3d.draw_count++;
-    }
-    flat_check();
+    /* The record site: the merge test, else the deform capture and the slot. */
+    if (vp_draw_merge(dr, at / g_spec.vb_stride, verts, indexed, primitive)) return;
+    rsx_deform_capture(dr, at / g_spec.vb_stride, verts, indexed, primitive, 0);
+    vp_record_cb_merge(s_d3d.draw_count, dr);
+    s_d3d.draw_count++;
 }
-static void draw(u32 verts, u32 at, int indexed, u32 primitive)
-{
-    draw_at(verts, at, indexed, primitive);
-}
-/* The proof counts of the port: the refusals of the merge by rule. */
-static u64 refused_total(const RsxSegStats* p)
+/* The proof counts of the merge: the refusals by rule. */
+static u64 refused_total(const RsxDrawMergeStats* p)
 {
     u64 n = 0;
     for (u32 r = 0; r < MR_CONSTANTS; r++) n += p->refused[r];
     return n;
 }
-/* Two records. reused tells whether the second one binds the slot of the first.
- * The [SEGMENT] counts of the port name both outcomes. */
-static void expect_separate(int reused)
+/* Two records, each with its own constant slot. */
+static void expect_separate(void)
 {
     CHECK(s_d3d.draw_count == 2);
-    CHECK(s_d3d.draws[0].cb_slot == 0);
-    if (reused) {
-        CHECK(cb_calls == 1);
-        CHECK(s_d3d.draws[1].cb_slot == 0);
-        CHECK(s_d3d.draws[1].fp_const_n == s_d3d.draws[0].fp_const_n);
-        CHECK(s_seg_stats.reused == 1 && s_seg_stats.merged == 0);
-    } else {
-        CHECK(cb_calls == 2);
-        CHECK(s_d3d.draws[1].cb_slot == 1);
-        CHECK(s_seg_stats.reused == 0 && s_seg_stats.merged == 0);
-    }
+    CHECK(cb_calls == 2);
+    CHECK(s_d3d.draws[0].cb_slot == 0 && s_d3d.draws[1].cb_slot == 1);
+    CHECK(s_d3d.draws[1].vertex_count == 300);
+    CHECK(deform_calls == 2);
 }
 /* Two records. With the merge on, the merge refused the second draw for
  * rule rule, and only that rule counts it. rule 0: the draw is not a
  * candidate, so no rule counts it. */
-static void expect_rule(int rule, int reused)
+static void expect_rule(int rule)
 {
     if (ME) {
-        CHECK(refused_total(&s_seg_stats) == (rule ? 1u : 0u));
-        for (int r = 1; r <= MR_CONSTANTS; r++) CHECK(s_seg_stats.refused[r - 1] == (r == rule ? 1u : 0u));
+        CHECK(refused_total(&s_merge_stats) == (rule ? 1u : 0u));
+        for (int r = 1; r <= MR_CONSTANTS; r++) CHECK(s_merge_stats.refused[r - 1] == (rule ? (r == rule ? 1u : 0u) : 0u));
+        CHECK(s_merge_stats.merged == 0);
     }
-    expect_separate(reused);
+    expect_separate();
 }
 /* One record out of two contiguous draws when the merge is on. primitive is
  * the guest primitive of the second draw: it is not a condition. */
@@ -389,18 +204,18 @@ static void expect_merged(int indexed, u32 primitive)
 {
     if (ME) {
         CHECK(s_d3d.draw_count == 1);
-        CHECK(s_d3d.draws[0].vertex_count == 600 && s_d3d.draws[0].seg_count == 0);
+        CHECK(s_d3d.draws[0].vertex_count == 600);
+        CHECK(s_d3d.draws[0].begin_epoch == g_state.begin_epoch);
         CHECK(cb_calls == 1);
-        CHECK(deform_calls == 1 && deform_prior == 300 && deform_indexed == (u32)indexed &&
+        /* Two captures: the record, then the merged draw with the vertex count of the record. */
+        CHECK(deform_calls == 2 && deform_prior == 300 && deform_indexed == (u32)indexed &&
               deform_primitive == primitive);
         CHECK(s_d3d.merge_first_end == 600 && s_d3d.merge_prev_draw == (primitive == RSX_PRIMITIVE_TRIANGLES));
-        CHECK(s_seg_stats.merged == 1 && s_seg_stats.reused == 0 && s_seg_stats.segments == 0);
-    } else expect_separate(RE);
+        CHECK(s_merge_stats.merged == 1 && s_merge_stats.copies == 1 && refused_total(&s_merge_stats) == 0);
+    } else expect_separate();
 }
 #define TRI RSX_PRIMITIVE_TRIANGLES
 #define QUAD RSX_PRIMITIVE_QUADS
-#define STRIP RSX_PRIMITIVE_TRIANGLE_STRIP
-#define FAN RSX_PRIMITIVE_TRIANGLE_FAN
 #define AFTER 300u * 48u
 #define GAP 4032u   /* 84 vertices of 48 bytes: another place of the same buffer */
 static void case_merge(void)
@@ -422,8 +237,9 @@ static void case_merge(void)
     draw(300, 2u * AFTER, 1, TRI);
     if (ME) {
         CHECK(s_d3d.draw_count == 1); CHECK(s_d3d.draws[0].vertex_count == 900); CHECK(cb_calls == 1);
-        CHECK(s_seg_stats.merged == 2 && s_seg_stats.copies == 1);
-    } else CHECK(s_d3d.draw_count == 3);
+        CHECK(deform_calls == 3 && deform_prior == 600);
+        CHECK(s_merge_stats.merged == 2 && s_merge_stats.copies == 1);
+    } else CHECK(s_d3d.draw_count == 3 && cb_calls == 3);
 }
 static void case_constants(void)
 {
@@ -432,7 +248,8 @@ static void case_constants(void)
     draw(300, 0, 1, TRI);
     guest_write(3, 1, 9.0f);
     draw(300, AFTER, 1, TRI);
-    expect_separate(0);
+    if (ME) CHECK(refused_total(&s_merge_stats) == 1 && s_merge_stats.refused[MR_CONSTANTS - 1] == 1);
+    expect_separate();
     g_case = "constants: the same bytes written again";
     reset();
     draw(300, 0, 1, TRI);
@@ -463,7 +280,6 @@ static void case_constants(void)
     guest_write(3, 0, 4.0f);         /* the bytes of record 1 */
     draw(300, 2u * AFTER, 1, TRI);
     if (ME) CHECK(s_d3d.draw_count == 2 && s_d3d.draws[1].vertex_count == 600);
-    else if (RE) CHECK(s_d3d.draw_count == 3 && s_d3d.draws[2].cb_slot == 1);
     else CHECK(s_d3d.draw_count == 3 && s_d3d.draws[2].cb_slot == 2);
     g_case = "constants: the bytes of the slot before the last one return";
     reset();
@@ -480,8 +296,7 @@ static void case_constants(void)
     draw(300, 0, 1, TRI);
     memset(&g_state, 0, sizeof g_state);   /* a new state: its counter starts again */
     s_d3d.draw_count = 0; cb_calls = 0; deform_calls = 0;
-    memset(g_flat_n, 0, sizeof g_flat_n);  /* a new batch: the segment pool empties with the records */
-    s_draw_seg_count = 0;
+    memset(&s_merge_stats, 0, sizeof s_merge_stats);
     guest_write(0, 0, g_variant == 3 ? 0.0f : 1.0f);
     guest_write(3, 0, 2.0f);
     draw(300, 0, 1, TRI);
@@ -504,7 +319,7 @@ static void case_constants(void)
     draw(300, 0, 1, TRI);
     guest_write(200, 3, 1.0f);
     draw(300, AFTER, 1, TRI);
-    expect_separate(0);
+    expect_separate();
     g_case = "constants: the wrap of the write counter";
     reset();
     g_state.vertex_constants_seq = 0xFFFFFFFEu;
@@ -514,27 +329,29 @@ static void case_constants(void)
     guest_write(9, 2, 1.0f);
     CHECK(g_state.vertex_constants_seq == 1);
     draw(300, AFTER, 1, TRI);
-    expect_separate(0);
+    expect_separate();
     guest_write(9, 2, 1.0f);      /* the same bytes after the wrap */
     draw(300, 2u * AFTER, 1, TRI);
     if (ME) { CHECK(s_d3d.draw_count == 2); CHECK(s_d3d.draws[1].vertex_count == 600); CHECK(cb_calls == 2); }
-    else { CHECK(s_d3d.draw_count == 3); CHECK(s_d3d.draws[2].cb_slot == (RE ? 1u : 2u)); CHECK(cb_calls == (RE ? 2u : 3u)); }
+    else { CHECK(s_d3d.draw_count == 3); CHECK(s_d3d.draws[2].cb_slot == 2); CHECK(cb_calls == 3); }
     g_case = "constants: the viewport depth lane";
     reset();
     draw(300, 0, 1, TRI);
     g_state.viewport_scale[2] = 0.75f;
     draw(300, AFTER, 1, TRI);
-    expect_separate(0);
+    if (ME) CHECK(refused_total(&s_merge_stats) == 1 && s_merge_stats.refused[MR_CONSTANTS - 1] == 1);
+    expect_separate();
     g_case = "constants: the viewport depth offset";
     reset();
     draw(300, 0, 1, TRI);
     g_state.viewport_offset[2] = 0.5f;
     draw(300, AFTER, 1, TRI);
-    expect_separate(0);
+    if (ME) CHECK(refused_total(&s_merge_stats) == 1 && s_merge_stats.refused[MR_CONSTANTS - 1] == 1);
+    expect_separate();
 }
 /* The compare path of vp_bank_sync: its own copy of the bank, updated by the
- * rule of before the write counter of the changed bytes. The scripted span
- * below needs the same slot decision from it and from the production. */
+ * rule of the write counter. The scripted span below needs the same slot
+ * decision from it and from the production. */
 static float g_ref_bank[RSX_MAX_VERTEX_CONSTANTS][4];
 static u32 g_ref_seq;
 static int g_ref_fresh, g_ref_ok;
@@ -566,25 +383,29 @@ static int ref_sync(void)
     return equal;
 }
 /* One draw of the scripted span. It returns the decision of the production:
- * 1 when the constant bytes repeat those of the previous record (a merged
- * draw or a reused slot), else 0. The decision must equal the one of the
- * compare path. The other conditions of the reuse hold in the variant none,
- * so only there the two are compared. */
-static int span_draw(u32 at, int indexed)
+ * 1 when the draw merged into the record before it (the constant bytes
+ * repeat), else 0. The decision must equal the one of the compare path. The
+ * other conditions of the merge hold in the variant none, so only there the
+ * two are compared. The range of the new draw follows the previous record
+ * without a gap (rule 4). */
+static int span_draw(int indexed)
 {
     const u32 before = s_d3d.draw_count;
-    const int asked = RE || ME;
-    const int want = asked && g_ref_ok && ref_sync();
+    const int want = ME && g_ref_ok && ref_sync();
+    u32 at = 0;
+    if (s_d3d.draw_count) {
+        const D3D12DrawRecord* pv = &s_d3d.draws[s_d3d.draw_count - 1];
+        at = pv->vb_byte_offset + pv->vertex_count * pv->vb_stride;
+    }
     draw(300, at, indexed, TRI);
-    const int got = s_d3d.draw_count == before ||
-                    s_d3d.draws[s_d3d.draw_count - 1u].cb_slot != s_d3d.draw_count - 1u;
+    const int got = s_d3d.draw_count == before;
     if (g_variant == 0 && got != want)
         fprintf(stderr, "span mismatch: before=%u seq=%u ref_seq=%u ref_ok=%d fresh=%d got=%d want=%d\n",
                 before, g_state.vertex_constants_seq,
                 g_ref_seq, g_ref_ok, g_ref_fresh, got, want);
     if (g_variant == 0) CHECK(got == want);
     /* The production after the draw: a separate record took a new slot and
-     * updated its copy, with or without a comparison before. */
+     * updated its copy. */
     if (!got) {
         if (g_ref_fresh) ref_sync();
         else ref_store();
@@ -626,15 +447,15 @@ static void case_span(void)
                 reset();
                 g_ref_seq = 0; g_ref_fresh = 0; g_ref_ok = 0;
             }
-            repeated += (u32)span_draw(AFTER * ((r >> 6) % 3u), (int)((r >> 11) % 2u));
+            repeated += (u32)span_draw((int)((r >> 11) % 2u));
             draws++;
         }
     }
     if (!(same > 10u && changed > 50u && draws > 100u))
         fprintf(stderr, "span counts: same=%u changed=%u draws=%u repeated=%u\n", same, changed, draws, repeated);
     CHECK(same > 10u && changed > 50u && draws > 100u);
-    /* The bytes repeat between two draws only where the variant leaves the reuse or the merge. */
-    if (g_variant == 0 && (RE || ME)) {
+    /* The bytes repeat between two draws only where the variant leaves the merge. */
+    if (g_variant == 0 && ME) {
         if (repeated <= 10u)
             fprintf(stderr, "span counts: same=%u changed=%u draws=%u repeated=%u\n", same, changed, draws, repeated);
         CHECK(repeated > 10u);
@@ -666,13 +487,13 @@ static void case_program(void)
     draw(300, 0, 1, TRI);
     g_spec.fp_snap = 10;
     draw(300, AFTER, 1, TRI);
-    expect_separate(0);
+    expect_rule(11);
     g_case = "program: another address";
     reset();
     draw(300, 0, 1, TRI);
     g_spec.fp_addr = 0x2004u;
     draw(300, AFTER, 1, TRI);
-    expect_separate(0);
+    expect_rule(11);
 }
 static void case_target(void)
 {
@@ -681,20 +502,20 @@ static void case_target(void)
     g_spec.tex0_set = 1; g_spec.tex0_raw = g_spec.rt_off;
     draw(300, 0, 1, TRI);
     draw(300, AFTER, 1, TRI);
-    expect_rule(10, RE);
+    expect_rule(10);
     g_case = "target: the draw reads its depth target";
     reset();
     g_spec.tex0_set = 1; g_spec.tex0_raw = g_spec.zeta_off;
     draw(300, 0, 1, TRI);
     draw(300, AFTER, 1, TRI);
-    expect_rule(10, RE);
+    expect_rule(10);
     g_case = "target: the draw reads an MRT target";
     reset();
     g_spec.rt_mrt[0] = 0x03000000u;
     g_spec.tex0_set = 1; g_spec.tex0_raw = 0x03000000u;
     draw(300, 0, 1, TRI);
     draw(300, AFTER, 1, TRI);
-    expect_rule(10, RE);
+    expect_rule(10);
     g_case = "target: the unit is not sampled";
     reset();
     g_spec.tex0_set = 1; g_spec.tex0_raw = g_spec.rt_off;
@@ -708,13 +529,13 @@ static void case_target(void)
     draw(300, 0, 1, TRI);
     g_spec.tex0_raw = 0x60000000u;
     draw(300, AFTER, 1, TRI);
-    expect_rule(8, RE);
+    expect_rule(8);
     g_case = "target: another sampler";
     reset();
     draw(300, 0, 1, TRI);
     g_sampler[3].filter = 8u;
     draw(300, AFTER, 1, TRI);
-    expect_rule(8, RE);
+    expect_rule(8);
 }
 static void case_record(void)
 {
@@ -722,25 +543,25 @@ static void case_record(void)
     reset();
     draw(301, 0, 1, TRI);
     draw(300, 301u * 48u, 1, TRI);
-    expect_rule(2, RE);
+    expect_rule(2);
     g_case = "record: another vertex program";
     reset();
     draw(300, 0, 1, TRI);
     g_spec.vs_idx = 1;
     draw(300, AFTER, 1, TRI);
-    expect_rule(11, 0);
+    expect_rule(11);
     g_case = "record: alpha reference";
     reset();
     draw(300, 0, 1, TRI);
     g_spec.alpha_ref_raw = 1;
     draw(300, AFTER, 1, TRI);
-    expect_rule(11, 0);
+    expect_rule(11);
     g_case = "record: fog";
     reset();
     draw(300, 0, 1, TRI);
     g_spec.fog_p1 = 1;
     draw(300, AFTER, 1, TRI);
-    expect_rule(11, 0);
+    expect_rule(11);
     g_case = "record: QUADS behind TRIANGLES";
     reset();
     draw(300, 0, 1, TRI);
@@ -756,276 +577,78 @@ static void case_record(void)
     draw(300, 0, 1, TRI);
     s_d3d.draws[0].is_clear = 1;
     draw(300, AFTER, 1, TRI);
-    expect_rule(1, 0);
+    expect_rule(1);
     g_case = "record: the previous record has an index buffer";
     reset();
     draw(300, 0, 1, TRI);
     s_d3d.draws[0].index_count = 6;
     draw(300, AFTER, 1, TRI);
-    expect_rule(1, RE);
+    expect_rule(1);
     g_case = "record: the previous record is not a vertex program draw";
     reset();
     draw(300, 0, 1, TRI);
     s_d3d.draws[0].is_vp = 0;
     draw(300, AFTER, 1, TRI);
-    expect_rule(1, 0);
-}
-/* The D3D12 calls of one record: the production replay from its indexed
- * draw test to its last range. The vertex buffer bind of its own range
- * stands before this part of the replay in the production, so the view
- * starts as that bind leaves it. */
-static void replay_calls(const D3D12DrawRecord* dr)
-{
-    D3D12_VERTEX_BUFFER_VIEW vbv = { vp_ring_loc, vp_ring_size, dr->vb_stride };
-    void* next_pso = g_vm;
-    if (dr->vb_buf) vc_arena_view(dr->vb_buf - 1u, &vbv.BufferLocation, &vbv.SizeInBytes);
-    if (dr->index_count) gpu_pso_draw_indexed(next_pso, dr->index_count, dr->index_offset, 0);
-@REPLAY@
-}
-/* The GPU draws of the records of the case, in order, must equal want: the
- * draw list of the path with RSX_SEG_MERGE=0, where every guest draw is its
- * own record. The arguments of an ExecuteIndirect are read when the record
- * of the batch is complete. */
-/* One GPU call of the list: the call against the want list, both in the
- * failure text. */
-static void call_expect(const char* got, const char* const* want, u32 out, u32 n)
-{
-    if (out >= n || strcmp(got, want[out]))
-        fprintf(stderr, "   GPU call %u of %u: got %s, want %s\n", out, n, got, out < n ? want[out] : "no call");
-    CHECK(out < n && !strcmp(got, want[out]));
-}
-static void calls_expect(u32 n, const char* const* want)
-{
-    g_calls_n = 0; g_ei_n = 0;
-    for (u32 r = 0; r < s_d3d.draw_count; r++) replay_calls(&s_d3d.draws[r]);
-    u32 out = 0;
-    for (u32 i = 0; i < g_calls_n; i++) {
-        if (!g_kind[i]) { call_expect(g_calls[i], want, out, n); out++; continue; }
-        const u32* arg = (const u32*)(s_draw_args_cpu + g_ei_offset[i]);
-        for (UINT k = 0; k < g_ei_count[i]; k++, arg += 4) {
-            char text[96];
-            CHECK(arg[1] == 1u && arg[3] == 0u);
-            sprintf(text, "D %u %u", arg[2], arg[0]);
-            call_expect(text, want, out, n);
-            out++;
-        }
-    }
-    CHECK(out == n);
-}
-/* RSX_SEG_MERGE: a state-equal draw at another place of the buffer, or of
- * another buffer, becomes a range of the previous record. Each case also
- * runs with the switch off: the draw keeps its own record (rule 4). */
-static void case_segments(void)
-{
-    static const char* const one[] = { "D 0 300" };
-    static const char* const two_records[] = { "D 0 300", "D 300 300" };
-    static const char* const two_ring[] = { "D 0 300", "D 84 300" };
-    static const char* const three_ring[] = { "D 0 300", "D 84 300", "D 168 300" };
-    static const char* const two_arena[] = { "D 0 300", "VB 2162688/32768/48", "D 84 600" };
-    static const char* const arena_joined[] = { "D 0 300", "D 84 600" };
-    static const char* const arena_three[] = { "D 0 300", "D 84 300", "D 384 300" };
-    static const char* const joined_one[] = { "D 0 600" };
-    static const char* const two_records_ring[] = { "D 0 300", "D 84 300", "D 0 300", "D 168 300" };
-    g_case = "segment: a clear record and a fixed-function record do not merge";
+    expect_rule(1);
+    g_case = "record: the new record is not a vertex program draw";
     reset();
-    draw(300, AFTER, 1, TRI);
+    draw(300, 0, 1, TRI);
     {
-        /* The three record sites of the backend call the merge test for vertex
-         * program draws only. Rule 1 holds a clear record and a fixed-function
-         * record, at a contiguous place. */
         D3D12DrawRecord* other = &s_d3d.draws[s_d3d.draw_count];
-        fill(other, 300, 2 * AFTER);
-        other->is_clear = 1;
-        CHECK(vp_draw_merge(other, 2 * AFTER / g_spec.vb_stride, 300, 0, TRI) == 0);
-        other->is_clear = 0;
+        fill(other, 300, AFTER);
         other->is_vp = 0;
-        CHECK(vp_draw_merge(other, 2 * AFTER / g_spec.vb_stride, 300, 0, TRI) == 0);
-        CHECK(s_d3d.draw_count == 1 && s_d3d.draws[0].seg_count == 0 && s_d3d.draws[0].vertex_count == 300);
-    }
-    g_case = "segment: ring gap";
-    reset();
-    draw(300, 0, 1, TRI);
-    draw(300, GAP, 1, TRI);
-    if (SE) {
+        CHECK(vp_draw_merge(other, AFTER / g_spec.vb_stride, 300, 0, TRI) == 0);
         CHECK(s_d3d.draw_count == 1 && s_d3d.draws[0].vertex_count == 300);
-        CHECK(s_d3d.draws[0].seg_count == 1 && s_d3d.draws[0].seg_verts == 300);
-        CHECK(s_draw_segs[0].vb_byte_offset == GAP && s_draw_segs[0].vb_buf == 0 && s_draw_segs[0].vertex_count == 300);
-        CHECK(cb_calls == 1 && deform_calls == 1 && deform_prior == 300);
-        CHECK(s_d3d.merge_prev_draw == 0);   /* a stream continuation needs a record of one range */
-        CHECK(s_seg_stats.merged == 1 && s_seg_stats.segments == 1);   /* one merged draw, one new range */
-        calls_expect(2, two_ring);
-        CHECK(g_ei_n == (I ? 1u : 0u));   /* one ExecuteIndirect for the record, or one draw per range */
-    } else expect_rule(4, RE);
-    g_case = "segment: arena gap";
+    }
+    g_case = "record: the new record is a clear";
     reset();
-    g_spec.vb_buf = 1;
+    draw(300, 0, 1, TRI);
+    {
+        D3D12DrawRecord* other = &s_d3d.draws[s_d3d.draw_count];
+        fill(other, 300, AFTER);
+        other->is_clear = 1;
+        CHECK(vp_draw_merge(other, AFTER / g_spec.vb_stride, 300, 0, TRI) == 0);
+        other->is_clear = 0;
+        other->topology = RSX_TOPOLOGY_UNSUPPORTED;
+        CHECK(vp_draw_merge(other, AFTER / g_spec.vb_stride, 300, 0, TRI) == 0);
+        CHECK(s_d3d.draw_count == 1 && s_d3d.draws[0].vertex_count == 300);
+    }
+    g_case = "record: a gap in the buffer";
+    reset();
     draw(300, 0, 1, TRI);
     draw(300, GAP, 1, TRI);
-    if (SE) {
-        CHECK(s_d3d.draw_count == 1 && s_d3d.draws[0].seg_count == 1);
-        CHECK(s_draw_segs[0].vb_buf == 1 && s_draw_segs[0].vb_byte_offset == GAP);
-        calls_expect(2, two_ring);           /* the same arena: no vertex buffer bind */
-        CHECK(g_ei_n == (I ? 1u : 0u));
-    } else expect_rule(4, RE);
-    g_case = "segment: another arena, then the end of the last segment";
+    expect_rule(4);
+    g_case = "record: a range behind the end of the record";
     reset();
+    draw(300, 0, 1, TRI);
+    draw(300, AFTER + 48u, 1, TRI);
+    expect_rule(4);
+    g_case = "record: the same range behind the record";
+    reset();
+    draw(300, 0, 1, TRI);
+    draw(300, 0, 1, TRI);
+    expect_rule(4);
+    g_case = "record: another buffer at a contiguous place";
+    reset();
+    draw(300, 0, 1, TRI);
     g_spec.vb_buf = 1;
-    draw(300, 0, 1, TRI);
-    g_spec.vb_buf = 2;
-    draw(300, GAP, 1, QUAD);
-    draw(300, GAP + AFTER, 0, TRI);
-    if (SE) {
-        CHECK(s_d3d.draw_count == 1 && s_d3d.draws[0].seg_count == 1 && s_d3d.draws[0].seg_verts == 600);
-        CHECK(s_draw_segs[0].vb_buf == 2 && s_draw_segs[0].vb_byte_offset == GAP && s_draw_segs[0].vertex_count == 600);
-        CHECK(cb_calls == 1 && deform_calls == 2 && deform_prior == 600);
-        CHECK(s_seg_stats.merged == 2 && s_seg_stats.segments == 1);   /* two merged draws in one new range */
-        calls_expect(3, two_arena);
-        CHECK(g_ei_n == (I ? 2u : 0u));      /* two buffers: one ExecuteIndirect for the run of each */
-    } else {
-        /* No range in another buffer. The two draws of the second buffer join
-         * when the merge is on; else each draw keeps its record. */
-        CHECK(g_ei_n == 0);
-        if (ME) {
-            CHECK(s_d3d.draw_count == 2 && s_d3d.draws[1].vertex_count == 600 && s_d3d.draws[1].seg_count == 0);
-            CHECK(cb_calls == (RE ? 1 : 2));
-            calls_expect(2, arena_joined);
-        } else {
-            CHECK(s_d3d.draw_count == 3 && s_d3d.draws[1].vertex_count == 300 && s_d3d.draws[2].vertex_count == 300);
-            CHECK(cb_calls == (RE ? 1 : 3));
-            calls_expect(3, arena_three);
-        }
-    }
-    g_case = "segment: QUADS into a TRIANGLES record";
-    reset();
-    draw(300, 0, 1, TRI);
-    draw(300, GAP, 1, QUAD);
-    if (SE) {
-        CHECK(s_d3d.draw_count == 1 && s_d3d.draws[0].seg_count == 1);
-        CHECK(deform_calls == 1 && deform_primitive == QUAD && deform_indexed == 1 && s_d3d.merge_prev_draw == 0);
-        calls_expect(2, two_ring);
-    } else expect_rule(4, RE);
-    g_case = "segment: TRIANGLE_STRIP and TRIANGLE_FAN into one record";
-    reset();
-    draw(300, 0, 1, TRI);
-    draw(300, GAP, 0, STRIP);
-    draw(300, 2u * GAP, 0, FAN);
-    if (SE) {
-        CHECK(s_d3d.draw_count == 1 && s_d3d.draws[0].seg_count == 2 && s_d3d.draws[0].seg_verts == 600);
-        CHECK(s_draw_segs[0].vb_byte_offset == GAP && s_draw_segs[1].vb_byte_offset == 2u * GAP);
-        CHECK(s_draw_segs[1].vertex_count == 300 && cb_calls == 1);
-        calls_expect(3, three_ring);
-    } else CHECK(s_d3d.draw_count == 3);
-    g_case = "segment: a record of one range keeps the calls of the record without segments";
-    reset();
-    draw(300, 0, 1, TRI);
-    draw(300, AFTER, 1, TRI);      /* contiguous: one range with and without RSX_SEG_MERGE */
-    if (ME) {
-        CHECK(s_d3d.draw_count == 1 && s_d3d.draws[0].seg_count == 0 && s_d3d.draws[0].vertex_count == 600);
-        calls_expect(1, joined_one); CHECK(g_ei_n == 0);
-    } else calls_expect(2, two_records);
-    g_case = "segment: a range that does not start at a vertex";
+    draw(300, AFTER, 1, TRI);
+    expect_rule(4);
+    g_case = "record: a range that does not start at a vertex";
     reset();
     draw(300, 0, 1, TRI);
     draw(300, GAP + 8u, 1, TRI);
-    if (SE) {
-        CHECK(s_d3d.draw_count == 1 && s_d3d.draws[0].seg_count == 1);
-        calls_expect(2, two_ring);
-        CHECK(g_ei_n == (I ? 1u : 0u));                     /* the odd range keeps a draw of its own */
-        CHECK(*(const u32*)(s_draw_args_cpu + 16u) == 0u);  /* and writes no argument */
-    } else expect_rule(4, RE);
-    g_case = "segment: two records with ranges keep their arguments";
-    reset();
-    draw(300, 0, 1, TRI);
-    draw(300, GAP, 1, TRI);
-    g_spec.cull = 1;
-    draw(300, 0, 1, TRI);
-    draw(300, 2u * GAP, 0, QUAD);
-    if (SE) {
-        CHECK(s_d3d.draw_count == 2 && s_d3d.draws[0].seg_count == 1 && s_d3d.draws[1].seg_count == 1);
-        calls_expect(4, two_records_ring);
-        CHECK(g_ei_n == (I ? 2u : 0u));
-    } else {
-        CHECK(s_d3d.draw_count == 4);
-        calls_expect(4, two_records_ring);   /* the path with RSX_SEG_MERGE=0 */
-    }
-    g_case = "segment: the argument ring is full";
-    reset();
-    draw(300, 0, 1, TRI);
-    draw(300, GAP, 1, TRI);
-    s_draw_arg_count = RSX_DRAW_ARGS_MAX;
-    calls_expect(2, two_ring);
-    CHECK(g_ei_n == 0);
-    g_case = "segment: the ring or the signature is not ready";
-    reset();
-    draw(300, 0, 1, TRI);
-    draw(300, GAP, 1, TRI);
-    g_args_ready = 0;
-    calls_expect(2, two_ring);
-    CHECK(g_ei_n == 0);
-    g_case = "segment: the CPU surface inputs keep one range";
-    reset();
-    g_spec.cpu_address = 1;
-    draw(300, 0, 1, TRI);
-    draw(300, AFTER, 1, TRI);
-    if (ME) CHECK(s_d3d.draw_count == 1 && s_d3d.draws[0].vertex_count == 600 && s_d3d.draws[0].seg_count == 0);
-    g_case = "segment: a CPU surface input does not start a range";
-    reset();
-    g_spec.cpu_address = 1;
-    draw(300, 0, 1, TRI);
-    draw(300, GAP, 1, TRI);
-    expect_rule(SE ? 9 : 4, RE);
-    g_case = "segment: the deformation paint does not start a range";
-    reset();
-    s_deform.buffer = g_vm;
-    draw(300, 0, 1, TRI);
-    draw(300, GAP, 1, TRI);
-    expect_rule(SE ? 9 : 4, RE);
-    g_case = "segment: one changed constant";
-    reset();
-    draw(300, 0, 1, TRI);
-    guest_write(3, 1, 9.0f);
-    draw(300, GAP, 1, TRI);
-    expect_separate(0);
-    g_case = "segment: a viewport change";
-    reset();
-    draw(300, 0, 1, TRI);
-    g_spec.vp_x = 2;
-    draw(300, GAP, 1, TRI);
-    expect_rule(SE ? 7 : 4, RE);
-    g_case = "segment: the draw reads its depth target";
-    reset();
-    g_spec.tex0_set = 1; g_spec.tex0_raw = g_spec.zeta_off;
-    draw(300, 0, 1, TRI);
-    draw(300, GAP, 1, TRI);
-    expect_rule(SE ? 10 : 4, RE);
-    g_case = "segment: odd vertex count of the draw";
-    reset();
-    draw(300, 0, 1, TRI);
-    draw(301, GAP, 1, TRI);
-    expect_rule(2, RE);
-    g_case = "segment: the pool is full";
-    reset();
-    draw(300, 0, 1, TRI);
-    s_draw_seg_count = RSX_DRAW_SEGS_MAX;
-    draw(300, GAP, 1, TRI);
-    expect_rule(4, RE);
-    s_draw_seg_count = 0;
-    g_case = "segment: a draw with an index buffer";
+    expect_rule(4);
+    g_case = "record: a draw with an index buffer";
     reset();
     draw(300, 0, 1, TRI);
     g_index_count = 6;
-    draw(300, GAP, 1, TRI);
-    expect_rule(1, RE);
-    g_case = "pass timer: the primitive groups of a pass";
-    reset();
-    draw(300, 0, 1, TRI);
     draw(300, AFTER, 1, TRI);
-    draw(300, GAP, 0, QUAD);
-    draw(300, 2u * GAP, 0, STRIP);
-    draw(300, 3u * GAP, 0, FAN);
+    expect_rule(1);
 }
-/* One field of the second draw changes. reuse: the constant bytes can repeat. */
-static void one_field(const char* name, int reuse, int variant, int rule)
+/* One field of the second draw changes. rule: the rule that refuses the
+ * merge for that field. */
+static void one_field(const char* name, int variant, int rule)
 {
     g_case = name;
     reset();
@@ -1054,40 +677,11 @@ static void one_field(const char* name, int reuse, int variant, int rule)
     default: break;
     }
     draw(300, AFTER, 1, TRI);
-    expect_rule(rule, reuse ? RE : 0);
-}
-/* The argument ring of the batch ring of main: the frame end moves vp_parity
- * to the next of the vp_segments() segments, and the arguments of a record
- * go to the segment of its parity. The first arguments of each segment are
- * read at their place in the ring, not through the offset of the call. */
-static void case_ring_segments(void)
-{
-    static const char* const two_ring[] = { "D 0 300", "D 84 300" };
-    if (!SE) return;
-    g_case = "argument ring: the segment of the parity";
-    for (u32 parity = 0; parity < RING_SEGMENTS; parity++) {
-        reset();
-        s_d3d.vp_parity = parity;
-        draw(300, 0, 1, TRI);
-        draw(300, GAP, 1, TRI);
-        CHECK(s_d3d.draw_count == 1 && s_d3d.draws[0].seg_count == 1);
-        calls_expect(2, two_ring);
-        if (!I) continue;
-        for (u32 s = 0; s < RING_SEGMENTS; s++) {
-            const u32* arg = (const u32*)(g_arg_ring + s * RING_SEGMENT_BYTES);
-            if (s == parity) {
-                CHECK(arg[0] == 300 && arg[1] == 1u && arg[2] == 0 && arg[3] == 0);
-                CHECK(arg[4] == 300 && arg[5] == 1u && arg[6] == GAP / g_spec.vb_stride && arg[7] == 0);
-            } else {
-                CHECK(arg[0] == 0 && arg[1] == 0 && arg[2] == 0 && arg[3] == 0);
-            }
-        }
-    }
+    expect_rule(rule);
 }
 static void case_fields(void)
 {
     /* fog mode changes b1; alpha control changes the PSO only (not b1). */
-    static const int reuse[21] = {0, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1};
     static const char* const names[21] = {
         "field", "field: shader control", "field: alpha control", "field: fog mode", "field: cull",
         "field: polygon offset", "field: colour mask", "field: blend enable", "field: blend key",
@@ -1096,7 +690,7 @@ static void case_fields(void)
         "field: viewport height", "field: textured flag", "field: vertex stride", "field: CPU address"};
     /* The rule that refuses the merge for each field. */
     static const int rules[21] = {0, 5, 5, 11, 6, 6, 6, 6, 6, 6, 6, 7, 7, 7, 7, 7, 7, 7, 3, 3, 9};
-    for (int i = 1; i <= 20; i++) one_field(names[i], reuse[i], i, rules[i]);
+    for (int i = 1; i <= 20; i++) one_field(names[i], i, rules[i]);
 }
 static void put_env(const char* name, const char* value)
 {
@@ -1111,13 +705,12 @@ int main(int argc, char** argv)
 {
     const char* mode = argc > 1 ? argv[1] : "default";
     const char* variant = argc > 2 ? argv[2] : "none";
-    const int off = !strcmp(mode, "off");
-    R = !off && strcmp(mode, "no-reuse") != 0 && strcmp(mode, "no-both") != 0;
-    M = !off && strcmp(mode, "no-merge") != 0 && strcmp(mode, "no-both") != 0;
-    S = !off && strcmp(mode, "no-seg") != 0;
+    const int off = !strcmp(mode, "off"), unset = !strcmp(mode, "unset");
+    CHECK(off || unset || !strcmp(mode, "default"));
+    M = !off;
     g_variant = !strcmp(variant, "none") ? 0 : !strcmp(variant, "zoom") ? 1 : !strcmp(variant, "raw") ? 2 :
                 !strcmp(variant, "garbage") ? 3 : !strcmp(variant, "nofix") ? 4 :
-                !strcmp(variant, "nob1") ? 5 : !strcmp(variant, "noind") ? 6 : -1;
+                !strcmp(variant, "nob1") ? 5 : -1;
     CHECK(g_variant >= 0);
     /* The SRV table reuse of consecutive draws (RSX_SRV_REUSE, default on): srv_draw_tex_equal
      * returns 1 when every texture slot of the set mask compares equal, else 0. A slot outside
@@ -1139,36 +732,31 @@ int main(int argc, char** argv)
         CHECK(srv_draw_tex_equal(&sa, &sb, 3u) == 0);
     }
     g_raw = g_variant == 2;
-    RE = R && (g_variant == 0 || g_variant >= 4);
     ME = M && (g_variant == 0 || g_variant >= 4);
-    SE = S && ME;
-    I = strcmp(variant, "noind") != 0;
-    /* The mode off removes the five switches: the port must then be off by
-     * default (the default path of main). */
-    put_env("RSX_CB_REUSE", off ? "" : R ? "1" : "0");
-    put_env("RSX_DRAW_MERGE", off ? "" : M ? "1" : "0");
-    put_env("RSX_SEG_MERGE", off ? "" : S ? "1" : "0");
-    put_env("RSX_SEG_INDIRECT", off ? "" : I ? "1" : "0");
-    put_env("RSX_VP_CONST_EXTENT", off ? "" : "0");
+    /* default: RSX_DRAW_MERGE=1. off: RSX_DRAW_MERGE=0, the path of main. unset: the switch is
+     * not in the environment, and the merge is on by default. */
+    put_env("RSX_DRAW_MERGE", off ? "0" : unset ? "" : "1");
+    put_env("RSX_DRAWMERGE_LOG", "");
     put_env("DBG_ZOOM", g_variant == 1 ? "2" : "");
     put_env("VP_FIXPROJ", "");
     put_env("VP_NOFIXPROJ", g_variant == 4 ? "1" : "");
-    if (off) {
-        g_case = "switches off";
-        CHECK(!cb_reuse_on() && !draw_merge_on() && !seg_merge_on() && !seg_indirect_on() && !vp_const_extent_on());
-        CHECK(!cb_compare_on() && !seg_stats_on());
+    g_case = "switch";
+    CHECK(draw_merge_on() == M);
+    CHECK(!draw_merge_log_on());
+    if (!M) {
+        /* The mode off: the record path of main. */
+        g_case = "switch off";
         reset();
         draw(300, 0, 1, TRI);
         draw(300, AFTER, 1, TRI);
         CHECK(s_d3d.draw_count == 2 && cb_calls == 2 && s_d3d.draws[1].cb_slot == 1);
-        CHECK(s_seg_stats.merged == 0 && s_seg_stats.reused == 0 && s_seg_stats.segments == 0 && s_seg_stats.copies == 0);
+        CHECK(s_merge_stats.merged == 0 && s_merge_stats.copies == 0 && refused_total(&s_merge_stats) == 0);
         draw(300, GAP, 0, QUAD);
-        CHECK(s_d3d.draw_count == 3 && cb_calls == 3 && s_draw_seg_count == 0);
-        reset();
-        draw(300, 0, 1, TRI);
-        draw(300, GAP, 0, QUAD);
-        CHECK(s_d3d.draw_count == 2 && cb_calls == 2 && s_d3d.draws[1].cb_slot == 1);
-        printf("PASS RSX constant slot reuse, draw merge and segment merge (%s, %s)\n", mode, variant);
+        CHECK(s_d3d.draw_count == 3 && cb_calls == 3);
+        CHECK(s_d3d.draws[2].vertex_count == 300 && s_d3d.draws[2].cb_slot == 2);
+        CHECK(s_merge_stats.merged == 0 && s_merge_stats.copies == 0 && refused_total(&s_merge_stats) == 0);
+        CHECK(s_cb_bank_ok == 0 && s_cb_bank_fresh == 0);
+        printf("PASS RSX draw merge (%s, %s)\n", mode, variant);
         return 0;
     }
     case_merge();
@@ -1176,10 +764,8 @@ int main(int argc, char** argv)
     case_program();
     case_target();
     case_record();
-    case_segments();
-    case_ring_segments();
     case_fields();
     case_span();
-    printf("PASS RSX constant slot reuse, draw merge and segment merge (%s, %s)\n", mode, variant);
+    printf("PASS RSX draw merge (%s, %s)\n", mode, variant);
     return 0;
 }

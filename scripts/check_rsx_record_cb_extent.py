@@ -9,10 +9,7 @@ With --baseline <rev> the vp_record_cb of that revision is compiled the same
 way and its per-record slot and record digests must equal the current ones.
 The whole-bank rule (the copy before the change) is compiled from the current
 text as well and must give the same digests, so the proof needs no revision.
-Modes 3 to 5 set RSX_VP_CONST_EXTENT=1: the copy is the extent of the vertex
-program, the registers the program reads equal the state, and the other
-registers of the slot keep their bytes. Five compiled mutants of that rule
-must fail."""
+Seven compiled mutants of the extent rule must fail."""
 import argparse
 import os
 from pathlib import Path
@@ -23,7 +20,6 @@ ROOT = Path(__file__).resolve().parents[1]
 BACKEND = ROOT / 'vendor/ps3recomp/libs/video/rsx_d3d12_backend.c'
 TEMPLATE = ROOT / 'scripts/fixtures/rsx_record_cb_extent.c.in'
 MODES = ('0', '1', '2')      # defaults, VP_FIXPROJ=1, VP_NOFIXPROJ=1
-PROGRAM_MODES = ('3', '4', '5')   # the same with RSX_VP_CONST_EXTENT=1
 # One rule each: whole bank on a slot's first record, floor of 16 registers,
 # mark never decreases, a new heap has no whole-copied slot, the mark is
 # clamped to the bank, the mark is one above the highest written register.
@@ -41,53 +37,18 @@ MUTANTS = {
                  '      const u32 top = st->vertex_constants_hi + 1u;\n'),
     'mark-off-by-one': ('? st->vertex_constants_hi + 1u : RSX_MAX_VERTEX_CONSTANTS;',
                         '? st->vertex_constants_hi : RSX_MAX_VERTEX_CONSTANTS;'),
-    # The program extent: the switch sets the copy, the floor is 16 registers,
-    # an indexed read is the whole bank, the declaration counts for nothing,
-    # an unknown program is the whole bank.
-    'program-extent-ignored': ('      if (vp_const_extent_on()) n = vp_const_extent(vs_idx);\n', ''),
-    'program-extent-no-floor': ('    u32 extent = 16u;\n    const char* p = hlsl;\n',
-                                '    u32 extent = 0u;\n    const char* p = hlsl;\n'),
-    'program-extent-indexed': ("        if (*p == '(') return RSX_MAX_VERTEX_CONSTANTS;\n", ''),
-    'program-extent-declaration': ('            if (index < RSX_MAX_VERTEX_CONSTANTS && extent <= index) extent = index + 1u;\n',
-                                   '            if (extent <= index) extent = index + 1u;\n'),
-    'program-extent-unknown': ('    return extent > 0 ? (u32)extent : RSX_MAX_VERTEX_CONSTANTS;\n',
-                               '    return (u32)extent;\n'),
 }
 
-HELPERS = ('static u32 vp_hlsl_const_extent(const char* hlsl)', 'static int vp_const_extent_on(void)',
-           'static u32 vp_const_extent(int vs_idx)')
 
-
-def function(source, signature):
-    start = source.index(signature)
-    return source[start:source.index('\n}\n', start) + 3]
-
-
-def expand(source, record_cb, helpers=''):
+def expand(source, record_cb):
     start = source.index('typedef struct {')
     end = source.index('} D3D12DrawRecord;', start) + len('} D3D12DrawRecord;')
-    return (TEMPLATE.read_text().replace('@RECORD@', source[start:end])
-            .replace('@EXTENT@', helpers).replace('@RECORD_CB@', record_cb))
-
-
-SLOT_WRITE = 'static void vp_record_slot_write(u32 slot, int vs_idx, D3D12DrawRecord* dr)'
+    return (TEMPLATE.read_text().replace('@RECORD@', source[start:end]).replace('@RECORD_CB@', record_cb))
 
 
 def record_cb_of(source):
-    """vp_record_cb with the slot write it calls. The slot bytes are in
-    vp_record_slot_write (pull request 535 group F); the wrapper records the
-    samplers and the native depth clear around it. A revision before the
-    split has one function."""
     start = source.index('static void vp_record_cb(u32 slot, int vs_idx, D3D12DrawRecord* dr)')
-    text = source[start:source.index('\n}\n', start) + 3]
-    if SLOT_WRITE in source:
-        start = source.index(SLOT_WRITE)
-        text = source[start:source.index('\n}\n', start) + 3] + '\n' + text
-    return text
-
-
-def helpers_of(source):
-    return ''.join(function(source, signature) for signature in HELPERS)
+    return source[start:source.index('\n}\n', start) + 3]
 
 
 def build(out, cc, env, name, text):
@@ -125,33 +86,23 @@ def main():
     current = BACKEND.read_text()
     assert current.count('#define VP_CB_STRIDE      8448') == 1, 'the fixture stride is the backend stride'
     record_cb = record_cb_of(current)
-    helpers = helpers_of(current)
     assert record_cb.count('memcpy(dst, st->vertex_constants, (size_t)n * 16u);') == 1
     with tempfile.TemporaryDirectory(prefix='record-cb-extent-') as directory:
         out = Path(directory)
-        build(out, args.cc, env, 'current', expand(current, record_cb, helpers))
+        build(out, args.cc, env, 'current', expand(current, record_cb))
         exe = out / ('current' + ('.exe' if os.name == 'nt' else ''))
         digests = {}
-        totals = {}
-        for mode in MODES + PROGRAM_MODES:
+        for mode in MODES:
             result = run(out, exe, mode)
             if result.returncode or 'PASS vp_record_cb slot bytes' not in result.stdout:
                 raise RuntimeError('mode ' + mode + ': ' + result.stdout + result.stderr)
             digests[mode] = [line for line in result.stdout.splitlines() if line.startswith('REC ')]
-            totals[mode] = [line for line in result.stdout.splitlines() if line.startswith('TOTAL')][0]
-            print('current mode=' + mode + ' ' + totals[mode])
+            print('current mode=' + mode + ' ' + [line for line in result.stdout.splitlines() if line.startswith('TOTAL')][0])
         print('PASS vp_record_cb: slot and record bytes equal the whole-bank reference in three switch modes')
-        for mode in PROGRAM_MODES:
-            plain = str(int(mode) - len(MODES))
-            copied = [int(totals[m].rsplit('copied=', 1)[1]) for m in (mode, plain)]
-            if copied[0] == 0 or copied[0] >= copied[1]:
-                raise RuntimeError('the program extent copies nothing or not less than mode ' + plain)
-        print('PASS RSX_VP_CONST_EXTENT: the copy is the extent of the program, read registers equal the state, '
-              'other registers keep their bytes, in three switch modes')
         # The rule before the change (whole bank on every record), from the
         # current text: same bytes, so the same digests.
         before, after = MUTANTS['full-copy']
-        build(out, args.cc, env, 'whole-bank', expand(current, record_cb.replace(before, after), helpers))
+        build(out, args.cc, env, 'whole-bank', expand(current, record_cb.replace(before, after)))
         exe = out / ('whole-bank' + ('.exe' if os.name == 'nt' else ''))
         for mode in MODES:
             result = run(out, exe, mode)
@@ -178,16 +129,11 @@ def main():
                     raise RuntimeError('slot or record bytes differ from ' + args.baseline + ' in mode ' + mode)
             print('PASS slot and record digests equal the vp_record_cb of ' + args.baseline + ' (' + str(len(digests['0'])) + ' records x 3 modes)')
         for name, (before, after) in MUTANTS.items():
-            text, helper_text = record_cb, helpers
-            assert record_cb.count(before) + helpers.count(before) == 1, name
-            if helpers.count(before) == 1:
-                helper_text = helpers.replace(before, after)
-            else:
-                text = record_cb.replace(before, after)
-            build(out, args.cc, env, name, expand(current, text, helper_text))
+            assert record_cb.count(before) == 1, name
+            build(out, args.cc, env, name, expand(current, record_cb.replace(before, after)))
             exe = out / (name + ('.exe' if os.name == 'nt' else ''))
             rejected = []
-            for mode in MODES + PROGRAM_MODES:
+            for mode in MODES:
                 result = run(out, exe, mode)
                 if result.returncode and 'FAIL' in result.stderr:
                     rejected.append(mode + ': ' + result.stderr.strip())
