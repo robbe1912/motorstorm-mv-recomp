@@ -914,6 +914,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `RSX_VC_CACHE_MB` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  | `docs/OPERATIONS.md` |
 | `RSX_VC_CACHE_STATS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  | `docs/OPERATIONS.md` |
 | `RSX_VC_CACHE_VERIFY` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  | `docs/OPERATIONS.md` |
+| `RSX_VC_MOVE_KB` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  | `docs/OPERATIONS.md` |
 | `RSX_VERTEX_DIAG_DIR` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c |  |  |
 | `RSX_VERTEX_MODE` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c |  |  |
 | `RSX_VERTEX_PATH` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c |  |  |
