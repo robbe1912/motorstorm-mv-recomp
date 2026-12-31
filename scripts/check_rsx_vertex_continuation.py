@@ -89,21 +89,33 @@ def unit(backend, baseline=None):
 
 # Broken versions of deform_brush_get: the name, the text, the changed text, and the line of the brush cases that it has to fail with.
 BRUSH_MUTANTS = [
-    ('guest bytes never compared', 'if (b->key != key || b->frame != frame) {', 'if (b->key != key) {',
+    ('guest bytes never compared', 'if (!held || b->frame != frame) {', 'if (!held) {',
      'the second track is stamped with the brush of the first'),
-    ('compared at each use', 'if (b->key != key || b->frame != frame) {', 'if (1) {',
+    ('the result of the comparison is not used', 'b->raw_bytes != raw_bytes || memcmp(b->raw, guest, raw_bytes)',
+     'b->raw_bytes != raw_bytes', 'the second track is stamped with the brush of the first'),
+    ('compared at each use', 'if (!held || b->frame != frame) {', 'if (1) {',
      'not one comparison in each later frame'),
-    ('frame not noted after the comparison', '            b->frame = frame;\n            return b;\n',
-     '            return b;\n', 'not one comparison in each later frame'),
+    ('frame not noted after the comparison', '        b->frame = frame;\n', '',
+     'not one comparison in each later frame'),
     ('the frame count is the note', 'const u64 key = deform_brush_key(t), frame = s_deform_batch;',
      'const u64 key = deform_brush_key(t), frame = s_d3d.frame_count;',
      'the first use in the next batch does not compare when the frame count repeats'),
-    ('decoded in each frame', 'if (b->key == key && memcmp(b->raw, guest, raw_bytes) == 0) {', 'if (0) {',
+    ('decoded in each frame', 'if (!held || b->raw_bytes != raw_bytes || memcmp(b->raw, guest, raw_bytes)) {', 'if (1) {',
      'the same bytes are decoded again'),
     ('comparison without the row pitch', 'memcmp(b->raw, guest, raw_bytes)', 'memcmp(b->raw, guest, texels)',
      'the last row of a brush with a pitch is not compared'),
+    ('the last byte is not compared', 'memcmp(b->raw, guest, raw_bytes)', 'memcmp(b->raw, guest, raw_bytes - 1u)',
+     'bytes that arrive late are missed'),
     ('last row read to its full pitch', '(size_t)layout.row_bytes * (height - 1u) + width;', '(size_t)layout.row_bytes * height;',
      'the bytes behind the last texel count'),
+    ('only the first slot is searched', 'if (at->bytes && at->key == key) {', 'if (i == 0 && at->bytes && at->key == key) {',
+     'the same bytes are decoded again'),
+    ('the brush used last goes', 'if (at->used < b->used) b = at;', 'if (at->used > b->used) b = at;',
+     'a held brush is decoded again'),
+    ('the use is never noted', '    b->used = ++s_deform_brush_draws;\n', '',
+     'a held brush is decoded again'),
+    ('the use is noted only at a new brush', 'b->used = ++s_deform_brush_draws;', 'if (!held) b->used = ++s_deform_brush_draws;',
+     'a brush in use lost its slot'),
 ]
 
 

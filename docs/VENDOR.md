@@ -860,6 +860,22 @@ no copy of the surface and no wait for a recorded draw. The GPU keeps the
 paint draws. The native depth query of the game takes its four bytes
 through `rsx_deform_sample` in `libs/video/rsx_deform_surface.h`.
 
+The painter keeps the decoded brushes of the last eight textures
+(`RSX_DEFORM_BRUSHES=<1..8>` sets the number; 1 is the old single
+brush). The cars of one frame paint with several brushes in turn, so a
+single brush is decoded again for nearly each draw. The first use of a
+brush in a batch compares the guest bytes with those it was decoded from.
+`scripts/check_rsx_vertex_continuation.py` covers it: all eight brushes keep
+their bytes, one more takes the slot unused the longest, and 13 broken
+versions fail, each with the line that names its fault. The fork
+`robbe1912/ps3recomp` carries the file with this change on branch
+`review/ready93-lead`: commit `d458af2aef75517c741b8325e634119a8e4c3715`
+holds `libs/video/rsx_deform_surface.inc` with the blob id
+`c8a81c40cf8d884d289d268c7159a9df49a2495a`, equal to the game file on this
+branch. In a clone of the fork,
+`git log --all --find-object=c8a81c40cf8d884d289d268c7159a9df49a2495a` finds
+the commit.
+
 The deformation level 0 sits at a different offset on each track:
 `00A80500` on the first festival race, `00A7AF80` on Coyote Rage (ticket
 #02, "Judgement Day"). A fixed list leaves the buffer off on the other
