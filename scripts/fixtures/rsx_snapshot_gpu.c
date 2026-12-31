@@ -48,7 +48,7 @@ typedef struct {
   u32 surface_format, surface_clip_x, surface_clip_y, surface_clip_w, surface_clip_h;
 } rsx_state;
 typedef struct {
-  u32 cpu_address[4], cpu_pitch[4], rt_fmt, rt_h;
+  u32 cpu_address[4], cpu_pitch[4], rt_fmt, rt_w, rt_h;
   u32 rt_off, rt_mrt[3];
 } D3D12DrawRecord;
 static rsx_state state;
@@ -171,6 +171,7 @@ static void make_target(void) {
   draw.cpu_address[0] = target_address;
   draw.cpu_pitch[0] = pitch;
   draw.rt_fmt = 9;
+  draw.rt_w = width;
   draw.rt_h = height;
   cpu_surface_bind(0, &draw, 0);
 }

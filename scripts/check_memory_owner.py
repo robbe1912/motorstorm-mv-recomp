@@ -76,7 +76,7 @@ BROKEN = {
         SURFACE, '    if(s_cpu_surface_deform.given)s_cpu_surface_deform.given(address,bytes);\n', '',
         'read', DEFAULT, 'the CPU buffer of the old map is left'),
     'the copies of the shadow mode keep the size of the old map': (
-        DEFORM, 'int resized = s->width && (', 'int resized = sequence && (',
+        DEFORM, 'int resized = s->width && (', 'int resized = live && (',
         'copies', DEFAULT, 'the next map has the copies of the old one'),
     'a report without a look at the recorded draws': (
         SURFACE, 'int wanted=(listed&1) || cpu_surface_pending_overlaps(address,bytes) || '

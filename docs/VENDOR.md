@@ -863,14 +863,53 @@ through `rsx_deform_sample` in `libs/video/rsx_deform_surface.h`.
 The deformation level 0 sits at a different offset on each track:
 `00A80500` on the first festival race, `00A7AF80` on Coyote Rage (ticket
 #02, "Judgement Day"). A fixed list leaves the buffer off on the other
-tracks, and the depth queries wait for GPU copies again. The word `auto`
-in `RSX_DEFORM_TARGETS` (alone, or next to offsets: `00A80500,auto`)
-lists the target of the loaded track. When a draw sets up its colour
-target, the backend lists the offset of the one target with the B8 layout,
-pitch 4096 and a 4096 x 4096 clip, before its first clear or paint. It
-prints `[DEFORM] auto: target <n> at offset <offset>`. The list holds
-`RSX_DEFORM_TARGETS_MAX` (4) offsets; a full list keeps them and prints
-one line. Without `auto` the list is as before.
+tracks, and the depth queries wait for GPU copies again. Mudpool has three
+targets: `00CAA180` with 2048 x 2048 and `00AA1580` and `014B4900` with
+1024 x 1024 texels. The word `auto` in `RSX_DEFORM_TARGETS` (alone, or next
+to offsets: `00A80500,auto`) lists the targets of the loaded track. When a
+draw sets up its colour target, the backend lists the offset of a square B8
+target of 1024, 2048 or 4096 texels whose pitch is its width, before its
+first clear or paint. Level 1 of a target has the pitch of level 0 and is
+not listed. It prints
+`[DEFORM] auto: target <n> at offset <offset>, <width>x<height>`. The list
+holds `RSX_DEFORM_TARGETS_MAX` (8) offsets. A full list gives the place of
+the target without a paint for the longest time; the offsets of the text
+stay. Paints and listings are counted for this: the frame count of the
+backend goes back to 0 each second. Without `auto` the list has the offsets
+of the text only. The eight places and the rules below, which end a record,
+apply to them as well.
+
+A new track places its targets over those of the track before: `00AA1580`
+is inside of the 16 MiB of `00A80500`. When a target gets its record, each
+record that shares bytes with it holds no surface any more, and
+`[DEFORM] target <offset> replaces <offset>` tells it. The first wheel of
+the next race can paint 30 seconds after the start. A draw or clear of
+another target over the level 0 ends a record earlier: the log has
+`[DEFORM] target <offset> ends: another target at <address>`. Only an output
+that the draw writes counts, not one that the state still has from an earlier
+pass. A target at the address of the map with another format, pitch or size
+is another target too: the buffer does not have its draw, so a read has to
+wait for it.
+
+The GPU surface of a map has nothing to land when its record ends: a write
+that the CPU buffer painted is in guest memory since it was recorded, so it
+never counts as pending. Without this rule the first queued read or store
+after a track change copied the whole old map over the memory that the next
+track uses by then: vertex data, the new map and command lists.
+
+A draw that the painter cannot paint is on the GPU surface only: a primitive
+that is not triangles, no array for attribute 0 or 3, or a brush that it
+cannot decode. The record ends there
+(`[DEFORM] target <offset> ends: the GPU has a draw that the buffer does not
+have`), a read waits for the draw as for one of any other target, and the
+surface counts as pending. The buffer starts again with the next clear of the
+map, which writes every byte. In a merged draw one such packet is enough.
+
+Each change of a record takes its number from one counter of all records. A
+reader compares the number before and after its loads. With a count for each
+record, a new map could get the number of the old one, and a read that began
+before the change mixed the pointer of the old map with the bounds of the
+new one.
 
 A texel that two triangles of one draw cover gets the last paint of the
 draw on its byte before the draw. The backend binds the OffRT of the
@@ -915,9 +954,11 @@ value minus `t_ms` of the first row of that file. The wheel lines start
 with the first compare that found painted texels.
 
 Checks: `python scripts/check_deform_cpu_buffer.py` passes. It compiles
-the production switch code and the read block of the query, rejects 15
-runtime mutants, 7 query mutants and 9 wiring mutants, and compiles the
-vendor backend syntax-only. In the fork,
+the production switch code and the read block of the query, rejects 78
+runtime mutants, 7 query mutants and 16 wiring mutants, and compiles the
+vendor backend syntax-only on Windows. `python
+scripts/check_rsx_vertex_continuation.py` runs the production painter with
+the draws of the backend and rejects 12 mutants of its rules. In the fork,
 `python tests/check_rsx_deform_surface.py` compiles the production
 painter, mip row, sampler, shadow comparison and dump, and rejects 41
 mutants. `python scripts/check_deformation_query.py` passes with the new
@@ -1028,6 +1069,14 @@ with terminate, so a ride log holds the lines of the reads and no line of the
 process end. The count stays 0 when the deform mode is off (the default).
 Fork commit `961f7769` on `review/deform-604`, a local continuation of
 `fork/review/deform-604` at `afe00713`, not pushed.
+
+The fork carries the vendor files of game head `7482a518` on
+`robbe1912/ps3recomp`, branch `review/deform-608-lead`, commit
+`deb041d0fa6d854cbe77a33db2a5f3c3ed8da4f3`: `libs/video/rsx_cpu_surface.inc`,
+`libs/video/rsx_d3d12_backend.c` and `libs/video/rsx_deform_surface.inc`,
+each with the blob id of the game file. The fixes of review 103 in
+`rsx_cpu_surface.inc` and `rsx_deform_surface.inc` came after it and are not
+on the fork yet.
 
 ## SPURS wait priority (#327)
 

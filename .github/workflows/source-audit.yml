@@ -181,6 +181,8 @@ jobs:
           python scripts/check_deformation_depth_observer.py
           python scripts/check_deformation_query.py
           python scripts/check_deformation_projection.py
+      - name: CPU buffer of the deformation maps, its records and their readers
+        run: python scripts/check_deform_cpu_buffer.py
       - name: CPU surface target-fence ownership
         run: python scripts/check_rsx_surface_fence.py
       - name: Coherent snapshot transport and renderer admission
@@ -797,6 +799,8 @@ jobs:
           python scripts/check_deformation_depth_observer.py
           python scripts/check_deformation_query.py
           python scripts/check_deformation_projection.py
+      - name: CPU buffer of the deformation maps, its records and their readers
+        run: python scripts/check_deform_cpu_buffer.py
       - name: CPU surface target-fence ownership
         run: python scripts/check_rsx_surface_fence.py
       - name: Coherent snapshot transport and renderer admission

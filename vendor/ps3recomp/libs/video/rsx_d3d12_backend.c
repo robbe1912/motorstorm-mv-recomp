@@ -253,6 +253,8 @@ typedef struct {
     float clear_z;
     u8    clear_s;
     u32 cpu_address[4],cpu_pitch[4];
+    u8 cpu_painted;     /* 1: the CPU buffer of a deformation target has this write in
+                         * guest memory since it was recorded (rsx_deform_surface.inc) */
     u32 sampler_id;     /* equal ids other than 0: equal sampler[] bytes (guest_sampler_record) */
 } D3D12DrawRecord;
 
@@ -8874,7 +8876,7 @@ static void render_frame(void)
                 }
                 if (dr->is_clear) {
                     s_draw_cmds |= PHASE_DRAW_CMD_CLEAR;
-                    cpu_surface_written(cur_rt,cur_m);
+                    cpu_surface_written(cur_rt,cur_m);if(dr->cpu_painted)cpu_surface_painted(cur_rt);
                     D3D12_CPU_DESCRIPTOR_HANDLE rh =
                         (cur_rt >= 0) ? off_rt_rtv(cur_rt) : rtv_handle;
                     /* RT_CLEARDBG=1: clear offscreen targets to magenta rather
@@ -9186,7 +9188,7 @@ static void render_frame(void)
                 phase_draw_sign(dr);
                 phase_gpu_draw(is_small, 0);
                 phase_draw_row(dr, d, row_flags, s_rt_barriers - row_barriers);
-                cpu_surface_written(cur_rt,cur_m);
+                cpu_surface_written(cur_rt,cur_m);if(dr->cpu_painted)cpu_surface_painted(cur_rt);
                 native_depth_begin(dr, next_pso);
                 {   /* A record served by the vertex cache lives in an arena. */
                     D3D12_GPU_VIRTUAL_ADDRESS want_loc = vp_ring_loc; UINT want_size = vp_ring_size;

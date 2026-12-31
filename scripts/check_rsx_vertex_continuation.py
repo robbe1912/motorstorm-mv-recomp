@@ -107,6 +107,35 @@ BRUSH_MUTANTS = [
 ]
 
 
+# Broken versions of the painter's rules: the name, the text, the changed text, and the line of the cases that it has to fail with.
+SKIPPED, AGE = 'FAIL painter: ', 'a later paint does not make a place younger'
+PAINTER_MUTANTS = [
+    *((f'a skipped draw counts as painted ({what})', f'{line}\n        return 0;', f'{line}\n        return 1;',
+       SKIPPED + 'a draw that is not painted counts as painted') for what, line in [
+           ('no triangles', 'deform_skip(s, 0, "the primitive type is not triangles");'),
+           ('no array', 'deform_skip(s, 1, "attr 0 or attr 3 has no array");'),
+           ('no brush', 'deform_skip(s, 2, "tex[1] is not a texture the painter can decode");')]),
+    ('the painter reports nothing', '    return painted;\n', '    return 1;\n',
+     SKIPPED + 'a draw that is not painted counts as painted'),
+    ('the record goes on', '        deform_record_empty(s);\n        s->behind = 1;\n', '        s->behind = 1;\n',
+     SKIPPED + 'the record goes on without the draw'),
+    ('the next draw is painted', 'if (!s || (s->behind && !dr->is_clear)) return 0;', 'if (!s) return 0;',
+     SKIPPED + 'a paint covers bytes that guest memory does not have'),
+    ('a clear is not painted either', 'if (!s || (s->behind && !dr->is_clear)) return 0;', 'if (!s || s->behind) return 0;',
+     SKIPPED + 'a clear does not start the record again'),
+    ('no draw after the clear', '    int painted = 1;\n    s->behind = 0;\n', '    int painted = 1;\n',
+     SKIPPED + 'no paint after the clear'),
+    ('no read waits', '        cpu_surface_pending_add(dr->cpu_address[0], dr->cpu_pitch[0], dr->rt_h);   /* a read waits for this draw */\n', '',
+     SKIPPED + 'no read waits for the draw'),
+    ('the shadow mode follows the rule', '    if (s_deform.shadow) return 0;\n', '',
+     SKIPPED + 'the shadow mode marks a draw as painted'),
+    ('the frame count is the age', '    s->used = ++s_deform_uses;\n', '    s->used = s_d3d.frame_count;\n', SKIPPED + AGE),
+    ('a record keeps the paint of its slot', 'dr->cpu_painted = s_deform.buffer && deform_paint(dr, first, count, indexed, primitive, prior_vertices);',
+     'if (s_deform.buffer && deform_paint(dr, first, count, indexed, primitive, prior_vertices)) dr->cpu_painted = 1;',
+     SKIPPED + 'a draw that is not painted counts as painted'),
+]
+
+
 def deform_unit(backend, deform):
     record_start = backend.index('typedef struct {\n    u32 vb_byte_offset;')
     record_end = backend.index('} D3D12DrawRecord;', record_start) + len('} D3D12DrawRecord;')
@@ -252,17 +281,18 @@ def main():
         print('FAIL deform-continuation', deform_row['stdout'], deform_row['stderr'])
     else:
         print(deform_row['stdout'].strip())
-    report['brush_mutants'] = []
-    for index, (name, old, new, reason) in enumerate(BRUSH_MUTANTS):
-        if deform_src.count(old) != 1:
-            raise SystemExit(f'broken brush version "{name}": its text is not in the source once')
-        mutant = build(f'deform-brush-mutant-{index}', deform_unit(backend, deform_src.replace(old, new)),
-                       extra_sources=(VIDEO / 'rsx_texture_layout.c',))
-        row = run(mutant, [])
-        report['brush_mutants'].append({'name': name, 'reason': reason, **row})
-        if not row['returncode'] or f'FAIL brush: {reason}\n' not in row['stderr']:
-            raise SystemExit(f'broken brush version "{name}" does not fail with: {reason}')
-    print(f'PASS: {len(BRUSH_MUTANTS)} broken brush versions rejected, each with the line that names its fault')
+    for kind, mutants, prefix in [('brush', BRUSH_MUTANTS, 'FAIL brush: '), ('painter', PAINTER_MUTANTS, '')]:
+        rows = report[f'{kind}_mutants'] = []
+        for index, (name, old, new, reason) in enumerate(mutants):
+            if deform_src.count(old) != 1:
+                raise SystemExit(f'broken {kind} version "{name}": its text is not in the source once')
+            mutant = build(f'deform-{kind}-mutant-{index}', deform_unit(backend, deform_src.replace(old, new)),
+                           extra_sources=(VIDEO / 'rsx_texture_layout.c',))
+            row = run(mutant, [])
+            rows.append({'name': name, 'reason': reason, **row})
+            if not row['returncode'] or f'{prefix}{reason}\n' not in row['stderr']:
+                raise SystemExit(f'broken {kind} version "{name}" does not fail with: {reason}; {row["stderr"][-300:]}')
+        print(f'PASS: {len(mutants)} broken {kind} versions rejected, each with the line that names its fault')
     if args.baseline:
         baseline = args.baseline.read_text(encoding='utf-8').replace('\r\n', '\n')
         report['baseline_sha256'] = hashlib.sha256(args.baseline.read_bytes()).hexdigest()

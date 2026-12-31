@@ -103,6 +103,15 @@ static void cpu_surface_capture(D3D12DrawRecord* dr)
     dr->cpu_address[0] = s_test_rt_addr;
     dr->cpu_pitch[0] = s_test_rt_pitch;
 }
+/* The targets that a read waits for, as the painter adds them. */
+static u32 s_pending_adds, s_pending_words[3];
+static void cpu_surface_pending_add(u32 address, u32 pitch, u32 height)
+{
+    s_pending_adds++;
+    s_pending_words[0] = address;
+    s_pending_words[1] = pitch;
+    s_pending_words[2] = height;
+}
 static int deform_capture_open(int which) { (void)which; return 0; }
 static void deform_capture_record(int which, const D3D12DrawRecord* dr, const rsx_state* st,
                                   u32 first, u32 count, int indexed)
@@ -285,6 +294,7 @@ static void reset_env(int use_vc, u32 rt_off)
     s_deform.buffer = 1;
     s_deform.op = 0; /* fp16 */
     s_deform.log_frames = 100000;
+    s_pending_adds = 0;
 
     /* Initialize target surface level 0 (32x32) and level 1 row 0 (16 bytes) to 0x80. */
     memset(guest + cellGcmResolveLocated(1, DEFORM_RT_OFF), 0x80,
@@ -528,9 +538,98 @@ static int brush_cases(void)
     return 0;
 }
 
+#define SKIP_CHECK(ok, text) \
+    do { if (!(ok)) { fprintf(stderr, "FAIL painter: %s\n", text); return 1; } } while (0)
+
+/* One packet of a draw, or a clear, of the target, as the record sites of the backend make it. */
+static int paint_packet(D3D12DrawRecord* dr, u32 primitive, u32 first, u32 count, u32 prior_vertices)
+{
+    dr->rt_off = s_test_rt_off;
+    dr->rt_w = s_test_rt_w;
+    dr->rt_h = s_test_rt_h;
+    dr->rt_fmt = state.surface_format;
+    cpu_surface_capture(dr);
+    dr->vertex_count = prior_vertices + count;
+    rsx_deform_capture(dr, first, count, 0, primitive, prior_vertices);
+    return dr->cpu_painted;
+}
+
+/* A draw that the painter cannot paint is on the GPU surface only. */
+static int skip_cases(void)
+{
+    enum { BYTES = DEFORM_TEST_PITCH * DEFORM_TEST_H, QUADS = 8 };
+    RsxDeformSurface* s = &s_deform_surface[0];
+    const u8* image = guest + cellGcmResolveLocated(1, DEFORM_RT_OFF);
+    u8 kept[BYTES];
+    for (int reason = 0; reason < 3; reason++) {
+        for (int merged = 0; merged < 3; merged++) {
+            D3D12DrawRecord dr, clear;
+            memset(&dr, 0, sizeof dr);
+            memset(&clear, 0, sizeof clear);
+            clear.is_clear = 1;
+            clear.cc[2] = 0.5f;
+            reset_env(0, DEFORM_RT_OFF);
+            load_mesh_array(k_mesh, 12u);
+            /* merged 0: a draw after a painted one; 1: the second packet of a draw; 2: the first of two packets. */
+            u32 prior = 0;
+            if (merged < 2) SKIP_CHECK(paint_packet(&dr, RSX_PRIMITIVE_TRIANGLES, 0, 3, 0) == 1, "a painted draw has no mark");
+            if (merged == 1) prior = 3;
+            SKIP_CHECK(merged == 2 || (atomic_load(&s->sequence) && !s_pending_adds), "a painted draw ends the record");
+            if (reason == 1) state.vertex_attribs[3].enabled = 0;
+            if (reason == 2) state.textures[1].format = (0xA5u << 8) | 1u;     /* A8R8G8B8 */
+            SKIP_CHECK(paint_packet(&dr, reason ? RSX_PRIMITIVE_TRIANGLES : QUADS, 3, 3, prior) == 0,
+                       "a draw that is not painted counts as painted");
+            SKIP_CHECK(atomic_load(&s->sequence) == 0, "the record goes on without the draw");
+            SKIP_CHECK(s_pending_adds == 1 && s_pending_words[0] == s_test_rt_addr && s_pending_words[1] == DEFORM_TEST_PITCH
+                       && s_pending_words[2] == DEFORM_TEST_H, "no read waits for the draw");
+            state.vertex_attribs[3].enabled = 1;
+            state.textures[1].format = (0xA1u << 8) | 1u;
+            memcpy(kept, image, sizeof kept);
+            SKIP_CHECK(paint_packet(&dr, RSX_PRIMITIVE_TRIANGLES, 6, 6, merged ? prior + 3 : 0) == 0
+                       && atomic_load(&s->sequence) == 0 && memcmp(kept, image, sizeof kept) == 0,
+                       "a paint covers bytes that guest memory does not have");
+            SKIP_CHECK(paint_packet(&clear, 0, 0, 0, 0) == 1 && atomic_load(&s->sequence) != 0
+                       && image[0] == 128 && image[BYTES - 1] == 128, "a clear does not start the record again");
+            SKIP_CHECK(paint_packet(&dr, RSX_PRIMITIVE_TRIANGLES, 0, 12, 0) == 1 && image[DEFORM_TEST_PITCH] != 128,
+                       "no paint after the clear");
+            SKIP_CHECK(s_pending_adds == 1, "a read waits for a painted draw");
+        }
+    }
+    /* The shadow mode compares its copies with the GPU: a skipped draw is a difference there, no end. */
+    reset_env(0, DEFORM_RT_OFF);
+    s_deform.shadow = 1;
+    load_mesh_array(k_mesh, 12u);
+    {
+        D3D12DrawRecord dr;
+        memset(&dr, 0, sizeof dr);
+        SKIP_CHECK(paint_packet(&dr, RSX_PRIMITIVE_TRIANGLES, 0, 3, 0) == 0, "the shadow mode marks a draw as painted");
+        SKIP_CHECK(paint_packet(&dr, QUADS, 3, 3, 0) == 0 && atomic_load(&s->sequence) != 0 && !s_pending_adds,
+                   "a skipped draw ends a record of the shadow mode");
+    }
+    /* The age of a place follows the paints. d3d12_present sets the frame count to 0 about once a second. */
+    reset_env(0, DEFORM_RT_OFF);
+    load_mesh_array(k_mesh, 12u);
+    s_deform.offsets[1] = DEFORM_RT_OFF + 0x10000u;
+    s_deform.n_offsets = 2;
+    {
+        D3D12DrawRecord dr;
+        memset(&dr, 0, sizeof dr);
+        s_d3d.frame_count = 59;
+        (void)paint_packet(&dr, RSX_PRIMITIVE_TRIANGLES, 0, 12, 0);
+        s_d3d.frame_count = 0;
+        s_test_rt_off += 0x10000u;
+        s_test_rt_addr += 0x10000u;
+        (void)paint_packet(&dr, RSX_PRIMITIVE_TRIANGLES, 0, 12, 0);
+        SKIP_CHECK(s_deform_surface[1].used > s_deform_surface[0].used, "a later paint does not make a place younger");
+    }
+    printf("PASS: a draw that is not painted ends the record until the next clear, and a read waits for it\n");
+    return 0;
+}
+
 int main(void)
 {
     if (brush_cases() != 0) return 1;
+    if (skip_cases() != 0) return 1;
     init_brush();
 
     /* 1. Compute unsplit reference for k_mesh (12 vertices, 4 overlapping triangles). */
@@ -597,6 +696,67 @@ int main(void)
         if (verify_split(modes[m], "nan_tail_2_2_1_7", nan_split, 4u,
                          nan_mesh, 12u, nan_l0, nan_mip) != 0)
             return 1;
+        cases++;
+    }
+
+    /* 3. An empty record that is painted again with its last binding takes the
+     * long path: the live record under its range is empty again after the
+     * paint. With the short path the record comes back and both stay live
+     * over the same bytes. */
+    reset_env(0, DEFORM_RT_OFF);
+    load_mesh_array(k_mesh, 12u);
+    d3d12_draw_arrays(NULL, RSX_PRIMITIVE_TRIANGLES, 0u, 12u);
+    {
+        const u32 base = s_test_rt_addr;
+        RsxDeformSurface* outer = &s_deform_surface[0];
+        RsxDeformSurface* inner = &s_deform_surface[1];
+        s_deform.offsets[1] = DEFORM_RT_OFF + 0x10000u;
+        s_deform.n_offsets = 2;
+        *inner = *outer;
+        inner->offset = s_deform.offsets[1];
+        inner->guest_address = base + DEFORM_TEST_PITCH;
+        inner->mip_address = inner->guest_address + DEFORM_TEST_PITCH * DEFORM_TEST_H;
+        atomic_store(&inner->sequence, 2);
+        const u64 old_seq = atomic_load(&outer->sequence);
+        deform_record_empty(outer);
+        if (atomic_load(&outer->sequence) != 0 || outer->guest_address != base) {
+            fprintf(stderr, "FAIL empty record: sequence=%llu address=%08X\n",
+                    (unsigned long long)atomic_load(&outer->sequence), outer->guest_address);
+            return 1;
+        }
+        d3d12_draw_arrays(NULL, RSX_PRIMITIVE_TRIANGLES, 0u, 12u);
+        const u64 outer_seq = atomic_load(&outer->sequence), inner_seq = atomic_load(&inner->sequence);
+        if ((outer_seq & 1u) != 0 || outer_seq <= old_seq || inner_seq != 0) {
+            fprintf(stderr, "FAIL empty record painted again: outer=%llu inner=%llu (want even and above %llu, 0)\n",
+                    (unsigned long long)outer_seq, (unsigned long long)inner_seq, (unsigned long long)old_seq);
+            return 1;
+        }
+        cases++;
+    }
+
+    /* 4. The record of a paint says that guest memory has the write. A record
+     * of another target does not, also in a slot that held a paint before.
+     * Neither does the shadow mode, which paints private copies. */
+    s_deform_surface[1].draw = NULL;   /* the copy of case 3 names the table of record 0 */
+    for (int shadow = 0; shadow < 2; shadow++) {
+        reset_env(0, DEFORM_RT_OFF);
+        s_deform.shadow = shadow;
+        load_mesh_array(k_mesh, 12u);
+        d3d12_draw_arrays(NULL, RSX_PRIMITIVE_TRIANGLES, 0u, 12u);
+        const int painted = s_d3d.draw_count == 1u && s_d3d.draws[0].cpu_painted;
+        s_d3d.draws[0].cpu_painted = 1;
+        s_d3d.draw_count = 0;          /* the next batch takes the same slot */
+        s_d3d.vp_vb_offset = 0;
+        s_d3d.merge_prev_draw = 0;
+        s_test_rt_off += 0x20000u;
+        s_test_rt_addr += 0x20000u;
+        state.begin_epoch = 2u;
+        d3d12_draw_arrays(NULL, RSX_PRIMITIVE_TRIANGLES, 0u, 12u);
+        const int other = s_d3d.draw_count != 1u || s_d3d.draws[0].cpu_painted;
+        if (painted != !shadow || other) {
+            fprintf(stderr, "FAIL mark of a paint: shadow=%d painted=%d other=%d\n", shadow, painted, other);
+            return 1;
+        }
         cases++;
     }
 

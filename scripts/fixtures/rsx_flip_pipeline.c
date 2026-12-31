@@ -62,7 +62,7 @@ static struct {
 /* The record of one draw, as far as the unit reads it. */
 typedef struct {
   u32 cpu_address[4], cpu_pitch[4];
-  u32 rt_off, rt_mrt[3], rt_h;
+  u32 rt_off, rt_mrt[3], rt_w, rt_h;
   unsigned rt_fmt;
 } D3D12DrawRecord;
 #define CELL_GCM_CONTEXT_DMA_MEMORY_FRAME_BUFFER 0
