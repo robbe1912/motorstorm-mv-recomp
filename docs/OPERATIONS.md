@@ -1878,12 +1878,19 @@ needs a copy still waits. Measured in a race: no gain (#326).
 `--cpu-surface-snapshot-fast 0|1` (default `0`) serves a snapshot request on
 its calling thread when no recorded draw targets a range and each range lies
 in one current surface that holds it fully, or in no surface. The client
-repeats the check after the read. Other requests take the FIFO boundary
-path. With `--cpu-surface-snapshot-fast 1`, the fast path prints the
-`[CPUSURFACE_SNAPSHOT_FAST]` served and queued counts after each 4,096
-requests it serves. This does not require `--profile-cpu-surfaces`.
-Measured in a race: it serves 95 percent of the requests and does not
-cut the frame time (#326). Game-free coverage:
+repeats the check after the read. When the renderer changed a surface that
+holds the range in the meantime, or moved any surface to another range, the
+client tries again, up to 16 attempts in total. Changes of other surfaces do not disturb
+a read. Other requests take the FIFO boundary path.
+With `--cpu-surface-snapshot-fast 1`, `[CPUSURFACE_SNAPSHOT_FAST]` reports
+`served`, `queued` and `retried`. The `retried` count includes each request
+that the fast path served after more than one attempt. It excludes queued
+requests. The line appears on the first served request, on the first success
+after a retry and every 256 served requests. This needs no `--profile-cpu-surfaces`.
+In one race the fast path served 95 percent of the requests without a drop
+in frame time (#326). Frames that wait at the boundary take longer. See
+"Fewer waits when the wheels read the mud map" in `docs/VENDOR.md`.
+Game-free coverage:
 [check_cpu_surface_snapshot_fast.py](../scripts/check_cpu_surface_snapshot_fast.py).
 
 `--cpu-surface-stale OFFSETS` (comma-separated hex offsets, at most 4,

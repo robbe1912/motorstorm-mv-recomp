@@ -95,7 +95,7 @@ def wiring(backend, cpu, deform, header, query):
         "cpu_surface_read": "if(s_cpu_surface_deform.serve&&s_cpu_surface_deform.serve(address,bytes))return;",
         "cpu_surface_pending_add": "if(s_cpu_surface_deform.serve&&s_cpu_surface_deform.serve(address,(u32)((u64)pitch*height)))return;",
         "cpu_surface_view_update": OWNED, "cpu_surface_copy": OWNED, "cpu_surface_snapshot": OWNED,
-        "cpu_surface_snapshot_clear": "if(s_cpu_surface_deform.sequence)sequences+=s_cpu_surface_deform.sequence();",
+        "cpu_surface_snapshot_clear": "for(u32 j=0;j<count;j++)if(!s_cpu_surface_deform.sequence(ranges[j].address,ranges[j].bytes,&sequences))return -1;",
         "cpu_surface_forget": "if(s_cpu_surface_deform.given)s_cpu_surface_deform.given(address,bytes);",
     }
     for name, text in expected.items():
@@ -109,6 +109,20 @@ def wiring(backend, cpu, deform, header, query):
     assert "atexit(deform_row_stats_print);" in init, \
         "rsx_deform_init prints the count line of the row reads at the end of the process"
     assert "deform_shadow_compare(&s_deform_surface[i])" in function(deform, BATCH), "the batch hook compares each target"
+    place = function(deform, "static RsxDeformSurface* deform_surface_get(")
+    assert (place.index("u64 sequence = deform_rebind_begin(s);") < place.index("s->guest_address = address;")
+            < place.index("s->mip_width = dr->rt_w / 2;") < place.index("deform_rebind_end(s, sequence);")), \
+        "a record gets another place between the two calls that make its sequence number odd and even"
+    begin = function(deform, "static u64 deform_rebind_begin(")
+    assert (begin.index("sequence + 1, memory_order_relaxed);") < begin.index("atomic_thread_fence(memory_order_release);")
+            < begin.index("s->place[0], DEFORM_PLACE_ANY") < begin.index("cpu_surface_extents_step();")), \
+        "a rebind makes the sequence number odd, then the place unknown, and steps the number of range changes"
+    paint = function(deform, "static void deform_paint(")
+    assert (paint.index("sequence + 1, memory_order_relaxed);") < paint.index("atomic_thread_fence(memory_order_release);")
+            < paint.index("deform_image(s)")), "a paint makes the sequence number odd before its first byte"
+    reader = function(deform, "static int rsx_deform_sequence(")
+    assert set(re.findall(r"\bs->(\w+)", reader)) == {"sequence", "place"}, \
+        "the range check reads only the atomic words of a record: a rebind can run beside it"
     assert "static RsxDeformConfig s_deform = { -1, 0, { 0 }, 0, 0, 0, 0, 0, 0, 300, 0, 0 };" in deform, \
         "every switch is off by default"
     for prototype in PROTOTYPES:
@@ -151,6 +165,19 @@ static void (*s_clock_tick)(void);   /* runs at each read of the clock */
 static unsigned s_yields;        /* calls of the yield hook of the backend */
 static double perf_now(void) { s_now += s_step; if (s_clock_tick) s_clock_tick(); return s_now; }
 void rsx_deform_yield(void) { s_yields++; }
+/* The renderer ends its change of a record after s_loads_left more loads of a
+ * sequence number (0: no such event). The production text loads through here. */
+static _Atomic u64* s_ending;
+static int s_loads_left;
+static void (*s_event)(void);    /* instead of that end: what the renderer does then */
+static u64 sequence_load(const _Atomic u64* sequence, memory_order order)
+{
+    u64 value = atomic_load_explicit(sequence, order);
+    if (s_loads_left && !--s_loads_left) { if (s_event) s_event(); else atomic_store(s_ending, 4); }
+    return value;
+}
+static unsigned s_extent_steps;
+static void cpu_surface_extents_step(void) { s_extent_steps++; }
 static char log_text[8192];
 static int test_fprintf(FILE* file, const char* format, ...);
 #define fprintf test_fprintf
@@ -209,6 +236,7 @@ static void configure(const char* targets, const char* buffer, const char* shado
 static RsxDeformSurface* bind(void)
 {
     RsxDeformSurface* s = &s_deform_surface[0];
+    u64 sequence = deform_rebind_begin(s);
     s->offset = 0x00A80500;
     s->guest_address = BASE;
     s->pitch = PITCH;
@@ -216,9 +244,31 @@ static RsxDeformSurface* bind(void)
     s->height = ROWS;
     s->mip_address = MIP;
     s->mip_width = PITCH / 2;
-    atomic_store(&s->sequence, 2);
+    deform_rebind_end(s, sequence);
     return s;
 }
+
+/* The sum of the sequence numbers for a range, or AGAIN. */
+#define AGAIN UINT64_MAX
+static u64 sum_of(u32 address, u32 bytes)
+{
+    u64 sum = 0;
+    return rsx_deform_sequence(address, bytes, &sum) ? sum : AGAIN;
+}
+
+/* The renderer moves the record: a target of half the size, NEXT bytes above. */
+enum { NEXT = PITCH * ROWS + PITCH / 2 };
+static u64 s_moving;
+static void move_begin(void) { s_moving = deform_rebind_begin(&s_deform_surface[0]); }
+static void move_fields(void)
+{
+    RsxDeformSurface* s = &s_deform_surface[0];
+    s->guest_address = BASE + NEXT;
+    s->height = ROWS / 2;
+    s->mip_address = BASE + NEXT + PITCH * ROWS / 2;
+}
+static void move_end(void) { deform_rebind_end(&s_deform_surface[0], s_moving); }
+static void move(void) { move_begin(); move_fields(); move_end(); }
 
 /* The end of a change of the record: after s_ticks_left reads of the clock.
  * The renderer paints or rebinds the record in that time. */
@@ -256,7 +306,7 @@ int main(void)
     bind();
     CHECK(deform_on() == 0 && rsx_deform_mode() == 0);
     CHECK(rsx_deform_serve_range(BASE, 4) == 0 && rsx_deform_owned(0x00A80500) == 0);
-    CHECK(rsx_deform_true_size(0x00A80500) == 0 && rsx_deform_sequence() == 0);
+    CHECK(rsx_deform_true_size(0x00A80500) == 0 && sum_of(BASE, 4) == 0);
     CHECK(rsx_deform_sample(BASE, offsets, out) == 0 && out[0] == 9);
     rsx_deform_wheel_log(BASE, 0, "point", out, other);
     CHECK(log_text[0] == 0);
@@ -322,7 +372,57 @@ int main(void)
     CHECK(rsx_deform_serve_range(BASE, 4) == 1 && rsx_deform_serve_range(MIP, 32) == 1);
     CHECK(rsx_deform_serve_range(BASE - 1, 2) == 0 && rsx_deform_serve_range(MIP + 32, 1) == 0);
     CHECK(rsx_deform_serve_range(BASE + (ROWS - 1) * PITCH, PITCH + 1) == 0);
-    CHECK(rsx_deform_sequence() == 2);
+    /* The number of the record counts for each range that meets its bytes. */
+    CHECK(sum_of(BASE, 4) == 2 && sum_of(BASE - 1, 2) == 2);
+    CHECK(sum_of(MIP - 1, 1) == 2 && sum_of(MIP + PITCH / 2 - 1, 9) == 2);
+    CHECK(sum_of(BASE - 1, 1) == 0 && sum_of(MIP + PITCH / 2, 1) == 0);
+    /* A paint runs now: a range that meets the record asks again, another range does not. */
+    atomic_store(&s->sequence, 3);
+    CHECK(sum_of(BASE, 4) == AGAIN && sum_of(MIP + PITCH / 2 - 1, 9) == AGAIN);
+    CHECK(sum_of(BASE - 1, 1) == 0 && sum_of(MIP + PITCH / 2, 1) == 0);
+    /* An empty record holds nothing, also while its words are those of a rebind. */
+    atomic_store(&s->sequence, 0);
+    CHECK(sum_of(BASE, 4) == 0);
+    /* The renderer moves the record during the check. The range check loads the sequence number twice. */
+    for (int at = 0; at <= 3; at++) {
+        for (int next = 0; next < 2; next++) {
+            memset(s, 0, sizeof *s);
+            bind();
+            s_event = move;
+            s_loads_left = at;
+            const u64 sum = sum_of(next ? BASE + NEXT : BASE, 4);
+            /* 1: between the two loads. 2: after them, so the answer is that of the old place. */
+            if (at == 1) CHECK(sum == AGAIN);
+            else CHECK(sum == (next ? 0u : 2u));
+            s_loads_left = 0;
+            if (!at || at == 3) move();
+            CHECK(sum_of(BASE, 4) == 0 && sum_of(BASE + NEXT, 4) == 4);
+        }
+    }
+    /* A check inside of the move: no range has an answer until its end. */
+    memset(s, 0, sizeof *s);
+    bind();
+    s_extent_steps = 0;
+    move_begin();
+    CHECK(s_extent_steps == 1 && sum_of(BASE, 4) == AGAIN && sum_of(BASE + NEXT, 4) == AGAIN && sum_of(BASE - 4, 4) == AGAIN);
+    move_fields();
+    CHECK(sum_of(BASE, 4) == AGAIN && sum_of(BASE + NEXT, 4) == AGAIN);
+    move_end();
+    CHECK(sum_of(BASE, 4) == 0 && sum_of(BASE + NEXT, 4) == 4);
+    /* The move ends or begins between the two loads. */
+    for (int part = 0; part < 2; part++) {
+        memset(s, 0, sizeof *s);
+        bind();
+        if (part) { move_begin(); move_fields(); }
+        s_event = part ? move_end : move_begin;
+        s_loads_left = 1;
+        CHECK(sum_of(BASE, 4) == AGAIN);
+        s_loads_left = 0;
+    }
+    s_event = NULL;
+    printf("PASS a rebind or a paint of a record during the range check: the check asks again\n");
+    memset(s, 0, sizeof *s);
+    bind();
     CHECK(rsx_deform_sample(BASE, offsets, out) == 4);
     CHECK(out[0] == memory[BASE] && out[1] == memory[BASE + 1]);
     CHECK(out[2] == memory[BASE + PITCH] && out[3] == memory[BASE + PITCH + 1]);
@@ -366,6 +466,17 @@ int main(void)
     s_step = 0.020;                     /* the bound of 50 ms comes after three reads */
     out[0] = 9;
     CHECK(rsx_deform_sample(BASE, offsets, out) == 0 && out[0] == 9);
+    /* The change ends between two loads of one read, at each place of it. */
+    s_step = 0.001;
+    s_ending = &s->sequence;
+    for (int loads = 1; loads <= 8; loads++) {
+        atomic_store(&s->sequence, 3);
+        s_loads_left = loads;
+        out[0] = 9;
+        CHECK(rsx_deform_sample(BASE, offsets, out) == 4);
+        CHECK(out[0] == memory[BASE] && out[3] == 0xA7);
+        s_loads_left = 0;
+    }
     log_text[0] = 0;
     s_step = 0;
     atomic_store(&s->sequence, 4);
@@ -387,7 +498,7 @@ int main(void)
     printf("PASS count line at reads 1, 1024 and 2048: [DEFORMROW] rows=1 from_cpu=1; "
            "[DEFORMROW] rows=1024 from_cpu=1024; [DEFORMROW] rows=2048 from_cpu=2048\n");
     printf("PASS mode on: level 0 and row 0 of level 1 served, the count line of the row reads, "
-           "a changing record ends the wait, the bound gives 0, no wheel line\n");
+           "a changing record ends the wait, also between two loads, the bound gives 0, no wheel line\n");
 
     /* Memory with a new owner: the record that begins in the block ends, so
      * the reads take the GPU path. A block before or behind that byte ends
@@ -395,9 +506,9 @@ int main(void)
     s = bind();
     rsx_deform_given(BASE - 64, 64);
     rsx_deform_given(BASE + 1, PITCH * ROWS);
-    CHECK(rsx_deform_serve_range(BASE, 4) == 1 && rsx_deform_owned(0x00A80500) == 1 && rsx_deform_sequence() == 2);
+    CHECK(rsx_deform_serve_range(BASE, 4) == 1 && rsx_deform_owned(0x00A80500) == 1 && sum_of(BASE, 4) == atomic_load(&s->sequence));
     rsx_deform_given(BASE - 64, 65);
-    CHECK(rsx_deform_serve_range(BASE, 4) == 0 && rsx_deform_owned(0x00A80500) == 0 && rsx_deform_sequence() == 0);
+    CHECK(rsx_deform_serve_range(BASE, 4) == 0 && rsx_deform_owned(0x00A80500) == 0 && sum_of(BASE, 4) == 0);
     CHECK(rsx_deform_sample(BASE, offsets, out) == 0);
     printf("PASS memory with a new owner: the record that begins in the block ends, no other\n");
 
@@ -411,7 +522,7 @@ int main(void)
     for (int k = 0; k < RSX_DEFORM_OP_COUNT; k++) s->ops[k] = private_image;
     s->mip = private_mip;
     CHECK(rsx_deform_serve_range(BASE, 4) == 0 && rsx_deform_owned(0x00A80500) == 0);
-    CHECK(rsx_deform_sequence() == 0 && rsx_deform_true_size(0x00A80500) == 1);
+    CHECK(sum_of(BASE, 4) == 0 && rsx_deform_true_size(0x00A80500) == 1);
     CHECK(rsx_deform_sample(BASE, bottom, out) == 4);
     CHECK(out[0] == 0x5A && out[1] == 0x5A && out[2] == 0xC3 && out[3] == 0xC3);
     unsigned char rest[4];
@@ -648,13 +759,31 @@ RUNTIME_MUTANTS = [
     ("wheel-line-swaps-x-and-y", "(unsigned long long)frame, offset % pitch, offset / pitch,",
      "(unsigned long long)frame, offset / pitch, offset % pitch,"),
     ("time-in-seconds", "    return perf_now() * 1000.0;", "    return perf_now();"),
+    ("sequence-of-every-record", "        if (!meets) continue;\n", ""),
+    ("sequence-without-the-mip-row", "for (int k = 0; k < 2; k++) {\n            u64 place", "for (int k = 0; k < 1; k++) {\n            u64 place"),
+    ("sequence-of-whole-ranges", "last > begin) meets = 1;", "address >= begin) meets = 1;"),
+    ("sequence-during-a-paint", "        if (sequence & 1) return 0;\n", ""),
+    ("sequence-without-second-look",
+     "        if (atomic_load_explicit(&s->sequence, memory_order_relaxed) != sequence) return 0;\n", ""),
+    ("rebind-with-a-known-place", "    atomic_store_explicit(&s->place[0], DEFORM_PLACE_ANY, memory_order_relaxed);\n", ""),
+    ("rebind-with-an-even-number",
+     "    atomic_store_explicit(&s->sequence, sequence + 1, memory_order_relaxed);\n    /* A reader that sees one", "    /* A reader that sees one"),
+    ("rebind-without-the-mip-row", "    atomic_store_explicit(&s->place[1], (u64)s->mip_width << 32 | s->mip_address, memory_order_relaxed);\n", ""),
     ("wheel-before-compare", "if (!s || !atomic_load_explicit(&s->compared, memory_order_relaxed)) return;",
      "if (!s) return;"),
     ("sample-does-not-wait",
      "            if (mode != 1) continue;\n            sequence = deform_sequence_even(s);\n            if (!sequence) return 0;",
      "            if (mode != 1) continue;"),
-    ("sample-finds-no-changing-record", "    if (!s && mode == 1) s = deform_surface_changing(address);",
-     "    if (!s && mode == 1) s = NULL;"),
+    ("sample-finds-no-changing-record",
+     "    RsxDeformSurface* s = mode == 1 ? deform_surface_from(address) : deform_surface_of(address, 0);",
+     "    RsxDeformSurface* s = deform_surface_of(address, 0);"),
+    ("sample-searches-twice",
+     "    RsxDeformSurface* s = mode == 1 ? deform_surface_from(address) : deform_surface_of(address, 0);",
+     "    RsxDeformSurface* s = deform_surface_of(address, 0);\n"
+     "    if (!s && mode == 1) {\n"
+     "        s = deform_surface_from(address);\n"
+     "        if (s && !(atomic_load_explicit(&s->sequence, memory_order_acquire) & 1)) s = NULL;\n"
+     "    }"),
     ("wait-bound-returns-the-changing-record",
      "    while ((sequence = atomic_load_explicit(&s->sequence, memory_order_acquire)) & 1) {",
      "    while (((sequence = atomic_load_explicit(&s->sequence, memory_order_acquire)) & 1)\n"
@@ -700,6 +829,15 @@ WIRING_MUTANTS = [
      {"deform": lambda text: text.replace("    s_cpu_surface_deform.given = rsx_deform_given;\n", "")}),
     ("init-without-row-line",
      {"deform": lambda text: text.replace("    atexit(deform_row_stats_print);\n", "")}),
+    ("range-check-reads-a-plain-field",
+     {"deform": lambda text: text.replace("            if (address < begin + (place >> 32) && last > begin) meets = 1;",
+                                          "            if (address < begin + (place >> 32) && last > s->guest_address) meets = 1;")}),
+    ("rebind-before-the-odd-number",
+     {"deform": lambda text: text.replace("    u64 sequence = deform_rebind_begin(s);\n", "")
+                                 .replace("    deform_rebind_end(s, sequence);", "    u64 sequence = deform_rebind_begin(s);\n    deform_rebind_end(s, sequence);")}),
+    ("snapshot-ignores-a-change",
+     {"cpu": lambda text: text.replace("if(!s_cpu_surface_deform.sequence(ranges[j].address,ranges[j].bytes,&sequences))return -1;",
+                                       "s_cpu_surface_deform.sequence(ranges[j].address,ranges[j].bytes,&sequences);")}),
     ("copy-ignores-owned",
      {"cpu": lambda text: text.replace(function(text, "static void cpu_surface_copy("),
                                        function(text, "static void cpu_surface_copy(").replace(OWNED + ")return;", ""))}),
@@ -769,7 +907,8 @@ def main():
         c = folder / ("check.c" if kind == "runtime" else "check.cpp")
         if kind == "runtime":
             text = RUNTIME_FIXTURE.replace("/* PRODUCTION */",
-                                           runtime_text(texts[DEFORM]) if text is None else text)
+                                           (runtime_text(texts[DEFORM]) if text is None else text)
+                                           .replace("atomic_load_explicit(&s->sequence,", "sequence_load(&s->sequence,"))
         else:
             source = texts["query"] if text is None else text
             text = QUERY_FIXTURE.replace("/* PRODUCTION_BLOCK */", block(source))

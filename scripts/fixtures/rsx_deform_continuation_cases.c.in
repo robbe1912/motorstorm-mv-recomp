@@ -103,6 +103,17 @@ static void cpu_surface_capture(D3D12DrawRecord* dr)
     dr->cpu_address[0] = s_test_rt_addr;
     dr->cpu_pitch[0] = s_test_rt_pitch;
 }
+/* The painter calls it inside of a rebind. A range check of the game thread at
+ * that time has no answer for the old place, the new place or another one. */
+static int rsx_deform_sequence(u32 address, u32 bytes, u64* sum);
+static u32 s_reader_ranges[3];
+static int s_rebinds, s_reader_answers;
+static void cpu_surface_extents_step(void)
+{
+    u64 sum = 0;
+    s_rebinds++;
+    for (int i = 0; i < 3; i++) s_reader_answers += rsx_deform_sequence(s_reader_ranges[i], 4, &sum) != 0;
+}
 static int deform_capture_open(int which) { (void)which; return 0; }
 static void deform_capture_record(int which, const D3D12DrawRecord* dr, const rsx_state* st,
                                   u32 first, u32 count, int indexed)
@@ -600,7 +611,32 @@ int main(void)
         cases++;
     }
 
-    printf("PASS: deform continuation painter parity (%d cases, changed=%u, mip_changed=%u)\n",
+    /* 3. The target moves to another place and back. The range check of the game thread
+     * asks again inside of each rebind, and counts the paints of the place that holds the range. */
+    const u32 here = cellGcmResolveLocated(1, DEFORM_RT_OFF), there = here + 4u * DEFORM_TEST_PITCH * DEFORM_TEST_H;
+    reset_env(0, DEFORM_RT_OFF);
+    load_mesh_array(k_mesh, 12u);
+    s_reader_ranges[0] = here;
+    s_reader_ranges[1] = there;
+    s_reader_ranges[2] = here - 4u;
+    s_rebinds = s_reader_answers = 0;
+    u64 last_sum = 0;
+    for (u32 i = 0; i < 4u; i++) {
+        u64 at_here = 0, at_there = 0;
+        s_test_rt_addr = i & 1u ? there : here;
+        state.begin_epoch = 100u + i;
+        d3d12_draw_arrays(NULL, RSX_PRIMITIVE_TRIANGLES, 0u, 12u);
+        const int answers = rsx_deform_sequence(here, 4u, &at_here) + rsx_deform_sequence(there, 4u, &at_there);
+        const u64 sum = i & 1u ? at_there : at_here, other = i & 1u ? at_here : at_there;
+        if (answers != 2 || sum <= last_sum || (sum & 1u) || other || s_rebinds != (int)i + 1 || s_reader_answers) {
+            fprintf(stderr, "FAIL move %u: answers=%d sum=%llu other=%llu rebinds=%d answers inside of a rebind=%d\n",
+                    i, answers, (unsigned long long)sum, (unsigned long long)other, s_rebinds, s_reader_answers);
+            return 1;
+        }
+        last_sum = sum;
+    }
+
+    printf("PASS: deform continuation painter parity (%d cases, changed=%u, mip_changed=%u), 4 rebinds beside a range check\n",
            cases, changed, mip_changed);
     return 0;
 }

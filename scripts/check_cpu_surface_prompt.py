@@ -225,6 +225,18 @@ def main():
             "",
         ),
         (
+            "larger-range-keeps-the-old-end",
+            "        if(end>last)cpu_surface_view_store(&s_cpu_surface_pending[i].end,end);\n",
+            "",
+        ),
+        (
+            "larger-range-keeps-the-old-start",
+            "        if(begin<first)cpu_surface_view_store(&s_cpu_surface_pending[i].begin,begin);\n",
+            "",
+        ),
+        ("neighbours-stay-apart", "if(begin>last || end<first)continue;", "if(begin>=last || end<=first)continue;"),
+        ("joins-over-a-gap", "if(begin>last || end<first)continue;", "if(begin>last+0x100 || end<first)continue;"),
+        (
             "flush-any-thread",
             "if(InterlockedCompareExchange(&s_cpu_surface_thread,0,0)!=(LONG)GetCurrentThreadId())return 0;",
             "",

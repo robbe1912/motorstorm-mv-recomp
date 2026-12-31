@@ -760,7 +760,7 @@ current surface that holds it fully, or in no surface. The client repeats the
 check after the read. Other requests take the FIFO boundary path.
 
 Check: `python scripts/check_cpu_surface_snapshot_fast.py` passes. It rejects
-18 behavior mutants and 10 wiring mutants.
+29 behavior mutants and 10 wiring mutants.
 
 Measured result (run `20261123T231436.539891Z`, exe `e8bba906ecd56785`,
 lifted jobs, race proper, last 12 s): 36,864 requests served at once, 1,969
@@ -835,6 +835,69 @@ keys.
 Checks: the vendor backend compiles syntax-only. No authored check yet.
 
 Measured result: none. No run yet.
+
+## Fewer waits when the wheels read the mud map
+
+The deformation query of a wheel asks the CPU deformation buffer first
+(`rsx_deform_sample`), then the snapshot fast path, and at last the FIFO
+boundary (`cellGcm_with_fifo_boundary`), where the game waits until the
+renderer consumed every published command. Some reads of a race went to the
+boundary without need, and each of them made a frame of 11 to 15 ms, or longer
+at the race start, where the others take 6 to 7 ms. There were four causes.
+
+- `rsx_deform_sample` searched for a finished record and then for a record that
+  the renderer paints now. When the paint ended between the two searches, both
+  missed it. `deform_surface_from` accepts both states in one search, and the
+  read then waits for the end of the paint as before.
+- `cpu_surface_snapshot_clear` answered no as soon as the renderer changed a
+  view or a recorded draw during the check. This is a matter of nanoseconds.
+  Now such a check has no answer (-1), and the client starts again, up to 16
+  times (`CPU_SURFACE_SNAPSHOT_TRIES`).
+- The check after the read compared the state of every surface and of every
+  recorded draw. At the race start the renderer changes some surface all the
+  time, and even 16 tries found no quiet moment for a read of 12 texels. The
+  check now compares what can change the bytes of the read: the sequence
+  numbers of the surfaces that hold the range, and `s_cpu_surface_extents`. This
+  counter steps when a surface or a CPU deformation buffer gets, changes or
+  leaves its guest range, so a surface that comes to the range is seen too. A
+  draw to the range itself changes the sequence number of its surface when it is
+  submitted. A scan reads the sequence number of the recorded draws before the
+  views and again after the list, so a batch that is submitted between the two
+  gives no answer, and the client starts again.
+- `s_cpu_surface_pending` holds 64 ranges. At a race start the title clears the
+  dirt maps of all vehicles, six faces of 4 KiB each, side by side: the list
+  overflowed and refused every read until the submit. A range that touches an
+  entry now extends it. A draw to a range that the list holds already changes
+  nothing, so it does not disturb the clients. This also holds with the switches off,
+  because the prompt service and the store handler ask the same list. An entry that grows holds more
+  bytes, so it also ends the ranges that the client threads remember (#576);
+  `check_cpu_surface_near.py` has a broken version without that step.
+
+[check_deform_cpu_buffer.py](../scripts/check_deform_cpu_buffer.py) lets the
+paint end at each load of a read; the two searches fail it.
+[check_cpu_surface_snapshot_fast.py](../scripts/check_cpu_surface_snapshot_fast.py)
+and [check_cpu_surface_prompt.py](../scripts/check_cpu_surface_prompt.py) cover
+the repeated tries, the range counter, the joined ranges and their mutants: a
+draw elsewhere, a submitted batch, another surface and a longer surface table
+must not repeat a read, and a surface that comes, goes or gets a new generation
+must.
+
+Waits at the boundary in one race (i7-12700K, RTX 4070 SUPER, the game drives
+the car, local build with other changes, `--cpu-surface-snapshot-fast 1` and
+the CPU deformation buffer on):
+
+| build | Coyote Rage | The Mudpool |
+|---|---|---|
+| before | 39 and 18 waits, 592 and 413 ms | 27 and 18 waits, 245 and 128 ms |
+| with the one search | 22 to 24 waits, 436 to 578 ms (4 races) | 7 to 16 waits, 53 to 115 ms (4 races) |
+| with all four parts | 0, 0, 0 and 1 wait, 5 ms (4 races) | 0, 1, 0 and 0 waits, 7 ms (4 races) |
+
+Of the two waits that are left, one used up its 16 tries and one read a range
+that a recorded draw targets. On `main` 01cc0cb7 (the builds hold other new
+features too, all switched off), three races each on Coyote Rage with the car
+standing: 105.0, 106.9 and 107.5 fps before, 108.9, 111.2 and 113.8 fps after.
+The frames over 16.7 ms stay the same there (15, 14, 11 and 12, 18, 12): other
+work makes them.
 
 ## CPU deformation buffer (#346)
 

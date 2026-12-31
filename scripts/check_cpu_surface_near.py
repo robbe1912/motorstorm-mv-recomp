@@ -83,6 +83,7 @@ MUTANTS = [
     ("moved-view-keeps-version", "    if(moved)cpu_surface_extent_changed();\n", "    (void)moved;\n"),
     ("new-target-keeps-version", "    cpu_surface_view_store(&s_cpu_surface_pending_count,count+1);\n    cpu_surface_extent_changed();\n",
      "    cpu_surface_view_store(&s_cpu_surface_pending_count,count+1);\n"),
+    ("longer-target-keeps-version", "        if(begin<first || end>last)cpu_surface_extent_changed();\n", ""),
     ("unknown-target-keeps-version", "    if(!height){cpu_surface_view_store(&s_cpu_surface_pending_overflow,1);cpu_surface_extent_changed();return;}",
      "    if(!height){cpu_surface_view_store(&s_cpu_surface_pending_overflow,1);return;}"),
     ("ignores-version", " || n->version!=cpu_surface_view_load(&s_cpu_surface_extent_version))return 0;", ")return 0;"),

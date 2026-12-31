@@ -10,8 +10,9 @@
  *
  * A snapshot request is served on the calling thread only when no recorded
  * draw targets a range and the one surface that meets a range is current and
- * holds the whole range. Every other request takes the boundary path: here the
- * queue, which the renderer serves when the client blocks. */
+ * holds the whole range. After a change by the renderer the client tries again,
+ * a bounded number of times. Every other request takes the boundary path: here
+ * the queue, which the renderer serves when the client blocks. */
 #include <stddef.h>
 /* Threads without <windows.h>: its typedefs conflict with the GPU model. */
 #ifdef _WIN32
@@ -40,7 +41,8 @@ static unsigned long fixture_thread = CLIENT;
 static unsigned fixture_kicks;                /* renderer kicks of the client */
 static unsigned fixture_reads;                /* process reads of the client */
 static int fixture_unreadable_page = -1;      /* guest 4 KiB page the process cannot read */
-static void (*fixture_hook)(void);            /* renderer action after a process read */
+static void (*fixture_hook)(void);            /* renderer action after the next process read */
+static void (*fixture_hook_each)(void);       /* renderer action after each process read */
 static unsigned long GetCurrentThreadId(void) { return fixture_thread; }
 static LONG InterlockedCompareExchange(volatile LONG *p, LONG value, LONG expected) {
   __atomic_compare_exchange_n(p, &expected, value, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
@@ -87,6 +89,8 @@ static int ReadProcessMemory(void *process, const void *address, void *destinati
     fixture_hook = NULL;
     hook();
   }
+  if (fixture_hook_each)
+    fixture_hook_each();
   return 1;
 }
 /* Production code that waits asks the renderer for its boundary. */
@@ -117,7 +121,17 @@ static void cpu_surface_write(u32 address, u32 bytes) {
 /* PRODUCTION_VIEWS */
 /* PRODUCTION_HOOKS */
 /* PRODUCTION_SNAPSHOT_FAST */
+/* The renderer acts before one chosen load of the scan. */
+static unsigned fixture_loads_left;
+static void hook_submit_draw(void);
+static u64 fixture_scan_load(const _Atomic u64 *value) {
+  if (fixture_thread == CLIENT && fixture_loads_left && !--fixture_loads_left)
+    hook_submit_draw();
+  return cpu_surface_view_load(value);
+}
+#define cpu_surface_view_load fixture_scan_load
 /* PRODUCTION_PROMPT */
+#undef cpu_surface_view_load
 #undef s_cpu_surface_recording
 #undef WaitForSingleObject
 /* The GPU command state and the device tables of the model are not used here.
@@ -300,6 +314,17 @@ static const VmReadSnapshotRange draw_above[] = {{0x2040, 1, 0}};
 static const VmReadSnapshotRange draw_below[] = {{0x1FFF, 1, 0}};
 static const VmReadSnapshotRange draw_inside[] = {{0x2018, 1, 0}};
 static const VmReadSnapshotRange unbound[] = {{0x2200, 1, 0}};
+static const VmReadSnapshotRange four_plain[] = {{0x2000, 1, 0}, {0x2010, 1, 1}, {0x2020, 1, 2}, {0x2030, 1, 3}};
+static const VmReadSnapshotRange tiles_below[] = {{0x3FFF, 1, 0}};
+static const VmReadSnapshotRange tiles_first[] = {{0x4000, 1, 0}};
+static const VmReadSnapshotRange tiles_inside[] = {{0x5FF8, 16, 0}};
+static const VmReadSnapshotRange tiles_last[] = {{0x7FFF, 1, 0}};
+static const VmReadSnapshotRange tiles_above[] = {{0x8000, 1, 0}};
+static const VmReadSnapshotRange gap[] = {{0x4040, 0x40, 0}};
+static const VmReadSnapshotRange gap_below[] = {{0x4000, 0x40, 0}};
+static const VmReadSnapshotRange gap_above[] = {{0x4080, 0x40, 0}};
+static const VmReadSnapshotRange low_first[] = {{0x4000, 1, 0}};
+static const VmReadSnapshotRange low_below[] = {{0x3FFF, 1, 0}};
 static const VmReadSnapshotRange unreadable[] = {{0x1000, 1, 0}, {0x3000, 1, 1}};
 static const VmReadSnapshotRange beyond[] = {{0x1000, 1, 0}, {0x20000, 1, 1}};
 #define UNAVAILABLE VM_READ_SNAPSHOT_UNAVAILABLE
@@ -314,12 +339,77 @@ static void hook_new_generation(void) {
 }
 /* The renderer records a draw that targets the ranges. */
 static void hook_targeting_draw(void) { record_draw(0x1000, 0x40, 1); }
+/* The renderer submits the recorded draw: surface a is not current until its next pack, and the list is empty. */
+static void hook_submit_draw(void) {
+  write_surface(surface_a);
+  submit_batch();
+}
+/* The renderer records the draw after the read and submits it during the second check. */
+static unsigned submit_at;
+static void hook_draw_then_submit(void) {
+  hook_targeting_draw();
+  fixture_loads_left = submit_at;
+}
 /* The renderer records a draw elsewhere. */
 static void hook_other_draw(void) { record_draw(0x6000, 0x40, 1); }
+/* The renderer writes and packs another surface. */
+static OffRT *surface_b;
+static void hook_other_generation(void) {
+  write_surface(surface_b);
+  pack_surface(surface_b, 0x56);
+}
+/* A new generation of surface a after each process read: a change in every try. */
+static void hook_next_generation(void) {
+  static unsigned char value;
+  write_surface(surface_a);
+  pack_surface(surface_a, ++value);
+}
+/* Change the generation after the first range of each of two four-range attempts. */
+static void hook_two_changes(void) {
+  static unsigned reads;
+  ++reads;
+  if (reads == 1 || reads == 5)
+    hook_next_generation();
+}
+/* A surface comes to plain memory, gets new bytes there and leaves: both
+ * checks of the client see no surface at the range. */
+static void hook_visiting_surface(void) {
+  OffRT *visitor = bind_surface(2, 0x2000, 16, 4);
+  write_surface(visitor);
+  pack_surface(visitor, 0x77);
+  visitor->cpu_address = visitor->cpu_pitch = 0;
+  visitor->gpu_generation = visitor->cpu_generation = 0;
+  cpu_surface_view_retire(visitor);
+  visitor->res = NULL;
+}
+/* The same surface a, moved over the range and back. */
+static void hook_moving_surface(void) {
+  OffRT *r = surface_a;
+  r->h = 8;
+  cpu_surface_view_update(r);
+  r->h = 4;
+  cpu_surface_view_update(r);
+}
 /* The surface pool grows: the renderer replaces the view table. */
 static void hook_table_growth(void) {
   REQUIRE(cpu_surface_view_slot(16) == cpu_surface_view_entry(16) && view_count() == 32, "the view table grew");
 }
+
+/* The deformation buffer: the next deform_changes range checks meet a paint or a
+ * rebind that runs, the others get the sum of the paint numbers. */
+static unsigned deform_changes;
+static u64 deform_paints = 2;
+static int deform_sequence(u32 address, u32 bytes, u64 *sum) {
+  REQUIRE(address >= 0x1000 && bytes, "the range check of the deformation buffer gets the ranges of the client");
+  if (deform_changes) {
+    deform_changes--;
+    return 0;
+  }
+  *sum += deform_paints;
+  return 1;
+}
+static void hook_deform_change(void) { deform_changes = 1; }
+static void hook_deform_paint(void) { deform_paints += 2; }
 
 /* ---- Two threads: the renderer changes a surface and the recorded draws ---- */
 #ifdef _WIN32
@@ -364,7 +454,7 @@ static void stress_renderer(void) {
       vm_base[0x1000 + b] = (unsigned char)(0x90 + (i & 1));
     r->cpu_generation = r->gpu_generation;
     cpu_surface_view_update(r);
-    for (u32 spin = 0; spin < 256; spin++)
+    for (u32 spin = 0; spin < 4096; spin++) /* longer than one scan, also on a slow host */
       (void)cpu_surface_view_load(&v->sequence);
     record_draw(0x1000, 0x40, 1);
     submit_batch();
@@ -460,7 +550,7 @@ int main(void) {
   served(in_surface, BYTES(2, 2), "a copied generation");
 
   /* Two surfaces side by side. */
-  OffRT *b = bind_surface(1, 0x1040, 16, 4);
+  OffRT *b = surface_b = bind_surface(1, 0x1040, 16, 4);
   memset(vm_base + 0x1040, 0x32, 64);
   served(in_two, BYTES(2, 2), "ranges in two current surfaces");
   queued(across_two, BYTES(1, 8), UNAVAILABLE, "a range across two surfaces");
@@ -496,12 +586,47 @@ int main(void) {
   queued(in_surface, BYTES(2, 2), UNAVAILABLE, "a target of unknown height");
   submit_batch();
   for (u32 i = 0; i <= CPU_SURFACE_PENDING_MAX; i++)
-    record_draw(0x4000 + i * 0x40, 0x40, 1);
+    record_draw(0x4000 + i * 0x80, 0x40, 1);
   queued(in_surface, BYTES(2, 2), UNAVAILABLE, "an overflowed list of recorded draws");
   submit_batch();
   for (u32 i = 0; i < CPU_SURFACE_PENDING_MAX; i++)
-    record_draw(0x4000 + i * 0x40, 0x40, 1);
+    record_draw(0x4000 + i * 0x80, 0x40, 1);
   served(in_surface, BYTES(2, 2), "a full list of recorded draws that does not target the range");
+  submit_batch();
+  /* Targets side by side are one range: four times the entries of the list. */
+  for (u32 i = 0; i < 4 * CPU_SURFACE_PENDING_MAX; i++)
+    record_draw(0x4000 + i * 0x40, 0x40, 1);
+  served(in_surface, BYTES(2, 2), "many neighbouring targets that do not touch the range");
+  served(tiles_below, BYTES(1, 1), "the byte below the neighbouring targets");
+  queued(tiles_first, BYTES(1, 1), UNAVAILABLE, "the first byte of the neighbouring targets");
+  queued(tiles_inside, BYTES(1, 16), UNAVAILABLE, "bytes of two neighbouring targets");
+  queued(tiles_last, BYTES(1, 1), UNAVAILABLE, "the last byte of the neighbouring targets");
+  served(tiles_above, BYTES(1, 1), "the byte above the neighbouring targets");
+  submit_batch();
+  /* A gap between two targets is not a target, until a third one fills it. */
+  record_draw(0x4000, 0x40, 1);
+  record_draw(0x4080, 0x40, 1);
+  served(gap, BYTES(1, 0x40), "the gap between two targets");
+  record_draw(0x4040, 0x40, 1);
+  queued(gap, BYTES(1, 0x40), UNAVAILABLE, "the gap after a third target filled it");
+  queued(gap_below, BYTES(1, 0x40), UNAVAILABLE, "the target below the filled gap");
+  queued(gap_above, BYTES(1, 0x40), UNAVAILABLE, "the target above the filled gap");
+  submit_batch();
+  /* A target that ends where an entry begins extends it downwards. */
+  record_draw(0x4040, 0x40, 1);
+  record_draw(0x4000, 0x40, 1);
+  queued(low_first, BYTES(1, 1), UNAVAILABLE, "the first byte of a target below another one");
+  served(low_below, BYTES(1, 1), "the byte below both");
+  /* A draw to a range that the list holds changes nothing for the clients. */
+  {
+    u64 before = cpu_surface_view_load(&s_cpu_surface_pending_sequence);
+    record_draw(0x4000, 0x80, 1);
+    record_draw(0x4010, 0x10, 2);
+    REQUIRE(cpu_surface_view_load(&s_cpu_surface_pending_sequence) == before, "a repeated target publishes nothing");
+    record_draw(0x4010, 0x40, 2);
+    REQUIRE(cpu_surface_view_load(&s_cpu_surface_pending_sequence) == before + 2, "a larger target is published");
+    queued(gap_above, BYTES(1, 0x40), UNAVAILABLE, "the bytes that the larger target added");
+  }
   submit_batch();
   record_draw(0, 0x40, 1);
   record_draw(0xffffffffu, 0x40, 1);
@@ -537,19 +662,92 @@ int main(void) {
   served(mixed, BYTES(2, 2), "a served request in a surface and in plain memory with its profile record");
   s_cpu_surface_profile = 0;
 
-  /* B. The renderer changes something between two reads of one request. */
+  /* B. The renderer changes something between two reads of one request. When
+   * that can change the bytes, the client reads all of them again: four more
+   * process reads. Work on other surfaces does not disturb it. */
+  reads = fixture_reads;
+  REQUIRE(cpu_surface_view_load(&s_cpu_surface_snapshot_retried) == 0, "wrong served retry count");
   fixture_hook = hook_new_generation;
-  queued(four, BYTES(4, 4), UNAVAILABLE, "the renderer packed a new generation during the read");
-  served(four, BYTES(4, 4), "after the pack");
+  served(four, BYTES(4, 4), "the renderer packed a new generation during the read");
+  REQUIRE(fixture_reads == reads + 8, "the client read every range again after the pack");
+  REQUIRE(cpu_surface_view_load(&s_cpu_surface_snapshot_retried) == 1, "the new generation counts as one retry");
+  fputs("First successful retry complete\n", stderr);
   fixture_hook = hook_targeting_draw;
   queued(four, BYTES(4, 4), UNAVAILABLE, "the renderer recorded a draw that targets the ranges during the read");
+  REQUIRE(cpu_surface_view_load(&s_cpu_surface_snapshot_retried) == 1, "a queued read does not count as a successful retry");
   submit_batch();
+  /* The draw is recorded before the second check, and the batch is submitted at any load of it. */
+  int during = 1;
+  for (submit_at = 1; during; submit_at++) {
+    fixture_hook = hook_draw_then_submit;
+    queued(four, BYTES(4, 4), UNAVAILABLE, "a draw recorded after the read and submitted during the second check");
+    during = !fixture_loads_left;
+    if (!during) {
+      fixture_loads_left = 0;
+      hook_submit_draw();
+    }
+    pack_surface(surface_a, 0x66);
+  }
+  REQUIRE(submit_at > 8, "the draw was submitted at each load of the second check");
+  reads = fixture_reads;
   fixture_hook = hook_other_draw;
-  queued(four, BYTES(4, 4), UNAVAILABLE, "the renderer recorded another draw during the read");
+  served(four, BYTES(4, 4), "the renderer recorded another draw during the read");
+  REQUIRE(fixture_reads == reads + 4, "a draw to another target does not disturb the read");
   submit_batch();
+  reads = fixture_reads;
+  fixture_hook = submit_batch;
+  served(four, BYTES(4, 4), "the renderer submitted a batch during the read");
+  REQUIRE(fixture_reads == reads + 4, "a batch without the surface does not disturb the read");
+  reads = fixture_reads;
+  fixture_hook = hook_other_generation;
+  served(four, BYTES(4, 4), "the renderer packed another surface during the read");
+  REQUIRE(fixture_reads == reads + 4, "a new generation of another surface does not disturb the read");
+  reads = fixture_reads;
   fixture_hook = hook_table_growth;
-  queued(four, BYTES(4, 4), UNAVAILABLE, "the view table grew during the read");
-  served(four, BYTES(4, 4), "after the table grew");
+  served(four, BYTES(4, 4), "the view table grew during the read");
+  REQUIRE(fixture_reads == reads + 4, "a larger view table does not disturb the read");
+  reads = fixture_reads;
+  fixture_hook = hook_visiting_surface;
+  served(four_plain, BYTES(4, 4), "a surface came to the ranges and left during the read");
+  REQUIRE(fixture_reads == reads + 8, "the client read every range again after a surface came and left");
+  reads = fixture_reads;
+  fixture_hook = hook_moving_surface;
+  served(four_plain, BYTES(4, 4), "a surface changed its size during the read");
+  REQUIRE(fixture_reads == reads + 8, "the client read every range again after a surface changed its size");
+  /* A change in every try: the client gives up and asks the renderer. */
+  reads = fixture_reads;
+  fixture_hook_each = hook_next_generation;
+  queued(four, BYTES(4, 4), UNAVAILABLE, "the renderer packs a new generation during each try");
+  fixture_hook_each = NULL;
+  REQUIRE(fixture_reads == reads + 4 * CPU_SURFACE_SNAPSHOT_TRIES, "the number of tries is bounded");
+  REQUIRE(cpu_surface_view_load(&s_cpu_surface_snapshot_retried) == 3, "only the three successful retries count");
+  reads = fixture_reads;
+  fixture_hook_each = hook_two_changes;
+  served(four, BYTES(4, 4), "the third attempt reads a stable generation");
+  fixture_hook_each = NULL;
+  REQUIRE(fixture_reads == reads + 12, "two changes require three attempts");
+  REQUIRE(cpu_surface_view_load(&s_cpu_surface_snapshot_retried) == 4, "count the request once, not each extra attempt");
+  /* A paint or a rebind of the deformation buffer runs at the first check, at the check
+   * after the read, ends between both, or never ends. */
+  s_cpu_surface_deform.sequence = deform_sequence;
+  reads = fixture_reads;
+  deform_changes = 1;
+  served(four, BYTES(4, 4), "a deformation record changed at the first check");
+  REQUIRE(fixture_reads == reads + 4, "the client reads no byte before the check has an answer");
+  reads = fixture_reads;
+  fixture_hook = hook_deform_change;
+  served(four, BYTES(4, 4), "a deformation record changed at the check after the read");
+  REQUIRE(fixture_reads == reads + 8, "the client read every range again after that change");
+  reads = fixture_reads;
+  fixture_hook = hook_deform_paint;
+  served(four, BYTES(4, 4), "a paint of the deformation buffer ended during the read");
+  REQUIRE(fixture_reads == reads + 8, "the client read every range again after the paint");
+  reads = fixture_reads;
+  deform_changes = 1000000;
+  queued(four, BYTES(4, 4), UNAVAILABLE, "a deformation record that changes at every check");
+  REQUIRE(fixture_reads == reads && deform_changes == 1000000 - CPU_SURFACE_SNAPSHOT_TRIES, "the number of tries is bounded");
+  deform_changes = 0;
+  s_cpu_surface_deform.sequence = NULL;
   /* The boundary path still answers a request that the fast path declines. */
   fixture_boundary = boundary_bytes;
   record_draw(0x1000, 0x40, 1);
@@ -562,6 +760,6 @@ int main(void) {
   write_surface(surface_a);
   pack_surface(surface_a, 0x90);
   stress();
-  puts("PASS: snapshot fast path serves clear ranges on the calling thread, queues every other request, and rechecks after the read");
+  puts("PASS: snapshot fast path serves clear ranges on the calling thread, tries again after a change, and queues every other request");
   return 0;
 }

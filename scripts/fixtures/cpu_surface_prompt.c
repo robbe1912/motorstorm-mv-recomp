@@ -126,12 +126,19 @@ int main(void){
     queue(0,0x60000,2);cpu_surface_service_ready();REQUIRE(reads==1,"unbound targets are not pending writes");
     reset();cpu_surface_pending_add(0x70000,0x100,8);cpu_surface_pending_add(0x70100,0x100,2);
     REQUIRE(s_cpu_surface_pending_count==1,"contained ranges are not duplicated");
-    cpu_surface_pending_add(0x70000,0x100,9);REQUIRE(s_cpu_surface_pending_count==2,"a larger range is recorded");
+    REQUIRE(!cpu_surface_pending_overlaps(0x70800,4),"the bytes above a target are not pending");
+    cpu_surface_pending_add(0x70000,0x100,9);REQUIRE(s_cpu_surface_pending_count==1 && cpu_surface_pending_overlaps(0x708fc,4),"a larger range extends its entry");
     /* The range of the last answer is looked at first: it must not hide another one, nor outlive a submit. */
     cpu_surface_pending_add(0x90000,0x100,4);cpu_surface_pending_add(0x90000,0x100,4);cpu_surface_pending_add(0x70000,0x100,9);
-    cpu_surface_pending_add(0x90000,0x100,4);REQUIRE(s_cpu_surface_pending_count==3,"alternating targets are recorded once");
-    cpu_surface_pending_add(0x90000,0x100,5);REQUIRE(s_cpu_surface_pending_count==4,"a longer range than the last one is recorded");
-    cpu_surface_pending_add(0x8ff00,0x100,2);REQUIRE(s_cpu_surface_pending_count==5,"a range that starts before the last one is recorded");
+    cpu_surface_pending_add(0x90000,0x100,4);REQUIRE(s_cpu_surface_pending_count==2,"alternating targets are recorded once");
+    cpu_surface_pending_add(0x90000,0x100,5);
+    REQUIRE(s_cpu_surface_pending_count==2 && cpu_surface_pending_overlaps(0x904fc,4) && !cpu_surface_pending_overlaps(0x90500,4),"a longer range than the last one is recorded");
+    cpu_surface_pending_add(0x8ff00,0x100,2);
+    REQUIRE(s_cpu_surface_pending_count==2 && cpu_surface_pending_overlaps(0x8ff00,4) && !cpu_surface_pending_overlaps(0x8fefc,4),"a range that starts before the last one is recorded");
+    cpu_surface_pending_add(0x90500,0x100,1);
+    REQUIRE(s_cpu_surface_pending_count==2 && cpu_surface_pending_overlaps(0x905fc,4),"a target right above another one shares its entry");
+    cpu_surface_pending_add(0x90700,0x100,1);
+    REQUIRE(s_cpu_surface_pending_count==3 && !cpu_surface_pending_overlaps(0x90600,0x100),"a gap of one row keeps two entries");
     reset();cpu_surface_pending_add(0x90000,0x100,4);
     REQUIRE(s_cpu_surface_pending_count==1 && cpu_surface_pending_overlaps(0x90000,4),"a target is recorded again after a submit");
     reset();lock_calls=0;cpu_surface_service_ready();REQUIRE(!reads && !lock_calls,"empty queue takes no lock");

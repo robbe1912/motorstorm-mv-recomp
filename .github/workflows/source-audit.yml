@@ -318,6 +318,8 @@ jobs:
         run: python scripts/check_cpu_surface_eager.py
       - name: CPU surface caller-side read regression
         run: python scripts/check_cpu_surface_fast_read.py
+      - name: Check CPU surface snapshot retries
+        run: python scripts/check_cpu_surface_snapshot_fast.py
       - name: CPU surface stale read regression
         run: python scripts/check_cpu_surface_stale.py
       - name: Check the rows of a recorded display draw
@@ -686,6 +688,8 @@ jobs:
         run: python scripts/check_cpu_surface_eager.py
       - name: CPU surface caller-side read regression
         run: python scripts/check_cpu_surface_fast_read.py
+      - name: Check CPU surface snapshot retries
+        run: python scripts/check_cpu_surface_snapshot_fast.py
       - name: CPU surface stale read regression
         run: python scripts/check_cpu_surface_stale.py
       - name: Check the rows of a recorded display draw
