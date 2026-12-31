@@ -6837,6 +6837,34 @@ Checks:
 
 Measured result: none. No game frame time is measured yet.
 
+## Long non-indexed strips draw as strips (#573)
+
+Game source commit: this branch. `rsx_d3d12_backend.c` gains
+`RSX_STRIP_NATIVE=1` (off by default). A non-indexed TRIANGLE_STRIP of
+`RSX_STRIP_NATIVE_MIN` (8) or more vertices keeps its vertices: the record has
+the strip topology and `count` vertices in place of `(count - 2) * 3`. The
+vertex cache stores such a strip as its own kind. The replay sets the topology
+when it changes between records. A D3D12 strip gives each triangle the same
+vertices in the same order as the expanded list. A strip record never joins a
+TRIANGLES continuation.
+
+`scripts/check_rsx_strip_native.py` draws a scene of strips, a fan and a list
+headless with the switch off and on, with and without the vertex cache, and
+compares the pixels. It rejects 5 mutants.
+
+Vendor blob of this tree: `rsx_d3d12_backend.c`
+`674010d4898084223fe402e719237bf5ac39b73c`. Fork branch
+`review/ready93-lead`, commit
+`b293b86a4ff580bd18032131937dd3a07c57918e` holds it. The strip block stands
+below `record_tex_copy`: the fixtures of two checks extract the backend from
+the strip comment and stub that function. A strip record prints
+`[rsx-strip] records=<n> vertices=<n>` at the first strip record and then
+every 65536.
+
+Steam Deck (29 December, 5 adjacent pairs, main before the draw merge): mean
+FPS 26.33 off against 25.60 on, paired -0.72 FPS (95 % -1.94 to +0.50), p99
++23.0 ms. No gain: the switch stays off by default.
+
 ## Headless D3D12 offscreen mode (RSX_HEADLESS=1)
 
 Fork branch `feat/rsx-d3d12-headless` (fork commits [`7a4f299d`](https://github.com/robbe1912/ps3recomp/commit/7a4f299ddfc147d5601ea2dc3196dec63ec648b4), [`54e80546`](https://github.com/robbe1912/ps3recomp/commit/54e805465bbe99d3392cd30c34bf296eaed9b25a), based on `combined`).

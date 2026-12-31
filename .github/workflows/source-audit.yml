@@ -802,6 +802,8 @@ jobs:
         run: python scripts/check_rsx_snapshot_gpu.py --warp
       - name: Headless D3D12 offscreen backend and launcher (WARP)
         run: python scripts/check_rsx_headless.py --warp
+      - name: Native triangle strips against expanded lists (WARP)
+        run: python scripts/check_rsx_strip_native.py
       - name: Memory with a new owner leaves no old render target (WARP)
         run: python scripts/check_memory_owner.py
       - uses: actions/upload-artifact@v4

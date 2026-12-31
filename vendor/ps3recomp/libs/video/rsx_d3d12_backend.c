@@ -6202,7 +6202,11 @@ static int merge_refused(D3D12DrawRecord* dr, int rule)
  * the draw. A draw that is not a vertex program draw of an expanded
  * triangle list counts under rule 1. The guest primitive is not a
  * condition: QUADS, TRIANGLE_STRIP and TRIANGLE_FAN reach the record sites
- * as expanded triangle lists. Each test refuses for one rule, so the first
+ * as expanded triangle lists. One record of that rule is not an expanded
+ * list: with RSX_STRIP_NATIVE=1, a TRIANGLE_STRIP of 8 or more vertices
+ * makes a strip record (RSX_TOPOLOGY_TRIANGLE_STRIP). Rule 1 refuses that
+ * record as the previous record and as the new record, so it never joins
+ * a triangle list. Each test refuses for one rule, so the first
  * failed rule gets the count. The two calls with an effect stay where they
  * were: guest_sampler_record before the compare of the samplers, and
  * vp_cb_equal last. */
@@ -8706,6 +8710,7 @@ static void render_frame(void)
             vbv.StrideInBytes  = 256;   /* 16 float4 attrib slots */
             s_d3d.cmd_list->lpVtbl->IASetVertexBuffers(s_d3d.cmd_list, 0, 1, &vbv);
             u32 bound_vb_stride = vbv.StrideInBytes;   /* records carry their own */
+            u32 bound_vp_topo = RSX_TOPOLOGY_TRIANGLES;   /* RSX_STRIP_NATIVE: strip records */
             const D3D12_GPU_VIRTUAL_ADDRESS vp_ring_loc = vbv.BufferLocation;
             const UINT vp_ring_size = vbv.SizeInBytes;
             const D3D12_GPU_VIRTUAL_ADDRESS vp_cb_gpu =
@@ -9198,6 +9203,10 @@ static void render_frame(void)
                         s_d3d.cmd_list->lpVtbl->IASetVertexBuffers(s_d3d.cmd_list, 0, 1, &vbv);
                         bound_vb_stride = dr->vb_stride;
                     }
+                }
+                if (dr->topology != bound_vp_topo) {
+                    s_d3d.cmd_list->lpVtbl->IASetPrimitiveTopology(s_d3d.cmd_list, topo_to_d3d(dr->topology));
+                    bound_vp_topo = dr->topology;
                 }
                 if (dr->index_count)
                     gpu_pso_draw_indexed(next_pso, dr, vbv.BufferLocation, &bound_ibv);
@@ -11528,6 +11537,19 @@ static void record_tex_copy(D3D12DrawRecord* dr)
     }
 }
 
+/* RSX_STRIP_NATIVE=1: a non-indexed TRIANGLE_STRIP of RSX_STRIP_NATIVE_MIN or
+ * more vertices keeps its vertices as a strip record: each vertex is stored
+ * once and the GPU assembles the triangles. A D3D12 strip gives triangle i the
+ * vertices of the expanded list in the same order: (i, i+1, i+2) for an even i,
+ * (i, i+2, i+1) for an odd i. A shorter strip stays an expanded list. Off by
+ * default. */
+#define RSX_STRIP_NATIVE_MIN 8u
+static int strip_native_on(void)
+{
+    const char* value = rsx_env_once("RSX_STRIP_NATIVE");
+    return value && value[0] == '1' && !value[1];
+}
+
 /* A compatible TRIANGLES continuation consumes no new record slot. Decide
  * before a capacity drain can discard the unfinished primitive tail. Keep the
  * predicate shared with the post-upload merge so reservation and merge agree. */
@@ -11714,13 +11736,15 @@ static void d3d12_draw_arrays(void* ud, u32 primitive, u32 first, u32 count)
                                   s_d3d.draws[s_d3d.draw_count - 1].vb_buf == 0, 0);
         u32 rec = s_d3d.vp_vb_offset, rec_buf = 0;
         u32 emitted;
+        const int strip_native = primitive == RSX_PRIMITIVE_TRIANGLE_STRIP &&
+            count >= RSX_STRIP_NATIVE_MIN && strip_native_on();
         if (vc_arr) {
             const int bypass = vc_cont && s_d3d.draws[s_d3d.draw_count - 1].vb_buf == 0;
             const int kind = primitive == RSX_PRIMITIVE_TRIANGLES ? 0
-                           : primitive == RSX_PRIMITIVE_TRIANGLE_STRIP ? 1 : 2;
+                           : primitive == RSX_PRIMITIVE_TRIANGLE_STRIP ? (strip_native ? 3 : 1) : 2;
             emitted = vc_upload_arrays(s_d3d.current_rsx_state, first, count, kind, bypass, &rec, &rec_buf);
         } else {
-            emitted = (primitive == RSX_PRIMITIVE_TRIANGLES)
+            emitted = (primitive == RSX_PRIMITIVE_TRIANGLES || strip_native)
                 ? upload_tris_vp(s_d3d.current_rsx_state, first, count)
                 : upload_strip_vp(s_d3d.current_rsx_state, first, count, primitive == RSX_PRIMITIVE_TRIANGLE_FAN);
         }
@@ -11756,7 +11780,16 @@ static void d3d12_draw_arrays(void* ud, u32 primitive, u32 first, u32 count)
             dr->vb_byte_offset = rec; dr->vb_buf = rec_buf;
             dr->vertex_count   = emitted;
             dr->index_count = 0;
-            dr->topology       = RSX_TOPOLOGY_TRIANGLES;
+            dr->topology       = strip_native ? RSX_TOPOLOGY_TRIANGLE_STRIP : RSX_TOPOLOGY_TRIANGLES;
+            /* Proof line of the native strip path: the first strip record,
+             * then each 65536th. Only a strip record reads the counter. */
+            if (strip_native) {
+                static u32 strip_records;
+                if ((++strip_records & 0xffffu) == 1) {
+                    fprintf(stderr, "[rsx-strip] records=%u vertices=%u\n", strip_records, emitted);
+                    fflush(stderr);
+                }
+            }
             dr->textured       = s_d3d.tex_bound;
             dr->is_vp          = 1;
             dr->fp_addr = s_d3d.current_rsx_state ? s_d3d.current_rsx_state->shader_program : 0;
@@ -13076,9 +13109,10 @@ static void vc_join_run(u32 rec, u32 rec_buf, u32 emitted)
 }
 static u32 vc_ring_arrays(const rsx_state* state, u32 first, u32 count, int kind)
 {
-    return kind ? upload_strip_vp(state, first, count, kind == 2) : upload_tris_vp(state, first, count);
+    return kind == 1 || kind == 2 ? upload_strip_vp(state, first, count, kind == 2) : upload_tris_vp(state, first, count);
 }
-/* Non-indexed vertex cache (RSX_VC_CACHE=1): kind 0 TRIANGLES, 1 STRIP, 2 FAN.
+/* Non-indexed vertex cache (RSX_VC_CACHE=1): kind 0 TRIANGLES, 1 STRIP, 2 FAN,
+ * 3 STRIP of a strip record (RSX_STRIP_NATIVE), which stores count vertices.
  * Shares s_vc and s_vca[2] with vc_upload using bit 4 in keybuf[0] and
  * idx_len == 0. Dynamic buffers that dirty on consecutive checks (pad_[0] >= 2)
  * route directly to the ring without burning persistent arena space. */
@@ -13184,7 +13218,7 @@ static u32 vc_upload_arrays(const rsx_state* state, u32 first, u32 count, int ki
         }
     }
     vc_arena* arena = &s_vca[s_vca_active];
-    const u64 out_v = kind ? (u64)(count - 2u) * 3u : (u64)count;
+    const u64 out_v = kind == 1 || kind == 2 ? (u64)(count - 2u) * 3u : (u64)count;
     const u64 arr_need = out_v * stride;
     const u64 arr_at = ((u64)arena->top + stride - 1u) / stride * stride;
     if (arr_at + arr_need > s_vca_bytes) { s_vcs.full++; return vc_ring_arrays(state, first, count, kind); }
