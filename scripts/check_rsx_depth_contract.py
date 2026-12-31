@@ -33,7 +33,7 @@ def main():
     start = source.index('    pd.DSVFormat = DXGI_FORMAT_D24_UNORM_S8_UINT;',
                          source.index('static ID3D12PipelineState* vp_get_fp_pso('))
     dynamic = source[start:source.index('    if (pd.DepthStencilState.StencilEnable) {', start)]
-    assert 'ID3D12PipelineState* next_pso = vp_select_draw_pso(dr, dpso);' in source
+    assert 'ID3D12PipelineState* next_pso = vp_select_draw_pso(dr, dpso, B->atlas);' in source
     assert 'FALSE, NULL);\n                D3D12_VIEWPORT vp = ' in source
     template = (ROOT / 'scripts/fixtures/rsx_depth_contract.c.in').read_text()
     keys = '\n'.join(line for line in source.splitlines() if line.startswith('#define RSX_DSK_'))

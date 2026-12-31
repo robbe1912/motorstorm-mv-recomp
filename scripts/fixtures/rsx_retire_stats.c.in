@@ -27,6 +27,10 @@ static int flush_wanted, eager_wanted, cap, overlap, renders, order_n;
 static char order[8];
 static int cpu_surface_flush_wanted(int at_pump) { (void)at_pump; order[order_n++] = 'F'; return flush_wanted; }
 static int cpu_surface_eager_wanted(int at_pump) { (void)at_pump; order[order_n++] = 'E'; return eager_wanted; }
+/* The replay helper is off here: check_rsx_replay_thread.py has its rules. */
+static const void* s_cpu_surface_head;
+#define replay_join() ((void)0)
+#define replay_poll(wanted) ((void)(wanted))
 static u32 submit_draws_cap(void) { return (u32)cap; }
 /* RSX_NO_BATCH_RETIRE stand-in: the unit static, off. */
 static struct { int on; unsigned long long ran, fell_back, wait_ticks; } s_rsx_flip_no_batch_retire;

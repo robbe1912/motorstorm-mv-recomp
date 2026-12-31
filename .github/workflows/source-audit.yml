@@ -113,6 +113,8 @@ jobs:
         run: python scripts/check_rsx_vertex_simd.py --mutants
       - name: Batches in flight, ring rules and upload segments
         run: python scripts/check_rsx_batch_ring.py --mutants
+      - name: Replay helper, pending list of two batches and its joins
+        run: python scripts/check_rsx_replay_thread.py --mutants
       - name: Vertex helper thread
         run: python scripts/check_rsx_vertex_worker.py
 
@@ -731,6 +733,8 @@ jobs:
         run: python scripts/check_rsx_vertex_simd.py --mutants
       - name: Batches in flight, ring rules and upload segments
         run: python scripts/check_rsx_batch_ring.py --mutants
+      - name: Replay helper, pending list of two batches and its joins
+        run: python scripts/check_rsx_replay_thread.py --mutants
       - name: Vertex helper thread
         run: python scripts/check_rsx_vertex_worker.py
 

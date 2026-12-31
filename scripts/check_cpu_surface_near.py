@@ -57,7 +57,7 @@ int main(void) {
         else if (op < 6) { r->gpu_generation++; cpu_surface_view_update(r); }
         else if (op < 9) { r->cpu_generation = r->gpu_generation; cpu_surface_view_update(r); }
         else if (op < 11 && recorded_count < 60) { u32 at = 0x100 + draw(SPACE / 128) * 128, rows = draw(40) ? 1 + draw(8) : 0; record(at, 128, rows); }
-        else if (op < 13) { cpu_surface_batch_submitted(); recorded_count = 0; unknown = 0; }
+        else if (op < 13) { cpu_surface_batch_closed(); cpu_surface_batch_submitted(); recorded_count = 0; unknown = 0; }
         else {
             static u32 last[2]; int write = (int)draw(2), whole; u32 n = sizes[draw(6)];
             u32 a = draw(4) ? last[write] + draw(64) : draw(SPACE); last[write] = a;
@@ -83,8 +83,8 @@ MUTANTS = [
     ("moved-view-keeps-version", "    if(moved)cpu_surface_extent_changed();\n", "    (void)moved;\n"),
     ("new-target-keeps-version", "    cpu_surface_view_store(&s_cpu_surface_pending_count,count+1);\n    cpu_surface_extent_changed();\n",
      "    cpu_surface_view_store(&s_cpu_surface_pending_count,count+1);\n"),
-    ("unknown-target-keeps-version", "    if(!height){cpu_surface_view_store(&s_cpu_surface_pending_overflow,1);cpu_surface_extent_changed();return;}",
-     "    if(!height){cpu_surface_view_store(&s_cpu_surface_pending_overflow,1);return;}"),
+    ("unknown-target-keeps-version", "    if(!height){s_cpu_surface_pending_overflow_new=1;cpu_surface_view_store(&s_cpu_surface_pending_overflow,1);cpu_surface_extent_changed();return;}",
+     "    if(!height){s_cpu_surface_pending_overflow_new=1;cpu_surface_view_store(&s_cpu_surface_pending_overflow,1);return;}"),
     ("ignores-version", " || n->version!=cpu_surface_view_load(&s_cpu_surface_extent_version))return 0;", ")return 0;"),
     ("ignores-ready", "(sequence&1) || !cpu_surface_view_load(&n->view->ready) || ", "(sequence&1) || "),
     ("ignores-end", " || (u64)address+bytes>n->end", " || !bytes"),
@@ -112,7 +112,7 @@ def main():
         part("/* What a client thread found at its last scan", "static int cpu_surface_fast_request("),
         part("/* Renderer thread only: one client-visible view", "/* Renderer thread. r left its slot."),
         part("#define CPU_SURFACE_PENDING_MAX", "static int s_cpu_surface_prompt;"),
-        part("static void cpu_surface_pending_insert(", "static int cpu_surface_pending_overlaps("),
+        part("static u64 s_cpu_surface_pending_split;", "static int cpu_surface_pending_overlaps("),
         part("/* One step of the scan of cpu_surface_near_find", "/* Client thread. 1 when the renderer holds nothing for the bytes"),
         part("static void cpu_surface_batch_submitted(void) {", "static void cpu_surface_service_ready("),
     ])

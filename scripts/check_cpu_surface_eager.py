@@ -40,7 +40,7 @@ def main():
     assert chooser in capture and chooser in eager and dma in capture and dma in eager, "next-draw targets chosen as capture chooses them"
     init = section(source, "static void cpu_surface_init", "static void cpu_surface_retire")
     assert 'cpu_surface_eager_configure(getenv("RSX_CPU_SURFACE_EAGER"));' in init
-    body = backend[backend.index("static void render_frame(void)") :]
+    body = backend[backend.index("static void render_frame_finish(void)\n{") :]
     body = body[: body.index("\nstatic ")]
     assert (
         body.index("submit_recorded_commands();")

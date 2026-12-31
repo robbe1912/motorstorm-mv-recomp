@@ -29,6 +29,8 @@ typedef struct {
   u32 cpu_address[4], cpu_pitch[4];
   unsigned rt_fmt;
 } D3D12DrawRecord;
+/* The replay helper is off here: check_rsx_replay_thread.py has its rules. */
+#define replay_join() ((void)0)
 /* PRODUCTION_REGION */
 /* PRODUCTION_TAIL */
 /* PRODUCTION_PENDING */
@@ -361,7 +363,7 @@ int main(int argc, char **argv) {
   cpu_surface_pending_add(a->cpu_address, a->cpu_pitch, 2);
   fast_queued(inside, 4, "a current read under a recorded draw");
   client_served(inside, 4, 1, "a stale read under a recorded draw");
-  cpu_surface_batch_submitted();
+  cpu_surface_batch_closed();cpu_surface_batch_submitted();
   fast_served(inside, 4, "a current read after the batch is submitted");
   s_cpu_surface_fast = 0;
 

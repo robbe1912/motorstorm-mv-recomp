@@ -46,7 +46,7 @@ def function(source, name):
 
 
 def contract(source):
-    body = function(source, "render_frame")
+    body = function(source, "render_frame_finish")
     assert body.count("perf_batch_finish(_rf0);") == 1, "one full-batch accounting boundary required"
     assert body.index("perf_batch_finish(_rf0);") > body.index("cpu_surface_frame_complete();"), \
         "full-batch accounting must follow completion"

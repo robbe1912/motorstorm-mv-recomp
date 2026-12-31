@@ -33,6 +33,8 @@ typedef struct {
 static int rsx_surface_readback_rows(void *guest, size_t guest_bytes, unsigned guest_pitch,
                                      const void *gpu, size_t gpu_bytes, unsigned gpu_pitch,
                                      unsigned width, unsigned height, unsigned format);
+/* The replay helper is off here: check_rsx_replay_thread.py has its rules. */
+#define replay_join() ((void)0)
 /* PRODUCTION_REGION */
 /* PRODUCTION_TAIL */
 /* PRODUCTION_PENDING */
@@ -288,7 +290,7 @@ static void stores(void) {
   cpu_surface_pending_add(0x1000, 32, 2);
   REQUIRE(!cpu_surface_write_clear(at, 4), "a store waits for a recorded draw to its surface");
   REQUIRE(cpu_surface_write_clear(0x8000, 4), "a store beside the recorded targets is clear");
-  cpu_surface_batch_submitted();
+  cpu_surface_batch_closed();cpu_surface_batch_submitted();
   u64 state = cpu_surface_view_load(&s_cpu_surface_view_state);
   cpu_surface_view_store(&s_cpu_surface_view_state, state | CPU_SURFACE_VIEW_UPDATING);
   REQUIRE(!cpu_surface_write_clear(at, 4), "a store waits while the renderer changes the views");
@@ -345,7 +347,7 @@ int main(void) {
   cpu_surface_pending_add(0x1000, 32, 2);
   client_queued(inside, 4, "a recorded draw targets the surface");
   client_queued(0x103C, 8, "a read that straddles a recorded target");
-  cpu_surface_batch_submitted();
+  cpu_surface_batch_closed();cpu_surface_batch_submitted();
   s_cpu_surface_profile = 1;
   client_served(inside, 4, "the batch that held the surface is submitted");
   s_cpu_surface_profile = 0;
@@ -356,14 +358,14 @@ int main(void) {
   s_cpu_surface_profile = 0;
   cpu_surface_pending_add(0x9000, 32, 0);
   client_queued(inside, 4, "a recorded draw has an unknown extent");
-  cpu_surface_batch_submitted();
+  cpu_surface_batch_closed();cpu_surface_batch_submitted();
   cpu_surface_pending_add(0x8000, 32, 2);
   u64 pending = cpu_surface_view_load(&s_cpu_surface_pending_sequence);
   cpu_surface_view_store(&s_cpu_surface_pending_sequence, pending + 1);
   client_queued(inside, 4, "the renderer changes the recorded draws");
   cpu_surface_view_store(&s_cpu_surface_pending_sequence, pending);
   client_served(inside, 4, "the renderer changed no recorded draw");
-  cpu_surface_batch_submitted();
+  cpu_surface_batch_closed();cpu_surface_batch_submitted();
   s_cpu_surface_profile = 1;
   client_served(0x1000, 64, "the whole range of a surface");
   s_cpu_surface_profile = 0;

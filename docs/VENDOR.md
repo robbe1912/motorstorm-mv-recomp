@@ -7126,6 +7126,67 @@ GPU that completes batches at random times, grows upload buffers of 2 to 4
 segments, checks that each shared rewrite has its guard, and rejects 24 broken
 versions.
 
+## The replay helper (#233)
+
+On top of "Batches in flight". Not in the fork yet.
+
+`render_frame` turns the draw records of a batch into D3D12 commands. The
+render thread cannot record the next batch meanwhile. At the start of a race,
+with about 2,800 records a frame, this is what limits the frame rate.
+
+`RSX_REPLAY_THREAD=1` cuts `render_frame` into three parts:
+
+| Part | Thread | Work |
+|---|---|---|
+| 1, the rest of `render_frame` | render | surfaces, textures, descriptor tables and pipelines; opens the command list |
+| 2, `replay_vp_pass` | helper | the vertex program draws |
+| 3, `render_frame_finish` | render | composite, submit, present, fence |
+
+After part 1 the render thread records the next batch in a second record
+array. It runs part 3 at the first draw boundary or message pump after the
+helper ended; the helper signals the event that wakes an idle FIFO.
+
+The rules:
+
+- One batch at most is with the helper. `replay_join` ends it first wherever
+  the batch has to be submitted: the next `render_frame`, a present, a wait
+  for the GPU, a wait for a batch of the ring, a copy, read or store of a
+  surface by the CPU, a queued request, the shutdown.
+- The helper takes a batch only when part 1 resolved a pipeline for each draw.
+  It compiles nothing, evicts nothing and reads no guest memory. Batches of
+  fewer than 64 records stay inline, because a wake costs about as much.
+- What the next batch changes goes with the hand-over: `replay_batch` holds
+  whether the legacy atlas was there (`atlas`), because a bind of the next batch
+  can end that while the helper selects its pipelines.
+- The write counters of the surfaces move before the helper starts, so only
+  the render thread publishes them to the client threads. The cube copies
+  compare a counter of their own (`replay_writes`), which moves in draw order.
+- The list of pending targets (`cpu_surface_pending_overlaps`) holds two
+  batches. The entries of the submitted one leave it, the others stay.
+- Part 3 can find draws of the next batch. It then serves only the queued
+  requests that none of these draws touch (`cpu_surface_service_ready`). A
+  queued store is served as a store there too: a read keeps the older copy of
+  a surface of `RSX_CPU_SURFACE_STALE`, and a later copy would then go over the
+  stored bytes.
+- The per-draw statistics, whole captures and `RSX_GPU_SCALE` keep the old
+  path, and the log says so once. A whole capture lists the draw records, which
+  are those of the next batch in part 3. A capture of the display picture alone
+  (`RSX_CAP` with `RSX_CAP_BACKBUFFER_ONLY=1`) reads only the picture that part 3
+  has just submitted, on the render thread, so it leaves the helper on.
+
+The log has `[REPLAY] on` and, every 500 batches and at the shutdown, the counts
+of handed-over and inline batches and the time that joins waited.
+
+`rsx_d3d12_backend_shutdown` joins the last batch and then ends the helper
+(`replay_stop`): an end signal, a wait for the thread, and the handles of the
+thread and of its two events. A start that fails closes the events too.
+
+`scripts/check_rsx_replay_thread.py --mutants` runs the pending list against a
+model with random draws, reads and hand-overs, checks that each path that
+needs the batch submitted joins first and that a capture is a step of part 3.
+It also runs the helper itself: hand-overs, the end at a shutdown, a second start
+and a start that fails. 49 broken versions fail.
+
 ## Wake the FIFO walker at frame submit (#571)
 
 Fork `review/submit-571` carries `libs/video/cellGcmSys.c` in `9f24dae9`
