@@ -49,6 +49,7 @@ static unsigned s_vp_fp_evictions;
 static struct { unsigned pso_calls; } s_phase;
 static int phase_on(void){return 1;}
 static double perf_now(void){return (double)GetTickCount64()/1000.;}
+#include "rsx_d3d12_pipeline_store.inc"   /* off, but for the two "ready" cases */
 static rsx_guest_sampler_mask_slot s_sampler_masks[RSX_GUEST_SAMPLER_MASKS];
 uint8_t* vm_base=code;
 u32 cellGcmResolveLocated(int local,u32 offset){CHECK(local && !offset);return offset;}
@@ -98,7 +99,10 @@ static HRESULT reference_compile(const rsx_shader_key* key,ID3DBlob** blob,ID3DB
 }
 static u32 draw_control=0x440u;
 static unsigned creates;
-static ID3D12PipelineState pipeline,blended;
+static ULONG STDMETHODCALLTYPE count_up(ID3D12PipelineState* pso){(void)pso;return 1;}
+static ULONG STDMETHODCALLTYPE count_down(ID3D12PipelineState* pso){(void)pso;return 1;}
+static ID3D12PipelineStateVtbl pipeline_methods={.AddRef=count_up,.Release=count_down};
+static ID3D12PipelineState pipeline={&pipeline_methods},blended={&pipeline_methods};
 static int same(ID3DBlob* blob,const void* bytes,size_t length)
 {
     return length==blob->lpVtbl->GetBufferSize(blob) &&
@@ -350,13 +354,36 @@ static void patched(enum variant variant)
     CHECK(s_pso_sampler_mask==rsx_guest_sampler_mask(source));
     expected->lpVtbl->Release(expected);
 }
+/* The store of RSX_PIPELINE_PRELOAD without its thread and its file: draws keep
+ * their pipelines in it and look there first. */
+static void store_on(void)
+{
+    s_pipelines.entries=calloc(PIPELINE_STORE_MAX,sizeof *s_pipelines.entries);
+    s_pipelines.place=calloc(2u*PIPELINE_STORE_MAX,sizeof *s_pipelines.place);
+    s_pipelines.stop=CreateEventA(NULL,TRUE,FALSE,NULL);
+    CHECK(s_pipelines.entries && s_pipelines.place && s_pipelines.stop);
+    InitializeSRWLock(&s_pipelines.lock);s_pipelines.on=1;
+}
+/* The same program at an address without a pipeline, as after a new start. */
+static void forget_pipelines(void)
+{
+    free(s_d3d.vp_fp_store.data);memset(&s_d3d.vp_fp_store,0,sizeof s_d3d.vp_fp_store);s_d3d.vp_fp=NULL;
+}
+/* The one recipe of the store names this fragment program. */
+static int kept_recipe(ID3DBlob* blob)
+{
+    unsigned char digest[32];
+    CHECK(rsx_shader_digest(blob->lpVtbl->GetBufferPointer(blob),blob->lpVtbl->GetBufferSize(blob),digest));
+    return s_pipelines.count==1 && s_pipelines.created==1 && !memcmp(s_pipelines.entries[0].recipe.word+8,digest,32);
+}
 int main(int argc,char** argv)
 {
     CHECK(argc==3);owner_thread=GetCurrentThreadId();
     int off_locked=!strcmp(argv[2],"off-locked"),off_vs=!strcmp(argv[2],"off-vs");
     fail_vs=off_vs || !strcmp(argv[2],"on-vs");
     int off=off_locked || off_vs || !strcmp(argv[2],"off"),selection=!strcmp(argv[2],"selection");
-    int worker=!strcmp(argv[2],"worker"),renderer=!strcmp(argv[2],"draw");
+    int refused=!strcmp(argv[2],"ready-refused"),ready=refused || !strcmp(argv[2],"ready");
+    int worker=refused || !strcmp(argv[2],"worker"),renderer=!strcmp(argv[2],"draw");
     int equal=!strcmp(argv[2],"equal"),verify_disk=!strcmp(argv[2],"verify-disk");
     int memory=!strcmp(argv[2],"cold-memory"),prefetch=!strcmp(argv[2],"cold-prefetch");
     int empty=!strcmp(argv[2],"cold-empty"),sentinel=!strcmp(argv[2],"sentinel");
@@ -371,7 +398,7 @@ int main(int argc,char** argv)
     released=!strcmp(argv[2],"released");locked=!strcmp(argv[2],"locked");held=!strcmp(argv[2],"held");
     int after_remove=released || locked || held;
     late=!strcmp(argv[2],"late");reject_first=worker || renderer || late || after_remove || fail_vs || off_locked;
-    CHECK(off || selection || sentinel || verify || reject_first);
+    CHECK(off || selection || sentinel || verify || reject_first || ready);
     CHECK(SetEnvironmentVariableA("RSX_SHADER_DISK_CACHE",argv[1]));
     CHECK(!_putenv_s("RSX_SHADER_PREPARE","1"));
     CHECK(!_putenv_s("RSX_SHADER_CACHE_STATS","1") && !_putenv_s("RSX_FXC_THREADS","0"));
@@ -444,7 +471,19 @@ int main(int argc,char** argv)
     }
     CHECK(!owner_compiles && !worker_compiles && !creates && !s_fp_text_submits && !s_fp_bytecode_compiles);
     const u32 blend=1u|(2u<<1)|(1u<<6)|(2u<<11)|(1u<<16)|(1u<<21)|(1u<<24);
-    if(fail_vs){
+    if(ready){
+        store_on();expected=disk_code;draw(PLAIN,0,0);
+        CHECK(creates==1u+refused && s_fp_text_submits==1 && !s_pipelines.taken);
+        /* A refused program is not in the list: its replacement is. */
+        CHECK(kept_recipe(refused?fresh_code:disk_code));
+        forget_pipelines();draw(PLAIN,0,0);
+        CHECK(creates==1u+refused && s_pipelines.taken==1);     /* ready: no call of the driver */
+        CHECK(s_fp_text_submits==1 && owner_compiles==refused);
+        draw(PLAIN,0,0);CHECK(s_pipelines.taken==1);            /* and from now on the cache of the renderer has it */
+        draw(PLAIN,blend,0);                                    /* another state is another pipeline */
+        CHECK(creates==2u+refused && s_pipelines.count==2 && s_pipelines.created==2 && s_pipelines.taken==1);
+        pipeline_store_shutdown();
+    }else if(fail_vs){
         joint_rejection(&key,off);
     }else if(off_locked){
         expected=disk_code;draw(PLAIN,0,0);

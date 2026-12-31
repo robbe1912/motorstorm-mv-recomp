@@ -146,7 +146,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--functions` | flag | scripts/check_ppu_jumptables.py | `function list of the lift (named.functions.json); default: the header` |  |
 | `--generated` | flag | scripts/check_havok_threads.py | `lifted tree, the directory that holds ppu_recomp.h` |  |
 | `--gpu` | flag | scripts/check_rsx_surface_fence.py |  | `docs/NATIVE_GAME.md` |
-| `--hardware` | flag | scripts/check_memory_owner.py | `draw the frames on the graphics card` |  |
+| `--hardware` | flag | scripts/check_memory_owner.py | `draw the frames on the graphics card` | `docs/SHADER_PIPELINE_CACHE.md` |
 | `--harness` | flag | scripts/check_spurs_wait_priority.py |  |  |
 | `--havok-threads` | flag | scripts/native_game_binding.py |  | `docs/BUILDING.md` |
 | `--header` | flag | scripts/check_bike_observer.py | `Observer header; use a private old copy to demonstrate the original failure` |  |
@@ -882,6 +882,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `RSX_PHASE_CSV` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  | `docs/VENDOR.md` |
 | `RSX_PHASE_GPU_DRAWS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  | `docs/VENDOR.md` |
 | `RSX_PHASE_STATS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  | `docs/research/RIDE_FRAME_BUDGET.md` |
+| `RSX_PIPELINE_PRELOAD` | env | vendor/ps3recomp/libs/video/rsx_d3d12_pipeline_store.inc |  | `docs/SHADER_PIPELINE_CACHE.md` |
 | `RSX_PSO_SINGLE_LOOKUP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  | `docs/SHADER_PIPELINE_CACHE.md` |
 | `RSX_RETIRE_STATS` | env | vendor/ps3recomp/libs/video/rsx_retire_stats.h |  | `docs/VENDOR.md` |
 | `RSX_RT_CUBE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  | `docs/VENDOR.md` |
@@ -891,6 +892,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `RSX_SHADER_CACHE_DIR` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c |  |  |
 | `RSX_SHADER_CACHE_STATS` | env | vendor/ps3recomp/libs/video/rsx_shader_disk_backend.h |  | `docs/SHADER_PIPELINE_CACHE.md` |
 | `RSX_SHADER_DISK_CACHE` | env | vendor/ps3recomp/libs/video/rsx_shader_disk_backend.h |  | `docs/SHADER_PIPELINE_CACHE.md` |
+| `RSX_SHADER_PRELOAD` | env | vendor/ps3recomp/libs/video/rsx_shader_disk_backend.h |  | `docs/SHADER_PIPELINE_CACHE.md` |
 | `RSX_SHADER_PREPARE` | env | src/motorstorm/fragment_prepare.cpp |  | `docs/SHADER_PIPELINE_CACHE.md` |
 | `RSX_SRV_REUSE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  | `docs/VENDOR.md` |
 | `RSX_SUBMIT_DRAWS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  | `docs/OPERATIONS.md` |

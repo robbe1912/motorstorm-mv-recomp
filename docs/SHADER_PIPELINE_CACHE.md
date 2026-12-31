@@ -31,6 +31,7 @@ Run the authored Windows checks with Python and a configured Windows compiler:
 python tests/check_shader_pipeline.py --cc clang-cl in the runtime, or
 python scripts/check_shader_pipeline.py --cc clang-cl in the curated game.
 They cover exact keys, compiler changes, corrupt entries, concurrent replacement,
+the files in memory (nine broken rules are rejected),
 a 65 MiB authored executable and a distinct executable sharing one compiler,
 once-only failure logs, quiet disablement, actual coordinator provenance and
 PSO recovery, and deliberately broken import-thunk/integrity/recovery controls.
@@ -87,6 +88,74 @@ other than the shadow map. Such a variant compiles at its first draw, as before.
 RSX_SHADER_CACHE_STATS=1 writes a [SHADERPREP] line for each program that still
 compiles at a draw, with its time and the draw state. A line with the totals
 appears each time the queue is empty.
+
+## The files in memory (RSX_SHADER_PRELOAD)
+
+The first open of a cache file in a session can take several milliseconds. The
+file system reads its directory entry and the file, and a virus scanner may
+look at it. The load happens on the render thread, in the frame that draws the
+program for the first time. At a race start several programs come together.
+
+RSX_SHADER_PRELOAD=1 (default off) starts a thread of low priority with the
+cache. It reads every file of this compiler into memory, at most 4096 files and
+64 MiB. A load then copies its bytes from memory and opens no file. It makes the
+same checks as for a file: the complete key, the lengths, the DXBC bounds and
+the payload SHA256. Bytes that fail a check do not answer, and the load reads the
+file. A program that a file has, but memory does not, comes from the file too.
+
+A store and a removal drop the image of their file, so a program that the driver
+refused does not come back from memory. That holds as well when its file cannot be
+deleted: the cache blocks such a file, and the preload does not enter it. A file that changed between its read and
+its entry is not entered. One line reports the result:
+
+    [SHADERPRELOAD] files=357 bytes=10874877 ms=414
+
+Measured with the cache of MotorStorm (i7-12700K, 357 files, 10.9 MB): 0.41 s in
+the first run of a test program, 0.02 s in the second one, and
+0.018 ms for a load from memory.
+
+## Pipelines of earlier sessions (RSX_PIPELINE_PRELOAD)
+
+A cached program still needs a pipeline state object, and the driver makes that
+one on the render thread, in the frame that draws with it for the first time.
+One pipeline takes 0.05 to 0.1 ms when the driver has it in its own cache, and
+much longer when it has not, for example after a driver update. The first picture
+of a race needs several hundred at once.
+
+RSX_PIPELINE_PRELOAD=1 (default off) makes the pipelines of earlier sessions at
+the start, on a thread of low priority. It turns on the files in memory (above),
+because it takes the bytecode from there.
+
+- The recipe of a pipeline is a list of plain words: the SHA256 of its two
+  programs, the input layout and every state field (rsx_pipeline_recipe.h). It has
+  no pointer and no padding. A description that a recipe cannot hold, such as one
+  with another shader stage, stays outside.
+- The renderer asks the store with the recipe before it creates a pipeline. A
+  hit is an equal recipe, never an equal guest address. A pipeline that is not
+  ready yet is created as before: the renderer never waits for the thread.
+- The recipes that draws asked for go to the file pipelines.rsx beside the
+  programs, once a second and at the end. Each record carries a check sum. The head
+  of the file names the format and the SHA256 of the root signature, and a list for
+  another one is not used.
+- At the next start the thread reads the list from its end, so the store holds
+  the recipes that were used last: at most 3072 of its 4096 places, the others stay
+  free for new ones. The recipes of the last session come first. A recipe leaves the
+  list when no draw asked for it in 64 sessions, or when its program is not in the
+  cache.
+
+Two lines report the result:
+
+    [PIPELINEPRELOAD] recipes=694 made=694 left=0 ms=180
+    [PIPELINEPRELOAD] for draws: 690 ready, 12 created
+
+python scripts/check_rsx_pipeline_store.py runs whole sessions on a D3D12 device
+(WARP, or the graphics card with --hardware). The pipelines of the store must draw
+the same picture as new ones. It covers damaged and torn lists, another root
+signature, a program that is gone, old recipes, a full store and the references,
+and it rejects 32 broken copies of the code.
+
+Related work: sp00nznet/ps3recomp#932 by xuxinsss saves the cached blob of each
+pipeline and gives it to the driver when a draw needs it.
 
 ## Compile-only workers and prefetch
 

@@ -1029,3 +1029,5 @@ jobs:
           arch: x64
       - name: Shader storage, worker and owner controls
         run: python scripts/check_shader_pipeline.py --cc clang-cl
+      - name: Pipelines of earlier sessions (RSX_PIPELINE_PRELOAD)
+        run: python scripts/check_rsx_pipeline_store.py

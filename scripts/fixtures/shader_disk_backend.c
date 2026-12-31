@@ -10,10 +10,21 @@
 int main(int argc,char** argv)
 {
  CHECK(argc==3);CHECK(SetEnvironmentVariableA("RSX_SHADER_DISK_CACHE",argv[1]));
+ CHECK(!_putenv_s("RSX_SHADER_PRELOAD",strcmp(argv[2],"preload")?"":"1"));
  static const char source[]="float4 main():SV_TARGET{return float4(1,0,0,1);}";
  rsx_shader_key key={source,sizeof(source)-1,"authored-backend","main","ps_5_0",0,0};
  ID3DBlob *blob=NULL,*error=NULL;
  if(!strcmp(argv[2],"warm")){
+  CHECK(shader_disk_load(&key,&blob));CHECK(shader_disk_hits==1 && shader_disk_stores==0);
+  CHECK(!s_shader_disk.images);   /* RSX_SHADER_PRELOAD is off by default */
+ }else if(!strcmp(argv[2],"preload")){
+  /* The thread of the backend reads the file. Then the load needs no file. */
+  shader_disk_ready();CHECK(s_shader_disk.enabled);
+  for(unsigned i=0;i<1000 && !*(volatile unsigned*)&s_shader_disk.image_count;i++)Sleep(5);
+  CHECK(s_shader_disk.image_count==1);
+  unsigned char *encoded=NULL,hash[32];size_t size;wchar_t path[1200];
+  CHECK(rsx_shader_disk_key(&s_shader_disk,&key,&encoded,&size,hash));free(encoded);
+  CHECK(rsx_shader_disk_path(&s_shader_disk,hash,path));CHECK(DeleteFileW(path));
   CHECK(shader_disk_load(&key,&blob));CHECK(shader_disk_hits==1 && shader_disk_stores==0);
  }else{
   CHECK(!shader_disk_load(&key,&blob));

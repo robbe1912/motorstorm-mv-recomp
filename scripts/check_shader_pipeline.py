@@ -125,6 +125,28 @@ def main():
   for other in ('rsx_fp_text_store.h','rsx_shader_prepare_backend.h'):
    if other!=name:shutil.copyfile(video/other,mutant/other)
   run([prepare(f'broken-keep{number}',[mutant]),out/f'keep-cache-mutant{number}','keep'],1)
+ # RSX_SHADER_PRELOAD=1: the files in memory, and each rule of it broken once.
+ exe=build(fixtures/'rsx_shader_preload.c','preload',['d3dcompiler','bcrypt']);cache=out/'preload-cache';cache.mkdir();run([exe,cache])
+ h=(video/'rsx_shader_disk_cache.h').read_text(encoding='utf-8')
+ for name,needle,change in [
+  ('key','memcmp(p+RSX_SHADER_DISK_HEADER,key,key_bytes)','0'),
+  ('payload','memcmp(check,p+56,32)','0'),
+  ('keeps-removed','c->changes++;if(!c->images)return;','c->changes++;return;'),
+  ('ignores-changes',' && c->changes==changes',''),
+  ('frees-place','if(image->bytes)image->size=0;','if(image->bytes){image->size=0;image->bytes=NULL;}'),
+  ('first-place','while(c->images[at].bytes && memcmp(c->images[at].hash,hash,32))','while(0)'),
+  ('any-compiler',' && !memcmp(bytes+88,c->compiler,32)',''),
+  ('any-name',' && !memcmp(bytes+24,hash,32)',''),
+  ('no-limit','while(count<RSX_SHADER_DISK_IMAGES && FindNextFileW','while(FindNextFileW'),
+  ('keeps-refused','if(known)rsx_shader_disk_image_drop(c,digest);',''),
+  ('enters-blocked',' && rsx_disk_block_index(c,hash)==c->blocked_count',''),
+  ('answers-stopped','c->images && !c->stop_reads && !copy','c->images && !copy'),
+  ('store-keeps-image','            rsx_shader_disk_image_drop(c,digest);\n','')]:
+  assert h.count(needle)==1,needle
+  mutant=out/('mutant-preload-'+name);mutant.mkdir();(mutant/'rsx_shader_disk_cache.h').write_text(h.replace(needle,change),encoding='utf-8')
+  broken=build(fixtures/'rsx_shader_preload.c','broken-preload-'+name,['d3dcompiler','bcrypt'],first=[mutant]);cache=out/('preload-cache-'+name);cache.mkdir()
+  q=run([broken,cache],1);assert 'FAIL line=' in q.stderr;print('PASS preload mutant',name,'rejected:',q.stderr.strip()[:120])
+ run([out/'adapter.exe',out/'adapter-cache'/'nested','preload'])
  # Actual Windows workers, shutdown/leases and exact bounded prefetch identities.
  exe=build(fixtures/'rsx_fxc_pool.c','pool');run([exe])
  exe=build(fixtures/'rsx_prefetch_seen.c','prefetch',sources=[video/'rsx_fp_decompiler.c']);run([exe])
@@ -161,11 +183,12 @@ def main():
  cases={'off':0,'selection':1,'worker':2,'draw':1,'late':1,'verify':0,'equal':0,
         'released':1,'locked':1,'held':1,'verify-disk':0,'off-vs':0,'on-vs':1,'off-locked':0,
         'cold-disk':0,'cold-memory':0,'cold-prefetch':0,'cold-empty':0,'sentinel':1,
-        'stale-code':0,'stale-text':0,'stale-mask':0,'verify-fail':0,'verify-missing':0,'verify-empty':0,'verify-memory-fail':0}
+        'stale-code':0,'stale-text':0,'stale-mask':0,'verify-fail':0,'verify-missing':0,'verify-empty':0,'verify-memory-fail':0,
+        'ready':2,'ready-refused':2}
  stale=('stale-code','stale-text','stale-mask')
  failed=('verify-fail','verify-missing','verify-empty','verify-memory-fail')
  mismatched={'verify','verify-disk','cold-disk','cold-memory','cold-prefetch'}
- rejected={'worker','draw','late','released','locked','held','off-vs','on-vs','off-locked'}
+ rejected={'worker','draw','late','released','locked','held','off-vs','on-vs','off-locked','ready-refused'}
  for mode,submits in cases.items():
   q=run([exe,out/('draw-cache-'+mode),mode])
   reports=[line for line in q.stderr.splitlines() if line.startswith('[FPTEXT] programs=')]
@@ -187,8 +210,9 @@ def main():
   ('keep-rejected','worker','rsx_shader_pso_recovery.h','fp_text_reject(key->source,key->bytes);','','same(fresh_code,s_fp_text.entries'),
   ('forget-lock','locked','rsx_shader_disk_cache.h','else memcpy(c->blocked[c->blocked_count++],digest,32);','else (void)0;',
    '!s_shader_prepare.cached && worker_compiles==1'),
-  ('unblock-failed-store','held','rsx_shader_disk_cache.h','else if(c->blocked_count)rsx_disk_unblock(c,digest);',
-   'if(c->blocked_count)rsx_disk_unblock(c,digest);','!rsx_shader_disk_load(&s_shader_disk,&key,&disk,&length)'),
+  ('unblock-failed-store','held','rsx_shader_disk_cache.h',
+   'else{\n            rsx_shader_disk_image_drop(c,digest);\n            if(c->blocked_count)rsx_disk_unblock(c,digest);\n        }',
+   'else rsx_shader_disk_image_drop(c,digest);\n        if(c->blocked_count)rsx_disk_unblock(c,digest);','!rsx_shader_disk_load(&s_shader_disk,&key,&disk,&length)'),
   ('read-overflow','held','rsx_shader_disk_cache.h','if(c->blocked_count==RSX_SHADER_DISK_BLOCKS)c->stop_reads=1;',
    'if(c->blocked_count==RSX_SHADER_DISK_BLOCKS)c->stop_reads=0;','!rsx_shader_disk_load(&s_shader_disk,&key,&bytes,&n)'),
   ('skip-repair',('verify','verify-disk'),None,'shader_reject_fp(&verify);\n                shader_store_fresh_fp(&verify,pb);','',
@@ -235,7 +259,14 @@ def main():
   ('mask-auto','sentinel','rsx_fp_text_store.h','ctrl==RSX_FP_CTRL_AUTO ? ctrl : ctrl&0x4Eu','ctrl&0x4Eu',
    'same(expected,ps->pShaderBytecode'),
   ('merge-auto-jobs','sentinel','rsx_shader_prepare_backend.h','fp_text_mode()?rsx_fp_text_control(ctrl):(ctrl&0x4Eu)',
-   'ctrl&0x4Eu','rsx_shader_prepare_fragment(code,bytes,draw_control,0,NULL)'))
+   'ctrl&0x4Eu','rsx_shader_prepare_fragment(code,bytes,draw_control,0,NULL)'),
+  # A pipeline of an earlier session (RSX_PIPELINE_PRELOAD).
+  ('pass-by-ready',('ready','ready-refused'),None,'if (pipeline_store_recipe(&pd, &recipe) && (pso = pipeline_store_take(&recipe)) != NULL)','if (0)',
+   's_pipelines.taken==1'),
+  ('submit-ready','ready',None,'(pso = pipeline_store_take(&recipe)) != NULL) hr = S_OK;',
+   '(pso = pipeline_store_take(&recipe)) != NULL) { hr = S_OK; if (submit_kept) s_fp_text_submits++; }','s_fp_text_submits==1 && owner_compiles==refused'),
+  ('keep-refused','ready-refused',None,'if (SUCCEEDED(hr) && pso && pipeline_store_recipe(&pd, &recipe)) pipeline_store_keep(',
+   'if (SUCCEEDED(hr) && pso) pipeline_store_keep(','kept_recipe(refused?fresh_code:disk_code)'))
  rejected_draws=0
  rejected_modes=0
  for name,modes,header,needle,replacement,failure in faults:
