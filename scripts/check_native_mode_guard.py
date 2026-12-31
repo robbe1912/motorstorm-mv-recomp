@@ -157,6 +157,36 @@ def main():
 
         cases(guard, environment, flags)
         admitted_cases = count
+
+        # The pre-test and the native batch share a build flag but cannot run together.
+        reject_argument = next(n for n in body if isinstance(n, ast.Expr)
+                               and isinstance(n.value, ast.Call) and n.value.args
+                               and isinstance(n.value.args[0], ast.Constant)
+                               and n.value.args[0].value == '--particle-box-reject')
+        reject_guard = next(n for n in body if isinstance(n, ast.If)
+                            and ast.unparse(n.test) == "args.particle_box_reject != '0'")
+        reject_setting = next(n for n in body if isinstance(n, ast.Assign)
+                              and ast.unparse(n.targets[0]) == "env['MS_PARTICLE_BOX_REJECT']")
+        reject_program = program([guard, reject_guard, reject_setting])
+        execute([reject_argument], namespace)
+        for reject, batch in product(('0', 'shadow', '1'), repeat=2):
+            args = parser.parse_args(['--native-particle-collisions', batch] +
+                                     (['--particle-box-reject', reject] if reject != '0' else []))
+            for built, stale in product((False, True), repeat=2):
+                record = dict(native_particle_collisions=built, sha256='stale' if stale else digest)
+                ns = dict(args=args, env={'MS_PARTICLE_BOX_REJECT': 'inherited'},
+                          admitted=dict(build_identity=record, exe_sha256=digest))
+                try:
+                    exec(reject_program, ns)
+                except SystemExit as error:
+                    assert '--native-particle-collisions' in str(error)
+                    accepted = False
+                else:
+                    assert ns['env']['MS_PARTICLE_BOX_REJECT'] == reject
+                    accepted = True
+                active = (reject != '0') + (batch != '0')
+                assert accepted == (active == 0 or active == 1 and built and not stale), (args, record)
+
         # The compressor block owns a dedicated pass: the same guard and the
         # same build admission for 0/shadow/1 against built False/True and a
         # stale hash, plus the mutants of its own two statements.

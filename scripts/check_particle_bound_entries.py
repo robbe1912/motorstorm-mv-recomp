@@ -154,6 +154,7 @@ def build(directory, lifted, replacements=()):
         ('runtime', C + COMMON, runtime),
         ('random_kernel', C + COMMON + fast, [adapter('particle_random.c')]),
         ('collision_kernel', C + COMMON + strict, [source / 'particle_box_collision.c']),
+        ('cpu', CXX + COMMON + fast, [source / 'native_cpu.cpp']),
         ('random_adapter', CXX + COMMON + fast + ['-DMOTORSTORM_PARTICLE_FIXTURE'], [adapter('particle_random_adapter.cpp')]),
         ('collision_adapter', CXX + COMMON + strict + ['-DMOTORSTORM_PARTICLE_FIXTURE'],
          [adapter('particle_box_collision_adapter.cpp')]),
