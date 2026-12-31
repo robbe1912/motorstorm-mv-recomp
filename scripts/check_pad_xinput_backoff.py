@@ -137,6 +137,14 @@ static const void* const pad_vendor_hook_sink[] = {
     (const void*)loadtime_event,
 };
 
+/* The Steam Controller of the vendor copy (pad_steam_controller.h), as the
+ * reader thread shows it: not connected by default. */
+#include "pad_steam_controller.h"
+static PadSteamState g_steam;
+static int g_steam_connected = 0, g_steam_started = 0;
+void pad_steam_start(void) { g_steam_started++; }
+int pad_steam_read(PadSteamState* out) { *out = g_steam; return g_steam_connected; }
+
 #include "cellPad_under_test.c"
 
 #define CHECK(cond) do { \
@@ -231,7 +239,12 @@ def main():
     if not compiler:
         print("SKIP: no C compiler found", file=sys.stderr)
         return 0
-    src = (VENDOR / "libs/input/cellPad.c").read_text(encoding="utf-8")
+    return run_harness(compiler, (VENDOR / "libs/input/cellPad.c").read_text(encoding="utf-8"), HARNESS)
+
+
+def run_harness(compiler, src, harness, quiet=False, header=None):
+    """Builds and runs a harness on a text of cellPad.c. `header` replaces
+    pad_steam_controller.h."""
     # Strip direct platform headers since harness provides the fake Win32/XInput API.
     lines = []
     for line in src.splitlines():
@@ -243,9 +256,11 @@ def main():
     with tempfile.TemporaryDirectory() as td:
         td = Path(td)
         (td / "cellPad_under_test.c").write_text("\n".join(lines) + "\n", encoding="utf-8")
-        (td / "harness.c").write_text(HARNESS, encoding="utf-8")
+        (td / "harness.c").write_text(harness, encoding="utf-8")
         exe = td / ("test_pad_backoff.exe" if os.name == "nt" else "test_pad_backoff")
-        includes = [str(VENDOR / "libs/input"), str(VENDOR / "include"), str(td)]
+        if header is not None:
+            (td / "pad_steam_controller.h").write_text(header, encoding="utf-8")
+        includes = [str(td), str(VENDOR / "libs/input"), str(VENDOR / "include")]
         if Path(compiler).name.lower().startswith("clang-cl"):
             cmd = [compiler, "/nologo", "/O2", "/W3", *["/I" + p for p in includes],
                    str(td / "harness.c"), "/Fe" + str(exe)]
@@ -254,12 +269,13 @@ def main():
                    str(td / "harness.c"), "-o", str(exe)]
         res = subprocess.run(cmd, capture_output=True, text=True)
         if res.returncode != 0:
-            print(res.stdout + res.stderr, file=sys.stderr)
-            return res.returncode
+            raise SystemExit(f"FAIL: the harness does not build\n{res.stdout}{res.stderr}")
         run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30)
-        print(run.stdout, end="")
+        if not quiet:
+            print(run.stdout, end="")
         if run.returncode != 0:
-            print(run.stderr, file=sys.stderr)
+            if not quiet:
+                print(run.stderr, file=sys.stderr)
             return run.returncode
     return 0
 

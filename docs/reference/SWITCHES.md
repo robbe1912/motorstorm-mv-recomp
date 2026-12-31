@@ -620,6 +620,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `PAD_FILE` | env | vendor/ps3recomp/libs/input/cellPad.c |  | `docs/NATIVE_GAME.md` |
 | `PAD_NO_KEYBOARD` | env | vendor/ps3recomp/libs/input/cellPad.c |  |  |
 | `PAD_SCRIPT` | env | vendor/ps3recomp/libs/input/cellPad.c |  |  |
+| `PAD_STEAM_CONTROLLER` | env | vendor/ps3recomp/libs/input/pad_steam_controller.c |  | `docs/VENDOR.md` |
 | `PAD_STICK` | env | vendor/ps3recomp/libs/input/cellPad.c |  |  |
 | `PAD_SWEEP` | env | vendor/ps3recomp/libs/input/cellPad.c |  |  |
 | `PERF` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  | `docs/OPERATIONS.md` |
