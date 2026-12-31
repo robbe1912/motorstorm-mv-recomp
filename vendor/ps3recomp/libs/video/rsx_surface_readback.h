@@ -3,6 +3,7 @@
 #define RSX_SURFACE_READBACK_H
 #include <stdint.h>
 #include <stddef.h>
+#include <string.h>
 static inline unsigned rsx_surface_readback_bpp(unsigned format) {
     switch(format&31u) { case 4:case 5:case 8:return 4;case 9:return 1;case 11:return 8;case 12:return 16;default:return 0; }
 }
@@ -46,6 +47,18 @@ static inline unsigned rsx_surface_upload_bpp(unsigned format) {
 }
 static inline unsigned rsx_surface_upload_host_bpp(unsigned format) {
     return (format&31u)==13 ? 4 : rsx_surface_readback_host_bpp(format);
+}
+/* 1 when every texel of the guest surface holds the same bytes. */
+static inline int rsx_surface_uniform(const void *guest,size_t guest_bytes,unsigned guest_pitch,
+    unsigned width,unsigned height,unsigned format) {
+    const unsigned char *s=(const unsigned char *)guest;
+    unsigned bpp=rsx_surface_upload_bpp(format);
+    if(!guest||!width||!height||!bpp||width>UINT32_MAX/bpp)return 0;
+    size_t row=(size_t)width*bpp;
+    if(guest_pitch<row||(uint64_t)(height-1)*guest_pitch+row>guest_bytes)return 0;
+    if(memcmp(s,s+bpp,row-bpp))return 0;
+    for(unsigned y=1;y<height;y++)if(memcmp(s,s+(size_t)y*guest_pitch,row))return 0;
+    return 1;
 }
 static inline int rsx_surface_upload_rows(void *gpu,size_t gpu_bytes,unsigned gpu_pitch,
     const void *guest,size_t guest_bytes,unsigned guest_pitch,unsigned width,unsigned height,unsigned format) {

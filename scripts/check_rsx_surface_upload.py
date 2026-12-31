@@ -87,6 +87,25 @@ static void one(unsigned f, unsigned w, unsigned h, unsigned pad) {
 done:
     free(g); free(d); free(back);
 }
+/* One guest texel everywhere, other bytes in the padding: uniform until one byte of a row differs. */
+static void uniform(unsigned f, unsigned w, unsigned h, unsigned pad) {
+    unsigned bpp = guest_bpp(f), row = w * bpp, pitch = row + pad;
+    size_t gsize = (size_t)(h - 1) * pitch + row;
+    unsigned char texel[16], *g = malloc(gsize);
+    if (!g) { fprintf(stderr, "out of memory\n"); exit(2); }
+    for (unsigned i = 0; i < bpp; i++) texel[i] = next_byte();
+    for (size_t i = 0; i < gsize; i++) g[i] = i % pitch < row ? texel[i % pitch % bpp] : next_byte();
+    if (rsx_surface_uniform(g, gsize, pitch, w, h, f) != 1) fail("uniform", f, w, h, pitch);
+    if (rsx_surface_uniform(g, gsize - 1, pitch, w, h, f) || rsx_surface_uniform(g, gsize, row - 1, w, h, f) ||
+        rsx_surface_uniform(g, gsize, pitch, w, h, 1)) fail("uniform bounds", f, w, h, pitch);
+    for (unsigned y = 0; y < h && w * h > 1; y++)
+        for (unsigned i = 0; i < row; i += i + 1 < row ? (row - 1 - i + 1) / 2 : 1) {   /* the first, the middle and the last bytes */
+            g[(size_t)y * pitch + i] ^= 0x10;
+            if (rsx_surface_uniform(g, gsize, pitch, w, h, f)) { fail("two values", f, w, h, pitch); y = h - 1; }
+            g[(size_t)y * pitch + i] ^= 0x10;
+        }
+    free(g);
+}
 int main(void) {
     static const unsigned formats[] = { 4, 5, 8, 9, 11, 12, 13, 0x149 /* B8 with the upper bits */ };
     static const unsigned widths[] = { 1, 3, 64, 257, 320 };
@@ -96,7 +115,7 @@ int main(void) {
         for (unsigned b = 0; b < sizeof widths / sizeof widths[0]; b++)
             for (unsigned c = 0; c < sizeof heights / sizeof heights[0]; c++)
                 for (unsigned e = 0; e < sizeof pads / sizeof pads[0]; e++)
-                    one(formats[a], widths[b], heights[c], pads[e]);
+                    one(formats[a], widths[b], heights[c], pads[e]), uniform(formats[a], widths[b], heights[c], pads[e]);
     static const unsigned none[] = { 1, 2, 3, 10, 14, 15, 16 };
     unsigned char g[64] = {0}, d[256] = {0};
     for (unsigned i = 0; i < sizeof none / sizeof none[0]; i++)
@@ -122,6 +141,10 @@ MUTANTS = (
     ('F_X32 not swapped', 'else if(f==12||f==13)', 'else if(f==12)', 'float32 order'),
     ('ARGB channels rotated', '{d[x*4]=s[x*4+1];d[x*4+1]=s[x*4+2];d[x*4+2]=s[x*4+3];d[x*4+3]=s[x*4];}',
      '{d[x*4]=s[x*4];d[x*4+1]=s[x*4+1];d[x*4+2]=s[x*4+2];d[x*4+3]=s[x*4+3];}', 'argb texels'),
+    ('uniform from the first row alone', 'for(unsigned y=1;y<height;y++)if(memcmp(', 'for(unsigned y=height;y<height;y++)if(memcmp(', 'two values'),
+    ('uniform without the first row', 'if(memcmp(s,s+bpp,row-bpp))return 0;', '', 'two values'),
+    ('uniform rows without the pitch', 'memcmp(s,s+(size_t)y*guest_pitch,row)', 'memcmp(s,s+(size_t)y*row,row)', 'uniform'),
+    ('uniform reads past the guest bytes', '||(uint64_t)(height-1)*guest_pitch+row>guest_bytes)return 0;', '||!guest_bytes)return 0;', 'uniform bounds'),
 )
 
 

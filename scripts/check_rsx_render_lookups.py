@@ -366,7 +366,7 @@ INDEX_MUTANTS = [
 ]
 
 # ------------------------------------------------------------------- 3. wiring
-WRITE = re.compile(r'(?:off_rt\[[^\]]*\]\.|\br->)(?:res|off)\s*=(?!=)|\(void\*\*\)&r->res')
+WRITE = re.compile(r'(?:off_rt\[[^\]]*\]\.|\br->)(?:res|off)\s*=(?!=)|&r->res\b')
 
 
 def wiring(backend, others):

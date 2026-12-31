@@ -5,9 +5,11 @@ six-slice copy instead of a Texture2D view of face 0. rt_cube_on and rt_cube_str
 rsx_d3d12_backend.c and run. The rest is checked in the source: the pre-pass takes the cube path only
 for a cube unit with RSX_CUBE_TEX on and binds a cube view; rt_cube_get needs all six faces at one size
 and format; rt_cube_refresh copies only changed faces, never a colour target of the draw, and leaves
-the cube in the pixel shader state; the draw loop refreshes before the sampled targets transition.
+the cube in the pixel shader state; the draw loop refreshes before the sampled targets transition;
+a new cube in a shared heap (RSX_HEAP_POOL=1) gets all six faces at once.
 Mutants of each rule must be exposed."""
 import os
+import re
 import subprocess
 import tempfile
 from pathlib import Path
@@ -59,8 +61,11 @@ def rules(source):
         broken.append('a colour target of the draw is not copied')
     if 'if (e->face_res[f] == r->res && e->gen[f] == r->gpu_generation) continue;' not in refresh:
         broken.append('only changed faces are copied')
-    if 'dst.SubresourceIndex = (UINT)f;' not in refresh:
+    copy = function(source, 'static void rt_cube_copy(RtCube* e, int f, int slot)\n{')
+    if 'dst.SubresourceIndex = (UINT)f;' not in copy or 'rt_cube_copy(e, f, slot);' not in refresh:
         broken.append('face n goes to slice n')
+    if not re.search(r'if \(placed\) \{[^}]*for \(int f = 0; f < 6; f\+\+\) rt_cube_copy\(e, f, face\[f\]\);', get):
+        broken.append('a new cube in shared memory gets all six faces')
     if not refresh.rstrip().endswith('rt_cube_state(e, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);\n}'.rstrip()):
         broken.append('the cube ends in the pixel shader state')
     call = 'if (_c >= 0) rt_cube_refresh(_c, cur_rt, cur_m);'
@@ -106,6 +111,7 @@ def main():
                                             'if (slot < 0) continue;', 1),
         'every face copied': src.replace('if (e->face_res[f] == r->res && e->gen[f] == r->gpu_generation) continue;', '', 1),
         'one slice': src.replace('dst.SubresourceIndex = (UINT)f;', 'dst.SubresourceIndex = 0;', 1),
+        'old bytes in a new cube': src.replace('for (int f = 0; f < 6; f++) rt_cube_copy(e, f, face[f]);', '', 1),
         'no refresh': src.replace('if (_c >= 0) rt_cube_refresh(_c, cur_rt, cur_m);', 'if (_c >= 0) (void)_c;', 1),
     }
     for name, mutant in mutants.items():

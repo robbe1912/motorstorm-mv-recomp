@@ -571,6 +571,7 @@ typedef struct {
 } D3D12State;
 
 static D3D12State s_d3d;
+#include "rsx_d3d12_heap_pool.inc"   /* RSX_HEAP_POOL=1: new textures and targets share heaps */
 static int texture_retention_on(void);
 static u64 texture_retention_budget(void);
 static u64 texture_pinned_bytes(void);
@@ -1431,6 +1432,7 @@ static int init_d3d12(u32 width, u32 height)
         }
         printf("[D3D12] Device created on default adapter (feature level 11.0)\n");
     }
+    heap_pool_init();
 
     /* Create command queue */
     D3D12_COMMAND_QUEUE_DESC queue_desc = {0};
@@ -5211,22 +5213,18 @@ static int vp_upload_tex_slot_impl(u32 off, u32 w, u32 h, u32 fmt, int cube, u32
         texture_slot_release(t);
     }
     if (!t->res) {
+        int placed = 0;
         D3D12_HEAP_PROPERTIES hp = {0}; hp.Type = D3D12_HEAP_TYPE_DEFAULT;
-        HRESULT hr = s_d3d.device->lpVtbl->CreateCommittedResource(
-                s_d3d.device, &hp, D3D12_HEAP_FLAG_NONE, &td,
-                D3D12_RESOURCE_STATE_COPY_DEST, NULL,
-                &IID_ID3D12Resource, (void**)&t->res);
+        HRESULT hr = heap_pool_create(&hp, &td, D3D12_RESOURCE_STATE_COPY_DEST, NULL, &t->res, &placed);
         if (FAILED(hr) || !t->res) texture_resource_fail(t, "default allocation", hr);
+        if (placed) heap_pool_first_use(t->res);   /* the copies below write every subresource */
         D3D12_HEAP_PROPERTIES hu = {0}; hu.Type = D3D12_HEAP_TYPE_UPLOAD;
         D3D12_RESOURCE_DESC bd = {0};
         bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
         bd.Width = levels > 1u ? mip_total : (u64)pitch * (dxt ? blkrows : h) * (cube ? 6 : 1) * depth;
         bd.Height = 1; bd.DepthOrArraySize = 1;
         bd.MipLevels = 1; bd.SampleDesc.Count = 1; bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-        hr = s_d3d.device->lpVtbl->CreateCommittedResource(
-                s_d3d.device, &hu, D3D12_HEAP_FLAG_NONE, &bd,
-                D3D12_RESOURCE_STATE_GENERIC_READ, NULL,
-                &IID_ID3D12Resource, (void**)&t->up);
+        hr = heap_pool_create(&hu, &bd, D3D12_RESOURCE_STATE_GENERIC_READ, NULL, &t->up, NULL);
         if (FAILED(hr) || !t->up) texture_resource_fail(t, "upload allocation", hr);
         D3D12_RESOURCE_ALLOCATION_INFO gpu, upload;
         s_d3d.device->lpVtbl->GetResourceAllocationInfo(s_d3d.device, &gpu, 0, 1, &td);
@@ -6378,6 +6376,25 @@ static int off_rt_grow(void)
     return 0;
 }
 
+static void off_rt_transition(int slot, D3D12_RESOURCE_STATES to);
+/* RSX_RT_FILL_CLEAR=0: a new target whose guest bytes are all the same gets
+ * an upload buffer like any other. */
+static int off_rt_fill_clear_on(void)
+{ static int on = -1; if (on < 0) { const char* e = getenv("RSX_RT_FILL_CLEAR"); on = !(e && e[0] == '0'); } return on; }
+/* The clear color that gives a target the host texel of `guest`, one guest
+ * texel. 0 when a clear cannot: a float format with another value than zero. */
+static int off_rt_fill_color(const u8* guest, u32 rsx_fmt, DXGI_FORMAT host, float color[4])
+{
+    u8 texel[16] = {0};
+    const u32 bpp = rsx_surface_upload_bpp(rsx_fmt);
+    if (rsx_surface_upload_rows(texel, sizeof texel, sizeof texel, guest, bpp, bpp, 1, 1, rsx_fmt)) return 0;
+    if (host == DXGI_FORMAT_R8G8B8A8_UNORM) {
+        for (int i = 0; i < 4; i++) color[i] = (float)texel[i] / 255.0f;
+        return 1;
+    }
+    for (unsigned i = 0; i < sizeof texel; i++) if (texel[i]) return 0;
+    return 1;
+}
 /* The target of a slot goes. The caller waited for the GPU. What the target
  * still holds for guest memory lands first (cpu_surface_retire). */
 static void off_rt_drop(int slot)
@@ -6445,13 +6462,13 @@ static int off_rt_get(u32 off, u32 w, u32 h, u32 rsx_fmt, u32 guest_pitch, u32 g
     td.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
     D3D12_CLEAR_VALUE cv = {0};
     cv.Format = td.Format;
-    HRESULT created = s_d3d.device->lpVtbl->CreateCommittedResource(
-            s_d3d.device, &hp, D3D12_HEAP_FLAG_NONE, &td,
-            D3D12_RESOURCE_STATE_COPY_DEST, &cv,
-            &IID_ID3D12Resource, (void**)&r->res);
+    int placed = 0, filled = 0, cleared = 0;
+    float fill[4] = {0};
+    HRESULT created = heap_pool_create(&hp, &td, D3D12_RESOURCE_STATE_COPY_DEST, &cv, &r->res, &placed);
     off_rt_changed();
     if (FAILED(created))
         return -1;
+    if (placed) heap_pool_first_use(r->res);
     r->off = off; r->w = w; r->h = h; r->dxgi = (u32)want_fmt;
     off_rt_changed();
     r->st = D3D12_RESOURCE_STATE_COPY_DEST;
@@ -6475,33 +6492,38 @@ static int off_rt_get(u32 off, u32 w, u32 h, u32 rsx_fmt, u32 guest_pitch, u32 g
         u32 grow = w * (gbpp ? gbpp : 4u);
         u32 gpitch = (gbpp && guest_pitch >= grow) ? guest_pitch : grow;
         u32 pitch = (w * bpp + 255) & ~255u;
+        u32 src = guest_address && guest_address != 0xFFFFFFFFu ? guest_address : cellGcmResolveOffset(off);
+        const size_t gbytes = (size_t)(h - 1) * gpitch + grow;
+        /* The same bytes in every texel: a clear, without an upload buffer of
+         * the size of the target (64 MiB for a mud map of 4096 x 4096). */
+        if (gbpp && vm_base && src != 0xFFFFFFFFu && off_rt_fill_clear_on() &&
+            rsx_surface_uniform(vm_base + src, gbytes, gpitch, w, h, rsx_fmt))
+            cleared = off_rt_fill_color(vm_base + src, rsx_fmt, want_fmt, fill);
         { static u32 s_fmt_seen = 0;
           if (!(s_fmt_seen & (1u << (rsx_fmt & 31u)))) {
               s_fmt_seen |= 1u << (rsx_fmt & 31u);
               fprintf(stderr, "[RTINIT] fmt=0x%02X %ux%u guest_pitch=%u fill=%s\n",
                       rsx_fmt & 31u, w, h, guest_pitch,
-                      gbpp ? "guest-format" : "argb8-4byte");
+                      cleared ? "clear" : gbpp ? "guest-format" : "argb8-4byte");
           } }
-        u32 src = guest_address && guest_address != 0xFFFFFFFFu ? guest_address : cellGcmResolveOffset(off);
-        if (vm_base && src != 0xFFFFFFFFu) {
+        if (vm_base && src != 0xFFFFFFFFu && !cleared) {
             D3D12_HEAP_PROPERTIES hu = {0}; hu.Type = D3D12_HEAP_TYPE_UPLOAD;
             D3D12_RESOURCE_DESC bd = {0};
             bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
             bd.Width = (u64)pitch * h; bd.Height = 1; bd.DepthOrArraySize = 1;
             bd.MipLevels = 1; bd.SampleDesc.Count = 1;
             bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-            if (SUCCEEDED(s_d3d.device->lpVtbl->CreateCommittedResource(
-                    s_d3d.device, &hu, D3D12_HEAP_FLAG_NONE, &bd,
-                    D3D12_RESOURCE_STATE_GENERIC_READ, NULL,
-                    &IID_ID3D12Resource, (void**)&r->up))) {
+            if (SUCCEEDED(heap_pool_create(&hu, &bd, D3D12_RESOURCE_STATE_GENERIC_READ, NULL, &r->up, NULL))) {
                 void* mp = NULL; D3D12_RANGE nr = {0,0};
                 if (SUCCEEDED(r->up->lpVtbl->Map(r->up, 0, &nr, &mp)) && mp) {
                     const u8* sp = vm_base + src;
                     if (gbpp) {
                         if (rsx_surface_upload_rows(mp, (size_t)pitch * h, pitch, sp,
-                                (size_t)(h - 1) * gpitch + grow, gpitch, w, h, rsx_fmt))
+                                (size_t)(h - 1) * gpitch + grow, gpitch, w, h, rsx_fmt)) {
+                            memset(mp, 0, (size_t)pitch * h);   /* a shared heap holds old bytes */
                             fprintf(stderr, "[RTINIT] fill rejected: fmt=0x%02X %ux%u pitch=%u\n",
                                     rsx_fmt & 31u, w, h, gpitch);
+                        }
                     } else for (u32 y = 0; y < h; y++) {
                         /* guest A8R8G8B8 (bytes A,R,G,B) -> R,G,B,A */
                         const u8* srow = sp + (u64)y * gpitch;
@@ -6525,6 +6547,7 @@ static int off_rt_get(u32 off, u32 w, u32 h, u32 rsx_fmt, u32 guest_pitch, u32 g
                     csrc.PlacedFootprint.Footprint.Depth    = 1;
                     csrc.PlacedFootprint.Footprint.RowPitch = pitch;
                     s_d3d.cmd_list->lpVtbl->CopyTextureRegion(s_d3d.cmd_list, &cdst, 0, 0, 0, &csrc, NULL);
+                    filled = 1;
                 }
             }
         }
@@ -6545,6 +6568,11 @@ static int off_rt_get(u32 off, u32 w, u32 h, u32 rsx_fmt, u32 guest_pitch, u32 g
     rh.ptr += (u64)slot * s_d3d.device->lpVtbl->GetDescriptorHandleIncrementSize(
         s_d3d.device, D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
     s_d3d.device->lpVtbl->CreateRenderTargetView(s_d3d.device, r->res, NULL, rh);
+    if (!filled && (placed || cleared)) {   /* one value in every texel; without guest bytes the zeros of new memory */
+        off_rt_transition(slot, D3D12_RESOURCE_STATE_RENDER_TARGET);
+        s_d3d.cmd_list->lpVtbl->ClearRenderTargetView(s_d3d.cmd_list, rh, fill, 0, NULL);
+        off_rt_transition(slot, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    }
 
     static int _log = 0;
     if (_log++ < 8)
@@ -7055,9 +7083,8 @@ static ID3D12Resource* off_rt_snapshot_res(int slot)
     td.Width = r->w; td.Height = r->h; td.DepthOrArraySize = 1; td.MipLevels = 1;
     td.Format = (DXGI_FORMAT)r->dxgi; td.SampleDesc.Count = 1;
     td.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
-    const HRESULT _hr = s_d3d.device->lpVtbl->CreateCommittedResource(
-        s_d3d.device, &hp, D3D12_HEAP_FLAG_NONE, &td, D3D12_RESOURCE_STATE_COPY_DEST,
-        NULL, &IID_ID3D12Resource, (void**)&r->snap);
+    int placed = 0;
+    const HRESULT _hr = heap_pool_create(&hp, &td, D3D12_RESOURCE_STATE_COPY_DEST, NULL, &r->snap, &placed);
     if (FAILED(_hr)) {
         r->snap = NULL;
         { static int _f = 0; if (_f++ < 8)
@@ -7065,6 +7092,7 @@ static ID3D12Resource* off_rt_snapshot_res(int slot)
                     slot, r->off, r->w, r->h, (unsigned long)_hr); }
         return NULL;
     }
+    if (placed) heap_pool_first_use(r->snap);   /* off_rt_snapshot_take writes all of it before a draw reads it */
     r->snap_st = D3D12_RESOURCE_STATE_COPY_DEST;
     rt_feedback_stat(r->off, r->w, r->h)->made++;
     { static int _reg = 0; if (!_reg) { _reg = 1; atexit(rt_feedback_stats_print); } }
@@ -7136,6 +7164,7 @@ static int rt_cube_lookup(u32 off)
     for (int i = 0; i < s_rt_cube_n; i++) if (s_rt_cube[i].off == off && s_rt_cube[i].res) return i;
     return -1;
 }
+static void rt_cube_copy(RtCube* e, int f, int slot);
 /* Between two batches, the GPU has passed every use: the cube with face 0 at
  * this offset is gone with its faces. Without this each track took places of
  * the list until it was full, and no vehicle of the fifth track had its dirt. */
@@ -7183,9 +7212,8 @@ static int rt_cube_get(u32 off, int rt0)
         td.Width = r0->w; td.Height = r0->h; td.DepthOrArraySize = 6; td.MipLevels = 1;
         td.Format = (DXGI_FORMAT)r0->dxgi; td.SampleDesc.Count = 1;
         td.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
-        if (FAILED(s_d3d.device->lpVtbl->CreateCommittedResource(
-                s_d3d.device, &hp, D3D12_HEAP_FLAG_NONE, &td, D3D12_RESOURCE_STATE_COPY_DEST,
-                NULL, &IID_ID3D12Resource, (void**)&e->res))) {
+        int placed = 0;
+        if (FAILED(heap_pool_create(&hp, &td, D3D12_RESOURCE_STATE_COPY_DEST, NULL, &e->res, &placed))) {
             e->res = NULL;
             { static int _f; if (_f++ < 4) fprintf(stderr, "[RTCUBE] creation failed 0x%08X %ux%u\n", off, r0->w, r0->h); }
             return -1;
@@ -7193,6 +7221,10 @@ static int rt_cube_get(u32 off, int rt0)
         e->st = D3D12_RESOURCE_STATE_COPY_DEST;
         e->w = r0->w; e->h = r0->h; e->dxgi = r0->dxgi;
         memset(e->face_res, 0, sizeof e->face_res);
+        if (placed) {   /* old bytes: a draw into one of the faces does not copy that face */
+            heap_pool_first_use(e->res);
+            for (int f = 0; f < 6; f++) rt_cube_copy(e, f, face[f]);
+        }
         s_rt_cube_made++;
         { static int _n; if (_n++ < 4)
             fprintf(stderr, "[RTCUBE] cube 0x%08X %ux%u dxgi=%u stride=0x%X\n", off, r0->w, r0->h, r0->dxgi, stride); }
@@ -7213,6 +7245,19 @@ static void rt_cube_state(RtCube* e, D3D12_RESOURCE_STATES to)
     s_d3d.cmd_list->lpVtbl->ResourceBarrier(s_d3d.cmd_list, 1, &b);
     e->st = to;
 }
+/* Records the copy of target `slot`, as it is now, into face f. */
+static void rt_cube_copy(RtCube* e, int f, int slot)
+{
+    OffRT* r = &s_d3d.off_rt[slot];
+    const D3D12_RESOURCE_STATES back = r->st;
+    off_rt_transition(slot, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    rt_cube_state(e, D3D12_RESOURCE_STATE_COPY_DEST);
+    D3D12_TEXTURE_COPY_LOCATION dst = {0}, src = {0};
+    dst.pResource = e->res; dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX; dst.SubresourceIndex = (UINT)f;
+    src.pResource = r->res; src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX; src.SubresourceIndex = 0;
+    s_d3d.cmd_list->lpVtbl->CopyTextureRegion(s_d3d.cmd_list, &dst, 0, 0, 0, &src, NULL);
+    off_rt_transition(slot, back);
+}
 /* Draw time: bring the cube up to date with the faces as they are now. A face
  * that is one of the draw's own colour targets keeps its last copy. */
 static void rt_cube_refresh(int c, int cur_rt, const int cur_m[3])
@@ -7225,14 +7270,7 @@ static void rt_cube_refresh(int c, int cur_rt, const int cur_m[3])
         OffRT* r = &s_d3d.off_rt[slot];
         if (!r->res || r->off != e->off + (u32)f * rt_cube_stride(r) || r->w != e->w || r->h != e->h) continue;
         if (e->face_res[f] == r->res && e->gen[f] == r->gpu_generation) continue;
-        const D3D12_RESOURCE_STATES back = r->st;
-        off_rt_transition(slot, D3D12_RESOURCE_STATE_COPY_SOURCE);
-        rt_cube_state(e, D3D12_RESOURCE_STATE_COPY_DEST);
-        D3D12_TEXTURE_COPY_LOCATION dst = {0}, src = {0};
-        dst.pResource = e->res; dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX; dst.SubresourceIndex = (UINT)f;
-        src.pResource = r->res; src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX; src.SubresourceIndex = 0;
-        s_d3d.cmd_list->lpVtbl->CopyTextureRegion(s_d3d.cmd_list, &dst, 0, 0, 0, &src, NULL);
-        off_rt_transition(slot, back);
+        rt_cube_copy(e, f, slot);
         e->face_res[f] = r->res; e->gen[f] = r->gpu_generation;
         s_rt_cube_copies++;
         if (!(s_rt_cube_copies & (s_rt_cube_copies - 1)))
@@ -12308,6 +12346,7 @@ static void release_d3d12_core_resources(void)
     if (s_d3d.rtv_heap) { s_d3d.rtv_heap->lpVtbl->Release(s_d3d.rtv_heap); s_d3d.rtv_heap = NULL; }
     if (s_d3d.swap_chain) { s_d3d.swap_chain->lpVtbl->Release(s_d3d.swap_chain); s_d3d.swap_chain = NULL; }
     if (s_d3d.cmd_queue) { s_d3d.cmd_queue->lpVtbl->Release(s_d3d.cmd_queue); s_d3d.cmd_queue = NULL; }
+    heap_pool_shutdown();
     if (s_d3d.device) { s_d3d.device->lpVtbl->Release(s_d3d.device); s_d3d.device = NULL; }
     if (s_d3d.hwnd) { DestroyWindow(s_d3d.hwnd); s_d3d.hwnd = NULL; }
 }

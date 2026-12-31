@@ -6837,6 +6837,53 @@ Checks:
 
 Measured result: none. No game frame time is measured yet.
 
+## New textures and targets in shared graphics heaps (RSX_HEAP_POOL)
+
+A committed D3D12 resource brings its own memory, and `CreateCommittedResource`
+waits until the driver mapped it for the graphics card. Measured alone on an
+RTX 4070 SUPER: 0.15 to 0.85 ms for a texture, 0.10 to 0.22 ms for its upload
+buffer, 0.003 to 0.011 ms for the same texture placed in an existing heap. The
+renderer creates these resources on the render thread, in the frame that uses
+them first. In MotorStorm that adds up at two places: the first frames of a race
+(several hundred textures and targets), and the first use of a mud map while the
+race runs (a B8 target of 4096 x 4096 is a host surface of 64 MiB, and its upload
+buffer alone took 52 ms).
+
+`RSX_HEAP_POOL=1` places them instead (`rsx_d3d12_heap_pool.inc`,
+`rsx_heap_map.h`). There are four classes of heaps, as resource heap tier 1
+asks: textures, colour targets, upload buffers and readback buffers. A heap has
+units of 64 KiB and a bit map of the free ones. The range of a resource goes back
+to its heap when the resource is destroyed: a private data interface of the
+resource carries it, so every existing `Release` stays as it is. A worker creates
+the next heap of a class in advance. What does not fit stays committed.
+
+A placed resource can hold old bytes where a committed one holds zeros. So the
+renderer records an aliasing barrier for it and writes every texel before the
+first use: the upload of a texture covers all of its levels, and a new target gets
+the guest bytes as before. A target whose guest bytes are all one value is now
+cleared on the card instead (`rsx_surface_uniform`, `RSX_RT_FILL_CLEAR=0` restores
+the upload). Most new targets of a race are such targets: the title cleared them,
+or they hold zeros.
+
+Measured on Coyote Rage (i7-12700K, RTX 4070 SUPER, four race starts each, warm
+caches): the first picture of the race takes 312 to 319 ms instead of 377 to 381,
+and the longest frame after it 37 to 40 ms instead of 45 to 48.
+
+The idea of shared heaps comes from sp00nznet/ps3recomp#931 by xuxinsss, which
+pools small block-compressed textures in eight heaps, and the shared upload memory
+from sp00nznet/ps3recomp#579 by rigaz29. The code is written for this renderer.
+
+[check_rsx_heap_pool.py](../scripts/check_rsx_heap_pool.py) runs the bit map
+against a plain model, and the pool on a D3D12 device (WARP, or the graphics card
+with `--hardware`) with the debug layer: contents after a range was used again,
+ranges that come back, whole heaps, the classes, a worker without memory and the
+shutdown. It also compiles the backend with changed copies.
+[check_rsx_surface_upload.py](../scripts/check_rsx_surface_upload.py),
+[check_rsx_rt_cube.py](../scripts/check_rsx_rt_cube.py),
+[check_rt_feedback_copy.py](../scripts/check_rt_feedback_copy.py) and
+[check_rsx_texture_gpu.py](../scripts/check_rsx_texture_gpu.py) cover the changed
+callers.
+
 ## Headless D3D12 offscreen mode (RSX_HEADLESS=1)
 
 Fork branch `feat/rsx-d3d12-headless` (fork commits [`7a4f299d`](https://github.com/robbe1912/ps3recomp/commit/7a4f299ddfc147d5601ea2dc3196dec63ec648b4), [`54e80546`](https://github.com/robbe1912/ps3recomp/commit/54e805465bbe99d3392cd30c34bf296eaed9b25a), based on `combined`).

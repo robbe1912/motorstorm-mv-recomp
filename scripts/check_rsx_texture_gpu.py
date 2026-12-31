@@ -49,6 +49,9 @@ def main():
         p=command([str(exe)]+arguments,tag);assert p.returncode==0,f'{tag}: {out}/result.json';print(p.stdout.strip())
     p=command([str(exe),'mips-only'],'mips',dict(env,RSX_TEX_MIPS='1'))
     assert p.returncode==0,f'mips: {out}/result.json';print(p.stdout.strip())
+    for tag,arguments,more in [('heap-pool-full',[],{}),('heap-pool-descriptor',['descriptor-only'],{}),('heap-pool-mips',['mips-only'],{'RSX_TEX_MIPS':'1'})]:
+        p=command([str(exe)]+arguments,tag,dict(env,RSX_HEAP_POOL='1',**more))
+        assert p.returncode==0 and 'Heap pool: ' in p.stdout,f'{tag}: {out}/result.json';print(p.stdout.strip())
     p=command([str(exe),'mips-only'],'mips-reference-red',dict(env,RSX_TEX_MIPS='0'))
     assert p.returncode==7 and 'resource_levels(a)==7' in p.stderr,f'Expected single-level reference failure: {out}/result.json';print('PASS actual single-level reference RED: mips')
     p=command([str(exe),'growth-only'],'growth',dict(env,RSX_TEXTURE_CACHE_MIB='2'))

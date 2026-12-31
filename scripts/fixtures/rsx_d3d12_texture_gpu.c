@@ -285,6 +285,7 @@ int main(int argc,char**argv){
  printf("Adapter vendor=%04X device=%04X flags=%u name=%ls\n",ad.VendorId,ad.DeviceId,ad.Flags,ad.Description);
  REQUIRE(warp?!!(ad.Flags&DXGI_ADAPTER_FLAG_SOFTWARE):!(ad.Flags&DXGI_ADAPTER_FLAG_SOFTWARE));adapter->lpVtbl->Release(adapter);factory->lpVtbl->Release(factory);
  ID3D12InfoQueue*info=NULL;HR(s_d3d.device->lpVtbl->QueryInterface(s_d3d.device,&IID_ID3D12InfoQueue,(void**)&info));
+ heap_pool_init(); /* RSX_HEAP_POOL=1: as init_d3d12, after the device */
  D3D12_COMMAND_QUEUE_DESC q={0};q.Type=D3D12_COMMAND_LIST_TYPE_DIRECT;
  HR(s_d3d.device->lpVtbl->CreateCommandQueue(s_d3d.device,&q,&IID_ID3D12CommandQueue,(void**)&s_d3d.cmd_queue));
  HR(s_d3d.device->lpVtbl->CreateCommandAllocator(s_d3d.device,D3D12_COMMAND_LIST_TYPE_DIRECT,&IID_ID3D12CommandAllocator,(void**)&s_d3d.cmd_allocators[0]));
@@ -373,6 +374,8 @@ int main(int argc,char**argv){
  gpu_pso_retire();texture_retention_begin_batch();
  for(unsigned i=0;i<10;i++)texture_slot_release(&s_d3d.vp_tex[i]);REQUIRE(!s_d3d.vp_tex_bytes);
  finish: ;
+ if(s_heap_pool.on){REQUIRE(s_heap_pool.placed==2*s_d3d.vp_tex_allocations&&!s_heap_pool.committed);printf("Heap pool: %llu placed resources\n",(unsigned long long)s_heap_pool.placed);}
+ heap_pool_shutdown();
  unsigned errors=0;uint64_t count=info->lpVtbl->GetNumStoredMessagesAllowedByRetrievalFilter(info);
  for(uint64_t i=0;i<count;i++){SIZE_T n=0;HR(info->lpVtbl->GetMessage(info,i,NULL,&n));D3D12_MESSAGE*m=malloc(n);REQUIRE(m);HR(info->lpVtbl->GetMessage(info,i,m,&n));fprintf(stderr,"D3D12 validation severity=%u id=%u: %s\n",m->Severity,m->ID,m->pDescription);if(m->Severity<=D3D12_MESSAGE_SEVERITY_ERROR)++errors;free(m);}
  printf("D3D12 validation messages=%llu errors=%u\n",(unsigned long long)count,errors);REQUIRE(!errors);printf("PASS GPU phase=%s allocations=%llu evictions=%llu peak=%llu\n",argc>1?argv[1]:"full",(unsigned long long)s_d3d.vp_tex_allocations,(unsigned long long)s_d3d.vp_tex_evictions,(unsigned long long)s_d3d.vp_tex_peak_bytes);

@@ -1809,6 +1809,24 @@ Uncapped (`GCM_FLIP_MIN_INTERVAL_US=0`, `MS_DYNAMIC_FPS=1`, 4 v 4): +15.87 fps
 Game-free coverage:
 [check_rsx_vc_cache_gpu_upload.py](../scripts/check_rsx_vc_cache_gpu_upload.py).
 
+`RSX_HEAP_POOL=1` (default off) gives textures, colour targets, their snapshot
+copies and their upload buffers a place in a graphics heap that exists already,
+instead of a committed resource with its own memory. A new texture or target
+then takes microseconds on the render thread, not 0.2 to 0.9 ms, and the 64 MiB
+host surface of a mud map takes no 50 ms. A worker keeps one unused heap of
+each class ready (64 MiB of video memory, 32 MiB of system memory). Depth
+targets, multisampled textures and resources larger than a heap stay
+committed. The heaps stay until the end of the run. `[HEAPPOOL]` lines count
+the heaps, the placed and the committed resources, and the times no unused
+heap was ready. Game-free coverage:
+[check_rsx_heap_pool.py](../scripts/check_rsx_heap_pool.py); `--hardware` runs
+it on the graphics card instead of WARP.
+
+`RSX_RT_FILL_CLEAR` (default on; `0` restores the upload): a new colour target
+whose guest bytes are all one value is cleared to that value on the graphics
+card, and no upload buffer is filled for it. A target with any other bytes is
+uploaded as before.
+
 `--surface-prefetch 0|1` (default `0`) sets `RSX_CPU_SURFACE_PREFETCH` to
 MotorStorm's three race feedback surfaces: the 2048x2048 deformation surface
 (`01A80500`), a 1280x720 surface the game probes at varying points

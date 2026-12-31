@@ -118,6 +118,15 @@ static const CmdVtbl s_cmd_vtbl = { stub_barrier, stub_copy };
 static Dev s_device = { &s_dev_vtbl };
 static Cmd s_cmd = { &s_cmd_vtbl };
 /* The backend functions that the production code calls, as plain models. */
+static int pool_placed, first_uses;      /* 1 = the memory comes from a shared heap (RSX_HEAP_POOL=1) */
+static ID3D12Resource* s_first_used;
+static HRESULT heap_pool_create(const D3D12_HEAP_PROPERTIES* hp, const D3D12_RESOURCE_DESC* desc, D3D12_RESOURCE_STATES state,
+                                const void* clear, ID3D12Resource** out, int* placed) {
+    if (placed) *placed = pool_placed;
+    return s_d3d.device->lpVtbl->CreateCommittedResource(s_d3d.device, hp, D3D12_HEAP_FLAG_NONE, desc, state, clear,
+                                                         &IID_ID3D12Resource, (void**)out);
+}
+static void heap_pool_first_use(ID3D12Resource* res) { first_uses++; s_first_used = res; }
 static int off_rt_find(u32 off) {
     if (!off) return -1;
     for (int k = 0; k < POOL; k++)
@@ -348,7 +357,15 @@ static const char* st_res_created(void) {
     CHECK(s_rt_feedback_stat_n == 1 && s_rt_feedback_stat[0].off == OFFS(2));
     CHECK(s_rt_feedback_stat[0].made == 1 && s_rt_feedback_stat[0].copies == 0);
     CHECK(off_rt_snapshot_res(2) == made);        /* the next ask is served from the slot */
-    CHECK(create_calls == 1);
+    CHECK(create_calls == 1 && first_uses == 0);
+    return NULL;
+}
+static const char* st_res_shared_heap(void) {     /* the snapshot takes over the memory once */
+    ID3D12Resource* made;
+    pool_placed = 1;
+    made = off_rt_snapshot_res(2);
+    CHECK(made != NULL && first_uses == 1 && s_first_used == made);
+    CHECK(off_rt_snapshot_res(2) == made && first_uses == 1);
     return NULL;
 }
 static const char* st_res_failed(void) {
@@ -496,6 +513,7 @@ static const struct { const char* name; const char* (*run)(void); } STATES[] = {
     {"use other target keeps direct binding", st_use_other},
     {"use after failed creation keeps direct binding", st_use_failed},
     {"snapshot created", st_res_created},
+    {"snapshot in a shared heap", st_res_shared_heap},
     {"snapshot creation failed", st_res_failed},
     {"failure log capped at eight", st_failed_capped},
     {"snapshot log capped at eight", st_made_capped},
@@ -607,6 +625,7 @@ STATES = {
     'use other target keeps direct binding': (None, log()),
     'use after failed creation keeps direct binding': (None, log(failed=1, exact=[(FAILED_LINE, 1)])),
     'snapshot created': (None, log(made=1, exact=[(MADE_LINE, 1)])),
+    'snapshot in a shared heap': (None, log(made=1, exact=[(MADE_LINE, 1)])),
     'snapshot creation failed': (None, log(failed=2, made=1, exact=[(FAILED_LINE, 2)])),
     'failure log capped at eight': (None, log(failed=8)),
     'snapshot log capped at eight': (None, log(made=8)),
@@ -632,6 +651,8 @@ MUTANTS = (
      '', 'MRT entries are draw targets'),
     ('failed creation returns a resource', '        r->snap = NULL;\n', '        return r->snap;\n',
      'snapshot creation failed'),
+    ('memory of a shared heap without its new owner', 'if (placed) heap_pool_first_use(r->snap);', 'if (0 && placed) heap_pool_first_use(r->snap);',
+     'snapshot in a shared heap'),
     ('copy count print rule off by one', '!(st->copies & 65535)', '!((st->copies - 1) & 65535)',
      'copy count print rule'),
     ('detection without the program mask', '(_fb_units & (1u << _u)) && dr->tex[_u].set', 'dr->tex[_u].set',
