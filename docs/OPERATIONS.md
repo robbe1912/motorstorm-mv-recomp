@@ -312,6 +312,14 @@ Write one ASCII line MASK POLLS to the current pad.txt:
 Set-Content -LiteralPath 'temp/runs/YOUR_RUN/pad.txt' -Value '0x4000 8' -Encoding ascii
 ```
 
+The title checks the file at every pad read, except during a button hold. So
+the first read after a write takes the press, and two runs with the same ticks
+and the same writes stay the same. `PAD_FILE_LOOK_MS=50` checks the file at most
+20 times a second (1 to 1000 ms; another text counts as not set). That saves
+about 0.2 ms at each pad read, but then the wall clock decides which read takes
+the press: do not use it for paired runs. With `PAD_FILE` set,
+`[pad-file] polls=` counts port 0 reads and `attempts=` counts attempts to open
+the file for reading. The log shows the first poll and each 256th poll.
 File clears on consumption; stdout acknowledges [cellPad] PAD_FILE press. Default 40 polls can auto-repeat. Hex masks: CROSS 0x4000, START 0x0008, UP 0x0010, RIGHT 0x0020, DOWN 0x0040, LEFT 0x0080. The historical “7-press” list CROSS×4, DOWN, CROSS contains six presses; screens and acknowledgments override old timing recipes.
 
 For a known menu checkpoint, use `python scripts/run.py --menu-replay PRIVATE_PROFILE.json`. The supported launcher captures game-internal backbuffers and drives normal input without desktop capture, focus or input. Schema 1 profiles contain the selected ELF SHA256, observed reference BMPs/ROIs/labels, single-button steps with 1..8 polls, and a target with optional additional checks. Profiles and reference images remain private. Text comparisons use white-glyph overlap; exact RGB comparison requires an unchanged observed ROI. A heading alone can match a help overlay: include a distinguishing target check.

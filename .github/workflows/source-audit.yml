@@ -50,6 +50,8 @@ jobs:
         run: python scripts/check_fragment_prepare.py
       - name: Fragment programs keyed by the textures they sample
         run: python scripts/check_rsx_fp_unit_inputs.py
+      - name: Input file read at every poll or 20 times a second
+        run: python scripts/check_pad_file.py
       - name: Vehicle step rate observers
         run: python scripts/check_vehicle_step_log.py
       - name: Mud on the camera lens keeps the pace of the console
@@ -588,6 +590,8 @@ jobs:
         run: python scripts/check_fragment_prepare.py
       - name: Fragment programs keyed by the textures they sample
         run: python scripts/check_rsx_fp_unit_inputs.py
+      - name: Input file read at every poll or 20 times a second
+        run: python scripts/check_pad_file.py
       - name: Vehicle step rate observers
         run: python scripts/check_vehicle_step_log.py
       - name: Mud on the camera lens keeps the pace of the console
