@@ -97,9 +97,9 @@ static HRESULT create(ID3D12Device* d, const D3D12_HEAP_PROPERTIES* hp, D3D12_HE
 static const DeviceVtbl device_vtbl = { feature, create };
 static ID3D12Device device = { &device_vtbl };
 static struct { ID3D12Device* device; } s_d3d = { &device };
-static int vp_upload_allocate(void* context, uint64_t bytes, rsx_upload_buffer* b)
+static int upload_memory(uint64_t bytes, rsx_upload_buffer* b)
 {
-    (void)context; (void)bytes; ++seen.upload;
+    (void)bytes; ++seen.upload;
     b->resource = (void*)1; b->memory = (void*)2;
     return 1;
 }
@@ -193,6 +193,7 @@ def main():
     functions = prelude + '\n'.join(function(text, s) for s in ('static int vc_gpu_upload_on(void)',
                                                                 'static int vc_arena_allocate(u32 bytes, rsx_upload_buffer* b)'))
     enabled = function(text, 'static int vc_enabled(void)\n{')
+    assert 'vp_upload_allocate(' not in functions, 'the arenas never use the callback of the vertex ring: vc_next_main has a thread of its own'
     assert 'vp_upload_allocate(' not in enabled and enabled.count('vc_arena_allocate(s_vca_bytes, &b)') == 1, \
         'vc_enabled allocates both arenas through vc_arena_allocate'
     assert 'heap == 2 ? " in video memory" : ""' in enabled, 'the [VCACHE] line says where the arenas live'

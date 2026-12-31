@@ -30,6 +30,16 @@ MUTANTS = [
     ('constants-not-keyed', '            if (n < 4u && type != 6u) {\n                if (n <= 1u) { memcpy(kp, &state->vertex_data4f[a][1], 4); kp++; }\n                if (n <= 2u) { memcpy(kp, &state->vertex_data4f[a][2], 4); kp++; }\n                memcpy(kp, &state->vertex_data4f[a][3], 4); kp++;\n            }\n', ''),
     ('disabled-constants-not-keyed', '        } else {\n            memcpy(kp, state->vertex_data4f[a], 16);\n            kp += 4;\n        }\n', '        }\n'),
     ('room-unchecked', 'if (at + need > s_vca_bytes)', 'if (0)'),
+    ('fill-asks-for-no-room', 's_vcs.full++; s_vc_over = 1; return vc_convert(', 's_vcs.full++; return vc_convert('),
+    ('growth-past-maximum', 's_vc_over && s_vca_max > s_vca_bytes', 's_vc_over && s_vca_max'),
+    ('growth-of-fixed-arenas', 's_vc_over && s_vca_max > s_vca_bytes', 's_vc_over'),
+    ('growth-by-nothing', 'grow ? s_vca_bytes * 2u : s_vca_bytes', 's_vca_bytes'),
+    ('room-of-the-old-arena', '        s_vca_bytes = s_vca[s_vca_active].bytes;\n', ''),
+    ('growth-without-asking', '(!larger || vc_arena_ready(want))', '1'),
+    ('growth-asked-twice', '        s_vc_over = 0;\n', ''),
+    ('size-below-the-least', 'mib >= 16ul && mib <= 1024ul', 'mib <= 1024ul'),
+    ('size-above-the-most', 'mib >= 16ul && mib <= 1024ul', 'mib >= 16ul'),
+    ('size-with-a-unit', ' && !*end && mib >= 16ul', ' && mib >= 16ul'),
     ('verify-into-ring', 's_vc_io.dst = scratch; s_vc_io.room = vneed;', ''),
     ('verify-never-compares', 'n != e->out || memcmp(scratch,', 'n != e->out && memcmp(scratch,'),
     ('array-span-unchecked', 'if (ent->nspan) {', 'if (0 && ent->nspan) {'),
@@ -68,6 +78,11 @@ def source_checks(text):
     assert 'dr->vb_byte_offset = rec; dr->vb_buf = rec_buf;' in indexed, 'indexed records carry their buffer'
     assert text.count('dr->vb_byte_offset = rec; dr->vb_buf = 0;') == 1, 'quad array records name the ring'
     assert text.count('dr->vb_byte_offset = rec; dr->vb_buf = rec_buf;') == 2, 'indexed and array triangle/strip records carry their buffer'
+    assert text.count('s_vcs.full++;') == text.count('s_vcs.full++; s_vc_over = 1;') == 2, 'both fills report an arena without room'
+    assert 'vc_fixed_mib(getenv("RSX_VC_CACHE_MB"))' in function(text, 'static int vc_enabled(void)\n{'), 'the size of the arenas is checked'
+    assert 'and no more growth in this run' in function(text, 'static void vc_arena_grow(vc_arena* a)\n{'), 'a refused growth names its consequence'
+    view = function(text, 'static void vc_arena_view(u32 arena, D3D12_GPU_VIRTUAL_ADDRESS* loc, UINT* size)\n{')
+    assert '*size = s_vca[arena & 1].bytes;' in view, 'a record binds the size of its own arena'
     present = text.index('rsx_fps_stats_on_present();')
     assert text.index('vc_frame();', present) - present < 64, 'arena switch at the counted present'
 
@@ -80,7 +95,7 @@ def build_run(out, name, text, env, fixture='rsx_vertex_cache.c.in', case=0):
     if case:
         template = f'#define VC_PROBE_CASE {case}\n' + template
     c = template.replace('@VC_DECLS@', decls).replace('@VC_FRAME@', function(t, 'static void vc_frame(void)\n{', first)) \
-        .replace('@VC_RING@', function(t, 'static u32 vc_ring(', first)).replace('@VC_UPLOAD@', function(t, 'static u32 vc_upload(', first)) \
+        .replace('@VC_SIZE@', function(t, 'static u32 vc_fixed_mib(', first)).replace('@VC_RING@', function(t, 'static u32 vc_ring(', first)).replace('@VC_UPLOAD@', function(t, 'static u32 vc_upload(', first)) \
         .replace('@VC_RING_ARRAYS@', function(t, 'static u32 vc_ring_arrays(', first)).replace('@VC_UPLOAD_ARRAYS@', function(t, 'static u32 vc_upload_arrays(', first))
     d = out / name
     d.mkdir()

@@ -33,8 +33,9 @@ def arena_seam(backend):
     here the arenas come from the fixture's upload seam, as before that switch."""
     if 'static int vc_arena_allocate(' not in backend:
         return []
+    size = 'static u32 vc_fixed_mib('   # vc_enabled reads RSX_VC_CACHE_MB with it
     return ['static int vc_arena_allocate(u32 bytes, rsx_upload_buffer* b) '
-            '{ return vp_upload_allocate(NULL, bytes, b); }']
+            '{ return vp_upload_allocate(NULL, bytes, b); }'] + ([function(backend, size)] if size in backend else [])
 
 
 def worker_seam(backend):

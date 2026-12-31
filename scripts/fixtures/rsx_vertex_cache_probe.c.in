@@ -130,6 +130,8 @@ static u32 vc_test_other(void);
 static void wait_for_gpu_required(void) { (void)vc_test_other(); }
 
 @VC_DECLS@
+static int vc_arena_ready(u32 bytes) { (void)bytes; abort(); }   /* arenas of a fixed size */
+static void vc_arena_grow(vc_arena* a) { (void)a; abort(); }
 @VC_FRAME@
 @VC_RING@
 @VC_UPLOAD@
@@ -283,7 +285,7 @@ int main(void)
     rsx_vp_layout_init(&s_vp_layout, 0x3);
     s_vc = (vc_ent*)calloc(VC_N, sizeof *s_vc);
     s_vca_bytes = 64u << 10;
-    for (int i = 0; i < 2; ++i) { s_vca[i].mem = (u8*)malloc(s_vca_bytes); s_vca[i].gen = 1; }
+    for (int i = 0; i < 2; ++i) { s_vca[i].mem = (u8*)malloc(s_vca_bytes); s_vca[i].gen = 1; s_vca[i].bytes = s_vca_bytes; }
     s_vc_on = 1;
     if (!(s_vc && s_vca[0].mem && s_vca[1].mem && s_vp_layout.stride == 32)) { puts("CASE VERDICT: probe invalid (setup)"); return 2; }
     printf("VCProbe case %d: %s\n", VC_PROBE_CASE,
