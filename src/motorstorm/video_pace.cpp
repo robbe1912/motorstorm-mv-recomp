@@ -5,8 +5,10 @@
 // 30000/1001 per second, so the speed is right at 60 calls a second. At 175 a
 // video ran at 87.5 pictures a second. The wrapper sets the byte before each
 // call: 0 when a picture is due, 1 when none is.
+// In a picture that is wider than 16:9 the wrapper also gives the film its shape (film_shape.h).
 // Guest addresses are those of the debug ELF with TOC 0xE8A6C0.
 #include "ppu_recomp.h"
+#include "film_shape.h"
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -16,6 +18,12 @@
 #include <string>
 
 void game_original_video_render(ppu_context*);
+extern "C" thread_local void (*g_trampoline_fn)(void*);
+#if defined(_WIN32) || defined(MOTORSTORM_VIDEO_PACE_FIXTURE)
+extern "C" float rsx_d3d12_picture_aspect(void);   // 0: the picture has the shape of the title's display
+#else
+static float rsx_d3d12_picture_aspect() { return 0.0f; }   // the D3D12 backend is for Windows
+#endif
 
 #ifdef MOTORSTORM_VIDEO_PACE_FIXTURE
 std::int64_t motorstorm_video_pace_fixture_now();
@@ -91,5 +99,11 @@ void motorstorm_video_pace(ppu_context* context) {
     const auto skip = vm_read32(static_cast<std::uint32_t>(context->gpr[2]) - kSkipSlot);
     if (enabled) vm_write8(skip, pictureDue(static_cast<std::uint32_t>(context->gpr[3]), now) ? 0 : 1);
     if (logging) logRate(vm_read8(skip) == 0, now);
+    const film_shape::Crop crop(static_cast<std::uint32_t>(context->gpr[3]), rsx_d3d12_picture_aspect());
     game_original_video_render(context);
+    while (crop && g_trampoline_fn) {   // a last part of the drawing that the caller would run
+        const auto next = g_trampoline_fn;
+        g_trampoline_fn = nullptr;
+        next(context);
+    }
 }
