@@ -254,6 +254,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--parallel` | flag | scripts/check_pvs_kernel.py |  |  |
 | `--particle-collisions` | flag | scripts/native_game_binding.py | `Bind the verified particle-box collision loop of SPU image 213` |  |
 | `--particle-random` | flag | scripts/native_game_binding.py | `Bind the verified particle random generator of SPU image 213` |  |
+| `--pc-options` | flag | scripts/run.py | `1: PC OPTIONS in the main menu of the game, behind SETUP; pc_options.txt in the userdata folder keeps the choices, and --vsync 0\|1 and --fps-limit N win over them (default 0)` | `docs/OPERATIONS.md` |
 | `--pcm-cubic` | flag | scripts/native_game_binding.py |  |  |
 | `--pdb-sha` | flag | scripts/analyze_native_stacks.py |  |  |
 | `--pgo-generate` | flag | scripts/project.py | `Profile-guided optimization, generate step: instrument the build; the run writes raw profiles into DIR (default off)` | `docs/BUILDING.md` |
@@ -593,6 +594,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `MS_NATIVE_VISIBILITY_BATCH` | env | src/motorstorm/visibility_batch_adapter.cpp |  |  |
 | `MS_NATIVE_VISIBILITY_INITIALIZE` | env | src/motorstorm/visibility_batch_adapter.cpp |  | `docs/OPERATIONS.md` |
 | `MS_NATIVE_VISIBILITY_OCCLUDERS` | env | src/motorstorm/visibility_batch_adapter.cpp |  | `docs/OPERATIONS.md` |
+| `MS_PC_OPTIONS` | env | src/pc_options.cpp |  | `docs/OPERATIONS.md` |
 | `MS_REPLAY_TICKET` | env | src/motorstorm/replay_ticket.cpp |  | `docs/OPERATIONS.md` |
 | `MS_RIDER_FALL_LOG` | env | src/motorstorm/short_steps.cpp |  | `docs/OPERATIONS.md` |
 | `MS_RIDER_FALL_TIME` | env | src/motorstorm/short_steps.cpp |  | `docs/OPERATIONS.md` |
@@ -924,7 +926,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `RSX_VP_COMPACT` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  | `docs/OPERATIONS.md` |
 | `RSX_VP_IDXBUF` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  |  |
 | `RSX_VP_RAW` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  | `docs/OPERATIONS.md` |
-| `RSX_VSYNC` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  | `docs/VENDOR.md` |
+| `RSX_VSYNC` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  | `docs/OPERATIONS.md` |
 | `RSX_VTEX_TRACE` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c |  |  |
 | `RSX_VTXDBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  |  |
 | `RSX_WIN_X` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  |  |

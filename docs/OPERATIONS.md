@@ -434,6 +434,32 @@ The latest completed frame was 159 when the owned run stopped explicitly at
 capture of this clipping candidate; no freshness/ownership threshold changed.
 This verifies replay beyond the ordering boundary, not bike or race correctness.
 
+### PC OPTIONS in the main menu
+
+`--pc-options 1` (`MS_PC_OPTIONS=<file>`, off by default) adds the word PC
+OPTIONS to the main menu, behind SETUP. The accept button on it fills the row
+with the options; the accept button on an option takes its next value, and the
+back button brings the menu back. A change acts on the running game at once.
+
+| Option | Values | Switch at the start |
+|---|---|---|
+| VSYNC | ON, OFF | `RSX_VSYNC` |
+| FPS LIMIT | OFF, 30, 60, 90, 120, 144, 165 | `GCM_FLIP_LIMIT_FPS` |
+
+The choices are kept in `pc_options.txt` in the userdata folder, one `key=value`
+per line. A switch that the launcher sets wins over the file, so a run with
+`--vsync 0`, `--fps-limit 60` or `--fps-limit 0` does not depend on the choices of the player;
+a change in the menu still acts in that run. The value of the launcher is never
+written to the file, so the next normal start has the choices of the player again.
+
+`src/motorstorm/pc_options_menu.cpp` binds the entry, the exit and the update of
+`MainMenuState` and `MenuState::HandleEvent`, and calls the row of the game,
+`evo::HorizontalSlideMenu`, for everything on the screen. The state machine of
+the game stays in the main menu. `src/pc_options.cpp` holds the options: a new
+one is one line of the table. Both belong to the menu boot group, so
+`--no-menu-boot` builds do not have the menu, and the launcher refuses the option
+for them. Check: `scripts/check_pc_options.py`.
+
 ### Start without the launcher
 
 A shortcut can start the program without `scripts/run.py`, for example as a non-Steam game

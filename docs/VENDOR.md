@@ -6860,6 +6860,24 @@ Checks:
 
 Measured result: none. No game frame time is measured yet.
 
+## Vsync and the frame limit change while the title runs (#625)
+
+Game source commit: this branch. The PC OPTIONS menu of the game changes both
+in the running game. The switches `RSX_VSYNC` and `GCM_FLIP_LIMIT_FPS` give the
+values at the start, as before.
+
+- `libs/video/cellGcmSys.c`: `cellGcm_set_flip_limit_fps(fps)` stores the limit,
+  and `cellGcm_flip_limit_fps` returns it at each pass of the frame clock. A
+  limit that is set before the first read of the switch wins. `GCM_FLIP_PROMPT`
+  and `GCM_FLIP_AT_TAKE` read their variables once and follow the limit.
+- `libs/video/rsx_d3d12_backend.c`: `rsx_d3d12_set_vsync(on)` leaves a request
+  that the frame clock takes at the next Present, so one thread writes the value. Only a new swap chain can allow tearing, so the host calls
+  `rsx_d3d12_allow_vsync_change()` before the backend starts. A host without
+  these calls gets the same swap chain as before.
+
+Game-free coverage: [check_flip_limit.py](../scripts/check_flip_limit.py) and
+[check_rsx_vsync.py](../scripts/check_rsx_vsync.py).
+
 ## Headless D3D12 offscreen mode (RSX_HEADLESS=1)
 
 Fork branch `feat/rsx-d3d12-headless` (fork commits [`7a4f299d`](https://github.com/robbe1912/ps3recomp/commit/7a4f299ddfc147d5601ea2dc3196dec63ec648b4), [`54e80546`](https://github.com/robbe1912/ps3recomp/commit/54e805465bbe99d3392cd30c34bf296eaed9b25a), based on `combined`).
