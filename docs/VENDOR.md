@@ -6860,6 +6860,23 @@ Checks:
 
 Measured result: none. No game frame time is measured yet.
 
+## Direct expansion of non-indexed strips and fans
+
+Game source commit: this branch. Not in the fork.
+
+`rsx_vplan_expand_strip` (`vendor/ps3recomp/libs/video/rsx_vertex_fetch.h`)
+fetches each vertex of a non-indexed strip or fan once and streams it straight
+to its places in the upload buffer. `upload_strip_vp` used to copy every
+vertex up to three times into a stack tile and stream the tile afterwards. The
+bytes in the upload buffer are the same.
+`scripts/check_rsx_strip_expand.py` compares them with one fetch per output
+vertex and rejects three broken copies.
+
+Measured on the owner's host (i7-12700K + RTX 4070 SUPER), old and new path in
+one executable, no present limit, 16 v 16 races: the frame clock thread uses
+7.43 -> 7.10 ms CPU a frame (-0.33 ms, p = 0.0009, race HUD+60..90 s). The
+frame rate over HUD+0..90 s is +1.59 +/- 0.82 fps, p = 0.06.
+
 ## Headless D3D12 offscreen mode (RSX_HEADLESS=1)
 
 Fork branch `feat/rsx-d3d12-headless` (fork commits [`7a4f299d`](https://github.com/robbe1912/ps3recomp/commit/7a4f299ddfc147d5601ea2dc3196dec63ec648b4), [`54e80546`](https://github.com/robbe1912/ps3recomp/commit/54e805465bbe99d3392cd30c34bf296eaed9b25a), based on `combined`).
