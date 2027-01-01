@@ -150,7 +150,7 @@ static void reject_occluder(void) {
     require(!memcmp(ls, original, sizeof(ls)), "occluder rejection is transactional");
 }
 
-extern unsigned long long vis_fast_used, vis_fast_declined;
+extern unsigned long long vis_fast_used, vis_fast_declined, vis_scope_batches;
 
 static uint32_t random_state;
 
@@ -240,6 +240,9 @@ static void randomize(unsigned seed) {
     write_word(0x168c0, next_random() % 3);
 }
 
+/* 2 when the last batch took the fast form, else 1. */
+static int form_since(unsigned long long scopes_before) { return vis_scope_batches > scopes_before ? 2 : 1; }
+
 static int classify(int scoped) {
     int result;
     if (!scoped) return motorstorm_us_visibility_classify(ls, 4, 0, NULL, NULL);
@@ -293,8 +296,11 @@ static void differential(void) {
         configure();
         randomize(seed);
         const unsigned long long used_before = vis_fast_used, declined_before = vis_fast_declined;
+        const unsigned long long scopes_before = vis_scope_batches;
         const int fast = classify(1);
-        if (plain != fast || memcmp(ls, original, sizeof(ls)) != 0) {
+        require(plain == 1, "a round outside a float scope reports the plain form");
+        require(fast == form_since(scopes_before), "the result names the form that ran");
+        if ( memcmp(ls, original, sizeof(ls)) != 0) {
             unsigned address = 0;
             while (address + 4 <= sizeof(ls) && read_word(ls, address) == read_word(original, address)) address += 4;
             fprintf(stderr, "FAIL: seed %u, result %d against %d, first difference at 0x%x: 0x%08x against 0x%08x\n",
@@ -308,6 +314,171 @@ static void differential(void) {
     require(declined > 0, "a special value made the fast form decline");
     printf("fast forms used %llu times, declined %llu times\n", vis_fast_used, vis_fast_declined);
     puts("PASS 400 random batches: the scoped fast forms give the bits of the scalar path");
+}
+
+/* One of n. The low bits of the generator repeat after a few numbers. */
+static unsigned pick(unsigned n) { return (next_random() >> 12) % n; }
+static float between(float low, float high) { return low + (high - low) * (float)(next_random() >> 8) / 16777215.0f; }
+static void write_float(unsigned address, float value) {
+    uint32_t bits;
+    memcpy(&bits, &value, sizeof(bits));
+    write_word(address, bits);
+}
+static void write_plane(unsigned address, float low, float high) {
+    const float x = between(-1, 1), y = between(-1, 1), z = between(-1, 1);
+    write_float(address, x); write_float(address + 4, y); write_float(address + 8, z);
+    write_float(address + 12, between(low, high));
+}
+
+/* Objects, a camera and occluders of the size that a race has, so that each
+   test keeps some objects and drops others. The values of randomize() end
+   nearly every object at its first test. With many_planes the occluders have
+   8 to 18 planes, the largest number that the job admits. */
+static void scene(unsigned seed, int many_planes) {
+    configure();
+    random_state = seed * 2654435761u | 1u;
+    ls[0x16910] = pick(2);       // size test
+    ls[0x16920] = pick(4) != 0;  // frustum
+    ls[0x16930] = 1;                       // occluders
+    ls[0x16a20] = pick(2);       // size by depth
+    write_word(0x168c0, pick(2));   // 0: LOD by the size on the screen
+    for (unsigned kind = 0; kind < 12; ++kind) {
+        write_float(0x165f0 + 4 * kind, between(200, 2000));
+        write_float(0x165c0 + 4 * kind, between(20, 200));
+        write_float(0x16500 + 4 * kind, between(1, 200));
+    }
+    write_float(0x16950, between(.5f, 2)); write_float(0x16900, between(.01f, .5f));
+    write_float(0x16a00, between(.01f, .3f)); write_float(0x16a10, between(.01f, .3f));
+    static const unsigned towards[] = { 0x16940, 0x169f0 };   // the planes of the LOD and of the depth
+    for (unsigned i = 0; i < 2; ++i) {
+        write_float(towards[i] + 8, 1); write_float(towards[i] + 12, between(0, 20));
+    }
+    for (unsigned lane = 0; lane < 4; ++lane) {
+        write_float(0x16ab0 + 20 * lane, 1); write_float(0x16a70 + 20 * lane, 1);
+    }
+    write_float(0x164a0, 1); write_float(0x16494, 1);
+    write_float(0x16968, between(-30, -10)); write_float(0x16978, 1);   // the cone of the camera
+    write_float(0x16988, between(.3f, .9f)); write_float(0x1698c, between(.3f, .9f));
+    write_float(0x16990, between(.3f, .9f));
+    for (unsigned i = 0; i < 5; ++i) write_plane(0x169a0 + 16 * i, -30, -4);
+    const unsigned occluders = 1 + pick(6);
+    write_word(0x266e0, occluders);
+    for (unsigned i = 0; i < occluders; ++i) {
+        const unsigned planes = many_planes ? 8 + pick(11) : 1 + pick(7);
+        write_word(0x266f0 + 4 * i, i);
+        write_word(0x1bbe0 + 304 * i + 288, planes);
+        for (unsigned j = 0; j < planes; ++j) 
+            write_plane(0x1bbe0 + 304 * i + 16 * j, many_planes ? 4 : -2, 14);
+    }
+    for (unsigned i = 0; i < 4; ++i) {
+        write_float(records + 20 * i, between(.1f, 5)); write_float(records + 20 * i + 4, between(0, 1));
+        write_word(records + 20 * i + 8, (1 + pick(7)) << 16 | pick(12));
+        write_word(records + 20 * i + 12, 1 | (pick(3)) << 1);
+        for (unsigned column = 0; column < 4; ++column)
+            for (unsigned lane = 0; lane < 3; ++lane)
+                write_float(matrices + 64 * i + 16 * column + 4 * lane,
+                            column == 3 ? between(-8, 8) : (column == lane) + between(-.4f, .4f));
+        for (unsigned lane = 0; lane < 3; ++lane) write_float(spheres + 16 * i + 4 * lane, between(-1, 1));
+        write_float(spheres + 16 * i + 12, between(.1f, 4));
+        for (unsigned lane = 0; lane < 3; ++lane) write_float(boxes + 64 * i + 4 * lane, between(-1, 1));
+        for (unsigned axis = 0; axis < 3; ++axis) {
+            write_float(boxes + 64 * i + 16 * (axis + 1) + 4 * axis, 1);
+            write_float(boxes + 64 * i + 16 * (axis + 1) + 12, between(.05f, 3));
+        }
+    }
+}
+
+static void scenes(int many_planes) {
+    enum { rounds = 20000 };
+    unsigned total[5] = {0};
+    for (unsigned seed = 1; seed <= rounds; ++seed) {
+        scene(seed, many_planes);
+        const int plain = classify(0);
+        memcpy(original, ls, sizeof(ls));
+        for (unsigned i = 0; i < 5; ++i) total[i] += read_word(ls, stats + 4 * i);
+        scene(seed, many_planes);
+        const unsigned long long scopes_before = vis_scope_batches;
+        const int fast = classify(1);
+        if (plain != 1 || fast != form_since(scopes_before) || memcmp(ls, original, sizeof(ls))) {
+            fprintf(stderr, "FAIL: scene %u with %s planes, result %d against %d\n", seed,
+                    many_planes ? "8 to 18" : "1 to 7", fast, plain);
+            exit(1);
+        }
+    }
+    // Occluded, outside of the view, too small, visible: each of them often.
+    for (unsigned i = 0; i < 4; ++i) require(total[i] > rounds / 20, "each result of the job comes up");
+    printf("PASS %u scenes, occluders of %s planes: the fast path equals the plain one "
+           "(%u occluded, %u outside, %u too small, %u visible)\n",
+           (unsigned)rounds, many_planes ? "8 to 18" : "1 to 7", total[0], total[1], total[2], total[3]);
+}
+
+typedef struct { unsigned calls; MotorstormVisibilityFlush flush; uint8_t payload[16384]; } Published;
+
+static void keep_publication(const MotorstormVisibilityFlush* flush, void* opaque) {
+    Published* kept = opaque;
+    ++kept->calls;
+    kept->flush = *flush;
+    memcpy(kept->payload, flush->payload, sizeof(kept->payload));
+}
+
+/* The primary list is one entry short of full, so the first object that enters
+   it publishes the list in the middle of the batch. */
+static int publish_scene(unsigned seed, int scoped, Published* kept) {
+    memset(kept, 0, sizeof(*kept));
+    scene(seed, 0);
+    write_word(0x16870, 4095);
+    write_word(0x16854, 0x10000);
+    write_word(0x167c0, 1);
+    write_word(0x167d0, 34);
+    write_word(primary, seed);
+    const uint64_t scope = scoped ? spu_sf_simd_enter() : 0;
+    const int result = motorstorm_us_visibility_classify(ls, 4, 7, keep_publication, kept);
+    if (scoped) spu_sf_simd_leave(scope);
+    return result;
+}
+
+static void publications(void) {
+    enum { rounds = 5000 };
+    static Published plain, fast;
+    unsigned published = 0, continued = 0;
+    for (unsigned seed = 1; seed <= rounds; ++seed) {
+        require(publish_scene(seed, 0, &plain) == 1, "batch with a nearly full list accepted");
+        memcpy(original, ls, sizeof(ls));
+        const unsigned long long scopes_before = vis_scope_batches;
+        const int form = publish_scene(seed, 1, &fast);   /* before form_since, which reads its counter */
+        require(form == form_since(scopes_before), "batch with a nearly full list accepted inside the float scope");
+        require(fast.calls == plain.calls && fast.flush.local_address == plain.flush.local_address &&
+                fast.flush.high_address == plain.flush.high_address &&
+                fast.flush.low_address == plain.flush.low_address && fast.flush.tag == plain.flush.tag &&
+                !memcmp(fast.payload, plain.payload, sizeof(plain.payload)),
+                "the fast path publishes the list of the plain one");
+        require(!memcmp(ls, original, sizeof(ls)), "the fast path continues the batch after a publication");
+        published += plain.calls;
+        continued += plain.calls && read_word(ls, 0x16870);
+    }
+    require(published > rounds / 20 && continued > rounds / 50, "publications in the middle of a batch come up");
+    printf("PASS %u publications inside and outside the float scope, %u with entries after them\n",
+           published, continued);
+}
+
+/* The authored case of a publication: object 0 fills the list, object 1 follows. */
+static void authored_publication(int scoped) {
+    configure();
+    write_word(0x16870, 4095);
+    write_word(0x16854, 0x10000);
+    write_word(0x167c0, 1);
+    write_word(0x167d0, 34);
+    write_word(primary, 19);
+    if (!scoped) reject(4);
+    unsigned calls = 0;
+    const uint64_t scope = scoped ? spu_sf_simd_enter() : 0;
+    const int accepted = motorstorm_us_visibility_classify(ls, 4, 7, publication, &calls);
+    if (scoped) spu_sf_simd_leave(scope);
+    require(accepted, "flush batch accepted");
+    require(calls == 1 && read_word(ls, 0x16870) == 0 && read_word(ls, 0x167c0) == 2 &&
+            read_word(ls, secondary + 4) == 101,
+            scoped ? "counter reset and continued classification inside the float scope"
+                   : "counter reset and continued classification");
 }
 
 static void refused(unsigned count, const char* reason) {
@@ -360,6 +531,9 @@ int main(void) {
     occluder_counts();
     op_differential();
     differential();
+    scenes(0);
+    scenes(1);
+    publications();
     buffer_position();
 
     configure();
@@ -372,17 +546,8 @@ int main(void) {
     configure();
     write_word(records + 8, 0x1000c);
     reject(4);
-    configure();
-    write_word(0x16870, 4095);
-    write_word(0x16854, 0x10000);
-    write_word(0x167c0, 1);
-    write_word(0x167d0, 34);
-    write_word(primary, 19);
-    reject(4);
-    unsigned calls = 0;
-    require(motorstorm_us_visibility_classify(ls, 4, 7, publication, &calls), "flush batch accepted");
-    require(calls == 1 && read_word(ls, 0x16870) == 0 && read_word(ls, 0x167c0) == 2 &&
-            read_word(ls, secondary + 4) == 101, "counter reset and continued classification");
+    authored_publication(0);
+    authored_publication(1);
     authored_occluder(0); write_word(0x27400, 16); reject_occluder();
     authored_occluder(0); write_word(0x27404, 18); reject_occluder();
     authored_occluder(0); write_word(0x28200, 3); reject_occluder();
@@ -390,5 +555,7 @@ int main(void) {
     authored_occluder(0); write_word(0x166e0, 0x3f000); reject_occluder();
     puts("PASS authored occluder geometry, orientation, edge parity and transactional rejection");
     puts("PASS native visibility batch order, radius, transactional admission and 16 KiB publication");
+    // The check tests the broken forms of the fast path only where this path runs.
+    printf("fast path took %llu batches\n", vis_scope_batches);
     return 0;
 }

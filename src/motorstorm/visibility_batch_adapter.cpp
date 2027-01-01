@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 
 extern "C" {
@@ -42,7 +43,10 @@ Mode batch_mode() {
 
 struct State {
     const Mode mode = batch_mode();
-    std::atomic<unsigned long long> completed{0}, fallbacks{0}, compared{0};
+    std::atomic<unsigned long long> fallbacks{0}, compared{0};
+    // Under the lock: several lanes run batches, and completed - fast is the number of plain ones.
+    std::mutex lock;
+    unsigned long long completed = 0, fast = 0;
 };
 State& batch_state() { static State value; return value; }
 
@@ -253,8 +257,10 @@ bool snapshot(const spu_context* ctx, spu_context* reference, spu_context* candi
     return true;
 }
 
-void execute(spu_context* ctx, unsigned count) {
-    if (!motorstorm_us_visibility_classify(ctx->ls, count, ctx->mfc_eah, nullptr, nullptr)) {
+// True when the batch took the fast form.
+bool execute(spu_context* ctx, unsigned count) {
+    const int form = motorstorm_us_visibility_classify(ctx->ls, count, ctx->mfc_eah, nullptr, nullptr);
+    if (!form) {
         std::fputs("[native-visibility-batch] admitted layout changed\n", stderr);
         std::abort();
     }
@@ -262,6 +268,7 @@ void execute(spu_context* ctx, unsigned count) {
     // returns to the caller of 0x8790. Its inputs are r83 and r1, unchanged.
     ctx->pc = epilogue;
     g_spu_trampoline_fn = jobmod_056ac0eea1a6_e12270_spu_func_00008BF0;
+    return form == 2;
 }
 
 // The original size test at 0x7B50 saves all of r1. The native path must
@@ -368,7 +375,10 @@ struct Register {
 extern "C" void motorstorm_visibility_batch_counts(unsigned long long* completed,
                                                     unsigned long long* compared,
                                                     unsigned long long* fallbacks) {
-    *completed = batch_state().completed.load();
+    {
+        const std::lock_guard<std::mutex> held(batch_state().lock);
+        *completed = batch_state().completed;
+    }
     *compared = batch_state().compared.load();
     *fallbacks = batch_state().fallbacks.load();
 }
@@ -389,9 +399,14 @@ extern "C" void motorstorm_visibility_batch(spu_context* ctx) {
         return;
     }
     // One native execution for one call of the original code.
-    execute(ctx, count);
-    const auto completed = ++config.completed;
+    const bool took_fast = execute(ctx, count);
+    unsigned long long completed, fast;
+    {
+        const std::lock_guard<std::mutex> held(config.lock);
+        completed = ++config.completed;
+        fast = config.fast += took_fast;
+    }
     if (completed == 1 || completed % 1024 == 0)
-        std::fprintf(stderr, "[native-visibility-batch] completed=%llu compared=%llu fallbacks=%llu\n",
-                     completed, config.compared.load(), config.fallbacks.load());
+        std::fprintf(stderr, "[native-visibility-batch] completed=%llu compared=%llu fallbacks=%llu fast=%llu\n",
+                     completed, config.compared.load(), config.fallbacks.load(), fast);
 }

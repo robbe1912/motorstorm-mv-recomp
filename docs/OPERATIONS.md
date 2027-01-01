@@ -2506,8 +2506,9 @@ record) and `batch layout` (a buffer outside `0x27010..0x3AFFF`, an overlap or
 a count above its limit). The job places its buffers after its fixed data, at an
 address that differs from track to track.
 The batch build binds the lifted function `0x88F8` of SPU image 210. Mode 1
-prints `[native-visibility-batch] completed=N compared=0 fallbacks=0` at the
-first native run and then each 1024 runs. An unsupported state prints
+prints `[native-visibility-batch] completed=N compared=0 fallbacks=0 fast=N` at the
+first native run and then each 1024 runs. `fast` counts the completed batches that
+took the fast form. An unsupported state prints
 `[native-visibility-batch] ORIGINAL fallback=N reason=<reason>` (the first 8,
 then each 4096) and runs the original. Shadow mode prints
 `[native-visibility-batch] SHADOW compared=N` at the first comparison and then

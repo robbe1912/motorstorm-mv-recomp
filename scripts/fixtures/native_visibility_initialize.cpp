@@ -3,14 +3,17 @@
 #include <cassert>
 
 SPU_THREAD_LOCAL uint32_t g_spu_interp_last_pc;
+SPU_THREAD_LOCAL void (*g_spu_trampoline_fn)(spu_context*);
+extern "C" void jobmod_056ac0eea1a6_e12270_spu_func_00008BF0(spu_context*) {}
 extern "C" void game_original_visibility_batch(spu_context*) {}
 extern "C" int game_visibility_batch_code_matches(const spu_context*) { return 0; }
 int g_spu_ls_watch_n = -1;
 extern "C" int spu_native_leaf_register(const spu_native_leaf*) { return 0; }
 extern "C" int spu_native_leaf_register_unbudgeted(const spu_native_leaf*) { return 0; }
 extern "C" const char* motorstorm_us_visibility_refusal(const uint8_t*, unsigned) { return "fixture"; }
+static int classify_result;
 extern "C" int motorstorm_us_visibility_classify(uint8_t*, unsigned, uint32_t,
-                                                MotorstormVisibilityPublish, void*) { return 0; }
+                                                MotorstormVisibilityPublish, void*) { return classify_result; }
 extern "C" int motorstorm_us_visibility_occluder_supported(const uint8_t*, unsigned, unsigned) { return 0; }
 extern "C" int motorstorm_us_visibility_occluder(uint8_t*, unsigned, unsigned) { return 0; }
 
@@ -47,8 +50,21 @@ static void check_back_chain() {
     assert(!previous.matches(&expected, &state));
 }
 
+// The log line counts the batches that took the fast form.
+static void check_form() {
+    state.ls = state.ls_store;
+    classify_result = 1;
+    assert(!execute(&state, 1));
+    classify_result = 2;
+    assert(execute(&state, 1));
+    assert(state.pc == epilogue);
+    classify_result = 0;
+    g_spu_trampoline_fn = nullptr;
+}
+
 int main() {
     check_back_chain();
+    check_form();
     auto* bytes = reinterpret_cast<uint8_t*>(&state);
     for (size_t i = 0; i < sizeof(state); ++i) bytes[i] = uint8_t(i * 73 + i / 17);
     state.ls = state.ls_store;

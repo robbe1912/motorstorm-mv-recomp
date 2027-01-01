@@ -24,7 +24,8 @@ typedef void (*MotorstormVisibilityPublish)(const MotorstormVisibilityFlush*, vo
 const char* motorstorm_us_visibility_refusal(const uint8_t* ls, unsigned count);
 
 // Classify the debug-US layout in an owned 256 KiB local store after input
-// DMA. Return zero without modifying local store on unsupported layouts.
+// DMA. Return zero without modifying local store on unsupported layouts, 2 when
+// the batch took the fast form, else 1.
 // A potentially flushing batch requires a publisher. The caller qualifies
 // the staged image and owns the floating-point scope and the guest epilogue.
 int motorstorm_us_visibility_classify(uint8_t* ls, unsigned count, uint32_t output_high,

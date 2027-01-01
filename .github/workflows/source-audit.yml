@@ -201,7 +201,7 @@ jobs:
       - name: Native visibility planes and independent negative controls
         run: python scripts/check_native_visibility_planes.py
       - name: Native visibility batch and publication checks
-        run: python scripts/check_native_visibility_batch.py
+        run: python scripts/check_native_visibility_batch.py --require-fast
       - name: Native occluder stage of the visibility job
         run: python scripts/check_native_occluders.py
       - name: Native PCM DSP and independent rational oracle
@@ -824,7 +824,7 @@ jobs:
       - name: Native visibility planes and independent negative controls
         run: python scripts/check_native_visibility_planes.py
       - name: Native visibility batch and publication checks
-        run: python scripts/check_native_visibility_batch.py
+        run: python scripts/check_native_visibility_batch.py --require-fast
       - name: Native occluder stage of the visibility job
         run: python scripts/check_native_occluders.py
       - name: Standalone particle collision and publication checks
