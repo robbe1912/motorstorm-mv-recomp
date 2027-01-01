@@ -434,6 +434,148 @@ The latest completed frame was 159 when the owned run stopped explicitly at
 capture of this clipping candidate; no freshness/ownership threshold changed.
 This verifies replay beyond the ordering boundary, not bike or race correctness.
 
+### PC OPTIONS in the main menu
+
+`--pc-options 1` (`MS_PC_OPTIONS=<file>`, off by default) adds the word PC
+OPTIONS to the main menu, behind SETUP. The accept button on it fills the row
+with the options; the accept button on an option takes its next value, and the
+back button brings the menu back. A change acts on the running game at once.
+
+Behind it stands QUIT TO DESKTOP. It asks first: the row shows the question, NO and
+YES, and starts on NO. YES closes the window and ends the process on the same path as
+a click on its cross. A direction or an accept button that was down when the question
+opened does nothing until the pad was let go. The launcher refuses `--headless` with
+`--pc-options 1`, because that run has no window.
+
+| Option | Values | Switch at the start |
+|---|---|---|
+| VSYNC | ON, OFF | `RSX_VSYNC` |
+| FPS LIMIT | OFF, 30, 60, 90, 120, 144, 165 | `GCM_FLIP_LIMIT_FPS` |
+| RESOLUTION | 720, 1080, 1440, 2160 | `RSX_RES_SCALE` = 1, 1.5, 2, 3 |
+| SHADOWS | NORMAL, HIGH, ULTRA | `RSX_SHADOW_SCALE` = 1, 2, 4 |
+| ANTI-ALIASING | NONE, MSAA, MSAA + FXAA, FXAA | `RSX_POST_AA` = none, 0, fxaa, fxaa-only |
+| DISPLAY MODE | WINDOWED, BORDERLESS, EXCLUSIVE | `RSX_DISPLAY_MODE` = windowed, borderless, exclusive |
+| ASPECT RATIO | 4:3, 16:10, 16:9, 21:9, 32:9 | `RSX_ASPECT`, the same text |
+| HUD | MIDDLE, EDGES | `MS_HUD_PLACE` = middle, edges |
+
+The choices are kept in `pc_options.txt` in the userdata folder, one `key=value`
+per line. A switch that the launcher sets wins over the file, so a run with
+`--vsync 0`, `--fps-limit 60` or `--fps-limit 0` does not depend on the choices of the player;
+a change in the menu still acts in that run. The value of the launcher is never
+written to the file, so the next normal start has the choices of the player again.
+
+`src/motorstorm/pc_options_menu.cpp` binds the entry, the exit and the update of
+`MainMenuState` and `MenuState::HandleEvent`, and calls the row of the game,
+`evo::HorizontalSlideMenu`, for everything on the screen. The state machine of
+the game stays in the main menu. `src/pc_options.cpp` holds the options: a new
+one is one line of the table. Both belong to the menu boot group, so
+`--no-menu-boot` builds do not have the menu, and the launcher refuses the option
+for them. Check: `scripts/check_pc_options.py`.
+
+### Internal resolution and shadow maps
+
+`RSX_RES_SCALE=<n>` draws the picture with n times as many pixels in each
+direction, and `RSX_SHADOW_SCALE=<n>` does the same for the shadow maps. Both
+take a multiple of 0.25 from 0.5 to 4; 1 is the default and changes nothing.
+With 1.5 the game's 1280 x 720 becomes 1920 x 1080, with 2 it becomes
+2560 x 1440. The load on the graphics card grows with the square: 2 means four
+times as many pixels. Values below 1 help a slow graphics card.
+
+The game keeps its sizes. Only the picture itself is larger: the display buffer
+and each target with the sides of the display (the scene of MotorStorm, 1440 x
+1280 on its side with two samples a pixel, and its resolve, 720 x 1280). The
+deformation map, the exposure, the blur steps, the particle buffer and the dirt
+maps of the vehicles keep their size. When the game reads a scaled target on
+the CPU, it gets one pixel out of each block. The window shows the display
+buffer fitted to its size, so a larger picture needs a larger window to show all
+of its pixels; in a small window it still smooths edges. In a fitted window (next
+part) the display buffer has the size of the window instead, so the HUD is always
+drawn with the pixels of the screen, at each resolution of the picture.
+
+`GCM_COMPOSITE_RT` and `GCM_GUEST_FB` copy pixels of the game to the display, so
+RESOLUTION stays at 720 with them: PC OPTIONS neither shows nor keeps a choice
+that the run cannot have.
+
+Log line at the start and at each change: `[RESSCALE] picture 3/2: 1280x720
+drawn as 1920x1080; shadow maps 1/1`. Details: [VENDOR.md](VENDOR.md),
+"Render targets with a scale". Check: `scripts/check_rsx_res_scale.py`.
+
+### Display mode and aspect ratio
+
+`RSX_DISPLAY_MODE=windowed|borderless|exclusive` and `RSX_ASPECT=<w>:<h>` (from
+5:4 to 4:1) choose how the game covers the monitor and which shape its picture
+has. Both are unset by default, and the window then works as before. With
+`--pc-options 1` the window is always a fitted one, also at the first start and
+with the choices WINDOWED and 16:9: the picture is drawn in the size that the
+window shows, and it keeps its shape. With `GCM_COMPOSITE_RT` or `GCM_GUEST_FB`
+the window works as before in each case, and the menu takes no other mode and no
+other shape. PC OPTIONS
+has both, and a change there acts at once.
+
+- `borderless` is a window without a border over the whole monitor. Other
+  windows open over it without a change of the screen.
+- `exclusive` gives the monitor to the game while its window is in front. When
+  you turn to another window (Alt+Tab), Windows takes it back; it returns with
+  the window. If Windows says no, the game stays borderless and asks again the
+  next time. Neither mode changes the resolution or the rate of the monitor.
+- The picture keeps its shape in each window: the rest of the window is black. A
+  window that misses the shape by less than 3 % is filled, because the screens
+  sold as 21:9 have 64:27, 43:18 or 12:5.
+
+The game draws each shape itself, nothing is stretched. On a wider picture the
+camera sees more at both sides, and the HUD and the menus keep their size in the
+middle. The game keeps beside the 16:9 page of a menu or of the HUD what waits
+for its turn (tickets, medals, lists, numbers). A wider picture would show it, so
+an object or a text that lies beside the page as a whole is not drawn. The dark
+bars of the menus reach the edges of the picture. The films of the menus and of the
+start fill the width in their own shape and lose a part above and below
+(`src/motorstorm/film_shape.h`, in the wrapper of `MS_VIDEO_PACE`).
+On a narrower one the game does what it does on a television of 4:3: the
+menus stay 16:9 between black bars, the race fills the picture, and below 1.4
+the HUD has a layout of its own, chosen when the race loads. RESOLUTION counts
+the lines of the picture, so 1440 at 21:9 is 3440 x 1440 on such a screen.
+
+`MS_HUD_PLACE=edges` (HUD in PC OPTIONS) puts the HUD of the race at the edges of
+a wider picture: the boost display at the left one, the time, the lap and the
+position at the right one, each as far from it as on a 16:9 screen. The
+countdown, the messages, the pause menu and the results stay in the middle. The
+default is `middle`: all of it on the 16:9 page. The game names the parts of its
+HUD and sorts them into groups (`OsdSystemEntity::SetMeshFlags`); the switch goes
+by these groups. A 16:9 or a narrower picture has nothing to move. The launcher
+refuses every other value.
+
+Log lines: `[WINDOW] client 3440x1440: picture 2560x1440 at 440,0` and
+`[WINDOW] exclusive fullscreen: on`. `src/motorstorm/picture_shape.cpp` binds
+`GetSysAspectRatio`, four functions of the flat interface layer, the two that
+draw the objects and the texts of the menu scenes and of the HUD
+(`GuiSceneMeshRenderable::Render`, `FontRenderable::pushCommands`), and for the
+place of the HUD `OsdSystemComponent::RenderOSD` and `FontRenderable::Draw3D`,
+`FontRenderable::DrawMultiline3D`; it
+belongs to the menu boot group. Details: [VENDOR.md](VENDOR.md), "The window and the shape
+of the picture". Checks: `scripts/check_picture_shape.py` and
+`scripts/check_rsx_res_scale.py`.
+
+### Smooth edges
+
+The game draws its scene with two samples for each pixel, side by side, and joins
+them itself (MSAA). `RSX_POST_AA` chooses between that and a filter over the finished
+picture (FXAA):
+
+| `RSX_POST_AA` | PC OPTIONS | Samples of the scene | Filter |
+|---|---|---|---|
+| `none` | NONE | one | no |
+| `0`, or not set | MSAA | two, as the game has it | no |
+| `fxaa` | MSAA + FXAA | two | yes |
+| `fxaa-only` | FXAA | one | yes |
+
+With one sample the targets of the scene have half the width, so the graphics chip has
+about half of the pixels to draw. The page starts with NONE; without the page the switch
+that is not set keeps the picture of the game. The game draws its HUD after the filter, so
+text and dials stay sharp. The filter costs one short compute pass per frame. Both work at
+each `RSX_RES_SCALE`, and a change in the menu acts at once. Details: [VENDOR.md](VENDOR.md),
+"Smooth edges in the finished picture". Checks: `scripts/check_rsx_post_aa.py` and
+`scripts/check_rsx_res_scale.py`.
+
 ### Start without the launcher
 
 A shortcut can start the program without `scripts/run.py`, for example as a non-Steam game

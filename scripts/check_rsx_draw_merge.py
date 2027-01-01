@@ -68,6 +68,7 @@ REMOVED = ('RSX_SEG_MERGE', 'seg_merge_on', 'RSX_SEG_INDIRECT', 'seg_indirect_on
 # compare of the texture slots with its helper. An inverted compare gives the next draw the SRV
 # table of the draw before it when the textures differ (the defect of the first port, 2026-12-30).
 CTZ_SIGNATURE = 'static unsigned rsx_ctz32(u32 x)\n'
+SMOOTHS_SIGNATURE = 'static int srv_draw_smooths(const D3D12DrawRecord* dr)\n'
 SRV_SIGNATURE = 'static int srv_draw_tex_equal(const D3D12DrawRecord* a, const D3D12DrawRecord* b, u32 set_mask)\n'
 SRV_EQUAL = '        if (memcmp(&a->tex[u], &b->tex[u], sizeof a->tex[u]) != 0) return 0;\n'
 
@@ -441,7 +442,8 @@ def main():
     header = (VIDEO / 'rsx_commands.h').read_text(encoding='utf-8')
     audit(backend, commands, header)
     merge = section(backend, MERGE_BEGIN, MERGE_END)
-    srv = function(backend, CTZ_SIGNATURE) + '\n' + function(backend, SRV_SIGNATURE)
+    srv = '\n'.join([function(backend, CTZ_SIGNATURE), 'static int s_post_aa_batch;   /* RSX_POST_AA is off */',
+                     function(backend, SMOOTHS_SIGNATURE), function(backend, SRV_SIGNATURE)])
     failures = 0
     with tempfile.TemporaryDirectory(prefix='rsx_draw_merge_') as folder:
         out = Path(folder)
