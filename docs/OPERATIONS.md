@@ -434,6 +434,60 @@ The latest completed frame was 159 when the owned run stopped explicitly at
 capture of this clipping candidate; no freshness/ownership threshold changed.
 This verifies replay beyond the ordering boundary, not bike or race correctness.
 
+### PC OPTIONS in the main menu
+
+`--pc-options 1` (`MS_PC_OPTIONS=<file>`, off by default) adds the word PC
+OPTIONS to the main menu, behind SETUP. The accept button on it fills the row
+with the options; the accept button on an option takes its next value, and the
+back button brings the menu back. A change acts on the running game at once.
+
+| Option | Values | Switch at the start |
+|---|---|---|
+| VSYNC | ON, OFF | `RSX_VSYNC` |
+| FPS LIMIT | OFF, 30, 60, 90, 120, 144, 165 | `GCM_FLIP_LIMIT_FPS` |
+| RESOLUTION | 720, 1080, 1440, 2160 | `RSX_RES_SCALE` = 1, 1.5, 2, 3 |
+| SHADOWS | NORMAL, HIGH, ULTRA | `RSX_SHADOW_SCALE` = 1, 2, 4 |
+
+The choices are kept in `pc_options.txt` in the userdata folder, one `key=value`
+per line. A switch that the launcher sets wins over the file, so a run with
+`--vsync 0`, `--fps-limit 60` or `--fps-limit 0` does not depend on the choices of the player;
+a change in the menu still acts in that run. The value of the launcher is never
+written to the file, so the next normal start has the choices of the player again.
+
+`src/motorstorm/pc_options_menu.cpp` binds the entry, the exit and the update of
+`MainMenuState` and `MenuState::HandleEvent`, and calls the row of the game,
+`evo::HorizontalSlideMenu`, for everything on the screen. The state machine of
+the game stays in the main menu. `src/pc_options.cpp` holds the options: a new
+one is one line of the table. Both belong to the menu boot group, so
+`--no-menu-boot` builds do not have the menu, and the launcher refuses the option
+for them. Check: `scripts/check_pc_options.py`.
+
+### Internal resolution and shadow maps
+
+`RSX_RES_SCALE=<n>` draws the picture with n times as many pixels in each
+direction, and `RSX_SHADOW_SCALE=<n>` does the same for the shadow maps. Both
+take a multiple of 0.25 from 0.5 to 4; 1 is the default and changes nothing.
+With 1.5 the game's 1280 x 720 becomes 1920 x 1080, with 2 it becomes
+2560 x 1440. The load on the graphics card grows with the square: 2 means four
+times as many pixels. Values below 1 help a slow graphics card.
+
+The game keeps its sizes. Only the picture itself is larger: the display buffer
+and each target with the sides of the display (the scene of MotorStorm, 1440 x
+1280 on its side with two samples a pixel, and its resolve, 720 x 1280). The
+deformation map, the exposure, the blur steps, the particle buffer and the dirt
+maps of the vehicles keep their size. When the game reads a scaled target on
+the CPU, it gets one pixel out of each block. The window shows the display
+buffer fitted to its size, so a larger picture needs a larger window to show all
+of its pixels; in a small window it still smooths edges.
+
+`GCM_COMPOSITE_RT` and `GCM_GUEST_FB` copy pixels of the game to the display, so
+RESOLUTION stays at 720 with them: PC OPTIONS neither shows nor keeps a choice
+that the run cannot have.
+
+Log line at the start and at each change: `[RESSCALE] picture 3/2: 1280x720
+drawn as 1920x1080; shadow maps 1/1`. Details: [VENDOR.md](VENDOR.md),
+"Render targets with a scale". Check: `scripts/check_rsx_res_scale.py`.
+
 ### Start without the launcher
 
 A shortcut can start the program without `scripts/run.py`, for example as a non-Steam game

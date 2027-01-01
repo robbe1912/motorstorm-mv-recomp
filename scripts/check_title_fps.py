@@ -11,7 +11,7 @@ FIXTURE = r'''#include <stdint.h>
 typedef uint32_t u32;
 typedef uint64_t u64;
 typedef unsigned long long ULONGLONG;
-static struct { void* hwnd; u32 width, height; } s_d3d = { 0, 1280, 720 };
+static struct { void* hwnd; u32 width, height, host_w, host_h; } s_d3d = { 0, 1280, 720, 1920, 1080 };   /* RSX_RES_SCALE=1.5 */
 static int s_present_this_frame = 1;
 static u32 s_dbg_last_draws = 7;
 char g_rsx_title_base[128] = "T";
@@ -48,15 +48,15 @@ int main(void) {
     bad |= expect("no window", sets, 0, "");
     s_d3d.hwnd = &s_d3d;
     now += 1000; frame(0);                     /* 20 presents and 21 batches over 2 s */
-    bad |= expect("late window", sets, 1, "T | FPS: 10.00 | batches: 10.5 | draws: 7 | 1280x720");
+    bad |= expect("late window", sets, 1, "T | FPS: 10.00 | batches: 10.5 | draws: 7 | 1920x1080");
     second_of(20, 200);
-    bad |= expect("split", sets, 2, "T | FPS: 20.00 | batches: 200.0 | draws: 7 | 1280x720");
+    bad |= expect("split", sets, 2, "T | FPS: 20.00 | batches: 200.0 | draws: 7 | 1920x1080");
     second_of(0, 50);
-    bad |= expect("nothing presented", sets, 3, "T | FPS: 0.00 | batches: 50.0 | draws: 7 | 1280x720");
+    bad |= expect("nothing presented", sets, 3, "T | FPS: 0.00 | batches: 50.0 | draws: 7 | 1920x1080");
     second_of(25, 25);
-    bad |= expect("every batch presents", sets, 4, "T | FPS: 25.00 | batches: 25.0 | draws: 7 | 1280x720");
+    bad |= expect("every batch presents", sets, 4, "T | FPS: 25.00 | batches: 25.0 | draws: 7 | 1920x1080");
     now += 999; frame(1);
-    bad |= expect("under a second", sets, 4, "T | FPS: 25.00 | batches: 25.0 | draws: 7 | 1280x720");
+    bad |= expect("under a second", sets, 4, "T | FPS: 25.00 | batches: 25.0 | draws: 7 | 1920x1080");
     printf("%s\n", bad ? "FAILED" : "ok");
     return bad;
 }

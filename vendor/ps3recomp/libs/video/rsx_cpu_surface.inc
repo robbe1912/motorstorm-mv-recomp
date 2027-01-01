@@ -2,6 +2,7 @@
 #include "ps3emu/guest_read_sync.h"
 #include "rsx_read_sync_memo.h"
 #include "rsx_surface_readback.h"
+#include "rsx_res_scale.h"
 #include "rsx_cpu_surface_profile.h"
 #include "rsx_cpu_surface_snapshot.h"
 #include "rsx_fifo_boundary.h"
@@ -635,6 +636,28 @@ static void cpu_surface_stale_attach(void) {
         fprintf(stderr,"[CPUSURFACE_STALE] enabled offset=%08X\n",(unsigned)off);
     }
 }
+/* The scale of a surface (rsx_res_scale.h). Its copy has the size of the host
+ * resource; guest memory gets one host pixel for each pixel of the title. */
+#ifndef CPU_SURFACE_SCALE
+#define CPU_SURFACE_SCALE(r) rsx_res_scale_one()
+#endif
+static u32 cpu_surface_host_w(const OffRT *r){(void)r;return rsx_res_scale_px(CPU_SURFACE_SCALE(r),r->w);}
+static u32 cpu_surface_host_h(const OffRT *r){(void)r;return rsx_res_scale_px(CPU_SURFACE_SCALE(r),r->h);}
+static int cpu_surface_pack_rows(const OffRT *r,const void *mapped,size_t bytes,u32 pitch,u32 width) {
+    extern uint8_t *vm_base;
+    const rsx_res_scale scale=CPU_SURFACE_SCALE(r);
+    const size_t guest_bytes=(size_t)((u64)r->cpu_pitch*r->h);
+    if(!rsx_res_scale_on(scale))
+        return rsx_surface_readback_rows(vm_base+r->cpu_address,guest_bytes,r->cpu_pitch,mapped,bytes,pitch,width,r->h,r->cpu_format);
+    const u32 bpp=rsx_surface_readback_host_bpp(r->cpu_format),row=width*bpp;
+    if((u64)pitch*cpu_surface_host_h(r)>bytes)return -1;
+    unsigned char *one=(unsigned char *)malloc((size_t)row*r->h);
+    if(!one)return -1;
+    const int failed=rsx_res_scale_pick_rows(one,row,mapped,pitch,width,r->h,bpp,scale) ||
+        rsx_surface_readback_rows(vm_base+r->cpu_address,guest_bytes,r->cpu_pitch,one,(size_t)row*r->h,row,width,r->h,r->cpu_format);
+    free(one);
+    return failed;
+}
 static void cpu_surface_prefetch_untrack(CpuSurfacePrefetch *e) {
     e->slot=-1;e->wanted=0;e->generation=0;e->fence=0;
     e->address=e->pitch=e->w=e->width=e->height=e->format=0;
@@ -667,11 +690,10 @@ static int cpu_surface_prefetch_moved(const CpuSurfacePrefetch *e,const OffRT *r
 /* Pack the copy of e into the guest bytes of r; vm_base then holds that
  * copy of generation `generation`. The caller publishes the view. */
 static void cpu_surface_prefetch_pack(CpuSurfacePrefetch *e,OffRT *r,u64 generation) {
-    extern uint8_t *vm_base;
     D3D12_RANGE range={0,(SIZE_T)e->readback_bytes};void *mapped=NULL;
     CPU_SURFACE_HR(e->readback->lpVtbl->Map(e->readback,0,&range,&mapped));
-    if(!mapped || rsx_surface_readback_rows(vm_base+r->cpu_address,(size_t)((u64)r->cpu_pitch*r->h),r->cpu_pitch,
-        mapped,(size_t)e->readback_bytes,e->readback_pitch,cpu_surface_prefetch_width(r),r->h,r->cpu_format))cpu_surface_fail("prefetched surface packing",E_INVALIDARG);
+    if(!mapped || cpu_surface_pack_rows(r,mapped,(size_t)e->readback_bytes,e->readback_pitch,cpu_surface_prefetch_width(r)))
+        cpu_surface_fail("prefetched surface packing",E_INVALIDARG);
     D3D12_RANGE empty={0,0};e->readback->lpVtbl->Unmap(e->readback,0,&empty);
     r->cpu_generation=generation;
 }
@@ -705,8 +727,8 @@ static OffRT *cpu_surface_prefetch_track(CpuSurfacePrefetch *e) {
 }
 /* Make sure e holds a readback buffer of the size of the copy of r. */
 static void cpu_surface_prefetch_readback(CpuSurfacePrefetch *e,OffRT *r) {
-    u32 pitch=rsx_surface_readback_host_pitch(r->w,r->cpu_format,D3D12_TEXTURE_DATA_PITCH_ALIGNMENT);
-    u64 bytes=(u64)pitch*r->h;
+    u32 pitch=rsx_surface_readback_host_pitch(cpu_surface_host_w(r),r->cpu_format,D3D12_TEXTURE_DATA_PITCH_ALIGNMENT);
+    u64 bytes=(u64)pitch*cpu_surface_host_h(r);
     if(!pitch || bytes>256u*1024u*1024u)cpu_surface_fail("prefetch surface copy bounds",E_INVALIDARG);
     if(e->readback && e->readback_bytes!=bytes){e->readback->lpVtbl->Release(e->readback);e->readback=NULL;}
     if(!e->readback) {
@@ -730,7 +752,7 @@ static void cpu_surface_prefetch_record(ID3D12GraphicsCommandList *list,CpuSurfa
     D3D12_TEXTURE_COPY_LOCATION src={0},dst={0};src.pResource=r->res;src.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
     dst.pResource=e->readback;dst.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
     dst.PlacedFootprint.Footprint.Format=(DXGI_FORMAT)r->dxgi;
-    dst.PlacedFootprint.Footprint.Width=r->w;dst.PlacedFootprint.Footprint.Height=r->h;
+    dst.PlacedFootprint.Footprint.Width=cpu_surface_host_w(r);dst.PlacedFootprint.Footprint.Height=cpu_surface_host_h(r);
     dst.PlacedFootprint.Footprint.Depth=1;dst.PlacedFootprint.Footprint.RowPitch=e->readback_pitch;
     list->lpVtbl->CopyTextureRegion(list,&dst,0,0,0,&src,NULL);
     if(r->st!=D3D12_RESOURCE_STATE_COPY_SOURCE) {
@@ -901,7 +923,6 @@ static void cpu_surface_prefetch_shutdown(void) {
     s_cpu_surface_prefetch_list=NULL;s_cpu_surface_prefetch_alloc=NULL;s_cpu_surface_prefetch_fence=NULL;s_cpu_surface_prefetch_event=NULL;
 }
 static void cpu_surface_copy(OffRT *r) {
-    extern uint8_t *vm_base;
     if(s_cpu_surface_deform.owned&&s_cpu_surface_deform.owned(r->off))return;
     if(!r->res || !r->cpu_address || !r->cpu_pitch || !r->gpu_generation || r->cpu_generation==r->gpu_generation){if(s_cpu_surface_profile_active)s_cpu_surface_profile_active->hits++;return;}
     if(cpu_surface_prefetch_take(r))return;   /* the prefetched copy holds this generation */
@@ -911,8 +932,8 @@ static void cpu_surface_copy(OffRT *r) {
     if(!bpp || r->cpu_pitch%bpp)cpu_surface_fail("unsupported guest surface layout",E_INVALIDARG);
     u32 width=r->w;
     if(width>r->cpu_pitch/bpp)width=r->cpu_pitch/bpp;
-    u32 pitch=rsx_surface_readback_host_pitch(r->w,r->cpu_format,D3D12_TEXTURE_DATA_PITCH_ALIGNMENT);
-    u64 bytes=(u64)pitch*r->h;
+    u32 pitch=rsx_surface_readback_host_pitch(cpu_surface_host_w(r),r->cpu_format,D3D12_TEXTURE_DATA_PITCH_ALIGNMENT);
+    u64 bytes=(u64)pitch*cpu_surface_host_h(r);
     u64 guest_bytes=(u64)r->cpu_pitch*r->h;
     if(!width || !r->h || !pitch || bytes>256u*1024u*1024u || (u64)r->cpu_address+guest_bytes>0x100000000ull)
         cpu_surface_fail("surface copy bounds",E_INVALIDARG);
@@ -945,7 +966,7 @@ static void cpu_surface_copy(OffRT *r) {
     D3D12_TEXTURE_COPY_LOCATION src={0},dst={0};src.pResource=r->res;src.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
     dst.pResource=r->cpu_readback;dst.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
     dst.PlacedFootprint.Footprint.Format=(DXGI_FORMAT)r->dxgi;
-    dst.PlacedFootprint.Footprint.Width=r->w;dst.PlacedFootprint.Footprint.Height=r->h;
+    dst.PlacedFootprint.Footprint.Width=cpu_surface_host_w(r);dst.PlacedFootprint.Footprint.Height=cpu_surface_host_h(r);
     dst.PlacedFootprint.Footprint.Depth=1;dst.PlacedFootprint.Footprint.RowPitch=pitch;
     s_cpu_surface_list->lpVtbl->CopyTextureRegion(s_cpu_surface_list,&dst,0,0,0,&src,NULL);
     if(r->st!=D3D12_RESOURCE_STATE_COPY_SOURCE) {
@@ -965,8 +986,7 @@ static void cpu_surface_copy(OffRT *r) {
     profile_begin=cpu_surface_tick();
     D3D12_RANGE range={0,(SIZE_T)bytes};void *mapped=NULL;
     CPU_SURFACE_HR(r->cpu_readback->lpVtbl->Map(r->cpu_readback,0,&range,&mapped));
-    if(!mapped || rsx_surface_readback_rows(vm_base+r->cpu_address,(size_t)guest_bytes,r->cpu_pitch,
-        mapped,(size_t)bytes,pitch,width,r->h,r->cpu_format))cpu_surface_fail("guest surface packing",E_INVALIDARG);
+    if(!mapped || cpu_surface_pack_rows(r,mapped,(size_t)bytes,pitch,width))cpu_surface_fail("guest surface packing",E_INVALIDARG);
     D3D12_RANGE empty={0,0};r->cpu_readback->lpVtbl->Unmap(r->cpu_readback,0,&empty);
     r->cpu_generation=r->gpu_generation;cpu_surface_view_update(r);
     if(s_cpu_surface_profile_active) {
