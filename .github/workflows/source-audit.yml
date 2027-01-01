@@ -36,6 +36,8 @@ jobs:
         run: python scripts/check_camera_follow.py
       - name: Menu and intro videos at their own rate
         run: python scripts/check_video_pace.py
+      - name: Held directions and rows without an end in the menus
+        run: python scripts/check_menu_travel.py
       - name: Log of the race camera and its report
         run: python scripts/check_camera_log.py
       - name: Native death cam switch and log
@@ -579,6 +581,8 @@ jobs:
         run: python scripts/check_camera_follow.py
       - name: Menu and intro videos at their own rate
         run: python scripts/check_video_pace.py
+      - name: Held directions and rows without an end in the menus
+        run: python scripts/check_menu_travel.py
       - name: Log of the race camera and its report
         run: python scripts/check_camera_log.py
       - name: Native death cam switch and log

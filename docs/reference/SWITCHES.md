@@ -188,6 +188,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--mask` | flag | scripts/native_pad.py |  |  |
 | `--menu-boot` | flag | scripts/native_game_binding.py |  |  |
 | `--menu-replay` | flag | scripts/run.py | `Private observed-screen profile; normal PAD_FILE input, not a scene jump` | `docs/OPERATIONS.md` |
+| `--menu-travel` | flag | scripts/run.py | `1: MS_MENU_TRAVEL=1: a direction that stays pressed goes on through the menus, and a new press at the end of a row goes on at its other end; needs a build with the native menu boot; 0: one step per press, and the rows end (default 0)` | `docs/OPERATIONS.md` |
 | `--meta` | flag | scripts/spu/extract_ms1_named.py | `stable ids/names/identities (default: committed copy)` |  |
 | `--min-free-commit-gib` | flag | scripts/run.py | `Host free-commit reserve, 1..12 GiB (default 12); records budget and preserves other guards` | `docs/OPERATIONS.md` |
 | `--min-free-physical-gib` | flag | scripts/run.py | `Host free physical RAM reserve, 1..4 GiB (default 4); lower explicitly for concurrent host work` | `docs/OPERATIONS.md` |
@@ -571,6 +572,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `MS_JOB_CAPTURE_DIR` | env | src/motorstorm/job_capture_control.cpp |  | `docs/OPERATIONS.md` |
 | `MS_JOB_CAPTURE_EXECUTION_PCS` | env | src/motorstorm/job_capture_control.cpp |  | `docs/OPERATIONS.md` |
 | `MS_MEMORY_GIVEN` | env | src/motorstorm/graphics_memory.cpp |  | `docs/OPERATIONS.md` |
+| `MS_MENU_TRAVEL` | env | src/motorstorm/menu_travel.cpp |  | `docs/OPERATIONS.md` |
 | `MS_NATIVE_BIND_AUTO` | env | src/motorstorm/bind_auto.cpp |  | `docs/NATIVE_GAME.md` |
 | `MS_NATIVE_COMPRESSOR_BLOCK` | env | src/motorstorm/compressor_block_adapter.cpp |  | `docs/NATIVE_GAME.md` |
 | `MS_NATIVE_DEPTH` | env | src/motorstorm/deformation_depth_observer.cpp |  |  |

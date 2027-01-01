@@ -336,6 +336,27 @@ records it as `gameplay_hold` in `menu-replay.json`. The vehicle rides the throt
 it hits something; the replay has no steering. Frame times from a run with the hold are
 not comparable with runs without it, because the race now drives deep gameplay.
 
+### Held directions and rows without an end in the menus
+
+`--menu-travel 1` (`MS_MENU_TRAVEL=1`, off by default) makes long rows shorter:
+
+- A direction that stays pressed gives its event again after 400 ms, and then
+  every 120 ms, as a key does. The game gives one event per press.
+- A new press of right at the last word of a row goes on at the first one, and
+  left at the first one at the last. A direction that stays pressed stops there.
+
+This covers the rows of words of the main menu and of the pages behind it, and the
+menus of SETUP. The two loudness rows of SETUP are a scale and keep their ends.
+The row of the tickets goes around in the game already. The pause menu of a race
+reads the pad in its own way and stays as it is.
+
+`src/motorstorm/menu_travel.cpp` binds `ClientHandler::getGuiEvent`, the steps of
+the two copies of `HorizontalSlideMenu` and `ToolboxState::HandleEvent`. The turn at
+an end is the search of the game for the next word that can be chosen, once more from
+a place outside the row. The source belongs to the menu boot group, so
+`--no-menu-boot` builds do not have it, and the launcher refuses the option for a program
+without the five bindings. Check: `scripts/check_menu_travel.py`.
+
 ### Native menu boot
 
 Supported debug-US builds enable the identity-checked startup policy by default.

@@ -231,6 +231,15 @@ SHORT_STEPS = (RIDER_APPLY_RAGDOLL, RIDER_FALL, BIKE_STEERING, WEIGHT_SHIFT,
 AI_DRIVE = Contract(PRODUCTION.elf_sha256,
     '961567fcd23b7b04c45b97179bbcd28970cca2471a84a7465560e042fb63ff8c',
     'func_0014ECB4', 'game_original_ai_race_god_update', 'motorstorm_ai_race_god_update')
+# Held directions and rows without an end in the menus (MS_MENU_TRAVEL, src/motorstorm/menu_travel.cpp).
+MENU_TRAVEL = tuple(Contract(PRODUCTION.elf_sha256, digest, symbol, 'game_original_' + name, 'motorstorm_' + name)
+    for digest, symbol, name in (
+        ('4916c485f43a306d08e08ec6345ce8c0ace6d8b519ae9a07c12935728727a305', 'func_0045BAA0', 'gui_event'),
+        ('31d0326ed5750d9bc3cd7884ee749c71558ee41617620859e4a65930964cf2f2', 'func_00596B10', 'row_right'),
+        ('3aae1f87e22ef0866f72cd22e2cf11db9d0854d502430a20149b7121aa7f5eb8', 'func_00596FBC', 'row_left'),
+        ('2813fa7527e180bc4256657fd01c30c2c09fb417740848c28403c1ca929c9f1a', 'func_002ED28C', 'page_row_input'),
+        ('822a94fd4631a49ff0b834e62f7f370166b89bb7b3fbb4db1dbf7ddb2a9fb0c7', 'func_0054ED90', 'setup_event'),
+    ))
 # The order of the simulation islands in the SPU job queue (docs/research/HAVOK_STEP.md).
 HAVOK_ISLANDS = Contract(PRODUCTION.elf_sha256,
     '0b55122b94fccd6feabb04df461d8725aabae52d07d9a97d74a6d2c091b4c370',
@@ -598,6 +607,7 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
         (*VEHICLE_STEP_OBSERVERS, PRODUCTION, JOB_WAIT, VISIBILITY, VISIBILITY_BATCH, VISIBILITY_OCCLUDERS, VISIBILITY_HIDDEN, PCM_CUBIC, PARTICLE_RANDOM, PARTICLE_RANDOM_INIT, PARTICLE_COLLISION, VEHICLE_UPDATE,
          VEHICLE_CAMERA, FIXED_CAMERA, CAMERA_LOCATION, TIME_MODE_VALUES, *SHORT_STEPS,
          PARTICLE_KERNEL, PVS_JOB, DEPTH_OBSERVER, QUEUE_RESET, QUEUE_RESET_MULTI, QUEUE_INIT, QUEUE_ADD_JOB, AI_DRIVE, SCREEN_MUD, VIDEO_PACE, FRAME_COUNTDOWN, FRAME_TIME, BIND_AUTO, MENU_VIDEO, MEMCPY, FW_MEMCPY, MENU_LANGUAGE, HAVOK_THREADS)
+        + MENU_TRAVEL
         + (VEHICLE_BATCH_PROCESS, VEHICLE_BATCH_WAIT, FRAME_SUBMIT, FIFO_PUBLISH, OBSERVED_SUBMIT)
         + (PROGRAM_READ,)
         + (GRAPHICS_MEMORY,)
@@ -824,6 +834,8 @@ def main():
         selected.extend(VEHICLE_STEP_OBSERVERS)
     if args.frame_time:
         selected.append(CAMERA_SHAKE)
+    if args.menu_boot:
+        selected.extend((*MENU_TRAVEL,))
     if args.native_memory_copy:
         selected.extend((MEMCPY, FW_MEMCPY))
     if args.frame_time:
