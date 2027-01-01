@@ -6860,6 +6860,47 @@ Checks:
 
 Measured result: none. No game frame time is measured yet.
 
+## Render-target pool: replace the oldest target, not the first free one
+
+`libs/video/rsx_d3d12_backend.c`. The pool of offscreen targets keeps the
+targets of earlier races. When it was full, `off_rt_get` replaced the first
+target that the batch did not use. A frame is several batches, so that target
+was often one of the next batch. Its picture was lost, and it was made again
+several times a frame, a 4096x4096 target included (issue #551).
+
+Change: `off_rt_batch_begin` stamps each target with the last batch that used
+it. A full pool replaces the target with the oldest stamp. When that is less
+than 512 batches ago, the pool grows. `[RTPOOL]` lines in the log give each
+growth and the replacements 1, 2, 4, 8 and so on.
+
+The growth has a limit: a pool with `RSX_RT_POOL_MB` MiB of targets (1024 by
+default) replaces its oldest target however young it is. One log line says so. A
+batch that uses the whole pool still gets a larger one. The limit counts for the
+empty slots of a grown pool too (`off_rt_empty`). The bytes are those of the
+targets at the size of the game, without depth buffers. In our sessions of up to
+twelve races the pool grew from 16 to 128 targets and no further.
+
+When the driver has no memory for a new target (`E_OUTOFMEMORY`), the oldest target
+that the batch does not use goes, then the next, until the new one fits
+(`off_rt_create`). A `[RTPOOL] no memory` line tells it. A target that still gets none
+has a log line now: `[D3D12] no memory for RT ...`, for the failures 1, 2, 4, 8 and so
+on. Its draws were lost without a word before.
+
+A sampled cube is six targets behind each other in guest memory. With `RSX_RT_CUBE=1`
+the batch marks all six as used (`off_rt_pin_input`). Before, only the first face was
+marked, and the pool could replace another one that the batch samples.
+
+Switch: `RSX_RT_POOL_LRU=0` gives the old rule. The default is the new one.
+
+`scripts/check_rsx_rt_pool.py` runs the rule over a pool full of old targets
+and frames of four batches: 40 targets are made once. The old rule makes 40 in
+every frame. A pool of 16 MiB tests the limit, and a device with room for a set number
+of targets tests the way back from a full memory. It rejects 32 mutants.
+
+The fork `robbe1912/ps3recomp` carries the file on branch `review/pr584-rt-pool`,
+commit [`aeba8e1bcd53`](https://github.com/robbe1912/ps3recomp/commit/aeba8e1bcd53f651feaf2e514065315258d8aa6c)
+(parent `4bb5be08` of `combined`), blob `a3077f0eb1cdb46b428f7d429a4e78886531cb9a`.
+
 ## Headless D3D12 offscreen mode (RSX_HEADLESS=1)
 
 Fork branch `feat/rsx-d3d12-headless` (fork commits [`7a4f299d`](https://github.com/robbe1912/ps3recomp/commit/7a4f299ddfc147d5601ea2dc3196dec63ec648b4), [`54e80546`](https://github.com/robbe1912/ps3recomp/commit/54e805465bbe99d3392cd30c34bf296eaed9b25a), based on `combined`).

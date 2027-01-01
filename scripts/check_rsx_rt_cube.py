@@ -75,7 +75,7 @@ def main():
     path = VIDEO / 'rsx_d3d12_backend.c'
     source = path.read_text(encoding='utf-8').replace('\r\n', '\n')
     on = function(source, 'static int rt_cube_on(void)')
-    stride = function(source, 'static u32 rt_cube_stride(const OffRT* r)')
+    stride = function(source, 'static u32 rt_cube_stride(const OffRT* r)\n{')
     with tempfile.TemporaryDirectory(prefix='rt-cube-') as directory:
         out = Path(directory); unit = out / 'test.c'; exe = out / 'test.exe'
         unit.write_text(FIXTURE.replace('@ON@', on).replace('@STRIDE@', stride))

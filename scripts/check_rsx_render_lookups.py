@@ -19,8 +19,8 @@
    and "lookups only" steps. The previous-lookup memo (last_off, last_slot)
    must answer only over a fresh index, only for the same offset, and must
    die with every rebuild. Three memo mutants must fail.
-3. Wiring. Every write of a slot's res or off happens in off_rt_get or in
-   off_rt_drop and is followed by off_rt_changed(); no other video source
+3. Wiring. Every write of a slot's res or off happens in off_rt_get, in
+   off_rt_create, which it calls, or in off_rt_drop and is followed by off_rt_changed(); no other video source
    writes them.
 
 Mutants of each part must fail. No GPU, no game data, no performance claim.
@@ -382,10 +382,14 @@ def wiring(backend, others):
                 follow = '\n'.join(lines[i:i + 3])
                 if 'off_rt_changed();' not in follow:
                     return f'{name} writes a slot without off_rt_changed(): {line.strip()}'
-    if writes['off_rt_get'] < 2 or writes['off_rt_drop'] < 1:
+    create = function(backend, 'static HRESULT off_rt_create(int slot, const D3D12_RESOURCE_DESC* td, const D3D12_CLEAR_VALUE* cv)\n{')
+    if '= off_rt_create(slot, &td, &cv);\n    off_rt_changed();\n' not in get or create.count('&s_d3d.off_rt[slot].res') != 1:
+        return 'off_rt_get takes the resource of a new slot from off_rt_create and tells it'
+    if writes['off_rt_get'] < 1 or writes['off_rt_drop'] < 1:
         return f'expected the res/off writes of a new and of a released slot, found {writes}'
-    if get.count('off_rt_drop(slot);') != 2:
-        return 'off_rt_get releases a resized and an evicted slot through off_rt_drop'
+    evict = function(backend, 'static int off_rt_slot(u32 off)\n{')
+    if (get.count('off_rt_drop(slot);'), evict.count('off_rt_drop('), create.count('off_rt_drop(spare);')) != (1, 1, 1):
+        return 'a resized slot, an evicted slot and one that makes room go through off_rt_drop'
     rest = backend.replace(get, '').replace(drop, '')
     for name, text in [('rsx_d3d12_backend.c', rest)] + others:
         if re.search(r'off_rt\[[^\]]*\]\.(?:res|off)\s*=(?!=)', text):
@@ -402,8 +406,10 @@ def wiring(backend, others):
 WIRING_MUTANTS = [
     ('wiring-evict-unannounced', 'r->res->lpVtbl->Release(r->res); r->res = NULL;\n    off_rt_changed();\n',
      'r->res->lpVtbl->Release(r->res); r->res = NULL;\n'),
-    ('wiring-evict-elsewhere', '                wait_for_gpu_required();\n                off_rt_drop(slot);\n',
-     '                wait_for_gpu_required();\n                s_d3d.off_rt[slot].res = NULL;\n                off_rt_changed();\n'),
+    ('wiring-evict-elsewhere', '    wait_for_gpu_required();\n    off_rt_drop(slot);\n    return slot;\n',
+     '    wait_for_gpu_required();\n    s_d3d.off_rt[slot].res = NULL;\n    off_rt_changed();\n    return slot;\n'),
+    ('wiring-new-unannounced', '= off_rt_create(slot, &td, &cv);\n    off_rt_changed();\n', '= off_rt_create(slot, &td, &cv);\n'),
+    ('wiring-room-elsewhere', '        off_rt_drop(spare);\n', '        s_d3d.off_rt[spare].res = NULL;\n        off_rt_changed();\n'),
     ('wiring-off-unannounced', 'r->dxgi = (u32)want_fmt;\n    off_rt_changed();\n', 'r->dxgi = (u32)want_fmt;\n'),
 ]
 
