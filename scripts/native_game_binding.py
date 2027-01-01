@@ -199,6 +199,10 @@ VEHICLE_CAMERA = Contract(PRODUCTION.elf_sha256,
 FIXED_CAMERA = Contract(PRODUCTION.elf_sha256,
     '898a4991ee372fae29e9ceb3524072b623cc5a470d55128079c1574dcda74ce2',
     'func_0020E808', 'game_original_fixed_camera', 'motorstorm_fixed_camera')
+# evo::Unpack 0x701D54: the packed blocks of the game's files (src/motorstorm/unpack.cpp).
+UNPACK = Contract(PRODUCTION.elf_sha256,
+    '3edd4aac4666d113276b47d1a814ef2f2776e0c87307e72ddb999a40cebaeda2',
+    'func_00701D54', 'game_original_unpack', 'motorstorm_unpack')
 # The ticket page of the festival and the save for MS_REPLAY_TICKET (src/motorstorm/replay_ticket.cpp).
 REPLAY_TICKET = tuple(Contract(PRODUCTION.elf_sha256, digest, symbol, 'game_original_' + name, 'motorstorm_' + name)
     for digest, symbol, name in (
@@ -599,6 +603,7 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
          VEHICLE_CAMERA, FIXED_CAMERA, CAMERA_LOCATION, TIME_MODE_VALUES, *SHORT_STEPS,
          PARTICLE_KERNEL, PVS_JOB, DEPTH_OBSERVER, QUEUE_RESET, QUEUE_RESET_MULTI, QUEUE_INIT, QUEUE_ADD_JOB, AI_DRIVE, SCREEN_MUD, VIDEO_PACE, FRAME_COUNTDOWN, FRAME_TIME, BIND_AUTO, MENU_VIDEO, MEMCPY, FW_MEMCPY, MENU_LANGUAGE, HAVOK_THREADS)
         + (VEHICLE_BATCH_PROCESS, VEHICLE_BATCH_WAIT, FRAME_SUBMIT, FIFO_PUBLISH, OBSERVED_SUBMIT)
+        + (UNPACK,)
         + (PROGRAM_READ,)
         + (GRAPHICS_MEMORY,)
         if elf_sha == PRODUCTION.elf_sha256 else selected)
@@ -818,6 +823,8 @@ def main():
         selected.append(HAVOK_THREADS)
     if args.frame_time:
         selected.extend((*CONSOLE_FRAMES, *CONSOLE_RATES))
+    if args.frame_time:
+        selected.append(UNPACK)
     if args.frame_time:
         selected.append(PROGRAM_READ)
     if args.vehicle_step_log:

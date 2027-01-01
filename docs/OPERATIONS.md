@@ -1137,6 +1137,19 @@ It is off by default and has no launcher flag; set it in the environment. Each b
 [native frame time](#native-frame-time) has it. See
 [the measured result](research/HAVOK_STEP.md#7-order-of-the-islands-ms_havok_large_first).
 
+### Unpacking of the game files
+
+The game keeps its files in packed blocks of 32 KB. `evo::Unpack` (`0x701D54`) unpacks one
+block, at a race start mostly on the main thread. `MS_NATIVE_UNPACK=1` does it in
+`src/motorstorm/evo_pack.h` with a table for the next nine bits. The bytes are the same.
+The lifted function still runs for a block that the native code does not read, and when a
+page of the block or of the output has a watch or a reservation.
+
+It is off by default and needs a build with the [native frame time](#native-frame-time).
+It has no launcher flag; set it in the environment. `2` runs both ways, compares the bytes
+and prints `[unpack] WRONG` for a difference. `[unpack] direct=<n> original=<n> wrong=<n>`
+gives the counts at powers of two. Game-free coverage: `scripts/check_native_unpack.py`.
+
 ### Graphics memory with a new owner
 
 The renderer keeps the picture of a render target on the GPU and writes it to guest
