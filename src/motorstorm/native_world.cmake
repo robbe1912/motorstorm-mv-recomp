@@ -19,7 +19,7 @@ option(PORT_HAVOK_THREADS "Bind the opt-in Havok PPU worker count switch" OFF)
 option(PORT_NATIVE_MEMORY_COPY "Bind the native copy of the lifted memcpy" OFF)
 option(PORT_NATIVE_FRAME_TIME "Bind the measured game step, race countdown, UI step and video pace" OFF)
 option(PORT_VEHICLE_STEP_LOG "Bind the vehicle step rate observers" OFF)
-option(PORT_NATIVE_VEHICLE_BATCH "Bind the native vehicle batch shadow verification hooks" OFF)
+option(PORT_NATIVE_VEHICLE_BATCH "Bind the native vehicle batch execution and verification hooks" OFF)
 option(PORT_NATIVE_BIND_AUTO "Bind the native renderer::Technique::BindAutoParams" OFF)
 set(PORT_TARGET_ELF "" CACHE FILEPATH "Original ELF for verified native game binding")
 

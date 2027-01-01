@@ -986,20 +986,38 @@ bodies and compiles the adapter with the real generated header.
 
 Measured result: none. No run yet.
 
-## Native vehicle batch shadow verification
+## Native vehicle batch: verification and direct execution
 
 `VehicleSystemBase::ProcessAllVehiclesSPU` (`func_008A5F38`) submits a batch of
 vehicle physics jobs to SPURS image 219, and
 `VehicleSystemBase::WaitForCompletionSPU` (`func_008A5F78`) waits for them and
 restores PPU vtables. The opt-in binding
-`src/motorstorm/vehicle_batch_adapter.cpp` wraps both functions for shadow
-verification before any live SPURS bypass is enabled.
+`src/motorstorm/vehicle_batch_adapter.cpp` wraps both functions for verification
+and direct execution.
 
 Mode switch. `MS_VEHICLE_BATCH` is `0` (or unset/empty) by default, which
 passes directly through to `game_original_vehicle_batch_process` and
 `game_original_vehicle_batch_wait`. `MS_VEHICLE_BATCH=verify` enables shadow
-verification. Any other value throws
-`MS_VEHICLE_BATCH must be 0 or verify`.
+verification. `MS_VEHICLE_BATCH=direct` runs eligible batches on the host
+instead of SPURS. The launcher rejects other values.
+
+Direct mode keeps the original order of the vehicle stages. Only independent
+vehicles in the same stage can run in parallel. Each job uses the original
+time step and iteration count. The host keeps results private until the
+matching wait. There it writes the results, calls `Vehicle::patchVTable`
+(`func_0089F3E4`) for each vehicle as the original wait does, and then clears
+the job count. That function writes the nine vtable words from constructors,
+and the internal pointers (`+0xEF0`, `+0xF58` and the component links) from the
+vehicle address. A batch that the game never waited
+for is void when the same system submits the next one. Unsupported batches use the original path.
+`direct_jobs` counts published jobs, not attempts or shadow comparisons.
+
+`--vehicle-workers <0..11>` (`MS_VEHICLE_WORKERS`) sets how many helper threads share the vehicles
+of a batch with the game thread. The default is 3, and there is never more
+than one thread per logical processor. With 12 vehicles, 3 helpers give each
+thread three vehicles in turn and 5 helpers give two. The log line
+`[vehicle-batch] direct workers=` shows the count. The threads and the buffers
+start with the first batch of the program and live as long as it.
 
 Template capture. On the first verified SPU entry into image 219 in
 `src/motorstorm/vehicle_update_adapter.cpp`, the adapter snapshots the static
@@ -1013,14 +1031,30 @@ addresses in the `[0x45000000, 0x50000000)` alias window), invokes the lifted
 SPURS submit untouched, and runs `motorstorm_vehicle_update` on a thread-local
 256 KB scratch local store with `ctx = nullptr` after patching SPU vtables and
 internal LS pointers (`motorstorm_vehicle_patch_spu_vtables`). After the kernel
-finishes, it restores the saved pre-SPU PPU vtable and internal pointer words
-(`motorstorm_vehicle_restore_ppu_words`). At `WaitForCompletionSPU`, it runs
+finishes, it restores the saved pre-SPU PPU vtable words
+(`motorstorm_vehicle_restore_ppu_words`) and writes the pointers of the PPU
+(`motorstorm_vehicle_patch_ppu_pointers`). At `WaitForCompletionSPU`, it runs
 the lifted wait first and compares all `0x1E20` bytes of each vehicle against
 guest RAM.
 
 Build and check. Build with `python scripts/project.py build --native-vehicle-batch`
-and run with `python scripts/run.py --vehicle-batch verify`. Check with
+and run with `python scripts/run.py --vehicle-batch verify` or
+`python scripts/run.py --vehicle-batch direct`. `direct` needs a build with
+`--ppu-fastmem3 1` (the default). Check with
 `python scripts/check_native_vehicle_batch.py`.
+
+Measured result. Verification: two races on two tracks with a local build of a
+fork (31 Dec, i7-12700K), runs `20261231T122924.788619Z` and
+`20261231T123211.077958Z`: `jobs=304814 ok=304814 mismatch=0 bails=0
+fallbacks=1` and `jobs=278659 ok=278659 mismatch=0 bails=0 fallbacks=1`.
+Speed of `direct` with 3 helpers on a Steam Deck OLED (15 W, The Grizzly, 14
+rivals, AI driver, GO+2 to GO+45 s, five pairs in one chain): in that fork
+47.62 to 50.15 fps (+2.53, 95 percent range +1.9 to +3.2); on `main` 63fd42eb
+with #666 and the command decoder of #668, 33.11 to 33.55 fps (+0.43, range -1.6
+to +2.5), which is no proven gain. The review rides on `main` (five pairs, The
+Mudpool, LCD Deck) had +1.00 fps in the first 5 s after GO and no difference
+later. So the switch stays opt in. These numbers are from before the pointer
+write and the early start of the helper threads.
 
 ## Native BindAutoParams
 

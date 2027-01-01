@@ -1354,8 +1354,8 @@ writes the numbers for a script. `scripts/check_camera_log.py` checks the lines 
 
 ### Native vehicle batch verify
 
-`--vehicle-batch {0,verify}` enables shadow verification of standalone host
-vehicle physics execution against the live SPU path. The default is `0` (off).
+`--vehicle-batch {0,verify,direct}` selects how to run vehicle physics.
+The default is `0` (original batch submission).
 
 Build with `python scripts/project.py build --native-vehicle-batch`. This binds
 `func_008A5F38` (`ProcessAllVehiclesSPU`) and `func_008A5F78`
@@ -1375,7 +1375,17 @@ each vehicle against the host prediction and writes `[vehicle-batch]` summary
 lines (`batches`, `jobs`, `mask1`, `mask7`, `other`, `ok`, `mismatch`, `bails`,
 `fallbacks`, `mask1_us`, `mask7_us`) to `native.err`. The first four mismatches
 write `mismatch_<count>.bin` under `temp/vehicle-batch-shadow/`. See
-[Native vehicle batch shadow verification](NATIVE_GAME.md#native-vehicle-batch-shadow-verification).
+[Native vehicle batch: verification and direct execution](NATIVE_GAME.md#native-vehicle-batch-verification-and-direct-execution).
+
+Use `--vehicle-batch direct` only with a build that records
+`vehicle_batch_direct=true`. A build with `--ppu-fastmem3 0` or an older
+verification build cannot run this mode. `--vehicle-workers <0..11>` sets the
+helper threads (default 3); `launch.json` records the value.
+The first batch supplies the vehicle template. For supported batches, the host
+runs the vehicle jobs instead of SPURS. Check `direct_batches` and `direct_jobs`
+in `native.err`. Both must increase during driving. Check `fallbacks` and
+`bails` before comparing frame times. Do not time `verify` as a replacement:
+it runs both paths.
 
 `python scripts/check_native_vehicle_batch.py` checks the launcher lines,
 registration, adapter fixture, and mutants.

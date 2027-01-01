@@ -67,10 +67,10 @@ constexpr int kImageId = 219; /* id of the image registry of the runtime */
 static_assert(MOTORSTORM_VEHICLE_IMAGE_BASE == kImage && MOTORSTORM_VEHICLE_IMAGE_END == kImageEnd,
               "vehicle batch template range must match image 219");
 
-bool batch_verify_enabled() noexcept {
+bool batch_template_enabled() noexcept {
     static const bool value = [] {
         const char* text = std::getenv("MS_VEHICLE_BATCH");
-        return text && !std::strcmp(text, "verify");
+        return text && (!std::strcmp(text, "verify") || !std::strcmp(text, "direct"));
     }();
     return value;
 }
@@ -178,12 +178,13 @@ bool image_is_plain(const spu_context* ctx) {
 }
 
 /* Zero cost when MS_VEHICLE_BATCH is off: returns on the cached boolean. In verify
-   mode, snapshots image 219 and initial SPU ABI registers once on the first verified
-   entry and publishes them with release semantics. */
+   or direct mode, snapshots image 219 and initial SPU ABI registers once on the first
+   verified entry and publishes them with release semantics. */
 void capture_batch_template(const spu_context* ctx) noexcept {
-    if (!batch_verify_enabled()) return;
+    if (!batch_template_enabled()) return;
     if (g_batch_template.state.load(std::memory_order_acquire) == 2u) return;
-    if (!ctx || !ctx->ls) return;
+    if (!ctx || !ctx->ls || ctx->ls != ctx->ls_store) return;
+    if ((ctx->gpr[0]._u32[0] & 0x3ffffu) != MOTORSTORM_VEHICLE_RETURN) return;
     if (!game_vehicle_update_code_matches(ctx) || !image_is_plain(ctx)) return;
     uint8_t expected = 0u;
     if (!g_batch_template.state.compare_exchange_strong(expected, 1u, std::memory_order_acq_rel))

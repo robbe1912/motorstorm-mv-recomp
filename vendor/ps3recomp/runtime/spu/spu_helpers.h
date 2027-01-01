@@ -71,10 +71,18 @@ static inline u128 spu_splat_u32(uint32_t v) {
  * computes garbage from there on -- which surfaces much later as a wild DMA or
  * atomic address with no hint of where it came from. Most of these are data
  * embedded in .text that never executes; this fires only if one actually runs.
- * One line per site. */
+ * One line per site, up to 64 for each thread and source file: two threads can
+ * get here at the same time, so the count is not shared. */
+#if defined(__cplusplus)
+#define SPU_HELPERS_THREAD_LOCAL thread_local
+#elif defined(_MSC_VER)
+#define SPU_HELPERS_THREAD_LOCAL __declspec(thread)
+#else
+#define SPU_HELPERS_THREAD_LOCAL _Thread_local
+#endif
 static inline void spu_unsupported(uint32_t pc, const char* mnemonic)
 {
-    static int warned;
+    static SPU_HELPERS_THREAD_LOCAL int warned;
     if (warned < 64) {
         warned++;
         fprintf(stderr, "[spu] UNSUPPORTED %s at LS 0x%05X -- executed, "

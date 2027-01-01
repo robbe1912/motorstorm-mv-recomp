@@ -63,6 +63,10 @@ def build_environment():
     env['MV_CLANG']=str(clang)
     return env
 
+def runs_vehicle_direct(program):
+    """Whether the vehicle batch adapter of this program has its direct mode: that code is there with PPU_FM4 only."""
+    return b'[vehicle-batch] direct workers=' in program
+
 def main():
     ap=argparse.ArgumentParser(description=__doc__); sub=ap.add_subparsers(dest='cmd',required=True)
     s=sub.add_parser('setup'); s.add_argument('--elf',required=True); s.add_argument('--disc',required=True); s.add_argument('--ffmpeg',required=True)
@@ -112,7 +116,7 @@ def main():
     b.add_argument('--havok-threads',action='store_true',help='Bind the opt-in Havok PPU worker count switch (default off: game count)')
     b.add_argument('--vehicle-step-log',action='store_true',help='Bind the vehicle step rate observers of the [vstep] log (default off)')
     b.add_argument('--native-memory-copy',action='store_true',help='Bind the native copy of the lifted memcpy (default off: the lifted function copies)')
-    b.add_argument('--native-vehicle-batch',action='store_true',help='Bind the native vehicle batch shadow verification hooks (default off)')
+    b.add_argument('--native-vehicle-batch',action='store_true',help='Bind the native vehicle batch execution and verification hooks (default off)')
     b.add_argument('--native-bind-auto',action='store_true',help='Bind the native renderer::Technique::BindAutoParams (default off: the lifted function runs)')
     b.add_argument('--frame-time',action=argparse.BooleanOptionalAction,default=True,help='Bind the measured game step, race countdown and UI step')
     b.add_argument('--capture-jobs',action='store_true',help='Build bounded atomic, SPU execution, scheduler and verified queue-call capture')
@@ -309,6 +313,7 @@ def main():
         identity['vehicle_step_log']=vehicle_step_log
         identity['memory_copy']=memory_copy
         identity['vehicle_batch']=vehicle_batch
+        identity['vehicle_batch_direct']=vehicle_batch and runs_vehicle_direct(exe.read_bytes())
         identity['native_bind_auto']=bind_auto
         identity['renderer_optimization']=json.loads((binary/'renderer-optimization.json').read_text())
         if identity['renderer_optimization']['enabled'] != args.optimize_renderer:

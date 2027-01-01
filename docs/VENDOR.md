@@ -7330,3 +7330,13 @@ its record of the block, so it needs no new one.
 
 The check is `check_memory_addresses.py`: 300 races with the production allocator; 9
 broken versions fail.
+
+## SPU warning counter per thread
+
+Game source commit: this branch. Not in the fork. `runtime/spu/spu_helpers.h`, blob id
+`git hash-object`: `d2138971896aed9d1ac6be89772328a1c9e4d9af`.
+
+`spu_unsupported` counts its warning lines in a static variable. With
+`--vehicle-batch direct` several host threads run lifted SPU code at the same time, so
+two of them could change the count at once. The count is thread-local now: up to 64 lines
+for each thread and source file. Nothing else changed.
