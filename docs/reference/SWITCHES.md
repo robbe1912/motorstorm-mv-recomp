@@ -861,6 +861,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `RSX_FP_CONSTANT_MODE` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c |  |  |
 | `RSX_FP_CTRL_AUTO` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c |  |  |
 | `RSX_FP_DEPTH_EXPORT` | env | vendor/ps3recomp/libs/video/rsx_fp_decompiler.c |  | `docs/OPERATIONS.md` |
+| `RSX_FP_HALF_ROUND` | env | vendor/ps3recomp/libs/video/rsx_fp_decompiler.c |  | `docs/OPERATIONS.md` |
 | `RSX_FP_TEXT_STORE` | env | vendor/ps3recomp/libs/video/rsx_shader_prepare_backend.h |  | `docs/SHADER_PIPELINE_CACHE.md` |
 | `RSX_FXC_THREADS` | env | vendor/ps3recomp/libs/video/rsx_shader_pool_backend.h |  | `docs/SHADER_PIPELINE_CACHE.md` |
 | `RSX_GPU_SCALE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  | `docs/OPERATIONS.md` |

@@ -7314,6 +7314,38 @@ The check is `check_shader_pipeline.py` (Windows job): a path through a junction
 is refused, and with the answer of Wine the same path stores the programs and the
 next start reads them.
 
+### Half registers keep their extra bits (RSX_FP_HALF_ROUND=0)
+
+Game source commit: this branch. Each write to a half register of a fragment
+program rounds to 16 bits with `f16tof32(f32tof16(x))`. In the 230 programs of
+the scene on the disc the two conversions are 48 % of all operations, counted for
+each lane, and a host has no cheaper way to write them.
+
+`rsx_fp_decompiler.c`:
+
+- `RSX_FP_HALF_ROUND=0`: a write keeps the 32 bits. `fp_reads_exact_half` names
+  the operations that round where they read, because a small difference can become
+  a large one there. A condition code of a half register rounds too. The packed
+  view of the register (`emit_alias_lane`) has the 16 bits as before.
+- `fp_rounded_lanes` goes through the program from its end to its start and finds
+  the lanes that a position in a flat or a volume picture is made of. These round
+  at the write, as before. In a program that drops pixels (`KIL`) the lanes that its
+  condition codes are made of round too. A program with branches, one with at most 8 written half
+  lanes and one with more than 1024 instructions keep every rounding.
+- `rsx_fp_apply_alpha_test` and `rsx_fp_apply_alpha_test_buffered`: the alpha of a
+  half export rounds for the comparison (`fp_alpha_rounds`).
+- Unset or 1, the text of each program is the text of before, so the names in the
+  shader cache stay valid. The switch changes the text, and with it the name.
+
+An earlier half lane of that exported alpha does not round, so the alpha test of a draw
+could see another value. MotorStorm does not use it: of 3,796 fragment programs that the
+shader caches of our races hold (each alpha test of a draw is in the text of its program),
+none has one (1 Jan, i7-12700K + RTX 4070 SUPER). The game cuts out with `KIL`, in 58 of the
+262 fragment programs on its disc. Their chain raises the share of half lanes that round
+from 22.2 % to 22.8 %.
+
+The check is `check_rsx_fp_half_round.py` (both CI jobs).
+
 ## Freed memory is used again (`sys_memory.c`)
 
 Game source commit: this branch. `sys_memory_allocate` and

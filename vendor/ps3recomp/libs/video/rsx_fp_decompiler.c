@@ -351,6 +351,7 @@ typedef struct {
     int half;
     int negate;
     int abs;
+    int round;      /* a half register: this read rounds (RSX_FP_HALF_ROUND=0) */
     char swz[5];    /* e.g. "xyzw" */
 } Src;
 
@@ -362,6 +363,7 @@ static void decode_src(u32 w, int abs_bit, Src* s)
     s->half   = (w & FP_SRC_HALF) ? 1 : 0;
     s->negate = (w & FP_SRC_NEGATE) ? 1 : 0;
     s->abs    = abs_bit ? 1 : 0;
+    s->round  = 0;
     for (int i = 0; i < 4; i++)
         s->swz[i] = comp[(w >> (FP_SRC_SWZ_SHIFT + 2 * i)) & 3];
     s->swz[4] = '\0';
@@ -402,7 +404,8 @@ static void emit_src(const Src* s, u32 input_src, const float* k, int has_k,
 {
     char base[96];
     if (s->type == FP_REG_TYPE_TEMP) {
-        if (s->half) snprintf(base, sizeof(base), "h[%u]", s->index);
+        if (s->half) snprintf(base, sizeof(base),
+                              s->round ? "f16tof32(f32tof16(h[%u]))" : "h[%u]", s->index);
         else snprintf(base, sizeof(base), "asfloat(rb[%u])", s->index);
     } else if (s->type == FP_REG_TYPE_INPUT) {
         /* FOGC: the hardware hands a program the fog factor, not the raw
@@ -482,6 +485,179 @@ static int fp_depth_export_enabled(void)
     return enabled;
 }
 
+/* Half registers hold 16-bit floats. The translator keeps them as 32-bit
+ * floats, so each lane written to one is rounded with f32tof16 and f16tof32.
+ * In most programs of MotorStorm that is every third to second instruction
+ * that a graphics chip runs. RSX_FP_HALF_ROUND=0 keeps the extra bits:
+ *   - a write leaves the lane as it is computed;
+ *   - the packed view (rb, r) has the same 16 bits as before, so a program that
+ *     reads an R register from its halves gets the same value;
+ *   - where a small difference can become a large one, the read rounds as the
+ *     write did: a comparison, a fraction, a floor, a packed word, a condition
+ *     code, the alpha test of the draw (fp_alpha_pass_expr);
+ *   - all that a position in a picture is made of, and all that decides which
+ *     pixels a program drops, rounds as before (fp_rounded_lanes).
+ * A lane past 65504 stays as it is, and a value below the smallest half does
+ * not become 0. Unset or 1: every program compiles as before. */
+static int fp_half_round_enabled(void)
+{
+    static FP_THREAD_LOCAL int enabled = -1;
+    if (enabled < 0) {
+        const char* e = getenv("RSX_FP_HALF_ROUND");
+        enabled = (e && strcmp(e, "0") == 0) ? 0 : 1;
+        if (!enabled)
+            fprintf(stderr, "[FPROUND] fragment programs keep the extra bits of half registers\n");
+    }
+    return enabled;
+}
+
+/* The operation can turn a small difference of its source into a large one. */
+static int fp_reads_exact_half(u32 opcode)
+{
+    switch (opcode) {
+    case OP_SLT: case OP_SGE: case OP_SLE: case OP_SGT: case OP_SNE: case OP_SEQ:
+    case OP_FRC: case OP_FLR: case OP_PK2H: case OP_UP4UB: case OP_DIVSQ: case OP_LIF:
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+/* The lanes of source `from` that the lanes `to` of the result are made of, as
+ * masks. A picture is read at the lanes `position`. 0: the operation does not
+ * read that source, or the translator skips the operation. */
+static u32 fp_lanes_read(u32 opcode, u32 from, u32 to, u32 position)
+{
+    switch (opcode) {
+    case OP_MOV: case OP_FRC: case OP_FLR:
+        return from == 0 ? to : 0u;
+    case OP_MUL: case OP_ADD: case OP_MIN: case OP_MAX:
+    case OP_SLT: case OP_SGE: case OP_SLE: case OP_SGT: case OP_SNE: case OP_SEQ:
+        return from < 2 ? to : 0u;
+    case OP_MAD: case OP_LRP:
+        return to;
+    case OP_DIV: case OP_DIVSQ:
+        return from == 0 ? to : from == 1 ? 1u : 0u;
+    case OP_DP2: return from < 2 ? 3u : 0u;
+    case OP_DP3: return from < 2 ? 7u : 0u;
+    case OP_DP4: return from < 2 ? 15u : 0u;
+    case OP_NRM: return from == 0 ? 7u : 0u;
+    case OP_LIF: return from == 0 ? 10u : 0u;
+    case OP_PK2H: return from == 0 ? 3u : 0u;
+    case OP_POW: return from < 2 ? 1u : 0u;
+    case OP_RCP: case OP_RSQ: case OP_EX2: case OP_LG2: case OP_COS: case OP_SIN: case OP_UP4UB:
+        return from == 0 ? 1u : 0u;
+    case OP_TEX: case OP_TXP:
+        return from == 0 ? position : 0u;
+    case OP_TXB: case OP_TXL:
+        return from == 0 ? position : from == 1 ? 1u : 0u;
+    default:
+        return 0u;
+    }
+}
+
+/* Which lanes round when they are written, although RSX_FP_HALF_ROUND=0: one
+ * mask per instruction.
+ *
+ * In a half register a position in a picture has steps, 1/2048 from 0.5 to 1
+ * and 1/32 from 32 to 64, and a program can depend on them. MotorStorm's motion
+ * blur takes its random numbers from a small noise picture that repeats some
+ * fifty times across the screen, at a place that also depends on the colour of
+ * the pixel: without the step it reads another texel. So the lanes that a
+ * position in a flat or a volume picture is made of keep their rounding,
+ * through every operation and every register back to the inputs of the program.
+ * A direction into a cube map does not count: the picture hardly changes within
+ * a step, and the direction comes from the normal vector, a fifth of all that a
+ * material program writes.
+ *
+ * In a program that drops pixels (KIL) the lanes that its condition codes are
+ * made of keep their rounding in the same way: a calculation can make a small
+ * difference larger before the comparison. This is how MotorStorm cuts out its
+ * plants. It never uses the alpha test of the draw.
+ *
+ * Three kinds of program keep every rounding. In one with branches the order of
+ * the text is not the order of the writes. One with more instructions than
+ * FP_ROUNDED_MAX is not followed. One that writes few half lanes has
+ * nothing to win, and the painter of the wheel ruts is of this kind: its
+ * picture is its own next input, so the differences of all paints would add up,
+ * and rsx_deform_surface.inc paints the same picture on the CPU with the
+ * rounding. */
+#define FP_ROUNDED_MAX 1024u    /* instructions */
+#define FP_FEW_HALF_LANES 8u
+static void fp_rounded_lanes(const u8* ucode, u32 max_bytes, u32 cube_mask, u32 deep_mask,
+                             u8 rounded[FP_ROUNDED_MAX])
+{
+    const u32 always = FP_EXEC_IF_LT | FP_EXEC_IF_EQ | FP_EXEC_IF_GR;
+    u16 at[FP_ROUNDED_MAX];     /* the instructions, in slots of 16 bytes */
+    u8 need[64];                /* the 16-bit halves that a position is made of: H(2n) has the
+                                 * bits 0..3 of byte n, H(2n+1) the bits 4..7, and lane c of
+                                 * R(n) the bits 2c and 2c+1 (emit_alias_lane) */
+    u32 n = 0, off = 0, lanes = 0;
+    int branches = 0, drops = 0, ended = 0;
+    while (!ended && n < FP_ROUNDED_MAX && off + 16 <= max_bytes) {
+        const u32 w0 = fp_read_word_fast(ucode + off), w1 = fp_read_word_fast(ucode + off + 4);
+        const u32 w2 = fp_read_word_fast(ucode + off + 8), w3 = fp_read_word_fast(ucode + off + 12);
+        at[n++] = (u16)(off / 16u);
+        off += fp_instruction_has_constant(w1, w2, w3) ? 32u : 16u;
+        if (w2 & FP_BRANCH) branches = 1;
+        else if ((w0 & FP_OPCODE_MASK) >> FP_OPCODE_SHIFT == OP_KIL) drops = 1;
+        if ((w0 & FP_OUT_HALF) && !(w0 & FP_OUT_NONE) && (w1 & always)) {
+            char mask[5];
+            dest_mask(w0, mask);
+            lanes += (u32)strlen(mask);
+        }
+        ended = (w0 & FP_END) != 0;
+    }
+    if (branches || (!ended && off + 16 <= max_bytes) || lanes <= FP_FEW_HALF_LANES) {
+        memset(rounded, 15, FP_ROUNDED_MAX);
+        return;
+    }
+    memset(rounded, 0, FP_ROUNDED_MAX);
+    memset(need, 0, sizeof need);
+    while (n-- > 0) {
+        u32 w[4], to = 0;
+        for (u32 i = 0; i < 4; i++) w[i] = fp_read_word_fast(ucode + at[n] * 16u + i * 4u);
+        const u32 opcode = (w[0] & FP_OPCODE_MASK) >> FP_OPCODE_SHIFT;
+        const u32 unit = (w[0] & FP_TEX_UNIT_MASK) >> FP_TEX_UNIT_SHIFT;
+        const int picture = opcode == OP_TEX || opcode == OP_TXP || opcode == OP_TXB || opcode == OP_TXL;
+        const int cube = (cube_mask >> unit) & 1u, deep = (deep_mask >> unit) & 1u;
+        const u32 position = (cube || deep ? 7u : 3u) | (opcode == OP_TXP ? 8u : 0u);
+        if (!fp_lanes_read(opcode, 0, 15u, position)) continue;
+        if (drops && (w[0] & FP_COND_WRITE) && (w[1] & always)) {
+            char mask[5];
+            dest_mask(w[0], mask);
+            for (u32 c = 0; c < 4; c++)
+                if (strchr(mask, "xyzw"[c])) to |= 1u << c;
+        }
+        if (!(w[0] & FP_OUT_NONE) && (w[1] & always)) {
+            const u32 index = (w[0] & FP_OUT_REG_MASK) >> FP_OUT_REG_SHIFT, half = w[0] & FP_OUT_HALF;
+            u8* r = &need[half ? index / 2 : index];
+            char mask[5];
+            dest_mask(w[0], mask);
+            for (u32 c = 0; c < 4; c++) {
+                const u32 bits = half ? 1u << ((index & 1u) * 4 + c) : 3u << (2 * c);
+                if (!strchr(mask, "xyzw"[c]) || !(*r & bits)) continue;
+                to |= 1u << c;
+                /* A write that depends on a condition can leave the lane as it was. */
+                if ((w[1] & always) == always) *r &= (u8)~bits;
+            }
+            if (half) rounded[n] = (u8)to;
+        }
+        for (u32 s = 0; s < 3; s++) {
+            const u32 from = w[s + 1], index = (from & FP_SRC_REG_MASK) >> FP_SRC_REG_SHIFT;
+            const u32 half = from & FP_SRC_HALF;
+            u32 read = to ? fp_lanes_read(opcode, s, to, position) : 0u;
+            if (((from & FP_REG_TYPE_MASK) >> FP_REG_TYPE_SHIFT) != FP_REG_TYPE_TEMP) continue;
+            if (picture && !cube && s == 0) read |= position;
+            for (u32 i = 0; i < 4; i++) {
+                const u32 c = (from >> (FP_SRC_SWZ_SHIFT + 2 * i)) & 3u;
+                if ((read >> i) & 1u)
+                    need[half ? index / 2 : index] |= (u8)(half ? 1u << ((index & 1u) * 4 + c) : 3u << (2 * c));
+            }
+        }
+    }
+}
+
 /* The four colour exports live at fixed register indices, one set per export
  * width: r0/r2/r3/r4 with 32-bit exports and h0/h4/h6/h8 with 16-bit ones
  * (rsx_commands.h, SHADER_CONTROL 0x40; RPCS3 FragmentProgramDecompiler's
@@ -504,22 +680,27 @@ static int fp_export_target(u32 index, int half)
  * occupy the low/high halfwords of R(N).x; .zw occupy R(N).y, and the
  * next H register occupies R(N).zw. Synchronize only a written lane so
  * masks and false predicates preserve every untouched bit. With `raw`, an R
- * lane takes its bits from _b (raw_move below) instead of the float in r. */
-static void emit_alias_lane(Out* o, u32 index, int half, char component, int raw)
+ * lane takes its bits from _b (raw_move below) instead of the float in r.
+ * `rounded` has the lanes of an H register that round (fp_rounded_lanes). */
+static void emit_alias_lane(Out* o, u32 index, int half, char component, int raw, u32 rounded)
 {
     static const char lanes[] = "xyzw";
     const u32 ch = (u32)(strchr(lanes, component) - lanes);
     char line[600];
     if (half) {
+        if ((rounded >> ch) & 1u) {
+            snprintf(line, sizeof(line), "      h[%u].%c = f16tof32(f32tof16(h[%u].%c));\n",
+                     index, component, index, component);
+            out_puts(o, line);
+        }
         const u32 ri = index / 2;
         const char rc = lanes[(index & 1u) * 2 + ch / 2];
         const u32 shift = (ch & 1u) * 16;
         snprintf(line, sizeof(line),
-            "      h[%u].%c = f16tof32(f32tof16(h[%u].%c));\n"
             "      rb[%u].%c = (rb[%u].%c & 0x%08Xu) | "
             "((f32tof16(h[%u].%c) & 65535u) << %u);\n"
             "      r[%u].%c = asfloat(rb[%u].%c);\n",
-            index, component, index, component, ri, rc, ri, rc,
+            ri, rc, ri, rc,
             shift ? 0x0000ffffu : 0xffff0000u, index, component, shift, ri, rc, ri, rc);
     } else {
         const u32 hi = index * 2 + ch / 2;
@@ -608,6 +789,11 @@ static int rsx_fp_decompile_internal(
     int needs_pack_half = 0;
     u32 off = 0;
     u32 constant_slot = 0;
+    u8 rounded_lanes[FP_ROUNDED_MAX];
+    if (fp_half_round_enabled())
+        memset(rounded_lanes, 15, sizeof rounded_lanes);
+    else
+        fp_rounded_lanes(ucode, max_bytes, tex_cube_mask, vol_mask | native_mask, rounded_lanes);
 
     /* Open IFE/LOOP/REP blocks: the byte offset each one's else branch starts
      * at (0 = none) and where it ends. See the branch case below. */
@@ -633,6 +819,7 @@ static int rsx_fp_decompile_internal(
         u32 w3 = rsx_fp_read_word(ucode + off + 12);
         off += 16;
         count++;
+        const u32 rounded = (u32)count <= FP_ROUNDED_MAX ? rounded_lanes[count - 1] : 15u;
 
         u32 opcode    = (w0 & FP_OPCODE_MASK) >> FP_OPCODE_SHIFT;
         u32 input_src = (w0 & FP_INPUT_SRC_MASK) >> FP_INPUT_SRC_SHIFT;
@@ -671,6 +858,8 @@ static int rsx_fp_decompile_internal(
         decode_src(w1, w1 & FP_SRC0_ABS, &s0);
         decode_src(w2, w2 & FP_SRC1_ABS, &s1);
         decode_src(w3, w3 & FP_SRC2_ABS, &s2);
+        if (fp_reads_exact_half(opcode) && !fp_half_round_enabled())
+            s0.round = s1.round = s2.round = 1;
 
         /* Inline constant: any CONST source pulls the next 16 bytes as a
          * float4 literal and advances past it. */
@@ -960,7 +1149,7 @@ static int rsx_fp_decompile_internal(
                          rhs, scale_txt[res_scale], sat, raw_bits, reg, dst_idx, m, m);
                 out_puts(&o, line);
                 for (const char* lane = m; *lane; ++lane)
-                    emit_alias_lane(&o, dst_idx, dst_half, *lane, raw_move);
+                    emit_alias_lane(&o, dst_idx, dst_half, *lane, raw_move, rounded);
                 out_puts(&o, "    }\n");
             } else {
                 /* Predicated and/or CC-writing instruction. */
@@ -992,7 +1181,7 @@ static int rsx_fp_decompile_internal(
                                     *lane, reg, dst_idx, *lane, *lane);
                                 out_puts(&o, buf);
                             }
-                            emit_alias_lane(&o, dst_idx, dst_half, *lane, raw_move);
+                            emit_alias_lane(&o, dst_idx, dst_half, *lane, raw_move, rounded);
                             if (!is_uncond) out_puts(&o, "      }\n");
                         }
                     }
@@ -1000,7 +1189,11 @@ static int rsx_fp_decompile_internal(
                 if (set_cond) {
                     /* CC receives the destination value (post-select), masked;
                      * for no-dest set_cond it receives the raw result. */
-                    if (has_dest)
+                    if (has_dest && dst_half && !fp_half_round_enabled())
+                        snprintf(buf, sizeof(buf),
+                                 "      cc%u.%s = f16tof32(f32tof16(h[%u].%s));\n",
+                                 cc_write, m, dst_idx, m);
+                    else if (has_dest)
                         snprintf(buf, sizeof(buf),
                                  "      cc%u.%s = %s[%u].%s;\n", cc_write, m, reg, dst_idx, m);
                     else
@@ -1292,14 +1485,23 @@ float rsx_fp_alpha_ref(u32 raw, u32 surface_color_format)
  * and for an MRT one is the returned struct's first member -- the NV40 alpha
  * test has one input however many targets the program feeds. `cmp` is the
  * CELL_GCM function minus 0x200, with NEVER (0) spelled out and ALWAYS (7)
- * already handled by the caller. */
-static void fp_alpha_pass_expr(u32 cmp, const char* alpha, char* out, u32 out_size)
+ * already handled by the caller. With `round` the alpha is that of a half
+ * register (fp_alpha_rounds). */
+static void fp_alpha_pass_expr(u32 cmp, const char* alpha, int round, char* out, u32 out_size)
 {
     static const char* op[8] = { NULL, "<", "==", "<=", ">", "!=", ">=", NULL };
     if (cmp == 0 || cmp >= 7 || !op[cmp])
         snprintf(out, out_size, "false");
     else
-        snprintf(out, out_size, "%s.a %s _rsx_alpha_ref", alpha, op[cmp]);
+        snprintf(out, out_size, round ? "f16tof32(f32tof16(%s.a)) %s _rsx_alpha_ref" : "%s.a %s _rsx_alpha_ref",
+                 alpha, op[cmp]);
+}
+
+/* RSX_FP_HALF_ROUND=0 leaves the extra bits in the exported colour. The test is
+ * a comparison too, so the alpha of a half export rounds for it. */
+static int fp_alpha_rounds(const char* hlsl)
+{
+    return !fp_half_round_enabled() && (strstr(hlsl, "float4 _o = h[0];") || strstr(hlsl, "float4 _o0 = h[0];"));
 }
 
 /* Where that alpha lives, and what type the value being returned has. */
@@ -1334,7 +1536,7 @@ int rsx_fp_apply_alpha_test(char* hlsl, u32 out_size, u32 func, float ref)
 
     const int mrt = fp_returns_struct(hlsl);
     char pass[96];
-    fp_alpha_pass_expr(cmp, mrt ? "_rsx_out.t0" : "_rsx_out", pass, sizeof(pass));
+    fp_alpha_pass_expr(cmp, mrt ? "_rsx_out.t0" : "_rsx_out", fp_alpha_rounds(hlsl), pass, sizeof(pass));
     char suffix[512];
     const int n = snprintf(suffix, sizeof(suffix),
         "    %s _rsx_out = %s;\n"
@@ -1379,7 +1581,7 @@ int rsx_fp_apply_alpha_test_buffered(
 
     const int mrt = fp_returns_struct(hlsl);
     char pass[96];
-    fp_alpha_pass_expr(cmp, mrt ? "_rsx_out.t0" : "_rsx_out", pass, sizeof(pass));
+    fp_alpha_pass_expr(cmp, mrt ? "_rsx_out.t0" : "_rsx_out", fp_alpha_rounds(hlsl), pass, sizeof(pass));
     char suffix[512];
     const int n = snprintf(
         suffix, sizeof(suffix),
