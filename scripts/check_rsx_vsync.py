@@ -57,6 +57,15 @@ MUTANTS = [
     ('tearing-without-swapchain-flag',
      '        if (swap_chain_flags & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING) {',
      '        if (1) {'),
+    ('request-writes-the-renderer-state',
+     'void rsx_d3d12_set_vsync(int on) { InterlockedExchange(&s_vsync_request, on != 0); }',
+     'void rsx_d3d12_set_vsync(int on) { s_d3d.vsync = on != 0; }'),
+    ('request-not-taken',
+     '    if (request >= 0) s_d3d.vsync = (int)request;\n',
+     ''),
+    ('no-request-is-vsync-on',
+     '    if (request >= 0) s_d3d.vsync = (int)request;\n',
+     '    s_d3d.vsync = request != 0;\n'),
 ]
 
 C_FIXTURE = r'''
@@ -170,6 +179,8 @@ static struct {
     int vsync;
     UINT swap_chain_flags;
 } s_d3d;
+
+@VSYNC_CHANGE@
 
 static HRESULT call_production_present(void)
 {
@@ -320,6 +331,17 @@ int main(int argc, char** argv)
     CHECK(call_production_present() == DXGI_ERROR_DEVICE_REMOVED);
     CHECK(sc.fs_calls == 1 && sc.present_calls == 0);
 
+    /* A request of the title waits for the next Present, the last one counts, and it holds. */
+    memset(&sc, 0, sizeof sc); sc.lpVtbl = &s_sc_vtbl; sc.present_hr = S_OK;
+    s_d3d.vsync = 1; s_d3d.swap_chain_flags = 0;
+    rsx_d3d12_set_vsync(1); rsx_d3d12_set_vsync(0);
+    CHECK(s_d3d.vsync == 1);
+    CHECK(call_production_present() == S_OK && sc.last_sync == 0 && s_d3d.vsync == 0);
+    CHECK(call_production_present() == S_OK && sc.last_sync == 0);
+    rsx_d3d12_set_vsync(7);
+    CHECK(s_d3d.vsync == 0);
+    CHECK(call_production_present() == S_OK && sc.last_sync == 1 && s_d3d.vsync == 1);
+
     /* Present error propagates explicitly. */
     memset(&sc, 0, sizeof sc); sc.lpVtbl = &s_sc_vtbl; sc.present_hr = DXGI_ERROR_DEVICE_RESET;
     s_d3d.vsync = 1; s_d3d.swap_chain_flags = 0;
@@ -336,6 +358,11 @@ def slice_helpers(text):
     start = text.index('/* RSX_VSYNC: host Present sync policy.')
     end = text.index('\nstatic int init_d3d12(', start)
     return text[start:end]
+
+
+def slice_change(text):
+    start = text.index('static volatile LONG s_vsync_request')
+    return text[start:text.index('\n}\n', text.index('static int rsx_vsync_now(void)', start)) + 3]
 
 
 def slice_present_dispatch(text):
@@ -362,7 +389,7 @@ def source_checks(text):
     # init_d3d12 swap chain creation and MakeWindowAssociation order.
     init_start = text.index('static int init_d3d12(u32 width, u32 height)')
     init_body = text[init_start:text.index('\n}\n', init_start) + 3]
-    q_at = init_body.index('s_d3d.swap_chain_flags = rsx_query_swap_chain_flags(factory, s_d3d.vsync, &tearing_supported);')
+    q_at = init_body.index('s_d3d.swap_chain_flags = rsx_query_swap_chain_flags(factory, s_d3d.vsync && !s_vsync_can_change, &tearing_supported);')
     f_at = init_body.index('sc_desc.Flags = s_d3d.swap_chain_flags;')
     log_at = init_body.index('[D3D12] Present sync: vsync=%d tearing_supported=%d swap_chain_flags=0x%X')
     create_at = init_body.index('CreateSwapChainForHwnd(')
@@ -395,6 +422,7 @@ def build_and_run_c(out, name, text, env):
     d.mkdir()
     src = (C_FIXTURE
            .replace('@VSYNC_HELPERS@', slice_helpers(text))
+           .replace('@VSYNC_CHANGE@', slice_change(text))
            .replace('@PRESENT_DISPATCH@', slice_present_dispatch(text)))
     cpath = d / 'check.c'
     exe = d / 'check.exe'

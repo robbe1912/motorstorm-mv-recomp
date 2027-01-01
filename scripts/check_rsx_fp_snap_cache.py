@@ -34,6 +34,7 @@ FIXTURE = r'''
 #include <string.h>
 #include "ps3emu/ps3types.h"
 #include "rsx_fp_decompiler.h"
+#include "rsx_fp_wpos.h"
 /* Walk counter for the header's structural hash (the ring's callers only). */
 static unsigned hash_calls;
 static u64 counted_hash(const u8*p,u32 n,u64 seed){hash_calls++;return rsx_fp_structural_hash(p,n,seed);}

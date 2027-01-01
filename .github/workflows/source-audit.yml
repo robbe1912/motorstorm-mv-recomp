@@ -22,6 +22,10 @@ jobs:
         run: python scripts/check_ppu_lifter_patches.py
       - name: Native menu boot policy
         run: python scripts/check_menu_boot.py
+      - name: PC OPTIONS in the main menu
+        run: python scripts/check_pc_options.py
+      - name: Render targets with a scale
+        run: python scripts/check_rsx_res_scale.py
       - name: Festival starts on a chosen ticket
         run: python scripts/check_replay_ticket.py
       - name: Lift manifest gate
@@ -567,6 +571,12 @@ jobs:
         run: python scripts/check_menu_replay.py
       - name: Native menu boot policy
         run: python scripts/check_menu_boot.py
+      - name: PC OPTIONS in the main menu
+        run: python scripts/check_pc_options.py
+      - name: Render targets with a scale
+        run: python scripts/check_rsx_res_scale.py
+      - name: Smooth edges in the finished picture (WARP)
+        run: python scripts/check_rsx_post_aa.py
       - name: Festival starts on a chosen ticket
         run: python scripts/check_replay_ticket.py
       - name: Camera shake at the speed of the console

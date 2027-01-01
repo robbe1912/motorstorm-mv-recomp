@@ -11,7 +11,7 @@ HELPERS = 'static int rt_feedback_copy_on(void)\n{'
 TAKE = 'static void off_rt_snapshot_take(int slot)'
 RECORD_END = '} D3D12DrawRecord;'
 TEX_FIELDS = ('u32 raw;', 'int set;')
-FIELDS = ('int tex_rt[16];', 'u32 fb_mask;', 'u32 fb_units;', 'u32 rt_off;', 'u32 rt_mrt[3];')
+FIELDS = ('int tex_rt[16];', 'u32 fb_mask;', 'u32 fb_units;', 'u32 rt_off;', 'u32 rt_mrt[3];', 'u32 aa_mask;')
 DETECT = 'int _fb = 0;\n        unsigned _fb_units = 0;'
 DETECT_IF = 'if (rt_feedback_copy_on() && (dr->rt_off'
 USE = 'ID3D12Resource* _src = s_d3d.off_rt[rt].res;'
@@ -74,6 +74,9 @@ typedef struct {
     } tex[16];
 @RECORD@
 } D3D12DrawRecord;
+/* RSX_POST_AA is off here (check_rsx_post_aa.py). */
+static int post_aa_reads(const D3D12DrawRecord* dr, int rt) { (void)dr; (void)rt; return 0; }
+static ID3D12Resource* post_aa_res(int rt) { (void)rt; return NULL; }
 #define POOL 8
 #define OFFS(k) (0x1000u * (u32)((k) + 1))        /* raw RSX offset of pool slot k */
 #define RES(k) ((ID3D12Resource*)(uintptr_t)(0x10000u + 0x100u * (u32)(k)))
@@ -90,13 +93,16 @@ typedef struct { const CmdVtbl* lpVtbl; } Cmd;
 static struct { Dev* device; Cmd* cmd_list; OffRT off_rt[POOL]; } s_d3d;
 static HRESULT create_result;       /* HRESULT of every CreateCommittedResource */
 static int create_calls, copy_calls;
+static u64 s_made_w, s_made_h;     /* size of the last resource made */
 static unsigned s_mask;             /* units the program of the record samples */
 static ID3D12Resource* s_written;   /* resource of the last srv_write */
 static ID3D12Resource *s_copy_dst, *s_copy_src;
 static D3D12_RESOURCE_STATES s_copy_src_state;   /* tracked state of the copied target */
 static HRESULT stub_create(void* self, const void* props, D3D12_HEAP_FLAGS flags, const void* desc,
                            D3D12_RESOURCE_STATES state, const void* layout, const void* iid, void** out) {
-    (void)self; (void)props; (void)flags; (void)desc; (void)state; (void)layout; (void)iid;
+    (void)self; (void)props; (void)flags; (void)state; (void)layout; (void)iid;
+    s_made_w = ((const D3D12_RESOURCE_DESC*)desc)->Width;
+    s_made_h = ((const D3D12_RESOURCE_DESC*)desc)->Height;
     create_calls++;
     *out = (ID3D12Resource*)(uintptr_t)0x20000u;   /* a failed call leaves a pointer behind too */
     return create_result;
@@ -170,6 +176,7 @@ static void reset(void) {
         r->w = 320u * (u32)(k + 1);
         r->h = 180u;
         r->dxgi = 87u;
+        r->scale = rsx_res_scale_of(k == 2 ? 6u : 4u);   /* slot 2: RSX_RES_SCALE=1.5 */
         r->st = D3D12_RESOURCE_STATE_RENDER_TARGET;
     }
     create_result = 0;
@@ -345,6 +352,7 @@ static const char* st_res_created(void) {
     ID3D12Resource* made = off_rt_snapshot_res(2);
     CHECK(made != NULL && made == s_d3d.off_rt[2].snap);
     CHECK(create_calls == 1 && s_d3d.off_rt[2].snap_st == D3D12_RESOURCE_STATE_COPY_DEST);
+    CHECK(s_made_w == 1440 && s_made_h == 270);   /* CopyResource needs the size of the target */
     CHECK(s_rt_feedback_stat_n == 1 && s_rt_feedback_stat[0].off == OFFS(2));
     CHECK(s_rt_feedback_stat[0].made == 1 && s_rt_feedback_stat[0].copies == 0);
     CHECK(off_rt_snapshot_res(2) == made);        /* the next ask is served from the slot */
@@ -626,6 +634,8 @@ STATES = {
 }
 # (name, production text, mutant text, the state that exposes it)
 MUTANTS = (
+    ('snapshot in pixels of the title', 'td.Width = off_rt_host_w(r); td.Height = off_rt_host_h(r);', 'td.Width = r->w; td.Height = r->h; (void)off_rt_host_w; (void)off_rt_host_h;',
+     'snapshot created'),
     ('default off', "on = !(e && e[0] == '0');", "on = (e && e[0] != '0');", 'switch on by default'),
     ('is-draw-target without the MRT entries',
      '    for (int m = 0; m < 3; m++)\n        if (dr->rt_mrt[m] && off_rt_find(dr->rt_mrt[m]) == slot) return 1;\n',
@@ -672,7 +682,8 @@ def parts(source):
     tex = record[record.index('    struct {'):record.index('} tex[16];')]
     miss = function(source[source.rindex(MISS_IF, 0, miss_at):], MISS_IF)
     return (
-        block(source, 'typedef struct {\n    ID3D12Resource*       res;', '} OffRT;'),
+        (VIDEO / 'rsx_res_scale.h').read_text(encoding='utf-8') +
+        block(source, 'typedef struct {\n    ID3D12Resource*       res;', 'return rsx_res_scale_px(r->scale, r->h); }'),
         '\n'.join(decl(tex, field) for field in TEX_FIELDS),
         '\n'.join(decl(record, field) for field in FIELDS),
         source[source.index(HELPERS):source.index(TAKE) + len(function(source, TAKE))],

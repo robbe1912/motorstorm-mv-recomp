@@ -60,7 +60,7 @@ static u32 fbits(float f) { u32 w; memcpy(&w, &f, 4); return w; }
 
 #define V_MESH    0x00100000u                    /* main memory */
 #define FP_AT(i)  (0x00020000u + 0x1000u * (i))  /* main memory */
-enum { FP_COL, FP_TEX };                         /* the colour; texture 0 at coordinate 0 */
+enum { FP_COL, FP_TEX, FP_WPOS };                /* the colour; texture 0 at coordinate 0; the window position */
 
 static u32 g_vtx;               /* bytes used of V_MESH */
 typedef struct { float p[4], c[4], t[4]; } V;
@@ -85,6 +85,8 @@ static void programs(void)
     m(NV4097_SET_TRANSFORM_PROGRAM_START, 0);
     rsx_test_fp_mov_r0_col0(vm_base + IO + FP_AT(FP_COL), RSX_TEST_FP_SWZ_IDENT);
     rsx_test_fp_tex_r0_tc0(vm_base + IO + FP_AT(FP_TEX), 0);
+    rsx_test_fp_instr(vm_base + IO + FP_AT(FP_WPOS), RSX_TEST_FP_OPC(RSX_TEST_FP_OP_MOV) | RSX_TEST_FP_MASK_XYZW |
+                      RSX_TEST_FP_INSRC(0) | RSX_TEST_FP_END, RSX_TEST_FP_SRC_INPUT | RSX_TEST_FP_SWZ_IDENT);
 }
 static void target(u32 off, u32 w, u32 h, u32 colour, u32 aa, u32 pitch, u32 zeta)
 {
@@ -101,6 +103,7 @@ static void target(u32 off, u32 w, u32 h, u32 colour, u32 aa, u32 pitch, u32 zet
     m(NV4097_SET_VIEWPORT_HORIZONTAL, w << 16);
     m(NV4097_SET_VIEWPORT_VERTICAL, h << 16);
 }
+static void depth(int test, int write) { m(NV4097_SET_DEPTH_TEST_ENABLE, (u32)test); m(NV4097_SET_DEPTH_FUNC, 0x0203); m(NV4097_SET_DEPTH_MASK, (u32)write); }
 /* One level in video memory. With `cube`, the first of six faces of w x w. */
 static void texture(u32 off, u32 w, u32 h, u32 fmt, u32 pitch, int linear, int cube)
 {
@@ -134,6 +137,45 @@ static void clear(u32 argb, u32 zs, u32 bits)
     m(NV4097_CLEAR_SURFACE, bits);
 }
 static void bench_present(void) { rsx_d3d12_backend_present(); wait_for_gpu_required(); }
+
+/* ---- pictures ---- */
+typedef struct { u32 w, h, bpp, pitch; u8* px; } Pic;
+static Pic grab(ID3D12Resource* res, D3D12_RESOURCE_STATES st)
+{
+    D3D12_RESOURCE_DESC d; res->lpVtbl->GetDesc(res, &d);
+    Pic p = { (u32)d.Width, d.Height, d.Format == DXGI_FORMAT_R32G32B32A32_FLOAT ? 16u : d.Format == DXGI_FORMAT_R16G16B16A16_FLOAT ? 8u : 4u };
+    p.pitch = (p.w * p.bpp + 255u) & ~255u;
+    D3D12_HEAP_PROPERTIES hp = {0}; hp.Type = D3D12_HEAP_TYPE_READBACK;
+    D3D12_RESOURCE_DESC rd = {0}; rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    rd.Width = (u64)p.pitch * p.h; rd.Height = 1; rd.DepthOrArraySize = 1; rd.MipLevels = 1; rd.SampleDesc.Count = 1; rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    ID3D12Resource* rb = NULL; ID3D12CommandAllocator* al = NULL; ID3D12GraphicsCommandList* cl = NULL; ID3D12Fence* fe = NULL;
+    ID3D12Device* dev = s_d3d.device;
+    if (FAILED(dev->lpVtbl->CreateCommittedResource(dev, &hp, 0, &rd, D3D12_RESOURCE_STATE_COPY_DEST, NULL, &IID_ID3D12Resource, (void**)&rb)) ||
+        FAILED(dev->lpVtbl->CreateCommandAllocator(dev, D3D12_COMMAND_LIST_TYPE_DIRECT, &IID_ID3D12CommandAllocator, (void**)&al)) ||
+        FAILED(dev->lpVtbl->CreateCommandList(dev, 0, D3D12_COMMAND_LIST_TYPE_DIRECT, al, NULL, &IID_ID3D12GraphicsCommandList, (void**)&cl)) ||
+        FAILED(dev->lpVtbl->CreateFence(dev, 0, 0, &IID_ID3D12Fence, (void**)&fe))) { fprintf(stderr, "grab failed\n"); exit(2); }
+    D3D12_RESOURCE_BARRIER b = {0}; b.Transition.pResource = res; b.Transition.Subresource = 0xFFFFFFFFu;
+    b.Transition.StateBefore = st; b.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
+    if (st != D3D12_RESOURCE_STATE_COPY_SOURCE) cl->lpVtbl->ResourceBarrier(cl, 1, &b);
+    D3D12_TEXTURE_COPY_LOCATION dl = {0}, sl = {0};
+    dl.pResource = rb; dl.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    dl.PlacedFootprint.Footprint.Format = d.Format; dl.PlacedFootprint.Footprint.Width = p.w; dl.PlacedFootprint.Footprint.Height = p.h;
+    dl.PlacedFootprint.Footprint.Depth = 1; dl.PlacedFootprint.Footprint.RowPitch = p.pitch;
+    sl.pResource = res; sl.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    cl->lpVtbl->CopyTextureRegion(cl, &dl, 0, 0, 0, &sl, NULL);
+    b.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_SOURCE; b.Transition.StateAfter = st;
+    if (st != D3D12_RESOURCE_STATE_COPY_SOURCE) cl->lpVtbl->ResourceBarrier(cl, 1, &b);
+    cl->lpVtbl->Close(cl);
+    ID3D12CommandList* ls[] = { (ID3D12CommandList*)cl };
+    s_d3d.cmd_queue->lpVtbl->ExecuteCommandLists(s_d3d.cmd_queue, 1, ls);
+    s_d3d.cmd_queue->lpVtbl->Signal(s_d3d.cmd_queue, fe, 1);
+    HANDLE ev = CreateEventA(NULL, FALSE, FALSE, NULL); fe->lpVtbl->SetEventOnCompletion(fe, 1, ev); WaitForSingleObject(ev, INFINITE); CloseHandle(ev);
+    void* mp = NULL; rb->lpVtbl->Map(rb, 0, NULL, &mp); p.px = (u8*)malloc((size_t)p.pitch * p.h); memcpy(p.px, mp, (size_t)p.pitch * p.h); rb->lpVtbl->Unmap(rb, 0, NULL);
+    rb->lpVtbl->Release(rb); al->lpVtbl->Release(al); cl->lpVtbl->Release(cl); fe->lpVtbl->Release(fe);
+    return p;
+}
+static Pic grab_rt(u32 off) { int i = off_rt_find(off); if (i < 0) { Pic z = {0}; return z; } return grab(s_d3d.off_rt[i].res, s_d3d.off_rt[i].st); }
+static Pic grab_back(void) { return grab(s_d3d.render_targets[(s_d3d.frame_index + FRAME_COUNT - 1u) % FRAME_COUNT], D3D12_RESOURCE_STATE_PRESENT); }
 
 /* The backend ends the process when it finds a fault of its own. */
 static void bench_gave_up(int number)
