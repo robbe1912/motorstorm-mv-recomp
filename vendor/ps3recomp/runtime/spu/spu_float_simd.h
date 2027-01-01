@@ -181,10 +181,70 @@ static __attribute__((always_inline)) inline __m128i spu_sf_fast_fnma(__m128i a,
 static __attribute__((always_inline)) inline __m128i spu_sf_fast_bad(__m128i result) {
     return _mm_cmpgt_epi32(_mm_and_si128(result, _mm_set1_epi32(0x7fffffff)), _mm_set1_epi32(0x7effffff));
 }
+/* ---- The lanes outside the host range, four at a time --------------------------------
+ * a*b + c for every SPU operand, in host doubles, for the calls that
+ * spu_sf_fast_bad rejects. A double holds each SPU number (exponent field 255
+ * included) and each product of two (48 bits) exactly. The sum is rounded toward
+ * zero to 53 bits and the result is then cut to 24 bits: two truncations give the
+ * same bits as one. A result below 2^-126 is +0 and one above the SPU range is
+ * the largest value of its sign, as in spu_sf_pack.
+ * Call it only in the mode of a scope: the sum must round toward zero.
+ * The method (all four lanes in doubles in place of an integer path per lane) is
+ * adapted from dodoflump/K2XPC, runtime/include/kz/spu_ops.h (ext_fma), used with
+ * the author's permission, K2XPC issue #49. This form needs SSE2 only. */
+static __attribute__((always_inline)) inline void spu_sf_wide_load(__m128i a, __m128d *lo, __m128d *hi) {
+    /* The exponent field gains 1023 - 127 = 896, and the low 3 bits go to the low dword.
+     * An exponent field of 0 is the number 0. */
+    const __m128i magnitude = _mm_and_si128(a, _mm_set1_epi32(0x7fffffff));
+    const __m128i nonzero = _mm_cmpgt_epi32(magnitude, _mm_set1_epi32(0x007fffff));
+    const __m128i high = _mm_and_si128(nonzero, _mm_or_si128(
+        _mm_add_epi32(_mm_srli_epi32(magnitude, 3), _mm_set1_epi32(0x38000000)),
+        _mm_and_si128(a, _mm_set1_epi32((int)0x80000000u))));
+    const __m128i low = _mm_and_si128(nonzero, _mm_slli_epi32(a, 29));
+    *lo = _mm_castsi128_pd(_mm_unpacklo_epi32(low, high));
+    *hi = _mm_castsi128_pd(_mm_unpackhi_epi32(low, high));
+}
+/* Inline assembly for the reason given at SPU_SF_FAST_OP. */
+static __attribute__((always_inline)) inline __m128d spu_sf_wide_add(__m128d a, __m128d b) {
+    __asm__ __volatile__("addpd %[b], %[a]" : [a] "+x"(a) : [b] "x"(b));
+    return a;
+}
+static __attribute__((always_inline)) inline __m128i spu_sf_wide_store(__m128d lo, __m128d hi) {
+    const __m128 l = _mm_castpd_ps(lo), h = _mm_castpd_ps(hi);
+    const __m128i high = _mm_castps_si128(_mm_shuffle_ps(l, h, _MM_SHUFFLE(3, 1, 3, 1)));
+    const __m128i low = _mm_castps_si128(_mm_shuffle_ps(l, h, _MM_SHUFFLE(2, 0, 2, 0)));
+    const __m128i magnitude = _mm_and_si128(high, _mm_set1_epi32(0x7fffffff));
+    const __m128i sign = _mm_and_si128(high, _mm_set1_epi32((int)0x80000000u));
+    const __m128i value = _mm_or_si128(_mm_slli_epi32(_mm_sub_epi32(magnitude, _mm_set1_epi32(0x38000000)), 3),
+                                       _mm_srli_epi32(low, 29));
+    const __m128i over = _mm_cmpgt_epi32(magnitude, _mm_set1_epi32(0x47ffffff));   /* 2^129 and above */
+    const __m128i normal = _mm_cmpgt_epi32(magnitude, _mm_set1_epi32(0x380fffff)); /* 2^-126 and above */
+    const __m128i bounded = _mm_or_si128(_mm_andnot_si128(over, value), _mm_srli_epi32(over, 1));
+    return _mm_and_si128(normal, _mm_or_si128(bounded, sign));
+}
+static __attribute__((always_inline)) inline __m128i spu_sf_wide_mul(__m128i a, __m128i b) {
+    __m128d al, ah, bl, bh;
+    spu_sf_wide_load(a, &al, &ah);
+    spu_sf_wide_load(b, &bl, &bh);
+    return spu_sf_wide_store(_mm_mul_pd(al, bl), _mm_mul_pd(ah, bh));
+}
+static __attribute__((always_inline)) inline __m128i spu_sf_wide_sum(__m128i a, __m128i b) {
+    __m128d al, ah, bl, bh;
+    spu_sf_wide_load(a, &al, &ah);
+    spu_sf_wide_load(b, &bl, &bh);
+    return spu_sf_wide_store(spu_sf_wide_add(al, bl), spu_sf_wide_add(ah, bh));
+}
+static __attribute__((always_inline)) inline __m128i spu_sf_wide_madd(__m128i a, __m128i b, __m128i c) {
+    __m128d al, ah, bl, bh, cl, ch;
+    spu_sf_wide_load(a, &al, &ah);
+    spu_sf_wide_load(b, &bl, &bh);
+    spu_sf_wide_load(c, &cl, &ch);
+    return spu_sf_wide_store(spu_sf_wide_add(_mm_mul_pd(al, bl), cl), spu_sf_wide_add(_mm_mul_pd(ah, bh), ch));
+}
 /* operation: 0 add, 1 subtract, 2 multiply. Returns 1 when all four lanes are
  * exact in out, 0 when scope or host mode disallows the fast form, or -bad_mask
  * (-1..-15) when valid lanes are stored in out and set bits mark lanes that
- * need scalar SPU recomputation. */
+ * the caller recomputes (spu_sf_wide_*, exact for all four lanes). */
 static __attribute__((always_inline)) inline int spu_sf_fast_binary(uint32_t *out, const uint32_t *a,
                                                                    const uint32_t *b, int operation) {
     if (!g_spu_sf_simd_scope || !spu_sf_probe()) return 0;
