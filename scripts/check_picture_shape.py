@@ -1,0 +1,192 @@
+"""Check the picture with another shape than 16:9 in the game (RSX_ASPECT, src/motorstorm/picture_shape.cpp)
+
+An authored flat layer goes through five functions of the module at five shapes: the camera gets the shape of the
+picture; texts, boxes and videos keep their shape in the middle of a wider one; a box over the whole width stays whole;
+the drawings into textures, and a narrower picture, stay as they are. Authored scenes go through the other two, on a
+target that is upright and on one that lies on its side: what lies beside the 16:9 page is not drawn, what crosses its
+edge is drawn whole, and a bar of one colour reaches the edges of the picture with each column drawn once. Each mutant
+changes one line, and the check must fail with it. With a lifted tree the bodies of the seven functions are compared
+with the ones that the module was written for. No game runs.
+
+Run: python scripts/check_picture_shape.py [--generated <lifted tree>/ppu]
+"""
+
+import argparse
+import hashlib
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+import native_game_binding as binding  # noqa: E402
+
+MODULE = ROOT / "src/motorstorm/picture_shape.cpp"
+FIXTURE = ROOT / "scripts/fixtures/picture_shape.cpp"
+RECOMP = """// Stand-in for the generated ppu_recomp.h.
+#pragma once
+#include <cstdint>
+struct ppu_context { std::uint64_t gpr[32]; double fpr[32]; std::uint64_t lr; };
+#define PPU_THREAD_LOCAL thread_local
+"""
+MUTANTS = (
+    ("if (aspect > 0.0f) context->fpr[1] = aspect;", ";"),
+    ("if (aspect > 0.0f) context->fpr[1] = aspect;", "context->fpr[1] = aspect;"),
+    ("if (aspect > 0.0f) context->fpr[1] = aspect;", "if (aspect > kScreen) context->fpr[1] = aspect;"),
+    ("aspect > kScreen ? kScreen / aspect : 1.0f", "aspect > 0.0f ? kScreen / aspect : 1.0f"),
+    ("aspect > kScreen ? kScreen / aspect : 1.0f", "1.0f"),
+    ("return manager && prim == load(manager + kCallbacksPrim);", "return prim == load(manager + kCallbacksPrim);"),
+    ("return manager && prim == load(manager + kCallbacksPrim);", "return manager;"),
+    ("part < 1.0f && !whole_width && of_interface(prim)", "part < 1.0f && of_interface(prim)"),
+    ("part < 1.0f && !whole_width && of_interface(prim)", "part < 1.0f && !whole_width"),
+    ("load_float(first) <= 0.0f && ", ""),
+    (" && (load_float(last) + 1.0f) * load_float(prim + kPrimPixel) >= 1.0f", ""),
+    ("(load_float(last) + 1.0f)", "load_float(last)"),
+    ("    complete_calls(context);\n    whole_width = false;\n", "    whole_width = false;\n    complete_calls(context);\n"),
+    ("    whole_width = false;\n", ""),
+    ("if (part < 1.0f && of_interface(prim)) {", "if (part < 1.0f) {"),
+    ("if (x > 0.0f || x + width < screen) {", "if (x > 0.0f) {"),
+    ("if (x > 0.0f || x + width < screen) {", "if (true) {"),
+    (" + screen * (1.0f - part) / 2.0f", ""),
+    ("            context->fpr[3] = width * part;\n", ""),
+    ("store_float(corner[i], x[i] * part);", "store_float(corner[i], x[i]);"),
+    ("    complete_calls(context);\n    for (int i = 0; i < 4; ++i) store_float(corner[i], x[i]);\n", "    for (int i = 0; i < 4; ++i) store_float(corner[i], x[i]);\n"),
+    ("    for (int i = 0; i < 4; ++i) store_float(corner[i], x[i]);\n", ""),
+    ("return to <= -1.0f || from >= 1.0f;", "return false;"),
+    ("return to <= -1.0f || from >= 1.0f;", "return to <= -1.0f;"),
+    ("return to <= -1.0f || from >= 1.0f;", "return from >= 1.0f;"),
+    ("return to <= -1.0f || from >= 1.0f;", "return from <= -1.0f || to >= 1.0f;"),
+    ("constexpr float kHalfPage = 0.28755433f * kScreen;", "constexpr float kHalfPage = 0.28755433f * 4.0f / 3.0f;"),
+    ("        if (!(distance > 0.0f)) return false;\n", ""),
+    ("    if (!camera) return false;\n", ""),
+    ("(x - load_float(camera + kGuiEye))", "x"),
+    ("float x = load_float(world + 0x30), z = load_float(world + 0x38);", "float x = load_float(world + 0x30), z = 0.0f;"),
+    ("            z += value * load_float(world + 0x10 * i + 8);\n", ""),
+    ("            x += value * load_float(world + 0x10 * i);\n", "            x += value * load_float(world + 4 * i);\n"),
+    ("corner < 8", "corner < 1"),
+    ("box = mesh ? load(mesh + kMeshBox) : 0;", "box = load(mesh + kMeshBox);"),
+    ("        low[i] = centre - extent;\n        high[i] = centre + extent;\n", "        low[i] = -extent;\n        high[i] = extent;\n"),
+    ("return from <= -1.0f && to >= 1.0f;", "return from <= -1.0f || to >= 1.0f;"),
+    ("return technique && load(technique + kSamplers) == load(technique + kSamplersEnd);", "return technique != 0;"),
+    ("return technique && load(technique + kSamplers) == load(technique + kSamplersEnd);", "return load(technique + kSamplers) == load(technique + kSamplersEnd);"),
+    ("(reach.whole_page() && one_colour(object))", "one_colour(object)"),
+    ("if (part == 1.0f || !object_on_page(object, reach)", "if (!object_on_page(object, reach)"),
+    ("        for (int i = 0; i < 3; ++i) vm_base[system_ + kSystemWorldChanged + i] = 1;\n", ""),
+    ("word_[0] = view_ + (turned ? kViewY : kViewX);", "word_[0] = view_ + kViewX;"),
+    ("        for (int i = 0; i < 4; ++i) store(word_[i], before_[i]);\n", ""),
+    ("        if (!std::uncaught_exceptions()) set();", "        "),
+    ("        if (!std::uncaught_exceptions()) set();", "        set();"),
+    ("        store_float(word_[3], (from + to) / 2.0f / half);\n", ""),
+    ("        store_float(word_[3], (from + to) / 2.0f / half);\n", "        store_float(word_[3], -(from + to) / 2.0f / half);\n"),
+    ("store_float(word_[2], load_float(view_ + kViewMatrix + 0x14) / (kScreen * half));", "store_float(word_[2], load_float(view_ + kViewMatrix) / half);"),
+    ("        function(&c);\n        complete_calls(&c);\n", "        function(&c);\n"),
+    ("            call(func_007BC87C, technique);\n            store(system_ + kSystemTechnique, 0);\n", ""),
+    ("            store(system_ + kSystemTechnique, 0);\n", ""),
+    ("        function(&c);\n        complete_calls(&c);\n        g_active_ctx = active;\n", "        function(&c);\n        complete_calls(&c);\n"),
+    ("        game_original_scene_object(&c);\n        complete_calls(&c);\n        g_active_ctx = active;\n", "        game_original_scene_object(&c);\n        complete_calls(&c);\n"),
+    ("        c.gpr[1] = frame;\n", ""),
+    ("    draw(0, side, -1.0f, -0.9f);", "    draw(0, side, -0.9f, -0.8f);"),
+    ("    draw(0, side, -1.0f, -0.9f);", "    draw(0, side, -1.0f, -0.3f);"),
+    ("    draw(columns - side, columns, 0.9f, 1.0f);\n", ""),
+    ("    draw(side, columns - side, -edge, edge);\n", ""),
+    ("    draw(side, columns - side, -edge, edge);\n", "    draw(side, columns - side, -1.1f, 1.1f);\n"),
+    ("    draw(side, columns - side, -edge, edge);\n", "    draw(side - 1, columns - side, -edge, edge);\n"),
+    ("        ppu_context c = *context;\n        ppu_context* const active = g_active_ctx;\n        game_original_scene_object(&c);\n        complete_calls(&c);\n", "        ppu_context* const active = g_active_ctx;\n        game_original_scene_object(context);\n        complete_calls(context);\n"),
+    ("    if (reach.beside_page()) return;\n", ""),
+    ("            store(font + kFontGlyphs, first);   // the next text takes the place of its glyphs\n", ""),
+    ("technique == font + kFontScene && middle() < 1.0f", "middle() < 1.0f"),
+    ("technique == font + kFontScene && middle() < 1.0f", "technique == font + kFontScene"),
+    ("i < 2 * glyphs", "i < 2"),
+    ("(i & 1 ? kGlyphLast : 0)", "0"),
+    ("load_float(corner + 4 * axis) * scale", "load_float(corner + 4 * axis)"),
+    ("static_cast<std::uint32_t>(context->gpr[8]), reach", "static_cast<std::uint32_t>(context->gpr[4]), reach"),
+)
+
+
+def compiler():
+    name = os.environ.get("MV_CLANG") or os.environ.get("CXX") or shutil.which("clang-cl" if os.name == "nt" else "c++")
+    if not name:
+        raise SystemExit("no C++ compiler: set MV_CLANG or CXX")
+    return name, Path(name).name.lower() in {"cl", "cl.exe", "clang-cl", "clang-cl.exe"}
+
+
+def build(folder, text, strict=True):
+    name, windows = compiler()
+    folder.mkdir()
+    (folder / "ppu_recomp.h").write_text(RECOMP, encoding="utf-8", newline="\n")
+    module = folder / "module.cpp"
+    module.write_text(text, encoding="utf-8", newline="\n")
+    target = folder / "shape.exe"
+    if windows:
+        warnings = ["/W4", "/WX"] if strict else ["/w"]
+        command = [name, "/nologo", "/std:c++17", "/O1", "/EHsc", *warnings, "/D_CRT_SECURE_NO_WARNINGS", f"/I{folder}",
+                   str(module), str(FIXTURE), f"/Fo{folder}{os.sep}", f"/Fe:{target}"]
+    else:
+        warnings = ["-Wall", "-Wextra", "-Werror"] if strict else ["-w"]
+        command = [name, "-std=c++17", "-O1", *warnings, "-DPICTURE_SHAPE_CHECK", f"-I{folder}", str(module), str(FIXTURE), "-o", str(target)]
+    done = subprocess.run(command, cwd=folder, capture_output=True, text=True)
+    if done.returncode:
+        raise SystemExit(f"build failed\n{done.stdout}{done.stderr}")
+    return target
+
+
+def passes(target):
+    done = subprocess.run([str(target)], capture_output=True, text=True, timeout=60)
+    return done.returncode == 0 and "picture shape: passed" in done.stdout, done.stdout + done.stderr
+
+
+def check_lines(text):
+    for contract in binding.PICTURE_SHAPE:
+        if f"void {contract.native}(ppu_context* context)" not in text or f"void {contract.original}(ppu_context*);" not in text:
+            raise SystemExit(f"{MODULE.name}: {contract.symbol} is not connected")
+    if len(re.findall(r"^void motorstorm_\w+\(", text, re.M)) != len(binding.PICTURE_SHAPE):
+        raise SystemExit("a function of the module has no binding")
+    if (ROOT / "src/motorstorm/native_world.cmake").read_text(encoding="utf-8").count("/picture_shape.cpp") != 1:
+        raise SystemExit("the module is not in the build")
+    if (ROOT / "scripts/native_game_binding.py").read_text(encoding="utf-8").count("*PC_OPTIONS, *PICTURE_SHAPE))") != 1:
+        raise SystemExit("the functions are not bound with the menu")
+    print(f"{len(binding.PICTURE_SHAPE)} functions connected")
+
+
+def check_bodies(folder):
+    left = {contract.symbol: contract.body_sha256 for contract in binding.PICTURE_SHAPE}
+    for path in sorted(folder.glob("*.cpp")):
+        source = path.read_bytes()
+        for symbol in [s for s in left if s.encode() + b"(ppu_context* ctx) {" in source]:
+            start, end = binding.definition(source, symbol)
+            if hashlib.sha256(source[start.start():end].replace(b"\r\n", b"\n")).hexdigest() != left.pop(symbol):
+                raise SystemExit(f"{symbol} has another body")
+    if left:
+        raise SystemExit(f"{folder}: no {', '.join(left)}")
+    print(f"{len(binding.PICTURE_SHAPE)} bodies are the known ones: {folder}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--generated", type=Path, help="the ppu folder of a lifted tree")
+    args = parser.parse_args()
+    text = MODULE.read_text(encoding="utf-8")
+    check_lines(text)
+    if args.generated:
+        check_bodies(args.generated)
+    with tempfile.TemporaryDirectory(prefix="picture-shape-") as folder:
+        folder = Path(folder)
+        good, output = passes(build(folder / "good", text))
+        if not good:
+            raise SystemExit(f"failed\n{output}")
+        print("five shapes: passed")
+        for number, (old, new) in enumerate(MUTANTS):
+            if text.count(old) != 1:
+                raise SystemExit(f"mutant {number}: {old!r} occurs {text.count(old)} times")
+            if passes(build(folder / f"m{number}", text.replace(old, new), strict=False))[0]:
+                raise SystemExit(f"mutant {number} passed: {old!r}")
+        print(f"{len(MUTANTS)} mutants fail")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -51,6 +51,25 @@ MENU_VIDEO = Contract(PRODUCTION.elf_sha256,
 MENU_LANGUAGE = Contract(PRODUCTION.elf_sha256,
     'a2ec3a9e721fa5f60a201e579af96d2e4405404b50a7ebf352803f9e38cb5d79',
     'func_00530A88', 'game_original_language_event', 'motorstorm_boot_language_event')
+# PC OPTIONS in the main menu (MS_PC_OPTIONS, src/motorstorm/pc_options_menu.cpp).
+PC_OPTIONS = tuple(Contract(PRODUCTION.elf_sha256, digest, symbol, 'game_original_' + name, 'motorstorm_' + name)
+    for digest, symbol, name in (
+        ('9065822ccbe8fe44fc23f72790a21c586a85938cc1297b02216748afd55f94af', 'func_005351DC', 'main_menu_entry'),
+        ('b536c45a8a954b0d31986101ac4fcf4299ef4cb028e90562c8afb5661479af2d', 'func_00534C04', 'main_menu_exit'),
+        ('a2d3b31311b9ecb8993dcc3f9806e25d15624a9844a2c581f863d7c1ddef5dde', 'func_00534F70', 'main_menu_update'),
+        ('40925f4a7a72ab02afbe5a1b74571832c600d8d7105c157e01f732085bb7d1be', 'func_00535884', 'menu_handle_event'),
+    ))
+# A picture with another shape than 16:9 (RSX_ASPECT, src/motorstorm/picture_shape.cpp).
+PICTURE_SHAPE = tuple(Contract(PRODUCTION.elf_sha256, digest, symbol, 'game_original_' + name, 'motorstorm_' + name)
+    for digest, symbol, name in (
+        ('bf187f8e1b8974b22e3ccfe4f004af29e132da8772204c40a46134fb7faf35a4', 'func_00676E84', 'sys_aspect_ratio'),
+        ('3de2268cf6f2147f413f31db6f5e0f842d07e6f78b369dd367c20f01fab04aaf', 'func_00754C84', 'prim2d_point'),
+        ('9f8ff943b517f38a98e338ba5b1a835a455fab852a2bed4810ff9cb7365cb74d', 'func_0075C6BC', 'prim2d_rect'),
+        ('d13cb8eadbc2afa05cd6c641c39158a7d249517d7da21819436916019155e14a', 'func_0075C220', 'prim2d_scissor'),
+        ('ac75110565afa0c03576549e6842b223d3f4ef44a209fc00fea1988f35815e1d', 'func_0075D078', 'prim2d_corners'),
+        ('3a630464ddd111a5c6274a61cde503dc88620daa8727d02ce539e41034d4dd3f', 'func_00858BD0', 'scene_object'),
+        ('8a61cf0f320ae5e84192b1f0b06e74c284c37fbf1484cddda7442545834d89e5', 'func_008521FC', 'scene_text'),
+    ))
 # Character::UpdateSteerWeights 0x232BDC in unit 001 (MS_RIDER_LEAN_TIME, src/motorstorm/rider_lean.cpp).
 STEER_WEIGHTS = Contract(PRODUCTION.elf_sha256,
     'e90de689110bcb7e178e5be6e0ec64f48c93d7b9e67af414699c75b3a457b975',
@@ -600,6 +619,8 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
          PARTICLE_KERNEL, PVS_JOB, DEPTH_OBSERVER, QUEUE_RESET, QUEUE_RESET_MULTI, QUEUE_INIT, QUEUE_ADD_JOB, AI_DRIVE, SCREEN_MUD, VIDEO_PACE, FRAME_COUNTDOWN, FRAME_TIME, BIND_AUTO, MENU_VIDEO, MEMCPY, FW_MEMCPY, MENU_LANGUAGE, HAVOK_THREADS)
         + (VEHICLE_BATCH_PROCESS, VEHICLE_BATCH_WAIT, FRAME_SUBMIT, FIFO_PUBLISH, OBSERVED_SUBMIT)
         + (PROGRAM_READ,)
+        + PC_OPTIONS
+        + PICTURE_SHAPE
         + (GRAPHICS_MEMORY,)
         if elf_sha == PRODUCTION.elf_sha256 else selected)
     known = tuple(entry for entry in known if entry.elf_sha256 == elf_sha)
@@ -809,7 +830,7 @@ def main():
     args = parser.parse_args()
     selected = ([] if args.without_world_transforms else [PRODUCTION]) + ([JOB_WAIT] if args.job_wait else []) + ([VISIBILITY] if args.visibility else []) + ([PCM_CUBIC] if args.pcm_cubic else []) + ([VISIBILITY_BATCH, VISIBILITY_OCCLUDERS, VISIBILITY_HIDDEN] if args.visibility_batch else [])
     if args.menu_boot:
-        selected.extend((MENU_VIDEO, MENU_LANGUAGE))
+        selected.extend((MENU_VIDEO, MENU_LANGUAGE, *PC_OPTIONS, *PICTURE_SHAPE))
     if args.frame_time:
         selected.extend((FRAME_COUNTDOWN, FRAME_TIME, AI_DRIVE, FRAME_SUBMIT, TIME_MODE_VALUES, *SHORT_STEPS))
         selected.extend((SCREEN_MUD,))

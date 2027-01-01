@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 
 static std::int64_t s_now;
 static unsigned s_shown[2];
@@ -17,7 +18,26 @@ static void bad_address(std::uint32_t address) {
     std::fprintf(stderr, "FAIL address %x\n", static_cast<unsigned>(address));
     std::exit(1);
 }
+// The film: the player at 0x1000, what it draws with, its pixels and their texture. Only in the mode "shape".
+static float s_aspect;
+static std::map<std::uint32_t, std::uint32_t> s_words;
+static std::uint32_t s_drawn[3];
+static bool s_leaves;
+extern "C" float rsx_d3d12_picture_aspect(void) { return s_aspect; }
+extern "C" thread_local void (*g_trampoline_fn)(void*);
+thread_local void (*g_trampoline_fn)(void*) = nullptr;
+static void drawn(void*) {
+    s_drawn[0] = s_words[0x3214];
+    s_drawn[1] = s_words[0x3220];
+    s_drawn[2] = s_words[0x3238];
+}
+void vm_write32(std::uint32_t address, std::uint32_t value) {
+    if (!s_words.count(address)) bad_address(address);
+    s_words[address] = value;
+}
 std::uint32_t vm_read32(std::uint32_t address) {
+    const auto word = s_words.find(address);
+    if (word != s_words.end()) return word->second;
     if (address != s_toc - 0x3498) bad_address(address);
     return s_byte_at;
 }
@@ -34,6 +54,11 @@ std::int64_t motorstorm_video_pace_fixture_now() { return s_now; }
 // VideoPlayer::Render: the byte changes at each call, and 0 took a picture.
 void game_original_video_render(ppu_context* context) {
     ++s_calls;
+    if (!s_words.empty()) {
+        if (s_leaves) throw 1;
+        g_trampoline_fn = drawn;   // the drawing ends with a tail call
+        return;
+    }
     const bool skip = s_skip != 0;
     s_skip ^= 1;
     if (skip) return;
@@ -63,8 +88,59 @@ static void play(double hz, int seconds, unsigned players) {
         }
 }
 
+// One call with the film: the texture that the drawing saw, and it is as before afterwards.
+static bool film(float aspect, std::uint32_t rows) {
+    s_words = {{0x1004, 0x3000}, {0x300C, 0x3100}, {0x318C, 0x3200}, {0x3214, 0x0445BB80}, {0x3220, 0x0445BB80},
+               {0x3224, 0x0001A529}, {0x3238, 0x050002D0}, {0x3240, 0x00101400}};
+    const auto before = s_words;
+    s_aspect = aspect;
+    std::memset(s_drawn, 0, sizeof s_drawn);
+    ppu_context context;
+    context.gpr[2] = s_toc;
+    context.gpr[3] = 0x1000;
+    motorstorm_video_pace(&context);
+    if (g_trampoline_fn) { const auto next = g_trampoline_fn; g_trampoline_fn = nullptr; next(&context); }   // the caller
+    const std::uint32_t offset = 0x0445BB80 + rows * 0x1400;
+    return s_words == before && s_drawn[0] == offset && s_drawn[1] == offset && s_drawn[2] == 0x050002D0 - 2 * rows;
+}
+// The film is not there, or not a picture of rows: nothing is looked at behind it and nothing changes.
+static bool without(std::uint32_t address, std::uint32_t value) {
+    s_words = {{0x1004, 0x3000}, {0x300C, 0x3100}, {0x318C, 0x3200}, {0x3214, 0x0445BB80}, {0x3220, 0x0445BB80},
+               {0x3224, 0x0001A529}, {0x3238, 0x050002D0}, {0x3240, 0x00101400}};
+    s_words[address] = value;
+    const auto before = s_words;
+    s_aspect = 43.0f / 18.0f;
+    ppu_context context;
+    context.gpr[2] = s_toc;
+    context.gpr[3] = 0x1000;
+    motorstorm_video_pace(&context);
+    if (g_trampoline_fn) { const auto next = g_trampoline_fn; g_trampoline_fn = nullptr; next(&context); }
+    return s_words == before && s_drawn[1] == before.at(0x3220) && s_drawn[2] == before.at(0x3238);
+}
+static void shape() {
+    check(film(43.0f / 18.0f, 92), "21:9 shows 536 of the 720 rows");
+    check(film(2.35f, 88) && film(32.0f / 9.0f, 180), "whole rows, and 32:9 shows half of them");
+    check(film(0.0f, 0) && film(16.0f / 9.0f, 0) && film(4.0f / 3.0f, 0), "a film in its own shape and a narrower picture stay");
+    check(without(0x1004, 0) && without(0x300C, 0) && without(0x318C, 0), "no film");
+    check(without(0x3224, 0x00018529) && without(0x3240, 0) && without(0x3238, 0), "not a picture of rows");
+    film(43.0f / 18.0f, 92);
+    const auto before = s_words;
+    ppu_context context;
+    context.gpr[2] = s_toc;
+    context.gpr[3] = 0x1000;
+    s_leaves = true;
+    bool out = false;
+    try { motorstorm_video_pace(&context); } catch (int) { out = true; }
+    s_leaves = false;
+    check(out && s_words == before, "the game leaves the drawing: the texture is as before");
+}
+
 int main(int argc, char** argv) {
     const char* mode = argc > 1 ? argv[1] : "";
+    if (!std::strcmp(mode, "shape")) {
+        shape();
+        return 0;
+    }
     s_now = 5000000000;
     if (!std::strcmp(mode, "off")) {
         play(175, 10, 1);
