@@ -6120,10 +6120,18 @@ static int vp_bank_sync(const rsx_state* st)
     }
     int equal = 1;
     const u32 top = vp_bank_top(st);
-    for (u32 i = 0; i < top; i++) {
-        if ((int32_t)(st->vertex_constants_slot_seq[i] - s_cb_bank_seq) <= 0) continue;
-        if (memcmp(s_cb_last_bank[i], st->vertex_constants[i], 16u)) equal = 0;
-        memcpy(s_cb_last_bank[i], st->vertex_constants[i], 16u);
+    /* A call finds about 3 written slots among 165, so 16 counters are read at once. */
+    _Static_assert(RSX_MAX_VERTEX_CONSTANTS % 16 == 0, "whole blocks of slots");
+    for (u32 block = 0; block < top; block += 16u) {
+        u32 written = 0;
+        for (u32 k = 0; k < 16u; k++)
+            written |= (u32)((int32_t)(st->vertex_constants_slot_seq[block + k] - s_cb_bank_seq) > 0);
+        if (!written) continue;
+        for (u32 i = block; i < block + 16u && i < top; i++) {
+            if ((int32_t)(st->vertex_constants_slot_seq[i] - s_cb_bank_seq) <= 0) continue;
+            if (memcmp(s_cb_last_bank[i], st->vertex_constants[i], 16u)) equal = 0;
+            memcpy(s_cb_last_bank[i], st->vertex_constants[i], 16u);
+        }
     }
     s_cb_bank_seq = st->vertex_constants_seq;
     return equal;

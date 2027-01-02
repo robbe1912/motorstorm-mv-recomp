@@ -344,6 +344,18 @@ static void case_constants(void)
     guest_write(200, 3, 1.0f);
     draw(300, AFTER, 1, TRI);
     expect_separate();
+    g_case = "constants: each slot of the bank, alone";
+    for (u32 slot = 2; slot < RSX_MAX_VERTEX_CONSTANTS; slot++) {
+        reset();
+        guest_write(RSX_MAX_VERTEX_CONSTANTS - 1u - (slot & 7u), 0, 0.0f);   /* the top of the bank moves, too */
+        draw(300, 0, 1, TRI);
+        guest_write(slot, slot & 3u, 1.0f);
+        draw(300, AFTER, 1, TRI);
+        expect_separate();
+        guest_write(slot, slot & 3u, 1.0f);      /* the same bytes */
+        draw(300, 2u * AFTER, 1, TRI);
+        if (ME) CHECK(s_d3d.draw_count == 2 && s_d3d.draws[1].vertex_count == 600);
+    }
     g_case = "constants: the wrap of the write counter";
     reset();
     g_state.vertex_constants_seq = 0xFFFFFFFEu;

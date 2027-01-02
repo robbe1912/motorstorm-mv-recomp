@@ -7330,3 +7330,13 @@ its record of the block, so it needs no new one.
 
 The check is `check_memory_addresses.py`: 300 races with the production allocator; 9
 broken versions fail.
+
+## The write counters of the constant bank in blocks (`rsx_d3d12_backend.c`)
+
+Game source commit: this branch. `vp_bank_sync` brings the copy of the transform constants up
+to date for each draw. It read the write counter of each slot up to the top of the bank one
+by one, about 165 of them, to find about 3 written slots. It now reads 16 counters at once and
+looks at the single slots only in a block with a write. The result is the same.
+
+The check is `check_rsx_draw_merge.py`: each slot of the bank written alone, and five broken
+versions of the blocks that must fail.
