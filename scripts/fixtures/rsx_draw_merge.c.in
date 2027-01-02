@@ -19,6 +19,7 @@
 /* rsx_d3d12_guest_sampler.h needs the D3D12 headers; the record only needs
  * its register layout. */
 typedef struct { u32 address, filter, control0, border; } rsx_guest_sampler_regs;
+#include "rsx_paint_boxes.h"
 @RECORD@
 static struct {
     u32 draw_count, vp_parity, merge_first_end, merge_prev_draw;

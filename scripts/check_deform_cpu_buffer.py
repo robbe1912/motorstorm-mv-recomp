@@ -142,6 +142,7 @@ typedef uint32_t u32;
 typedef uint64_t u64;
 
 #include "rsx_deform_surface.h"
+#include "rsx_paint_boxes.h"
 
 uint8_t* vm_base;
 static struct { u64 frame_count; } s_d3d;

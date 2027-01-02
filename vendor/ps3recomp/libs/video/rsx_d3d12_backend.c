@@ -22,6 +22,7 @@
 #include "rsx_record_batch.h"
 #include "rsx_upload_buffer.h"
 #include "rsx_batch_ring.h"
+#include "rsx_paint_boxes.h"   /* the changed pixels of a target that a draw reads and writes */
 #include "rsx_vp_layout.h"
 #include "rsx_vp_decompiler.h"
 #include "rsx_primitives.h"
@@ -253,6 +254,8 @@ typedef struct {
     float clear_z;
     u8    clear_s;
     u32 cpu_address[4],cpu_pitch[4];
+    u32 paint_known;    /* n + 1: each pixel of rt_off that the draw can change is in paint[0..n-1]. 0: not known */
+    rsx_paint_box paint[RSX_PAINT_DRAW_BOXES];   /* rsx_deform_surface.inc */
     u32 sampler_id;     /* equal ids other than 0: equal sampler[] bytes (guest_sampler_record) */
 } D3D12DrawRecord;
 
@@ -271,6 +274,11 @@ typedef struct {
     ID3D12Resource *cpu_readback;
     ID3D12Resource*       snap;        /* feedback snapshot (off_rt_snapshot_res) */
     D3D12_RESOURCE_STATES snap_st;
+    /* The snapshot stays from one feedback draw to the next. */
+    const ID3D12Resource* snap_of;     /* the snap that had the pixels of res at the last copy */
+    u64                   paint_writes;/* the gpu_generation up to which paint has the pixels of each write after that copy */
+    u32                   paint_n;
+    rsx_paint_box         paint[RSX_PAINT_TARGET_BOXES];
 } OffRT;
 static void off_rt_changed(void);   /* a slot's res or off changed: see off_rt_find */
 static void off_rt_drop(int slot);
@@ -6385,6 +6393,7 @@ static void off_rt_drop(int slot)
     OffRT* r = &s_d3d.off_rt[slot];
     cpu_surface_retire(r);
     if (r->snap) { r->snap->lpVtbl->Release(r->snap); r->snap = NULL; }
+    r->snap_of = NULL;
     r->res->lpVtbl->Release(r->res); r->res = NULL;
     off_rt_changed();
     if (r->up) { r->up->lpVtbl->Release(r->up); r->up = NULL; }
@@ -7018,7 +7027,42 @@ static int off_rt_is_draw_target(const D3D12DrawRecord* dr, int slot)
         if (dr->rt_mrt[m] && off_rt_find(dr->rt_mrt[m]) == slot) return 1;
     return 0;
 }
-typedef struct { u32 off, w, h; u64 made, copies; } RtFbStat;
+/* RSX_RT_FEEDBACK_BOXES=0: each snapshot copies the whole target. Else it
+ * copies the pixels that changed since the last one, when each write told
+ * them (rsx_paint_boxes.h), and nothing when there was no write. MotorStorm
+ * paints the marks of the wheels into a map of 4096 x 4096 with six to nine
+ * such draws a frame, each into a few small places. The debug switches below
+ * paint something that no record tells, or move the vertices: whole copies. */
+static int rt_feedback_boxes_on(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        static const char* const untold[] = {
+            "DBG_ZOOM", "RSX_DBG_SCALE", "RT_CLEARDBG", "VP_BYPASS", "VP_PROBE", "VP_TESTTRI", "VP_W_ONE" };
+        const char* e = getenv("RSX_RT_FEEDBACK_BOXES");
+        int value = !(e && e[0] == '0');
+        for (size_t i = 0; i < sizeof untold / sizeof untold[0]; i++)
+            if (getenv(untold[i])) value = 0;
+        on = value;
+    }
+    return on;
+}
+/* After the count of a write into the target: the pixels that the draw can
+ * change. A write that does not tell them breaks the chain, and the next
+ * snapshot is a whole one. A batch with two sizes of one offset has the last
+ * size (off_rt_get): the boxes of a record of the other size are places
+ * somewhere else, and can lie outside of the target. The painter knows no
+ * sample grid: on a target with one the GPU writes at other texels. */
+static void off_rt_painted(OffRT* r, const D3D12DrawRecord* dr)
+{
+    if (!dr->paint_known || r->paint_writes + 1u != r->gpu_generation) return;
+    if (dr->rt_w != r->w || dr->rt_h != r->h) return;
+    u32 sx, sy;
+    if (!rsx_surface_sample_grid(dr->rt_fmt, &sx, &sy) || sx != 1u || sy != 1u) return;
+    for (u32 i = 0; i + 1u < dr->paint_known; i++) rsx_paint_add(r->paint, &r->paint_n, RSX_PAINT_TARGET_BOXES, dr->paint[i]);
+    r->paint_writes = r->gpu_generation;
+}
+typedef struct { u32 off, w, h; u64 made, copies, parts, same; } RtFbStat;
 /* Copies per target identity. `made` counts the creations of the snapshot
  * (a surface that leaves and comes back makes a new one). The launcher ends
  * the game with a terminate, so the table prints during the run as well: see
@@ -7040,9 +7084,10 @@ static void rt_feedback_stats_print(void)
     for (u32 i = 0; i < s_rt_feedback_stat_n; i++) total += s_rt_feedback_stat[i].copies;
     fprintf(stderr, "[RTFB] exit: %u targets, copies total %llu:", s_rt_feedback_stat_n, (unsigned long long)total);
     for (u32 i = 0; i < s_rt_feedback_stat_n; i++)
-        fprintf(stderr, " 0x%08X %ux%u made=%llu copies=%llu", s_rt_feedback_stat[i].off, s_rt_feedback_stat[i].w,
+        fprintf(stderr, " 0x%08X %ux%u made=%llu copies=%llu parts=%llu same=%llu", s_rt_feedback_stat[i].off, s_rt_feedback_stat[i].w,
                 s_rt_feedback_stat[i].h, (unsigned long long)s_rt_feedback_stat[i].made,
-                (unsigned long long)s_rt_feedback_stat[i].copies);
+                (unsigned long long)s_rt_feedback_stat[i].copies, (unsigned long long)s_rt_feedback_stat[i].parts,
+                (unsigned long long)s_rt_feedback_stat[i].same);
     fprintf(stderr, "\n");
 }
 static ID3D12Resource* off_rt_snapshot_res(int slot)
@@ -7076,6 +7121,13 @@ static void off_rt_snapshot_take(int slot)
 {
     OffRT* r = &s_d3d.off_rt[slot];
     if (!r->snap) return;
+    RtFbStat* st = rt_feedback_stat(r->off, r->w, r->h);
+    const int part = rt_feedback_boxes_on() && r->snap_of == r->snap && r->paint_writes == r->gpu_generation;
+    const u32 boxes = r->paint_n;
+    r->snap_of = r->snap;
+    r->paint_writes = r->gpu_generation;
+    r->paint_n = 0;
+    if (part && !boxes) { st->same++; return; }   /* the snapshot is the target as it is */
     const D3D12_RESOURCE_STATES back = r->st;
     off_rt_transition(slot, D3D12_RESOURCE_STATE_COPY_SOURCE);
     D3D12_RESOURCE_BARRIER b = {0};
@@ -7087,19 +7139,28 @@ static void off_rt_snapshot_take(int slot)
         b.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
         s_d3d.cmd_list->lpVtbl->ResourceBarrier(s_d3d.cmd_list, 1, &b);
     }
-    s_d3d.cmd_list->lpVtbl->CopyResource(s_d3d.cmd_list, r->snap, r->res);
+    if (!part) s_d3d.cmd_list->lpVtbl->CopyResource(s_d3d.cmd_list, r->snap, r->res);
+    else for (u32 i = 0; i < boxes; i++) {
+        const rsx_paint_box p = r->paint[i];
+        const D3D12_BOX box = {p.x0, p.y0, 0, p.x1, p.y1, 1};
+        D3D12_TEXTURE_COPY_LOCATION to = {0}, from = {0};
+        to.pResource = r->snap; to.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        from.pResource = r->res; from.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        s_d3d.cmd_list->lpVtbl->CopyTextureRegion(s_d3d.cmd_list, &to, p.x0, p.y0, 0, &from, &box);
+    }
+    st->parts += (u64)part;
     b.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
     b.Transition.StateAfter = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
     s_d3d.cmd_list->lpVtbl->ResourceBarrier(s_d3d.cmd_list, 1, &b);
     r->snap_st = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
     off_rt_transition(slot, back);
-    RtFbStat* st = rt_feedback_stat(r->off, r->w, r->h);
     st->copies++;
     /* One line per power of two up to 65536 copies, then one per 65536th
      * copy: at most 17 + copies / 65536 lines per target. */
     if (st->copies <= 65536 ? !(st->copies & (st->copies - 1)) : !(st->copies & 65535))
-        fprintf(stderr, "[RTFB] target 0x%08X %ux%u made=%llu copies=%llu\n", st->off, st->w, st->h,
-                (unsigned long long)st->made, (unsigned long long)st->copies);
+        fprintf(stderr, "[RTFB] target 0x%08X %ux%u made=%llu copies=%llu parts=%llu same=%llu\n", st->off, st->w, st->h,
+                (unsigned long long)st->made, (unsigned long long)st->copies, (unsigned long long)st->parts,
+                (unsigned long long)st->same);
 }
 
 /* RSX_RT_CUBE=1 (#537): a cube texture whose faces were rendered as six
@@ -9187,6 +9248,8 @@ static void render_frame(void)
                 phase_gpu_draw(is_small, 0);
                 phase_draw_row(dr, d, row_flags, s_rt_barriers - row_barriers);
                 cpu_surface_written(cur_rt,cur_m);
+                /* A pipeline of last resort has the vertex program of another draw. */
+                if (cur_rt >= 0 && next_pso == dpso) off_rt_painted(&s_d3d.off_rt[cur_rt], dr);
                 native_depth_begin(dr, next_pso);
                 {   /* A record served by the vertex cache lives in an arena. */
                     D3D12_GPU_VIRTUAL_ADDRESS want_loc = vp_ring_loc; UINT want_size = vp_ring_size;

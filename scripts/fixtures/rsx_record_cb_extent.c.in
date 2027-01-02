@@ -17,6 +17,7 @@
 #define VP_CB_STRIDE 8448
 #include "rsx_depth_sample.h"
 typedef struct { u32 address, filter, control0, border; } rsx_guest_sampler_regs;
+#include "rsx_paint_boxes.h"
 @RECORD@
 static void guest_sampler_record(D3D12DrawRecord* r){(void)r;}
 static void native_depth_clear(D3D12DrawRecord* r){(void)r;}

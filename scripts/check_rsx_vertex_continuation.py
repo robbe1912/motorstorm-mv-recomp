@@ -107,6 +107,27 @@ BRUSH_MUTANTS = [
 ]
 
 
+# Broken versions of the boxes in the draw record, in the same form.
+BOX_MUTANTS = [
+    ('a mark without its box', 'if (minx <= maxx && miny <= maxy)\n        rsx_paint_add(', 'if (minx <= maxx && miny <= maxy && !s->box_count)\n        rsx_paint_add(',
+     'a changed texel is outside of the boxes'),
+    ('boxes of the last packet only', '    while (s->box_count + 1u < known) {', '    while (0) {', 'a changed texel is outside of the boxes'),
+    ('boxes for each program', 'int boxes = st->textures[0].offset == dr->rt_off && ', 'int boxes = ', 'a draw of another program tells boxes'),
+    ('boxes of the record before', '    dr->paint_known = 0;   /* a slot of the record table keeps its old value */\n', '', 'a draw of another program tells boxes'),
+    ('a vertex without a place is one', 'out->placed = x - x == 0.0 && y - y == 0.0;', 'out->placed = 1;', 'a triangle without a place takes the boxes away'),
+    ('texels of the GPU alone not told', '                boxes = 0;   /* the GPU covers texels, with a colour of its own */\n', '                ;\n',
+     'a triangle that only the GPU paints is not in the boxes'),
+    ('a later packet starts anew', '(!prior_vertices || known);', '1;', 'a later packet gives the record boxes again'),
+    ('width and height of the target swapped', 'maxy, s->width, s->height)', 'maxy, s->height, s->width)', 'a mark of a wide target is outside of the boxes'),
+    ('no box for a triangle that is a line for the painter', '    if (deform_one_place(&a, &b) || ',
+     '    if (deform_edge(&a, &b, c.x, c.y) == 0.0 || deform_one_place(&a, &b) || ', 'a texel of a thin triangle is outside of the boxes'),
+    ('a box for a stamp without a size', '    if (deform_one_place(&a, &b) || deform_one_place(&b, &c) || deform_one_place(&c, &a)) return;\n', '',
+     'a stamp without a size has a box'),
+    ('two corners in one place get a box', ' || deform_one_place(&b, &c) || deform_one_place(&c, &a)) return;', ') return;',
+     'a stamp without a size has a box'),
+]
+
+
 def deform_unit(backend, deform):
     record_start = backend.index('typedef struct {\n    u32 vb_byte_offset;')
     record_end = backend.index('} D3D12DrawRecord;', record_start) + len('} D3D12DrawRecord;')
@@ -175,7 +196,7 @@ def main():
               'cases': [], 'baseline_characterization': []}
     inputs = [Path(__file__), args.backend, VIDEO / 'rsx_vertex_fetch.c', VIDEO / 'rsx_vertex_fetch.h',
               VIDEO / 'rsx_commands.h', VIDEO / 'rsx_index_strip.h', VIDEO / 'rsx_vp_layout.h',
-              VIDEO / 'rsx_upload_buffer.h', VIDEO / 'rsx_record_batch.h', VIDEO / 'rsx_mrt_masks.h',
+              VIDEO / 'rsx_upload_buffer.h', VIDEO / 'rsx_record_batch.h', VIDEO / 'rsx_mrt_masks.h', VIDEO / 'rsx_paint_boxes.h',
               VIDEO / 'rsx_vertex_decode_tables.h', VIDEO / 'third_party/xxhash/xxhash.h',
               INCLUDE / 'ps3emu/ps3types.h', INCLUDE / 'ps3emu/error_codes.h', INCLUDE / 'ps3emu/endian.h',
               VIDEO / 'rsx_deform_surface.inc', VIDEO / 'rsx_deform_surface.h',
@@ -263,6 +284,17 @@ def main():
         if not row['returncode'] or f'FAIL brush: {reason}\n' not in row['stderr']:
             raise SystemExit(f'broken brush version "{name}" does not fail with: {reason}')
     print(f'PASS: {len(BRUSH_MUTANTS)} broken brush versions rejected, each with the line that names its fault')
+    report['box_mutants'] = []
+    for index, (name, old, new, reason) in enumerate(BOX_MUTANTS):
+        if deform_src.count(old) != 1:
+            raise SystemExit(f'broken box version "{name}": its text is not in the source once')
+        mutant = build(f'deform-box-mutant-{index}', deform_unit(backend, deform_src.replace(old, new)),
+                       extra_sources=(VIDEO / 'rsx_texture_layout.c',))
+        row = run(mutant, [])
+        report['box_mutants'].append({'name': name, 'reason': reason, **row})
+        if not row['returncode'] or f'FAIL boxes: {reason}\n' not in row['stderr']:
+            raise SystemExit(f'broken box version "{name}" does not fail with: {reason}: {row["stderr"][-300:]}')
+    print(f'PASS: {len(BOX_MUTANTS)} broken box versions rejected, each with the line that names its fault')
     if args.baseline:
         baseline = args.baseline.read_text(encoding='utf-8').replace('\r\n', '\n')
         report['baseline_sha256'] = hashlib.sha256(args.baseline.read_bytes()).hexdigest()

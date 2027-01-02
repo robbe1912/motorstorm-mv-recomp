@@ -528,9 +528,237 @@ static int brush_cases(void)
     return 0;
 }
 
+/* The boxes in the record hold each texel that the draw changes: the copy of the
+ * target for the next draw takes only them. A draw that cannot tell says so. */
+#define BOX_CHECK(ok, text) \
+    do { if (!(ok)) { fprintf(stderr, "FAIL boxes: %s\n", text); return 1; } } while (0)
+
+static u8* box_target(void) { return guest + cellGcmResolveLocated(1, DEFORM_RT_OFF); }
+/* The texels of the target that are not 0x80 any more: how many, and how many of them are outside of the boxes. */
+static u32 box_outside(const D3D12DrawRecord* dr, u32* changed)
+{
+    u32 outside = 0;
+    *changed = 0;
+    for (u32 y = 0; y < s_test_rt_h; y++)
+        for (u32 x = 0; x < s_test_rt_w; x++) {
+            int in = 0;
+            if (box_target()[y * s_test_rt_pitch + x] == 0x80) continue;
+            ++*changed;
+            for (u32 i = 0; i + 1u < dr->paint_known; i++)
+                in |= x >= dr->paint[i].x0 && x < dr->paint[i].x1 && y >= dr->paint[i].y0 && y < dr->paint[i].y1;
+            outside += !in;
+        }
+    return outside;
+}
+static u32 box_area(const D3D12DrawRecord* dr)
+{
+    u32 area = 0;
+    for (u32 i = 0; i + 1u < dr->paint_known; i++) area += rsx_paint_area(dr->paint[i]);
+    return area;
+}
+static void box_env(const TestVtx* mesh, u32 count)
+{
+    reset_env(0, DEFORM_RT_OFF);
+    init_brush();
+    state.textures[0].offset = DEFORM_RT_OFF;   /* the paint program reads its own target */
+    load_mesh_array(mesh, count);
+}
+/* Another record in the first place of the table. */
+static void box_draw(const TestVtx* mesh, u32 count)
+{
+    s_d3d.draw_count = 0;
+    s_d3d.merge_prev_draw = 0;
+    s_d3d.vp_vb_offset = 0;
+    load_mesh_array(mesh, count);
+    d3d12_draw_arrays(NULL, RSX_PRIMITIVE_TRIANGLES, 0u, count);
+}
+
+/* A GPU: the viewport in float steps, then steps of 1 / 256 texel with a half step to the even one, and the top left
+ * rule. The painter rounds a half step up. Returns the texels outside of the boxes of the record. */
+typedef struct { int64_t x, y; } GpuPlace;
+static GpuPlace gpu_place(const TestVtx* v)
+{
+    volatile float x = v->x * ((float)s_test_rt_w * 0.5f) + (float)s_test_rt_w * 0.5f;
+    volatile float y = v->y * ((float)s_test_rt_h * -0.5f) + (float)s_test_rt_h * 0.5f;
+    const GpuPlace p = { (int64_t)nearbyint((double)x * 256.0), (int64_t)nearbyint((double)y * 256.0) };
+    return p;
+}
+static int64_t gpu_edge(GpuPlace a, GpuPlace b, int64_t x, int64_t y) { return (b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x); }
+static u32 gpu_outside(const D3D12DrawRecord* dr, const TestVtx* mesh, u32 count, u32* covered)
+{
+    u32 outside = 0;
+    for (u32 t = 0; t + 3u <= count; t += 3u) {
+        GpuPlace a = gpu_place(&mesh[t]), b = gpu_place(&mesh[t + 1u]), c = gpu_place(&mesh[t + 2u]);
+        const int64_t area = gpu_edge(a, b, c.x, c.y);
+        if (!area) continue;
+        if (area < 0) { const GpuPlace other = b; b = c; c = other; }
+        const GpuPlace p[4] = { a, b, c, a };
+        for (int64_t y = 0; y < (int64_t)s_test_rt_h; y++)
+            for (int64_t x = 0; x < (int64_t)s_test_rt_w; x++) {
+                int in = 1, told = 0;
+                for (int e = 0; e < 3 && in; e++) {
+                    const int64_t side = gpu_edge(p[e], p[e + 1], x * 256 + 128, y * 256 + 128);
+                    in = side > 0 || (!side && (p[e + 1].y < p[e].y || (p[e + 1].y == p[e].y && p[e + 1].x > p[e].x)));
+                }
+                if (!in) continue;
+                ++*covered;
+                for (u32 i = 0; i + 1u < dr->paint_known; i++)
+                    told |= x >= dr->paint[i].x0 && x < dr->paint[i].x1 && y >= dr->paint[i].y0 && y < dr->paint[i].y1;
+                outside += !told;
+            }
+    }
+    return outside;
+}
+static u32 box_random(u32 limit)
+{
+    static u32 seed = 2463534242u;
+    seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5;
+    return seed % limit;
+}
+/* A corner at (x, y) halves of a step of 1 / 256 texel. */
+static TestVtx box_corner(int x, int y)
+{
+    const TestVtx v = { (float)x / (256.0f * (float)s_test_rt_w) - 1.0f, 1.0f - (float)y / (256.0f * (float)s_test_rt_h), 0.4f, 0.6f, 200, 0, 0, 255 };
+    return v;
+}
+/* Triangles that are a line, or nearly one: the stamps of a wheel that moves less than a step. */
+static int thin_cases(void)
+{
+    const D3D12DrawRecord* const dr = &s_d3d.draws[0];
+    TestVtx mesh[12];
+    u32 covered = 0, lines = 0;
+
+    /* Two corners half a step right of the texel centres of a column (below those of a row), the third one a whole step:
+     * a line for the painter, and texels for a GPU. */
+    box_env(k_mesh, 12u);
+    for (u32 t = 0; t < 4u; t++) {
+        const int at = (int)(4u + 7u * t) * 512 + 256, from = (int)(3u + 6u * t) * 512, to = from + 5 * 512;
+        const int along[3] = { from, (from + to) / 2, to }, across[3] = { at + 1, at + 2, at + 1 };
+        for (u32 k = 0; k < 3u; k++) mesh[t * 3u + k] = t & 1u ? box_corner(along[k], across[k]) : box_corner(across[k], along[k]);
+    }
+    box_draw(mesh, 12u);
+    BOX_CHECK(dr->paint_known && s_deform_surface[0].texels == 0, "the painter paints a line");
+    BOX_CHECK(gpu_outside(dr, mesh, 12u, &covered) == 0u && covered == 20u, "a texel of a thin triangle is outside of the boxes");
+
+    /* Corners at random halves of a step, two of them close together. */
+    covered = 0;
+    for (u32 round = 0; round < 2000u; round++) {
+        for (u32 t = 0; t < 4u; t++) {
+            const int x = (int)box_random(30u * 512u) + 512, y = (int)box_random(30u * 512u) + 512;
+            mesh[t * 3u] = box_corner(x, y);
+            mesh[t * 3u + 1u] = box_corner(x + (int)box_random(5u) - 2, y + (int)box_random(5u) - 2);
+            mesh[t * 3u + 2u] = box_corner((int)box_random(32u * 512u), (int)box_random(32u * 512u));
+        }
+        s_deform_surface[0].texels = 0;
+        box_draw(mesh, 12u);
+        BOX_CHECK(dr->paint_known && gpu_outside(dr, mesh, 12u, &covered) == 0u, "a texel of a thin triangle is outside of the boxes");
+        lines += s_deform_surface[0].texels == 0;
+    }
+    BOX_CHECK(covered > 100u && lines > 1000u, "the random triangles are not thin");
+
+    /* A wheel that stands still: no texel on any GPU, and no box. Two of three corners are enough. */
+    for (u32 i = 0; i < 12u; i++) mesh[i] = box_corner(5000 + (i % 3u == i / 3u % 3u ? 3000 : 0), 7000);
+    for (u32 i = 9; i < 12u; i++) mesh[i] = box_corner(9000, 9000);
+    box_draw(mesh, 12u);
+    BOX_CHECK(dr->paint_known == 1u, "a stamp without a size has a box");
+    return 0;
+}
+static int box_cases(void)
+{
+    enum { WIDE = 1024 };                       /* it ends where the brush begins */
+    const D3D12DrawRecord* const dr = &s_d3d.draws[0];
+    TestVtx mesh[12];
+    u32 changed;
+
+    /* One packet, and the same vertices in packets that cut triangles. */
+    const u32 cuts[][4] = { { 12, 0, 0, 0 }, { 3, 3, 6, 0 }, { 1, 3, 8, 0 }, { 2, 2, 1, 7 } };
+    for (u32 c = 0; c < 4u; c++) {
+        box_env(k_mesh, 12u);
+        for (u32 i = 0, at = 0; i < 4u && cuts[c][i]; at += cuts[c][i++])
+            d3d12_draw_arrays(NULL, RSX_PRIMITIVE_TRIANGLES, at, cuts[c][i]);
+        BOX_CHECK(s_d3d.draw_count == 1u && dr->vertex_count == 12u, "the packets are one record");
+        BOX_CHECK(dr->paint_known > 1u && box_outside(dr, &changed) == 0u && changed > 100u, "a changed texel is outside of the boxes");
+    }
+
+    /* Four marks in the corners of a large target: small boxes, not one around all. */
+    static u8 before[WIDE * 8];
+    box_env(k_mesh, 12u);
+    s_test_rt_w = s_test_rt_h = s_test_rt_pitch = WIDE;
+    state.viewport_w = state.viewport_h = WIDE;
+    memset(box_target(), 0x80, (size_t)WIDE * WIDE);
+    memcpy(before, box_target(), sizeof before);
+    for (u32 i = 0; i < 12u; i++) {
+        mesh[i] = k_mesh[i % 3u];
+        mesh[i].x = mesh[i].x * 0.02f + (i / 3u & 1u ? 0.95f : -0.95f);
+        mesh[i].y = mesh[i].y * 0.02f + (i / 6u ? 0.95f : -0.95f);
+    }
+    load_mesh_array(mesh, 12u);
+    d3d12_draw_arrays(NULL, RSX_PRIMITIVE_TRIANGLES, 0u, 12u);
+    BOX_CHECK(dr->paint_known == 5u && box_outside(dr, &changed) == 0u && changed > 200u, "four marks are not four boxes");
+    BOX_CHECK(box_area(dr) < 4u * 20u * 20u, "the boxes of four marks are too large");
+    BOX_CHECK(memcmp(before, box_target(), sizeof before) == 0, "a mark is at the edge");
+
+    /* A target that is not a square: marks near its right edge. */
+    box_env(mesh, 12u);
+    s_test_rt_w = s_test_rt_pitch = WIDE;
+    s_test_rt_h = WIDE / 4;
+    state.viewport_w = WIDE;
+    state.viewport_h = WIDE / 4;
+    memset(box_target(), 0x80, (size_t)WIDE * (WIDE / 4));
+    d3d12_draw_arrays(NULL, RSX_PRIMITIVE_TRIANGLES, 0u, 12u);
+    BOX_CHECK(dr->paint_known > 1u && box_outside(dr, &changed) == 0u && changed > 50u, "a mark of a wide target is outside of the boxes");
+
+    /* Another record in the same place of the table knows nothing of the one before. */
+    memcpy(mesh, k_mesh, sizeof mesh);
+    box_env(mesh, 12u);
+    d3d12_draw_arrays(NULL, RSX_PRIMITIVE_TRIANGLES, 0u, 12u);
+    s_d3d.draw_count = 0;
+    s_d3d.merge_prev_draw = 0;
+    state.textures[0].offset = 0;               /* a program that does not read the target: another shader */
+    d3d12_draw_arrays(NULL, RSX_PRIMITIVE_TRIANGLES, 0u, 12u);
+    BOX_CHECK(dr->paint_known == 0u, "a draw of another program tells boxes");
+
+    /* A triangle without a place covers nothing. One whose colour is no number covers texels. */
+    mesh[4].x = (float)NAN;
+    box_env(mesh, 12u);
+    d3d12_draw_arrays(NULL, RSX_PRIMITIVE_TRIANGLES, 0u, 12u);
+    BOX_CHECK(dr->paint_known > 1u && box_outside(dr, &changed) == 0u && changed > 50u, "a triangle without a place takes the boxes away");
+    memcpy(mesh, k_mesh, sizeof mesh);
+    mesh[7].u = (float)NAN;
+    box_env(mesh, 12u);
+    d3d12_draw_arrays(NULL, RSX_PRIMITIVE_TRIANGLES, 0u, 12u);
+    BOX_CHECK(dr->paint_known == 0u, "a triangle that only the GPU paints is not in the boxes");
+
+    /* A draw that the painter leaves to the GPU, also as the second packet of a record that knew its boxes. */
+    box_env(k_mesh, 12u);
+    state.vertex_attribs[3].enabled = 0;
+    d3d12_draw_arrays(NULL, RSX_PRIMITIVE_TRIANGLES, 0u, 12u);
+    BOX_CHECK(dr->paint_known == 0u, "a draw that is not painted tells boxes");
+    box_env(k_mesh, 12u);
+    d3d12_draw_arrays(NULL, RSX_PRIMITIVE_TRIANGLES, 0u, 6u);
+    BOX_CHECK(dr->paint_known > 1u, "the first packet knows its boxes");
+    state.vertex_attribs[3].stride = 0;
+    rsx_deform_capture(&s_d3d.draws[0], 6u, 6u, 0, RSX_PRIMITIVE_TRIANGLES, 6u);
+    BOX_CHECK(dr->paint_known == 0u, "a packet that is not painted keeps the boxes of the packet before");
+    state.vertex_attribs[3].stride = 20;
+    rsx_deform_capture(&s_d3d.draws[0], 6u, 6u, 0, RSX_PRIMITIVE_TRIANGLES, 6u);
+    BOX_CHECK(dr->paint_known == 0u, "a later packet gives the record boxes again");
+    /* The first packet has a triangle that only the GPU paints, the second one has none. */
+    mesh[1].u = (float)NAN;
+    mesh[7] = k_mesh[7];
+    box_env(mesh, 12u);
+    d3d12_draw_arrays(NULL, RSX_PRIMITIVE_TRIANGLES, 0u, 6u);
+    BOX_CHECK(dr->paint_known == 0u, "a triangle that only the GPU paints is not in the boxes");
+    d3d12_draw_arrays(NULL, RSX_PRIMITIVE_TRIANGLES, 6u, 6u);
+    BOX_CHECK(s_d3d.draw_count == 1u && dr->paint_known == 0u, "a later packet gives the record boxes again");
+    printf("PASS: the boxes of a record hold each texel that it changes, or the record tells none\n");
+    return 0;
+}
+
 int main(void)
 {
     if (brush_cases() != 0) return 1;
+    if (box_cases() != 0 || thin_cases() != 0) return 1;
     init_brush();
 
     /* 1. Compute unsplit reference for k_mesh (12 vertices, 4 overlapping triangles). */

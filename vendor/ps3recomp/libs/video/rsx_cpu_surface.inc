@@ -1755,6 +1755,7 @@ static void cpu_surface_retire(OffRT *r) {
     cpu_surface_copy(r);
     if(r->cpu_readback){r->cpu_readback->lpVtbl->Release(r->cpu_readback);r->cpu_readback=NULL;}
     r->cpu_address=r->cpu_pitch=0;r->gpu_generation=r->cpu_generation=0;cpu_surface_view_retire(r);
+    r->snap_of=NULL;   /* its writes are counted anew */
 }
 static void cpu_surface_shutdown(void) {
     rsx_flip_pipeline_print();

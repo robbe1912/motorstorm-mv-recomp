@@ -640,7 +640,9 @@ typedef struct DeformDrawFirst {
 
 typedef struct {
     double x, y;   /* window position in texels; texel (i, j) has its centre at (i + 0.5, j + 0.5) */
+    float  px, py; /* the same as the vertex stream has it: equal values are one place on each host */
     float  u, v, a;
+    int    placed; /* 1: the position is finite, or not known */
 } DeformVertex;
 
 typedef struct RsxDeformSurface {
@@ -658,6 +660,8 @@ typedef struct RsxDeformSurface {
     u32*       cols;           /* per row: first painted column, last + 1, since a compare */
     /* Renderer thread only. */
     u32        dirty_y0, dirty_y1;
+    rsx_paint_box boxes[RSX_PAINT_DRAW_BOXES];   /* the texels of the current draw, for its record */
+    u32        box_count;
     u32        painted, skipped;
     u64        texels;
     /* The first destinations of the texels of the current draw. */
@@ -1135,6 +1139,9 @@ static int deform_vertex(const rsx_state* st, u32 index, const float rect[4], De
     rsx_fetch_attrib(st, 3, index, c);
     double x = rect[0] + ((double)p[0] + 1.0) * 0.5 * (double)rect[2];
     double y = rect[1] + (1.0 - (double)p[1]) * 0.5 * (double)rect[3];
+    out->placed = x - x == 0.0 && y - y == 0.0;
+    out->px = p[0];
+    out->py = p[1];
     if (x - x != 0.0 || y - y != 0.0 || t[0] - t[0] != 0.0f || t[1] - t[1] != 0.0f
         || c[0] - c[0] != 0.0f)
         return 0;
@@ -1172,6 +1179,11 @@ static void deform_paint_note(RsxDeformSurface* s, u32 at, u32 dest, u32 brush, 
     p->ky = (int)floorf(v * (float)b->height);
 }
 
+static int deform_one_place(const DeformVertex* a, const DeformVertex* b)
+{
+    return a->px == b->px && a->py == b->py;
+}
+
 /* Paints one triangle with the top left rule of the host. clip is the
  * scissor: left, top, right, bottom. Right and bottom are outside. */
 static void deform_triangle(RsxDeformSurface* s, u8* image, const DeformVertex* v0,
@@ -1179,8 +1191,9 @@ static void deform_triangle(RsxDeformSurface* s, u8* image, const DeformVertex* 
                             const DeformBrush* brush, const RsxDeformOp* op, const int clip[4])
 {
     DeformVertex a = *v0, b = *v1, c = *v2, swap;
+    /* A stamp of a wheel that stands still. No host paints a texel for it. */
+    if (deform_one_place(&a, &b) || deform_one_place(&b, &c) || deform_one_place(&c, &a)) return;
     double area = deform_edge(&a, &b, c.x, c.y);
-    if (area == 0.0) return;
     if (area < 0.0) { swap = b; b = c; c = swap; area = -area; }
     /* Inside the triangle the three edge functions are positive. A pixel
      * centre on an edge is painted only when the edge is a top edge or a
@@ -1198,6 +1211,12 @@ static void deform_triangle(RsxDeformSurface* s, u8* image, const DeformVertex* 
     if (miny < clip[1]) miny = clip[1];
     if (maxx > clip[2]) maxx = clip[2];
     if (maxy > clip[3]) maxy = clip[3];
+    if (minx <= maxx && miny <= maxy)
+        rsx_paint_add(s->boxes, &s->box_count, RSX_PAINT_DRAW_BOXES,
+                      rsx_paint_box_of(minx, miny, maxx, maxy, s->width, s->height));
+    /* A line here can be a thin triangle on a host that rounds a half step to
+     * the even one. So the box comes first. */
+    if (area == 0.0) return;
     int x0 = (int)ceil(minx - 0.5), x1 = (int)floor(maxx - 0.5);
     int y0 = (int)ceil(miny - 0.5), y1 = (int)floor(maxy - 0.5);
     int shadow = s->ops[0] != NULL;
@@ -1279,9 +1298,9 @@ static void deform_state_log(RsxDeformSurface* s, const D3D12DrawRecord* dr, con
                         " The painter ignores them.\n", s->offset);
 }
 
-static void deform_paint_draw(RsxDeformSurface* s, u8* image, const D3D12DrawRecord* dr,
+static void deform_paint_draw(RsxDeformSurface* s, u8* image, D3D12DrawRecord* dr,
                               const rsx_state* st, u32 first, u32 count, int indexed,
-                              u32 primitive, u32 prior_vertices)
+                              u32 primitive, u32 prior_vertices, u32 known)
 {
     (void)count;
     if (prior_vertices == 0) s->tail_count = 0;
@@ -1338,9 +1357,20 @@ static void deform_paint_draw(RsxDeformSurface* s, u8* image, const D3D12DrawRec
                                                   rect, &s->tail[k]);
             } else {
                 s->tail_finite[k] = 0;
+                s->tail[k].placed = 1;
             }
             s->tail_count++;
         }
+    }
+    /* The texels that the GPU can change with this record, for the snapshot of
+     * its next feedback draw. They are known when the draw is one of the paint
+     * program, which reads its own target, and when all packets of the record
+     * were. */
+    int boxes = st->textures[0].offset == dr->rt_off && (!prior_vertices || known);
+    s->box_count = 0;
+    while (s->box_count + 1u < known) {
+        s->boxes[s->box_count] = dr->paint[s->box_count];
+        s->box_count++;
     }
     DeformVertex v[3];
     int v_finite[3];
@@ -1360,6 +1390,8 @@ static void deform_paint_draw(RsxDeformSurface* s, u8* image, const D3D12DrawRec
             /* A triangle with a value that is not finite covers no pixel. */
             if (cursor < end_v && v_finite[0] && v_finite[1] && v_finite[2])
                 deform_triangle(s, image, &v[0], &v[1], &v[2], brush, op, clip);
+            else if (cursor < end_v && v[0].placed && v[1].placed && v[2].placed)
+                boxes = 0;   /* the GPU covers texels, with a colour of its own */
             cursor += 3u;
             have = 0;
         }
@@ -1371,6 +1403,10 @@ static void deform_paint_draw(RsxDeformSurface* s, u8* image, const D3D12DrawRec
         s->tail_finite[k] = v_finite[k];
     }
     if (prior_vertices == 0) s->painted++;
+    if (boxes) {
+        memcpy(dr->paint, s->boxes, s->box_count * sizeof dr->paint[0]);
+        dr->paint_known = s->box_count + 1u;
+    }
 }
 
 /* Renderer thread. Row 0 of level 1 from rows 0 and 1 of level 0: the mip
@@ -1411,8 +1447,8 @@ static void deform_frame_log(void)
 
 /* Renderer thread. Paints the clear or the draw of one record into the CPU
  * buffer of its target. The sequence number is odd while the bytes change. */
-static void deform_paint(const D3D12DrawRecord* dr, u32 first, u32 count, int indexed,
-                         u32 primitive, u32 prior_vertices)
+static void deform_paint(D3D12DrawRecord* dr, u32 first, u32 count, int indexed,
+                         u32 primitive, u32 prior_vertices, u32 known)
 {
     const rsx_state* st = s_d3d.current_rsx_state;
     if (!st || !deform_listed(dr->rt_off)) return;
@@ -1434,7 +1470,7 @@ static void deform_paint(const D3D12DrawRecord* dr, u32 first, u32 count, int in
         s->dirty_y1 = s->height;
         s->tail_count = 0;
     } else {
-        deform_paint_draw(s, image, dr, st, first, count, indexed, primitive, prior_vertices);
+        deform_paint_draw(s, image, dr, st, first, count, indexed, primitive, prior_vertices, known);
     }
     if (s->dirty_y0 < 2) deform_mip_row(s, image);
     atomic_store_explicit(&s->sequence, sequence + 2, memory_order_release);
@@ -1983,11 +2019,13 @@ static void rsx_deform_batch_end(void)
  * draw record sites. first and count are the arguments of the draw, indexed
  * is 1 when the vertices come through the guest index array, and primitive
  * is the RSX primitive type of the draw (0 for a clear). */
-static void rsx_deform_capture(const D3D12DrawRecord* dr, u32 first, u32 count, int indexed,
+static void rsx_deform_capture(D3D12DrawRecord* dr, u32 first, u32 count, int indexed,
                                u32 primitive, u32 prior_vertices)
 {
     if (!deform_on()) return;
-    if (s_deform.buffer) deform_paint(dr, first, count, indexed, primitive, prior_vertices);
+    const u32 known = prior_vertices ? dr->paint_known : 0;   /* of the packets before */
+    dr->paint_known = 0;   /* a slot of the record table keeps its old value */
+    if (s_deform.buffer) deform_paint(dr, first, count, indexed, primitive, prior_vertices, known);
     if (!s_deform.capture) return;
     if (!s_deform_capture.file[DEFORM_CAPTURE_DRAWS]) {
         if (!deform_capture_open(DEFORM_CAPTURE_DRAWS)) {

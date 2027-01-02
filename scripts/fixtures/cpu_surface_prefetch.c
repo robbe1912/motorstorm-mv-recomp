@@ -472,6 +472,7 @@ typedef struct {
   int st;
   u32 cpu_address, cpu_pitch, cpu_format;
   u64 gpu_generation, cpu_generation;
+  const ID3D12Resource *snap_of;
   ID3D12Resource *cpu_readback;
   u64 gpu_fence;
 } OffRT;

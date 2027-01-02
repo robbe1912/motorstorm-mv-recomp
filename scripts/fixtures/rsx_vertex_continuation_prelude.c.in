@@ -4,6 +4,7 @@
 #include "rsx_vp_layout.h"
 #include "rsx_record_batch.h"
 #include "rsx_mrt_masks.h"
+#include "rsx_paint_boxes.h"
 #define XXH_INLINE_ALL
 #include "third_party/xxhash/xxhash.h"
 #include <assert.h>
