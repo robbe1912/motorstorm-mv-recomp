@@ -34,6 +34,14 @@ MUTANTS = [
     ('verify-never-compares', 'n != e->out || memcmp(scratch,', 'n != e->out && memcmp(scratch,'),
     ('array-span-unchecked', 'if (ent->nspan) {', 'if (0 && ent->nspan) {'),
     ('array-dynamic-not-bypassed', 'if (was_dirty && ent->pad_[0] >= 2u) {', 'if (0 && was_dirty && ent->pad_[0] >= 2u) {'),
+    ('order-not-kept', 's_vc_log[s_vc_log_end++ & (VC_LOG_N - 1u)] = at;', 's_vc_log_end++;'),
+    ('place-by-entry-only', 'if (gone < 4u) place += gone;\n    else if', 'if'),
+    ('place-by-order-only', 'else if (s_vc_log[c->logged & (VC_LOG_N - 1u)] == at) place = c->logged;', ''),
+    ('place-not-kept', '    c->logged = s_vc_log_end;\n', ''),
+    ('new-entry-takes-a-place', 'else place--;', ''),
+    ('a-draw-gone-loses-the-place', 'while (gone < 4u &&', 'while (gone < 1u &&'),
+    ('indexed-draw-not-followed', '    vc_follow(e ? e : victim);\n', ''),
+    ('plain-draw-not-followed', '    vc_follow(ent ? ent : victim);\n', ''),
 ]
 
 # Probe case -> (name, mutant anchor, replacement). The probe must exit 0 on
