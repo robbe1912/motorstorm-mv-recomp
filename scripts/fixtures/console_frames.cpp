@@ -2,6 +2,7 @@
 // game function counts its calls as the game does. argv[1] = off: each call counts.
 // on: 30 calls per second count, at each frame rate, and each part lasts as long as at 30.
 #include "ppu_recomp.h"
+#include "pause_settings.h"
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -97,6 +98,8 @@ PART(osd_script_event) { // gpr[4]: a button. +0x700: hidden
     if (context->gpr[4]) { store(at, 0); memory[object + 0x700] = 0; return; }
     if (step(at, 1) > (list ? 249u : 149u)) memory[object + 0x700] = 1;
 }
+static int menu_events;
+static void event_of_menu(ppu_context* context) { ++menu_events; game_original_osd_script_event(context); }
 PART(bulb_state) {
     const std::uint32_t at = self(context) + 0x500;
     lit = context->gpr[4] != 0;
@@ -240,15 +243,20 @@ static int parts(int us, double rate) {
     // The menu after a race: 150 calls without a button, and a button starts them anew.
     for (list = 0; list < 2; ++list) {
         const std::uint32_t at = list ? 0x794 : 0x798;
+        pause_settings::event = list ? event_of_menu : nullptr;      // SETTINGS in the pause menu sees each button first
+        menu_events = 0;
         const double wait = (list ? 250 : 150) / rate;
         object = fresh();
         for (frames = 0; !memory[object + 0x700] && frames < 100000; ++frames) { pass(us); call(motorstorm_osd_script_event, object); }
         NEAR(frames * frame, wait, slack);
         pass(us); call(motorstorm_osd_script_event, object, 1);
         CHECK(!memory[object + 0x700] && load(object + at) == 0);
+        const int events = frames + 1;
         for (frames = 0; !memory[object + 0x700] && frames < 100000; ++frames) { pass(us); call(motorstorm_osd_script_event, object); }
         NEAR(frames * frame, wait, slack);
+        CHECK(menu_events == (list ? events + frames : 0));
     }
+    pause_settings::event = nullptr;
     // The brake lights: on with the fourth call and off with the seventh, once each.
     object = fresh(); lit = false;
     int switched = 0, on = 0, off = 0;

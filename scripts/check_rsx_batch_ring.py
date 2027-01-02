@@ -171,7 +171,8 @@ MUTANTS = [
 GUARDS = [
     ('rsx_d3d12_backend.c', 'static int srv_persist_begin_batch(', 'batch_ring_settle();', 'srv_persist_reset();\n        s_srv_persist.heap'),
     ('rsx_d3d12_backend.c', 'static void render_frame(void)\n{', 'if (!srv_persist_active) batch_ring_settle();', 'srv_persist_finish_table('),
-    ('rsx_d3d12_backend.c', 'static void render_frame(void)\n{', 'rsx_d3d12_depth_replaces(', 'rsx_d3d12_depth_prepare('),
+    ('rsx_d3d12_backend.c', 'static void render_frame(void)\n{', 'rsx_d3d12_depth_replaces(', 'rsx_d3d12_depth_prepare_scaled('),
+    ('rsx_d3d12_backend.c', 'static void display_resize(void)\n{', 'batch_ring_settle();', 's_screen_copy->lpVtbl->Release'),
     ('rsx_d3d12_backend.c', 'static void render_frame(void)\n{', 'batch_ring_settle();\n        if (s_d3d.tex_resource)', 's_d3d.tex_resource->lpVtbl->Release'),
     ('rsx_d3d12_backend.c', 'static void render_frame(void)\n{', 'batch_ring_begin();', 'allocator->lpVtbl->Reset(allocator);'),
     ('rsx_d3d12_backend.c', 'static u32 upload_vertices_from_rsx(', 'batch_ring_settle();', 's_d3d.vb_mapped'),
