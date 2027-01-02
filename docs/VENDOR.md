@@ -3328,6 +3328,29 @@ texel coordinates are scaled, because two units can hold textures of one size.
 `scripts/check_shader_pipeline.py` checks the workers and their disk output. No
 race time is available for this version.
 
+## Programs of the whole disc, and the driver's part (#635)
+
+Three vendor files change:
+
+- `libs/video/rsx_shader_prepare_backend.h`: the workers have a second list, for
+  programs that the game has not loaded yet. A program that the game loads goes
+  first, also when it already waits in that list.
+- `libs/video/rsx_shader_prepare_driver.h` (new): a worker puts each program into
+  one pipeline of its own and throws it away, so that the driver has compiled it
+  before a draw needs it (`RSX_SHADER_PREPARE_DRIVER=0` turns this off).
+- `libs/video/rsx_d3d12_backend.c`: starts and ends that.
+
+[SHADER_PIPELINE_CACHE.md](SHADER_PIPELINE_CACHE.md) has the reasons and the times.
+The fork `robbe1912/ps3recomp` carries the change on branch `review/ready93-lead`.
+Commit
+`b08a380020b2dabb1a533b0f72c292c87a85eb50` holds the two headers with the blob ids
+`80ae74878b2ad1b33416c7376686558d547ba22f` (`rsx_shader_prepare_backend.h`) and
+`07bc1758232a4b7babd8ed46dce237b3ed2d0e9e` (`rsx_shader_prepare_driver.h`), equal to
+the files here. Its `rsx_d3d12_backend.c` also has the changes of #624 and #603. In
+a clone of the fork,
+`git log --all --find-object=80ae74878b2ad1b33416c7376686558d547ba22f` finds the
+commit.
+
 ## Checked shader disk cache (#137)
 
 The matching fork-first runtime component is prepared on the research

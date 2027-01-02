@@ -34,12 +34,17 @@ MUTANTS = (
     ("if (unit >= 16) continue;", "if (unit > 200) continue;"),
     ("shadow = {unit, ", "shadow = {unit + 1, "),
     ("shadow.width ? &shadow : nullptr", "nullptr"),
+    ("    if (!shadow.width) return;\n", "    return;\n"),
+    ("const int before = rsx_shader_prepare_ahead(1);", "const int before = 0;"),
+    ("    rsx_shader_prepare_ahead(before);\n", "    rsx_shader_prepare_ahead(0);\n"),
+    ("    0xCD039FAA,  // sampler_mudDistributionMap\n", ""),
     ("kShadowSurface, kShadowSurface}", "kShadowSize, kShadowSize}"),
     ("list > size || samplers > (size - list) / 8", "list > size"),
     ("bytes > size - gpu - ucode || ", ""),
     (" || bytes < 16", ""),
-    ("blob + gpu + ucode, bytes,", "blob + ucode, bytes,"),
+    ("code = blob + gpu + ucode;", "code = blob + ucode;"),
     ("be32(blob + gpu + 8)", "be32(blob + gpu + 4)"),
+    ("    motorstorm_disc_shaders_start();\n", ""),
 )
 
 
@@ -56,9 +61,9 @@ def build(source, target):
     files = [str(FIXTURES / "fragment_prepare.cpp"), str(source)]
     if windows:
         command = [name, "/nologo", "/std:c++17", "/O2", "/EHsc", "/D_CRT_SECURE_NO_WARNINGS",
-                   f"/I{include}", *files, f"/Fe:{target}"]
+                   f"/I{include}", f"/I{SOURCE.parent}", *files, f"/Fe:{target}"]
     else:
-        command = [name, "-std=c++17", "-O2", "-Wall", "-Wextra", f"-I{include}", *files, "-o", str(target)]
+        command = [name, "-std=c++17", "-O2", "-Wall", "-Wextra", f"-I{include}", f"-I{SOURCE.parent}", *files, "-o", str(target)]
     built = subprocess.run(command, cwd=target.parent, capture_output=True, text=True)
     if built.returncode:
         raise SystemExit(f"build failed\n{built.stdout}{built.stderr}")

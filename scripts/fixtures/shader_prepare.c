@@ -240,6 +240,51 @@ static void kept_texts(void)
  text_limit=4*strlen(renderer_text());own_text(31,NULL,0);
  CHECK(!s_fp_text.count && !s_fp_text.bytes && s_fp_text.refused==refused+2);
 }
+/* Programs that were found ahead of time wait for those that the title loads.
+ * The slots of the waiting programs, those of the first list first. */
+static const char* waiting(int first,int last)
+{
+ static char order[512];char* at=order;*at=0;EnterCriticalSection(&s_shader_prepare.lock);
+ for(int late=first;late<=last;late++){
+  shader_prepare_job* tail=NULL;
+  for(shader_prepare_job* j=s_shader_prepare.list[late].head;j;tail=j,j=j->next)at+=sprintf(at,"%u ",j->slot);
+  CHECK(s_shader_prepare.list[late].tail==tail);
+ }
+ LeaveCriticalSection(&s_shader_prepare.lock);return order;
+}
+/* The text does not name the slot, so each program has another length and input. */
+static u32 numbered(u32 slot){return vertex_program(7+(slot&31u),slot&15u,1,slot);}
+static int give(u32 slot){const u32 bytes=numbered(slot);return rsx_shader_prepare_vertex(vertex_code,bytes,slot);}
+static int give_long(u32 i){const u32 bytes=vertex_program(60+i,1,1,i);return rsx_shader_prepare_vertex(vertex_code,bytes,i);}
+static void ahead_of_time(void)
+{
+ u32 mask;const unsigned all=s_shader_prepare.count;const unsigned done=s_shader_prepare.cached+s_shader_prepare.compiled+s_shader_prepare.failed;
+ hold=1;for(unsigned i=0;i<all;i++)CHECK(give_long(i));         /* each worker has one, and stays in it */
+ for(int i=0;i<2000 && s_shader_prepare.busy!=all;i++)Sleep(5);
+ CHECK(s_shader_prepare.busy==all && !*waiting(0,1));
+ CHECK(!rsx_shader_prepare_ahead(1) && rsx_shader_prepare_ahead(1)==1);CHECK(give(201) && give(202) && give(203) && give(204));CHECK(!give(201));
+ CHECK(!*waiting(0,0) && !strcmp(waiting(1,1),"201 202 203 204 "));
+ rsx_shader_prepare_ahead(0);CHECK(give(205));
+ CHECK(!give(204));CHECK(!give(202));CHECK(!give(202));CHECK(!give_long(0)); /* the title loads two of them now */
+ CHECK(!strcmp(waiting(0,0),"205 204 202 ") && !strcmp(waiting(1,1),"201 203 "));
+ rsx_shader_prepare_ahead(1);CHECK(give(206));rsx_shader_prepare_ahead(0);CHECK(!strcmp(waiting(1,1),"201 203 206 "));
+ CHECK(!give(201));CHECK(!strcmp(waiting(0,1),"205 204 202 201 203 206 ") && !strcmp(waiting(1,1),"203 206 "));
+ rsx_shader_prepare_ahead(1);CHECK(give(207));rsx_shader_prepare_ahead(0);CHECK(!give(207) && !strcmp(waiting(1,1),"203 206 "));
+ rsx_shader_prepare_ahead(1);CHECK(give(208));rsx_shader_prepare_ahead(0);
+ /* Each finished program lets one worker take the next: the first list in its order, then the second one. */
+ static const char wanted[]="205 204 202 201 207 203 206 208 ";CHECK(!strcmp(waiting(0,1),wanted));
+ for(const char* rest=wanted+4;;rest+=4){
+  SetEvent(release_worker);
+  for(int i=0;i<2000 && strlen(waiting(0,1))>strlen(rest);i++)Sleep(1);
+  CHECK(!strcmp(waiting(0,1),rest));if(!*rest)break;
+ }
+ CHECK(!s_shader_prepare.list[0].tail && !s_shader_prepare.list[1].tail);
+ hold=0;for(int i=0;i<4000 && s_shader_prepare.busy;i++){SetEvent(release_worker);Sleep(1);}
+ ResetEvent(release_worker);ResetEvent(entered);drain(done+all+8);
+ for(u32 slot=201;slot<209;slot++){numbered(slot);owner_gets_vertex(vertex_text(slot,&mask),0);}
+ wchar_t directory[1024],little[4];CHECK(rsx_shader_prepare_directory(directory,1024) && !wcscmp(directory,s_shader_disk.directory));
+ CHECK(!rsx_shader_prepare_directory(little,4) && !rsx_shader_prepare_directory(directory,(unsigned)wcslen(s_shader_disk.directory)));
+}
 int main(int argc,char** argv)
 {
  CHECK(argc==3);owner_thread=GetCurrentThreadId();
@@ -253,6 +298,7 @@ int main(int argc,char** argv)
  if(!on){
   CHECK(!rsx_shader_prepare_fragment(code,bytes,0x440u,0,NULL));CHECK(!s_shader_prepare.count);
   CHECK(!rsx_shader_prepare_vertex(vertex_code,vertex_program(3,1,0,0),0));
+  {wchar_t directory[1024];CHECK(!rsx_shader_prepare_directory(directory,1024));}
   owner_gets(renderer_text(),1);CHECK(worker_compiles==0);shader_prepare_finish();
   printf("PASS shader prepare %s\n",argv[2]);return 0;
  }
@@ -289,10 +335,12 @@ int main(int argc,char** argv)
  /* A program that never came through the loader compiles as before. */
  program(7,1,1);owner_gets(renderer_text(),1);
  vertex_programs();
+ ahead_of_time();
  /* Refusals: no bytes, no end instruction. */
  CHECK(!rsx_shader_prepare_fragment(NULL,16,0x440u,0,NULL));CHECK(!rsx_shader_prepare_fragment(code,0,0x440u,0,NULL));
  program(9,1,1);CHECK(!rsx_shader_prepare_fragment(code,32,0x440u,0,NULL));
- for(unsigned i=20;i<60;i++){bytes=program(i,1,1);CHECK(rsx_shader_prepare_fragment(code,bytes,0x440u,0,NULL));}
+ for(unsigned i=20;i<60;i++){bytes=program(i,1,1);rsx_shader_prepare_ahead(i&1);CHECK(rsx_shader_prepare_fragment(code,bytes,0x440u,0,NULL));}
+ rsx_shader_prepare_ahead(0);
  /* Fill the program table while workers finish the last batch. */
  EnterCriticalSection(&s_shader_prepare.lock);
  const unsigned limit=RSX_SHADER_PREPARE_SEEN*3u/4u;
@@ -301,7 +349,7 @@ int main(int argc,char** argv)
  CHECK(s_shader_prepare.seen_count==limit && !shader_prepare_remember(UINT64_MAX));
  --s_shader_prepare.seen_count; /* Leave room for the submission after stop. */
  LeaveCriticalSection(&s_shader_prepare.lock);
- shader_prepare_finish();CHECK(!s_shader_prepare.head);CHECK(!s_fp_text.count);
+ shader_prepare_finish();CHECK(!s_shader_prepare.list[0].head && !s_shader_prepare.list[1].head);CHECK(!s_fp_text.count);
  CHECK(!rsx_shader_prepare_fragment(code,program(80,1,1),0x440u,0,NULL));
  printf("PASS shader prepare on\n");return 0;
 }

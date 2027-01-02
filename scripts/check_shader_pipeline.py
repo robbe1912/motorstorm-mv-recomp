@@ -93,7 +93,14 @@ def main():
    ('job->vertex?"guest_vp2":"guest_fp"','"guest_fp"'),
    ('*16u;\n    if(!job->bytes || !(job->ucode[job->bytes-4u]&1u))','*16u;\n    if(!job->bytes)'),
    ('job->bytes=rsx_vp_program_extent_instrs(job->ucode,max_bytes,slot)*16u;','job->bytes=max_bytes;'),
-   ('    rsx_vp_set_branch_base(slot);\n',''))):
+   ('    rsx_vp_set_branch_base(slot);\n',''),
+   ('const int late=!s_shader_prepare.list[0].head;','const int late=s_shader_prepare.list[1].head!=NULL;'),
+   ('}else if(!s_shader_prepare_ahead)shader_prepare_hurry(id);','}'),
+   ('else if(!s_shader_prepare_ahead)shader_prepare_hurry(id);','else shader_prepare_hurry(id);'),
+   ('if(!job->next)s_shader_prepare.list[1].tail=before;',''),
+   ('if(before)before->next=job->next;else ',''),
+   ('shader_prepare_append(job,s_shader_prepare_ahead);','shader_prepare_append(job,0);'),
+   ('wcslen(s_shader_disk.directory)>=capacity','wcslen(s_shader_disk.directory)>capacity'))):
   assert h.count(needle)==1,needle
   mutant=out/f'mutant-prepare{number}';mutant.mkdir();(mutant/'rsx_shader_prepare_backend.h').write_text(h.replace(needle,broken_text),encoding='utf-8')
   run([prepare(f'broken-prepare{number}',[mutant]),out/f'prepare-cache-mutant{number}','on'],1)
@@ -125,6 +132,24 @@ def main():
   for other in ('rsx_fp_text_store.h','rsx_shader_prepare_backend.h'):
    if other!=name:shutil.copyfile(video/other,mutant/other)
   run([prepare(f'broken-keep{number}',[mutant]),out/f'keep-cache-mutant{number}','keep'],1)
+ # Each program goes to the driver in the background, on the software adapter.
+ def driver(name,first=()):return build(fixtures/'shader_prepare_driver.c',name,['d3dcompiler','bcrypt','d3d12','dxgi','dxguid'],first=first,sources=[video/'rsx_fp_decompiler.c',video/'rsx_vp_decompiler.c'])
+ exe=driver('prepare-driver')
+ for mode in ('first','later'):run([exe,out/'driver-cache',mode])
+ for mode in ('off','no-prepare'):run([exe,out/('driver-cache-'+mode),mode])
+ for number,(file,needle,broken_text) in enumerate((
+   ('rsx_shader_prepare_driver.h','if(!((inputs>>i)&1u))continue;','if(i>=8)continue;'),
+   ('rsx_shader_prepare_driver.h','if(!vertex)inputs=1u;',''),
+   ('rsx_shader_prepare_driver.h','0,16u*count,','0,16u*i,'),
+   ('rsx_shader_prepare_driver.h','device->lpVtbl->AddRef(device);root->lpVtbl->AddRef(root);','device->lpVtbl->AddRef(device);'),
+   ('rsx_shader_prepare_driver.h','(mode && !strcmp(mode,"0")) || s_driver_prepare.device || ','(mode && !strcmp(mode,"0")) || '),
+   ('rsx_shader_prepare_driver.h','if(FAILED(hr) || !pipeline)return 0;','if(!pipeline)return 1;'),
+   ('rsx_shader_prepare_backend.h','if(driver && (blob || bytes)){','if(driver && blob){'),
+   ('rsx_shader_prepare_backend.h','    s_shader_prepare.compiling[slot]=0;++*result;\n    int (*driver)','    ++*result;\n    int (*driver)'))):
+  h=(video/file).read_text(encoding='utf-8');assert h.count(needle)==1,needle
+  mutant=out/f'mutant-driver{number}';mutant.mkdir();(mutant/file).write_text(h.replace(needle,broken_text),encoding='utf-8')
+  exe=driver(f'broken-driver{number}',[mutant]);cache=out/f'driver-cache-mutant{number}'
+  codes=[subprocess.run([str(exe),str(cache),mode],cwd=out,capture_output=True,timeout=120).returncode for mode in ('first','later')];assert any(codes),needle
  # Actual Windows workers, shutdown/leases and exact bounded prefetch identities.
  exe=build(fixtures/'rsx_fxc_pool.c','pool');run([exe])
  exe=build(fixtures/'rsx_prefetch_seen.c','prefetch',sources=[video/'rsx_fp_decompiler.c']);run([exe])

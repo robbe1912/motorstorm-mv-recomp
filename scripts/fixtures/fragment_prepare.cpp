@@ -10,11 +10,15 @@ extern "C" { std::uint8_t* vm_base = memory.data(); }
 
 static const std::uint32_t kProgram = 0x100, kBlob = 0x1000;
 static std::vector<std::uint8_t> loaded;
-static int originals, calls, vertices;
+static int originals, calls, vertices, starts;
+void motorstorm_disc_shaders_start() { ++starts; }   // src/motorstorm/disc_shaders.cpp has its own check
 static std::uint32_t seen_slot;
 struct rsx_shader_prepare_depth { std::uint32_t unit, width, height, resource_width, resource_height; };
 static std::uint32_t seen_offset, seen_bytes, seen_ctrl, seen_cube;
 static rsx_shader_prepare_depth seen_depth;
+static int ahead, plain_calls;
+static bool plain_good = true;
+extern "C" int rsx_shader_prepare_ahead(int on) { const int before = ahead; ahead = on; return before; }
 
 static void put32(std::uint8_t* p, std::uint32_t v) {
     p[0] = std::uint8_t(v >> 24); p[1] = std::uint8_t(v >> 16); p[2] = std::uint8_t(v >> 8); p[3] = std::uint8_t(v);
@@ -30,6 +34,11 @@ void game_original_program_read(ppu_context* context) {
 }
 extern "C" int rsx_shader_prepare_fragment(const void* ucode, std::uint32_t bytes, std::uint32_t ctrl, std::uint32_t cube,
                                            const rsx_shader_prepare_depth* depth) {
+    if (ahead) {   // the version without the shadow map, right after the one with it
+        ++plain_calls; plain_good = plain_good && !depth && bytes == seen_bytes && ctrl == seen_ctrl && cube == seen_cube &&
+            std::uint32_t(static_cast<const std::uint8_t*>(ucode) - memory.data() - kBlob) == seen_offset;
+        return 1;
+    }
     ++calls; seen_depth = depth ? *depth : rsx_shader_prepare_depth{};
     seen_offset = std::uint32_t(static_cast<const std::uint8_t*>(ucode) - memory.data() - kBlob);
     seen_bytes = bytes; seen_ctrl = ctrl; seen_cube = cube;
@@ -62,7 +71,7 @@ static std::vector<std::uint8_t> vertex_blob(std::uint32_t count, std::uint32_t 
     return b;
 }
 static bool load(const std::vector<std::uint8_t>& data) {
-    loaded = data; calls = 0; vertices = 0; originals = 0;
+    loaded = data; calls = vertices = originals = starts = plain_calls = 0;
     ppu_context context{}; context.gpr[3] = kProgram;
     motorstorm_program_read(&context);
     return originals == 1 && context.gpr[3] == 0xDEAD;
@@ -70,25 +79,34 @@ static bool load(const std::vector<std::uint8_t>& data) {
 #define CHECK(x) do { if (!(x)) { std::printf("line %d: %s\n", __LINE__, #x); return 1; } } while (0)
 
 static const std::uint32_t kDiffuse = 0x779FE08A, kSpecular = 0xBDC2AFC4, kMud = 0x0DEF1D51, kNormal3D = 0x9F7BF7D4,
-                           kDiffuse3D = 0x22AC0F24, kOcclusion = 0xC27673C0, kShadow = 0x1F036CE0, kBase = 0x5B3909D5;
+                           kDiffuse3D = 0x22AC0F24, kOcclusion = 0xC27673C0, kShadow = 0x1F036CE0, kBase = 0x5B3909D5,
+                           kMudSampler = 0xCD039FAA, kUnnamed = 0x69072034;
 
 int main(int argc, char** argv) {
     const auto plain = blob(1, {{kBase, 0}, {kDiffuse, 14}, {kSpecular, 15}, {kMud, 2}, {kNormal3D, 1}, {kDiffuse3D, 4},
                                 {kOcclusion, 5}, {kShadow, 13}, {kDiffuse, 100}}, 0x03008440u);
     if (argc > 1 && !std::strcmp(argv[1], "off")) {
-        CHECK(load(plain) && calls == 0);
+        CHECK(load(plain) && calls == 0 && starts == 0);
         CHECK(load(vertex_blob(5, 0)) && vertices == 0);
         std::puts("fragment prepare: passed"); return 0;
     }
-    CHECK(load(plain) && calls == 1);
+    CHECK(load(plain) && calls == 1 && starts == 1);
     CHECK(seen_offset == 0x18 + 24 + 8 * 9 + 0x20 && seen_bytes == 48);
     CHECK(seen_cube == 0x0032C004u);                     // cube 2, 14, 15; volume 1, 4, 5; unit 100 is ignored
     CHECK(seen_ctrl == 0x03008440u);
-    if (argc > 1 && !std::strcmp(argv[1], "depth"))
+    const bool depth = argc > 1 && !std::strcmp(argv[1], "depth");
+    CHECK(plain_calls == depth && plain_good && !ahead);
+    ahead = 1;                                           // the scan of the disc has no hurry, and keeps that
+    { ppu_context context{}; context.gpr[3] = kProgram; motorstorm_program_read(&context); }
+    CHECK(ahead == 1 && plain_calls == (depth ? 3 : 1));
+    ahead = 0;
+    CHECK(load(plain));
+    if (depth)
         CHECK(seen_depth.unit == 13 && seen_depth.width == 1024 && seen_depth.height == 1024 &&
               seen_depth.resource_width == 2048 && seen_depth.resource_height == 2048);
     else
         CHECK(seen_depth.width == 0);
+    CHECK(load(blob(1, {{kMudSampler, 3}, {kUnnamed, 6}}, 0x02000400u)) && calls == 1 && seen_cube == 0x48u && plain_calls == 0);
     CHECK(load(blob(1, {{kBase, 0}}, 0x0200040Eu)) && calls == 1 && seen_ctrl == 0x0200040Eu && seen_cube == 0 && seen_depth.width == 0);
     CHECK(load(blob(1, {}, 0x02000400u)) && calls == 1 && seen_cube == 0);
     CHECK(load(blob(2, {}, 0x02000400u)) && calls == 0 && vertices == 0);   // no such kind
