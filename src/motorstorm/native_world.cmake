@@ -206,7 +206,14 @@ function(motorstorm_configure_world_transforms target)
     set(baseline_sources)
     set(math_sources)
     if(PORT_NATIVE_MENU_BOOT)
-        list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/menu_boot.cpp")
+        list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/menu_boot.cpp"
+            "${MOTORSTORM_NATIVE_SOURCE_DIR}/pc_options_menu.cpp"
+            "${MOTORSTORM_NATIVE_SOURCE_DIR}/options_pages.cpp"
+            "${MOTORSTORM_NATIVE_SOURCE_DIR}/camera_motion.cpp"
+            "${MOTORSTORM_NATIVE_SOURCE_DIR}/wreckreation_page.cpp"
+            "${MOTORSTORM_NATIVE_SOURCE_DIR}/wreckreation_race.cpp"
+            "${MOTORSTORM_NATIVE_SOURCE_DIR}/wreckreation_pictures.cpp"
+            "${MOTORSTORM_NATIVE_SOURCE_DIR}/picture_shape.cpp")
     endif()
     if(PORT_NATIVE_FRAME_TIME)
         list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/camera_follow.cpp")
@@ -255,6 +262,9 @@ function(motorstorm_configure_world_transforms target)
     endif()
     if(PORT_NATIVE_BIND_AUTO)
         list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/bind_auto.cpp")
+    endif()
+    if(PORT_NATIVE_MENU_BOOT)
+        list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/menu_travel.cpp")
     endif()
     if(PORT_NATIVE_WORLD_TRANSFORMS)
         list(APPEND baseline_sources "${adapter}" "${cpu}")

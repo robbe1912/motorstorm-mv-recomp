@@ -133,6 +133,7 @@ def main():
             "d3d12.lib",
             "dxgi.lib",
             "d3dcompiler.lib",
+            "user32.lib",
         ]
         result = command(cmd, label + "-build")
         assert result.returncode == 0, f"Build failed, see {out}/{label}-build.log"
