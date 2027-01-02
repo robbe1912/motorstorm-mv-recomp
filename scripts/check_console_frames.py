@@ -21,7 +21,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import native_game_binding as binding  # noqa: E402
 
 SOURCE = ROOT / "src/motorstorm/console_frames.cpp"
-PACE = ROOT / "src/motorstorm/console_pace.h"
+PACE, MENU = ROOT / "src/motorstorm/console_pace.h", ROOT / "src/motorstorm/pause_settings.h"
 FIXTURES = ROOT / "scripts/fixtures"
 SWITCHES = ("MS_CONSOLE_FRAMES", "MS_CONSOLE_FRAMES_LOG", "MS_FRAME_TIME")
 STATES = (("on", {}), ("on", {"MS_CONSOLE_FRAMES": "1", "MS_FRAME_TIME": "1"}),
@@ -92,6 +92,8 @@ MUTANTS = (  # file, original, replacement, state that must fail
     (SOURCE, " && !console_pace::paused()", "", 0),
     (SOURCE, "    mixed = (mixed ^ mixed >> 15) * 0x2C1B3C6Du;\n    mixed = (mixed ^ mixed >> 12) * 0x297A2D39u;\n    mixed ^= mixed >> 15;\n", "", 0),
     (SOURCE, "((mixed >> 22) + i) & 1023u", "((mixed >> 22) + i) & 127u", 0),
+    # the pause menu
+    (SOURCE, "pause_settings::event ? pause_settings::event : game_original_osd_script_event", "game_original_osd_script_event", 0),
     # the log
     (PACE, "picked[which] += pick;", "picked[which]++;", 4),
     (PACE, "now - start < 10'000'000", "now - start < 5'000'000", 4),
@@ -190,7 +192,7 @@ def check_lines():
 
 def main():
     check_lines()
-    texts = {path: path.read_text(encoding="utf-8") for path in (SOURCE, PACE)}
+    texts = {path: path.read_text(encoding="utf-8") for path in (SOURCE, PACE, MENU)}
     with tempfile.TemporaryDirectory(prefix="console-frames-") as folder:
         folder = Path(folder)
         target = build(folder / "good", texts)

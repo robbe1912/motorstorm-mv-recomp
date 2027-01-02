@@ -44,6 +44,8 @@
 // debug ELF. The game calls all of them on its main thread.
 #include "ppu_recomp.h"
 #include "console_pace.h"
+#include "ghost_effects.h"
+#include "guest_call.h"
 #include <cmath>
 #include <cstdint>
 #include <initializer_list>
@@ -173,7 +175,9 @@ void motorstorm_driving_state(ppu_context* context) {
 void motorstorm_continual_effects(ppu_context* context) {
     const double frames = console_pace::frames();
     const Numbers numbers(wind, frames != 1.0 && console_pace::paused() ? 0.0 : frames, {{0x10063CA8, amount}});
+    const ghost_effects::Quiet quiet(ghost_effects::begin_turn(guest::load(object(context) + 0x2C)));   // its number
     game_original_continual_effects(context);
+    guest::complete_calls(context);
 }
 void motorstorm_audio_update(ppu_context* context) {
     const Numbers numbers(sounds, console_pace::frames(), {{0xE8762C, amount}, {0xE91278, amount}, {0xE9127C, amount}});

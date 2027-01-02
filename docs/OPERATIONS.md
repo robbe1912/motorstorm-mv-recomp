@@ -336,6 +336,27 @@ records it as `gameplay_hold` in `menu-replay.json`. The vehicle rides the throt
 it hits something; the replay has no steering. Frame times from a run with the hold are
 not comparable with runs without it, because the race now drives deep gameplay.
 
+### Held directions and rows without an end in the menus
+
+`--menu-travel 1` (`MS_MENU_TRAVEL=1`, off by default) makes long rows shorter:
+
+- A direction that stays pressed gives its event again after 400 ms, and then
+  every 120 ms, as a key does. The game gives one event per press.
+- A new press of right at the last word of a row goes on at the first one, and
+  left at the first one at the last. A direction that stays pressed stops there.
+
+This covers the rows of words of the main menu and of the pages behind it, and the
+menus of SETUP. The two loudness rows of SETUP are a scale and keep their ends.
+The row of the tickets goes around in the game already. The pause menu of a race
+reads the pad in its own way and stays as it is.
+
+`src/motorstorm/menu_travel.cpp` binds `ClientHandler::getGuiEvent`, the steps of
+the two copies of `HorizontalSlideMenu` and `ToolboxState::HandleEvent`. The turn at
+an end is the search of the game for the next word that can be chosen, once more from
+a place outside the row. The source belongs to the menu boot group, so
+`--no-menu-boot` builds do not have it, and the launcher refuses the option for a program
+without the five bindings. Check: `scripts/check_menu_travel.py`.
+
 ### Native menu boot
 
 Supported debug-US builds enable the identity-checked startup policy by default.
@@ -433,6 +454,231 @@ The latest completed frame was 159 when the owned run stopped explicitly at
 130.828 seconds. The private ticket-art reference was updated from an observed
 capture of this clipping candidate; no freshness/ownership threshold changed.
 This verifies replay beyond the ordering boundary, not bike or race correctness.
+
+### SETTINGS in the main menu
+
+`--pc-options 1` (`MS_PC_OPTIONS=<file>`, off by default) turns SETUP in the main
+menu into SETTINGS, with the options of the PC version next to those of the game:
+
+- PICTURE: the table below. An option with more than two values opens them in a
+  row of their own above the options, starting on the value that is set.
+- AUDIO: EFFECTS, MUSIC and PLAYLIST of the game, and OUTPUT: the sound device,
+  `AUDIO_OUTPUT=<id of Windows>` at the start. The first choice is the default
+  device of Windows, and the sound follows that one. When the chosen device is
+  unplugged, the default one plays until it is back.
+- CONTROLS: LEFT STICK DEADZONE and RIGHT STICK DEADZONE (`PAD_DEADZONE_LEFT`,
+  `PAD_DEADZONE_RIGHT`): the percentage of the way of a stick that counts as its
+  middle, 0 to 100 in steps of 5. Behind them stand the pages of the game:
+  MAPPING, INVERT CAMERA CONTROL and MOTION SENSOR.
+
+The accept button takes the next value or opens the row, and the back button
+closes one row. A change acts on the running game at once. SETTINGS stands in
+front of EXTRAS.
+
+The last word is QUIT GAME. It asks first: the row shows the question, NO and
+YES, and starts on NO. YES closes the window and ends the process on the same path as
+a click on its cross. A direction or an accept button that was down when the question
+opened does nothing until the pad was let go. The launcher refuses `--headless` with
+`--pc-options 1`, because that run has no window.
+
+| Option of PICTURE | Values | Switch at the start |
+|---|---|---|
+| VSYNC | ON, OFF | `RSX_VSYNC` |
+| FPS LIMIT | OFF, 30, 60, 90, 120, 144, 165 | `GCM_FLIP_LIMIT_FPS` |
+| RESOLUTION | 720, 800, 1080, 1440, 2160 | `RSX_RES_SCALE` = 1, 10/9, 1.5, 2, 3 |
+| SHADOWS | NORMAL, HIGH, ULTRA | `RSX_SHADOW_SCALE` = 1, 2, 4 |
+| ANTI-ALIASING | NONE, MSAA, MSAA + FXAA, FXAA | `RSX_POST_AA` = none, 0, fxaa, fxaa-only |
+| DISPLAY MODE | WINDOWED, BORDERLESS, EXCLUSIVE | `RSX_DISPLAY_MODE` = windowed, borderless, exclusive |
+| ASPECT RATIO | 4:3, 16:10, 16:9, 21:9, 32:9 | `RSX_ASPECT`, the same text |
+| HUD | MIDDLE, EDGES | `MS_HUD_PLACE` = middle, edges |
+| MOTION BLUR | ON, OFF | `MS_MOTION_BLUR` |
+| SCREEN SHAKE | ON, OFF | `MS_SCREEN_SHAKE` |
+
+With MOTION BLUR OFF the view hears in each frame that its camera jumped
+(`View::CameraMatrixSet`), so no pixel moved for the shaders, and the objects that move on
+their own stay out (`MotionBlurVelocityRCX::Execute`). The filter still runs, because it also
+makes the picture of the screens beside the track. SCREEN SHAKE OFF
+leaves out `CameraShake::ShakeCam`, the function that turns the camera for hits, crashes
+and the boost. The effects of a crash on the picture itself stay. Both are in
+`src/motorstorm/camera_motion.cpp`; check: `scripts/check_camera_motion.py`.
+
+SETTINGS also stands in the pause menu of a race and of a Time Trial, below the words
+of the game. Its page has the same options. AUDIO has EFFECTS and MUSIC too, and CONTROLS
+has INVERT CAMERA CONTROL. MAPPING, PLAYLIST and MOTION SENSOR need the main menu. Up and
+down choose a row, left and right change its value at once, the accept button changes a
+choice of two, and the back button goes back. START goes on with the race. The module is
+`src/motorstorm/pause_settings.cpp`; check: `scripts/check_pause_settings.py`.
+
+The FPS LIMIT is the one of the races. The menus move by frames, so at 30 they would be
+half as fast as at 60: outside of a race a limit below 60 counts as 60.
+
+The choices are kept in `pc_options.txt` in the userdata folder, one `key=value`
+per line. A switch that the launcher sets wins over the file, so a run with
+`--vsync 0`, `--fps-limit 60` or `--fps-limit 0` does not depend on the choices of the player;
+a change in the menu still acts in that run. The value of the launcher is never
+written to the file, so the next normal start has the choices of the player again.
+
+`src/motorstorm/pc_options_menu.cpp` binds the entry, the exit and the update of
+`MainMenuState` and `MenuState::HandleEvent`, and puts the words of the main menu
+in order. `src/motorstorm/options_pages.cpp` fills the three pages (`setupMenu` of
+`ToolboxMenuState`, `AudioMenuState` and `ControllerOptionsMenuState`) and makes the
+rows above them. Both call the row of the game, `evo::HorizontalSlideMenu`, for
+everything on the screen. `src/pc_options.cpp` holds the options: a new one is one
+line of the table. All of it belongs to the menu boot group, so `--no-menu-boot`
+builds do not have the menu, and the launcher refuses the option for them. Checks: `scripts/check_pc_options.py`,
+`scripts/check_pad_deadzone.py` and `scripts/check_audio_output_follow.py`.
+
+### WRECKREATION: a race of the own choice
+
+`--wreckreation 1` (`MS_WRECKREATION=<file>`, off by default) adds the word
+WRECKREATION to the main menu, behind PLAY. It leads to a race against the AI
+drivers that the player puts together, without a ticket and without a result in
+the save:
+
+| Option | Values |
+|---|---|
+| TRACK | all eight |
+| TIME OF DAY | the 3 to 6 that the track has |
+| LAPS | 1 to 5 |
+| CLASSES | each vehicle class allowed or not, for the rivals and for the player. A class without driving lines on a track cannot be chosen there |
+| RIVALS MIN, RIVALS MAX | 1 to 14; the race draws a number between them, and the vehicles |
+| CATCH UP | ON: the rivals keep near the player, as in the festival. OFF: each drives at its own pace |
+| VEHICLE | each vehicle and each livery of an allowed class |
+
+START RACE begins that race. TIME TRIAL begins a race against the clock on the same track,
+at the same time of day and with the same vehicle: a mode that the game has complete, with
+split times, best times and ghosts. The disc does not have some of its pictures, so
+`wreckreation_pictures.cpp` draws simple ones: the bar behind the chosen ghost, the boxes, the
+tick and the two buttons. The brushes behind the words of its pause menu are those of the
+regular one (`trial_brushes.h`), and its sounds too.
+That pause menu also stays while the game asks whether to quit; here it goes away, as in
+the festival. The times and the menu leave the picture while the right stick moves the camera in
+the pause (`pause_camera.h`), as the HUD of a regular race does.
+A ghost is only there to be seen: no sound, no shadow, no dark patch, no dust, dirt or flames, and
+one that is switched off is not drawn at all. The boost is ready from the start, as in Time Attack.
+
+Left and right choose a word, up and down change its value, and the accept button
+takes the next value or opens the list. A panel shows all choices. The choices are
+kept in `wreckreation.txt` in the userdata folder, one `key=value` per line. A line
+`seed=<number>` makes the draw the same after each start, for tests.
+
+The game still has a mode with this name, but nothing in it leads there: pages for
+options, class, vehicle, and loading, and the way back after a race.
+`src/motorstorm/pc_options_menu.cpp` puts the word into the menu and sends the event
+of that mode, `wreckreation_page.cpp` gives the options page its words, and
+`wreckreation_race.cpp` gives the race setup of the festival (`LoadGameState::SetupGame`)
+a race description and a start grid. `src/wreckreation.cpp` holds the rules between the
+options and the draw. A race never has more than 14 rivals and 12 different bodies, the
+one of the player included: the
+game has places for 16 vehicles, and no race of the disc is heavier. All of it belongs to
+the menu boot group, and the launcher refuses the switch for a build without it. A log line `[wreck] race on track ...` names each race. Checks:
+`scripts/check_wreckreation.py` and `scripts/check_wreckreation_pages.py`.
+
+### Internal resolution and shadow maps
+
+`RSX_RES_SCALE=<n>` draws the picture with n times as many pixels in each
+direction, and `RSX_SHADOW_SCALE=<n>` does the same for the shadow maps. Both
+take a multiple of 0.25 from 0.5 to 4; 1 is the default and changes nothing.
+With 1.5 the game's 1280 x 720 becomes 1920 x 1080, with 2 it becomes
+2560 x 1440. The load on the graphics card grows with the square: 2 means four
+times as many pixels. Values below 1 help a slow graphics card. A ratio of two
+numbers in the same range is for a screen with other lines: `RSX_RES_SCALE=10/9`
+with `RSX_ASPECT=16:10` draws the 1280 x 800 pixels of a Steam Deck.
+
+The game keeps its sizes. Only the picture itself is larger: the display buffer
+and each target with the sides of the display (the scene of MotorStorm, 1440 x
+1280 on its side with two samples a pixel, and its resolve, 720 x 1280). The
+deformation map, the exposure, the blur steps, the particle buffer and the dirt
+maps of the vehicles keep their size. When the game reads a scaled target on
+the CPU, it gets one pixel out of each block. The window shows the display
+buffer fitted to its size, so a larger picture needs a larger window to show all
+of its pixels; in a small window it still smooths edges. In a fitted window (next
+part) the display buffer has the size of the window instead, so the HUD is always
+drawn with the pixels of the screen, at each resolution of the picture.
+
+`GCM_COMPOSITE_RT` and `GCM_GUEST_FB` copy pixels of the game to the display, so
+RESOLUTION stays at 720 with them: PC OPTIONS neither shows nor keeps a choice
+that the run cannot have.
+
+Log line at the start and at each change: `[RESSCALE] picture 3/2: 1280x720
+drawn as 1920x1080; shadow maps 1/1`. Details: [VENDOR.md](VENDOR.md),
+"Render targets with a scale". Check: `scripts/check_rsx_res_scale.py`.
+
+### Display mode and aspect ratio
+
+`RSX_DISPLAY_MODE=windowed|borderless|exclusive` and `RSX_ASPECT=<w>:<h>` (from
+5:4 to 4:1) choose how the game covers the monitor and which shape its picture
+has. Both are unset by default, and the window then works as before. With
+`--pc-options 1` the window is always a fitted one, also at the first start and
+with the choices WINDOWED and 16:9: the picture is drawn in the size that the
+window shows, and it keeps its shape. With `GCM_COMPOSITE_RT` or `GCM_GUEST_FB`
+the window works as before in each case, and the menu takes no other mode and no
+other shape. SETTINGS,
+PICTURE has both, and a change there acts at once.
+
+- `borderless` is a window without a border over the whole monitor. Other
+  windows open over it without a change of the screen.
+- `exclusive` gives the monitor to the game while its window is in front. When
+  you turn to another window (Alt+Tab), Windows takes it back; it returns with
+  the window. If Windows says no, the game stays borderless and asks again the
+  next time. Neither mode changes the resolution or the rate of the monitor.
+- The picture keeps its shape in each window: the rest of the window is black. A
+  window that misses the shape by less than 3 % is filled, because the screens
+  sold as 21:9 have 64:27, 43:18 or 12:5.
+
+The game draws each shape itself, nothing is stretched. On a wider picture the
+camera sees more at both sides, and the HUD and the menus keep their size in the
+middle. The game keeps beside the 16:9 page of a menu or of the HUD what waits
+for its turn (tickets, medals, lists, numbers). A wider picture would show it, so
+an object or a text that lies beside the page as a whole is not drawn. The dark
+bars of the menus reach the edges of the picture. The films of the menus and of the
+start fill the width in their own shape and lose a part above and below
+(`src/motorstorm/film_shape.h`, in the wrapper of `MS_VIDEO_PACE`).
+On a narrower one the game does what it does on a television of 4:3: the
+menus stay 16:9 between black bars, the race fills the picture, and below 1.4
+the HUD has a layout of its own, chosen when the race loads. RESOLUTION counts
+the lines of the picture, so 1440 at 21:9 is 3440 x 1440 on such a screen.
+
+`MS_HUD_PLACE=edges` (HUD in PICTURE) puts the HUD of the race at the edges of
+a wider picture: the boost display at the left one, the time, the lap and the
+position at the right one, each as far from it as on a 16:9 screen. The
+countdown, the messages, the pause menu and the results stay in the middle. The
+default is `middle`: all of it on the 16:9 page. The game names the parts of its
+HUD and sorts them into groups (`OsdSystemEntity::SetMeshFlags`); the switch goes
+by these groups. A 16:9 or a narrower picture has nothing to move. The launcher
+refuses every other value.
+
+Log lines: `[WINDOW] client 3440x1440: picture 2560x1440 at 440,0` and
+`[WINDOW] exclusive fullscreen: on`. `src/motorstorm/picture_shape.cpp` binds
+`GetSysAspectRatio`, four functions of the flat interface layer, the two that
+draw the objects and the texts of the menu scenes and of the HUD
+(`GuiSceneMeshRenderable::Render`, `FontRenderable::pushCommands`), and for the
+place of the HUD `OsdSystemComponent::RenderOSD` and `FontRenderable::Draw3D`,
+`FontRenderable::DrawMultiline3D`; it
+belongs to the menu boot group. Details: [VENDOR.md](VENDOR.md), "The window and the shape
+of the picture". Checks: `scripts/check_picture_shape.py` and
+`scripts/check_rsx_res_scale.py`.
+
+### Smooth edges
+
+The game draws its scene with two samples for each pixel, side by side, and joins
+them itself (MSAA). `RSX_POST_AA` chooses between that and a filter over the finished
+picture (FXAA):
+
+| `RSX_POST_AA` | ANTI-ALIASING | Samples of the scene | Filter |
+|---|---|---|---|
+| `none` | NONE | one | no |
+| `0`, or not set | MSAA | two, as the game has it | no |
+| `fxaa` | MSAA + FXAA | two | yes |
+| `fxaa-only` | FXAA | one | yes |
+
+With one sample the targets of the scene have half the width, so the graphics chip has
+about half of the pixels to draw. The page starts with NONE; without the page the switch
+that is not set keeps the picture of the game. The game draws its HUD after the filter, so
+text and dials stay sharp. The filter costs one short compute pass per frame. Both work at
+each `RSX_RES_SCALE`, and a change in the menu acts at once. Details: [VENDOR.md](VENDOR.md),
+"Smooth edges in the finished picture". Checks: `scripts/check_rsx_post_aa.py` and
+`scripts/check_rsx_res_scale.py`.
 
 ### Start without the launcher
 

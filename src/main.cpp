@@ -30,6 +30,8 @@
 
 /* The lifter's generated header, which declares ppu_context and the function
  * table. It comes first: everything below is written against that struct. */
+#include "pc_options.h"
+#include "wreckreation.h"
 #include "ppu_recomp.h"
 
 /* The Win32 names -- Sleep, GetTickCount64, CreateThread, InterlockedIncrement,
@@ -372,8 +374,9 @@ static DWORD WINAPI frame_clock(LPVOID)
     fprintf(stderr, "[rsx] %s backend init %s\n", RSX_BACKEND_NAME,
             rsx_ok ? "OK -- window open" : "FAILED");
 
-    /* GCM_FLIP_LIMIT_FPS, read once: 0 keeps the loop as it is. */
-    const unsigned flip_limit_fps = cellGcm_flip_limit_fps();
+    /* GCM_FLIP_LIMIT_FPS: 0 keeps the loop as it is. The menu SETTINGS can
+     * change the limit, so each pass reads it again (one load). */
+    unsigned flip_limit_fps = cellGcm_flip_limit_fps();
     const int window_opened = rsx_ok;   /* a run that never had a window does not end by itself */
 
 #ifdef _WIN32
@@ -410,6 +413,7 @@ static DWORD WINAPI frame_clock(LPVOID)
          * high-resolution timer). GCM_FLIP_LIMIT_FPS ends a slice earlier,
          * at the end of the period, and the take follows there. Each slice
          * ticks the beats and drains. */
+        flip_limit_fps = cellGcm_flip_limit_fps();
         const unsigned slice = flip_limit_slice_100ns(flip_limit_fps, hrtimer ? 10000u : 20000u);
         int woke = 0;
         if (cellGcm_fifo_ready()) {
@@ -459,6 +463,7 @@ static DWORD WINAPI frame_clock(LPVOID)
      * 17 ms whole-ms beats ~= 58.8 Hz (the smoke titles do not pace on it). */
     ULONGLONG next_tick = GetTickCount64();
     for (;;) {
+        flip_limit_fps = cellGcm_flip_limit_fps();
         Sleep((flip_limit_slice_100ns(flip_limit_fps, 20000) + 9999) / 10000);   /* 2 ms; GCM_FLIP_LIMIT_FPS ends it at the end of the period */
         ULONGLONG now = GetTickCount64();
         while ((long long)(now - next_tick) >= 0) {
@@ -562,6 +567,8 @@ int main(int argc, char** argv)
     /* First: no modal dialog from the debug CRT or from WER. A dialog stops
      * the thread until a person clicks it, and an owned run has nobody there. */
     motorstorm::no_dialogs();
+    pc_options::load();   /* before anything reads the switches that the player can choose */
+    wreckreation::load();
     if (argc < 2) {
         printf("usage: %s <PPU ELF>\n", argv[0]);
         return 2;
