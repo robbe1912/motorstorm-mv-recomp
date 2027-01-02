@@ -44,6 +44,7 @@ static struct {
     const rsx_state* current_rsx_state; int vp_ready; struct { u32 raw; } cur_texs[16];
 } s_d3d;
 static size_t s_vs_disk_source_bytes;
+static u64 s_vp_ucode_epoch;
 static unsigned extent_calls, compiles;
 /* Program extent: through the first instruction whose first byte is 0xEE. */
 static u32 ref_extent(const u8* uc, u32 max)
@@ -150,8 +151,8 @@ int main(void)
 MUTANTS = [
     # Epoch set by a state's first write only: a later rewrite keeps it.
     ('epoch-first-write-only', 'rsx_commands.c',
-     '{ static u64 s_vp_ucode_epoch; state->vp_ucode_epoch = ++s_vp_ucode_epoch; }',
-     '{ static u64 s_vp_ucode_epoch; if (!state->vp_ucode_epoch) state->vp_ucode_epoch = ++s_vp_ucode_epoch; }',
+     'state->vp_ucode_epoch = ++s_vp_ucode_epoch;',
+     'if (!state->vp_ucode_epoch) state->vp_ucode_epoch = ++s_vp_ucode_epoch;',
      'stale program'),
     ('memo-ignores-start', 'rsx_d3d12_backend.c',
      'memo[memo_i].vstart == vstart && ', '', 'stale program'),

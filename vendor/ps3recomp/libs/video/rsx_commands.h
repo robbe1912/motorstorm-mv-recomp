@@ -171,6 +171,7 @@ extern "C" {
  * at instruction 0 for every draw. */
 #define NV4097_SET_TRANSFORM_PROGRAM_START      0x00001EA0
 #define NV4097_SET_TRANSFORM_PROGRAM            0x00000B80
+#define NV4097_SET_TRANSFORM_PROGRAM_DWORDS     32
 #define NV4097_SET_TRANSFORM_CONSTANT_LOAD      0x00001EFC
 /* Vertex constants are written as up to 32 dwords (8 vec4s) per command,
  * 0x1F00..0x1F7C. Slot = transform_constant_load + (reg/4); lane = reg%4.
@@ -399,9 +400,8 @@ typedef struct rsx_state {
     u32 vertex_constants_hi;
     int vertex_constants_dirty;
     /* Write counter of the bank and the counter value of the last write of
-     * each slot. The D3D12 backend learns which slots changed since a
-     * counter value (the copy of the bank of the draw merge). The counters
-     * change no other state. Port of 535 group F. */
+     * each slot. A reader learns which slots changed since a counter value
+     * (the constant slot reuse of the D3D12 backend). */
     u32 vertex_constants_seq;
     u32 vertex_constants_slot_seq[RSX_MAX_VERTEX_CONSTANTS];
 
@@ -439,6 +439,14 @@ void rsx_state_init(rsx_state* state);
  * data:   32-bit value to write
  * Returns 0 on success, -1 if method is unrecognized. */
 int rsx_process_method(rsx_state* state, u32 method, u32 data);
+
+/* The words of one inline array packet of the FIFO with increasing methods,
+ * all inside NV4097_SET_TRANSFORM_CONSTANT, in one loop. Returns 1 when it
+ * applied the packet and the state equals the state after rsx_process_method
+ * per word. Returns 0 when a debug switch of rsx_process_method is on, or
+ * when a word does not land in a slot: the caller runs the per-word path. */
+int rsx_transform_constant_packet(rsx_state* state, u32 method, const u32* words, u32 count);
+int rsx_transform_program_packet(rsx_state* state, u32 method, const u32* words, u32 count);
 
 /* Process a command buffer segment.
  * buf:  aligned host-order u32 words. The caller decodes guest byte order.

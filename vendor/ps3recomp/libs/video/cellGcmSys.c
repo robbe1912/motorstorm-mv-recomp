@@ -16,6 +16,7 @@
 #include "../../runtime/ppu/ppu_memory.h"   /* vm_write32 (translate + byte-swap, OOB-safe) */
 #include "../../runtime/memory/vm.h"    /* VM_HLE_INJECT_BASE */
 #include "rsx_commands.h"                    /* rsx_state, rsx_process_command_buffer */
+#include "rsx_fifo_block.h"
 #include "../../include/ps3emu/guest_call.h" /* g_ps3_guest_caller for direct handler dispatch */
 #include "rsx_fps_stats.h"                   /* FPS_STATS=1 flip-rate counter */
 #include "rsx_env_once.h"                   /* read-once debug switches on hot paths */
@@ -401,6 +402,9 @@ uint32_t ppu_hle_inject_base = 0x20000000u;
 
 static u16 s_io_address_table[65536];
 static u16 s_ea_address_table[65536];
+/* Raised by each change of the two tables. */
+static _Atomic u32 s_io_map_generation;
+static _Atomic u32 s_display_generation;   /* cellGcmSetDisplayBuffer calls */
 
 #define GCM_OFFSET_TABLE_PAGES   4096u                 /* 4 GiB / 1 MiB       */
 #define GCM_OFFSET_TABLE_IO_ADDR (VM_HLE_INJECT_BASE + 0x3000u)           /* ea >> 20  -> io>>20 */
@@ -597,6 +601,7 @@ static void populate_offset_table(u32 ea, u32 io, u32 size)
         s_io_address_table[ea_page + i] = (u16)(io_page + i);
         s_ea_address_table[io_page + i] = (u16)(ea_page + i);
     }
+    atomic_fetch_add_explicit(&s_io_map_generation, 1u, memory_order_release);
 }
 
 /* Clear offset table entries for an IO mapping */
@@ -610,6 +615,7 @@ static void clear_offset_table(u32 ea, u32 io, u32 size)
         s_io_address_table[ea_page + i] = 0xFFFF;
         s_ea_address_table[io_page + i] = 0xFFFF;
     }
+    atomic_fetch_add_explicit(&s_io_map_generation, 1u, memory_order_release);
 }
 
 /* Find an IO mapping by EA */
@@ -1173,6 +1179,85 @@ static u32 gcm_io2ea(u32 io)
     u16 ea_page = s_ea_address_table[page];
     if (ea_page == 0xFFFF) return 0;
     return ((u32)ea_page << 20) | (io & 0xFFFFFu);
+}
+
+/* FIFO block decode (issue 333). The drain reads the words of one packet of
+ * subchannel 0 in parts of one IO page, then rsx_process_block gives each
+ * word with a method to rsx_process_method. RSX_FIFO_BLOCK=0 keeps the path
+ * of one address and one read for each word, and one call for each word. */
+/* Counter line [fifocnt] (issue 333), one per flip, for the A/B of the Deck.
+ * words: the words that reach a method of the drain. passed: the words with
+ * a method (the slot of the method is not K_NONE). unknown: the words without
+ * one. calls: the calls of rsx_process_method. The per-word path calls
+ * rsx_process_method for every word; the block path does not call it for an
+ * unknown word. Only the thread of the drain touches the counters. */
+static unsigned long long s_fc_words, s_fc_passed, s_fc_unknown, s_fc_calls;
+
+/* A direct flip (gcm_flip_request with !in_fifo, for example the import
+ * cellGcmSetFlip) writes no flip word, so the drain does not reach the 0xFEAD
+ * case. The thread of the flip only sets this flag (release). The thread of
+ * the drain prints the line and resets the counters when it takes the flag
+ * (gcm_fc_direct_line, acq_rel): the flag is all the two threads share, and
+ * the counters of a line are whole. */
+static _Atomic int s_fc_direct_flip = 0;
+
+/* The per-word path counts one word before its call. */
+static void gcm_fc_word(u32 method)
+{
+    static u32 none = 0;
+    ++s_fc_words;
+    ++s_fc_calls;
+    if (!none) none = rsx_method_none_kind();
+    if (rsx_method_kinds()[method >> 2] == none) ++s_fc_unknown;
+    else ++s_fc_passed;
+}
+
+/* A packet of vertex constants or of a vertex program, applied in one step:
+ * its words have a method, and no call ran for one of them. */
+static void gcm_fc_packet(u32 count)
+{
+    s_fc_words += count;
+    s_fc_passed += count;
+}
+
+static void gcm_fc_line(void)
+{
+    /* A line and a flush per flip took 0.1 ms of the drain thread. */
+    static int on = -1;
+    if (on < 0) { const char* e = getenv("GCM_FIFO_COUNT"); on = e && e[0] == '1'; }
+    if (!on) { s_fc_words = s_fc_passed = s_fc_unknown = s_fc_calls = 0; return; }
+    fprintf(stderr, "[fifocnt] words=%llu passed=%llu unknown=%llu calls=%llu\n",
+            s_fc_words, s_fc_passed, s_fc_unknown, s_fc_calls);
+    fflush(stderr);
+    s_fc_words = s_fc_passed = s_fc_unknown = s_fc_calls = 0;
+}
+
+/* The line of a flip that set the flag, once. The thread of the drain calls
+ * this at the start and at the end of a drain pass. */
+static void gcm_fc_direct_line(void)
+{
+    if (atomic_exchange_explicit(&s_fc_direct_flip, 0, memory_order_acq_rel)) gcm_fc_line();
+}
+
+/* 1 when the words lie in one 4 KiB guest page. The pages of the EA window
+ * translate one by one, so one pointer is good for one page only. */
+static int gcm_one_ea_page(u32 ea, u32 count)
+{
+    return (ea >> 12) == ((ea + count * 4u - 1u) >> 12);
+}
+
+/* One packet of the FIFO whose words lie in one guest page (the caller holds
+ * base_ea): one read, then rsx_process_block. step is 4 for a packet with
+ * increasing methods (type 0) and 0 for a packet with one method (type 2).
+ * A packet across two pages keeps the path of one address for each word in
+ * the caller. */
+static void gcm_fifo_block(rsx_state* state, u32 ea, u32 count, u32 method, u32 step)
+{
+    u32 none = 0;
+    s_fc_calls += rsx_process_block(state, method, step, vm_read_pointer(ea, count * 4u), count, &none);
+    s_fc_words += count;
+    s_fc_unknown += none;
+    s_fc_passed += count - none;
 }
 
 /* RSX get pointer (IO offset) + one-deep CALL return slot. The FIFO-wrap
@@ -1965,6 +2050,40 @@ void cellGcm_set_drain_boundary(CellGcmFifoBoundaryHandler handler, void *opaque
     atomic_store_explicit(&s_gcm_drain_boundary, handler, memory_order_release);
 }
 
+/* RSX_FIFO_RUN: the register file empties when the IO map or the table of the
+ * display buffers changed, or a flip was requested. A surface packet means
+ * another target once its offset is a display buffer. The drain asks before each page, so a direct request of
+ * another thread in the middle of a pass counts at the next page. The file
+ * holds no address and no texture, so the exact word does not matter. */
+static void gcm_run_news(void)
+{
+    static u32 map_seen, flip_seen, display_seen;
+    const u32 map_now = atomic_load_explicit(&s_io_map_generation, memory_order_acquire);
+    const u32 flip_now = s_flip_request_count;
+    const u32 display_now = atomic_load_explicit(&s_display_generation, memory_order_acquire);
+    if (map_seen != map_now) { map_seen = map_now; rsx_fifo_run_reset(0); }
+    if (display_seen != display_now) { display_seen = display_now; rsx_fifo_run_reset(0); }
+    if (flip_seen != flip_now) { flip_seen = flip_now; rsx_fifo_run_reset(1); }
+}
+
+/* The words of one inline packet, contiguous from ea. One range check and one
+ * copy when they lie in one 4 KiB guest page; vm_read32 per word otherwise,
+ * because the pages of the EA window translate one by one. */
+static void gcm_read_packet_words(u32* words, u32 ea, u32 count)
+{
+    if (count && gcm_one_ea_page(ea, count)) {
+        const uint8_t* from = vm_read_pointer(ea, count * 4u);
+        for (u32 i = 0; i < count; i++) {
+            u32 raw;
+            memcpy(&raw, from + i * 4u, 4);
+            words[i] = ps3_bswap32(raw);
+        }
+        return;
+    }
+    for (u32 i = 0; i < count; i++)
+        words[i] = vm_read32(ea + i * 4u);
+}
+
 static void gcm_rsx_process_fifo_unlocked(void)
 {
     { static unsigned _n = 0; static unsigned long long _t0 = 0;
@@ -2085,6 +2204,7 @@ static void gcm_rsx_process_fifo_unlocked(void)
     static int s_live_draw = 0, s_draw_eng = 0, s_feed_dbg = 0, s_any_dbg = 0;
     static const char* s_subch_gate = NULL;
     static u32 s_val_watch = 0;
+    static int s_fifo_block = 1;
     if (s_fifo_flags < 0) {
         const char* e;
         e = rsx_env_once("TCONST_FIFO");    s_tconst_fifo = e ? atoi(e) : 0;
@@ -2098,6 +2218,10 @@ static void gcm_rsx_process_fifo_unlocked(void)
         s_feed_dbg   = rsx_env_once("RSX_LIVE_FEED_DBG") ? 1 : 0;
         s_any_dbg    = s_subch7_dbg | s_obj_dbg | (s_subch_gate != NULL) |
                        (s_val_watch != 0) | s_live_draw | s_draw_eng | s_feed_dbg;
+        s_fifo_block = rsx_decoder_switch("RSX_FIFO_BLOCK", 1, 1);
+        /* Read before the conditions: a wrong value must not pass unseen. */
+        if (rsx_fifo_run_on() && (s_any_dbg || s_tconst_fifo || !s_fifo_block))
+            fprintf(stderr, "[fiforun] off: %s\n", s_fifo_block ? "a debug switch of the drain is set" : "RSX_FIFO_BLOCK=0");
         s_fifo_flags = 1;
     }
 
@@ -2106,6 +2230,10 @@ static void gcm_rsx_process_fifo_unlocked(void)
      * short of `put` every tick is the signature of a FIFO that can never
      * catch up, and the reason is the whole diagnosis. */
     const char* why = "caught-up";
+    gcm_fc_direct_line();   /* issue 333: the line of a flip before this pass */
+    /* RSX_FIFO_RUN: the packets of one 4 KiB page in one call, until a word
+     * that needs the code below. Not with a debug switch, which reads each word. */
+    const int run_on = !s_any_dbg && !s_tconst_fifo && s_fifo_block && rsx_fifo_run_on();
     while (s_fifo_getoff != put && budget-- > 0) {
         u32 ea = gcm_io2ea(s_fifo_getoff);
         if (!ea) {
@@ -2121,6 +2249,15 @@ static void gcm_rsx_process_fifo_unlocked(void)
             }
             why = "no-io-mapping";
             break;
+        }
+        if (run_on) {
+            gcm_run_news();
+            const u32 start = s_fifo_getoff, end = (start | 0xFFFu) + 1u;
+            budget++;
+            s_fifo_getoff = rsx_fifo_run(&s_state, vm_read_pointer(ea, end - start), start, end, put,
+                                         &budget, &s_fifo_getoff);
+            if (s_fifo_getoff != start) continue;
+            budget--;
         }
         u32 w = vm_read32(ea);
         s_tr_off[s_tr_i % GCM_TRACE_N] = s_fifo_getoff;
@@ -2151,6 +2288,7 @@ static void gcm_rsx_process_fifo_unlocked(void)
             if ((w & 0xFFFFFF00u) == GCM_FLIP_MARKER) {
                 /* Queued by _cellGcmSetFlipCommand, which already did the
                  * guest-visible half of the request. */
+                gcm_fc_line();   /* issue 333: one counter line per flip */
                 s_current_display_buffer_id = w & 7u;
                 if (flip_lat_on()) flip_lat_edge(&s_fl_marker, get_timestamp_ns());
                 gcm_flip_drained();
@@ -2226,6 +2364,7 @@ static void gcm_rsx_process_fifo_unlocked(void)
             u32 count  = (w >> 18) & 0x7FF;
             u32 method = w & 0x1FFCu;
             u32 subch  = (w >> 13) & 7;
+            if (run_on && subch < 2u) rsx_fifo_run_forget(method, type == 0 ? count : 1u);
             /* TCONST_FIFO=1: how the title actually streams vertex constants.
              * NV4097_SET_TRANSFORM_CONSTANT is a 32-register window; if a block
              * arrives NON-INCREMENTING then every dword carries the same method
@@ -2299,15 +2438,54 @@ static void gcm_rsx_process_fifo_unlocked(void)
                         u32 end_m = method + (count - 1u) * 4u;
                         if (!((method <= 0x50u && end_m >= 0x50u) ||
                               (method <= 0x1800u && end_m >= 0x1800u))) {
+                            /* Transform constant packet (issue 333): the words
+                             * of the packet in one buffer, then one update of
+                             * the state. */
+                            if (method >= NV4097_SET_TRANSFORM_CONSTANT && count <= NV4097_SET_TRANSFORM_CONSTANT_DWORDS) {
+                                u32 words[NV4097_SET_TRANSFORM_CONSTANT_DWORDS];
+                                gcm_read_packet_words(words, base_ea, count);
+                                if (rsx_transform_constant_packet(&s_state, method, words, count)) {
+                                    gcm_fc_packet(count);
+                                    s_fifo_getoff += 4u + count * 4u;
+                                    continue;
+                                }
+                            }
+                            /* Vertex program packet: the same for the microcode words.
+                             * RSX_FIFO_BLOCK=0 keeps one call for each word. */
+                            if (s_fifo_block && method >= NV4097_SET_TRANSFORM_PROGRAM &&
+                                method < NV4097_SET_TRANSFORM_PROGRAM + NV4097_SET_TRANSFORM_PROGRAM_DWORDS * 4u &&
+                                count <= NV4097_SET_TRANSFORM_PROGRAM_DWORDS) {
+                                u32 words[NV4097_SET_TRANSFORM_PROGRAM_DWORDS];
+                                gcm_read_packet_words(words, base_ea, count);
+                                if (rsx_transform_program_packet(&s_state, method, words, count)) {
+                                    gcm_fc_packet(count);
+                                    s_fifo_getoff += 4u + count * 4u;
+                                    continue;
+                                }
+                            }
+                            if (s_fifo_block && gcm_one_ea_page(base_ea, count)) {
+                                gcm_fifo_block(&s_state, base_ea, count, method, 4u);
+                                s_fifo_getoff += 4u + count * 4u;
+                                continue;
+                            }
                             u32 m = method;
-                            for (u32 i = 0; i < count; i++, m += 4u)
+                            for (u32 i = 0; i < count; i++, m += 4u) {
+                                gcm_fc_word(m);
                                 rsx_process_method(&s_state, m, vm_read32(base_ea + i * 4u));
+                            }
                             s_fifo_getoff += 4u + count * 4u;
                             continue;
                         }
                     } else if (method != 0x50u && method != 0x1800u) {
-                        for (u32 i = 0; i < count; i++)
+                        if (s_fifo_block && gcm_one_ea_page(base_ea, count)) {
+                            gcm_fifo_block(&s_state, base_ea, count, method, 0u);
+                            s_fifo_getoff += 4u + count * 4u;
+                            continue;
+                        }
+                        for (u32 i = 0; i < count; i++) {
+                            gcm_fc_word(method);
                             rsx_process_method(&s_state, method, vm_read32(base_ea + i * 4u));
+                        }
                         s_fifo_getoff += 4u + count * 4u;
                         continue;
                     }
@@ -2390,6 +2568,7 @@ static void gcm_rsx_process_fifo_unlocked(void)
                      * a copy has fired, so 3D traffic is unaffected. */
                     if (subch == 1 && gcm_nv0039_method(m, dval))
                         continue;
+                    gcm_fc_word(m);
                     rsx_process_method(&s_state, m, dval);
                     /* NV406E_SET_REFERENCE: queue the fence value for PACED
                      * publication (gcm_ref_publish below) instead of letting a
@@ -2425,6 +2604,8 @@ static void gcm_rsx_process_fifo_unlocked(void)
      * producer patch, and an explicit driver reset can select another FIFO. */
     if (budget <= 0 && s_fifo_getoff != put)
         why = "word-budget";
+
+    gcm_fc_direct_line();   /* issue 333: the line of a flip that set the flag during this pass */
 
     /* Publish progress: get chases put; ref advances at most ONE queued fence
      * per tick (gcm_ref_push/gcm_ref_publish_one above) so every SET_REFERENCE
@@ -2551,6 +2732,7 @@ s32 cellGcmSetDisplayBuffer(u32 bufferId, u32 offset, u32 pitch,
     s_display_buffers[bufferId].width  = width;
     s_display_buffers[bufferId].height = height;
     s_display_buffer_set[bufferId] = 1;
+    atomic_fetch_add_explicit(&s_display_generation, 1u, memory_order_release);
 
     /* Tell the live engine too, or it has no registered scanout to present and
      * falls back to whatever surface happens to be current. Display buffers are
@@ -2657,6 +2839,8 @@ static s32 gcm_flip_request(u32 bufferId, int in_fifo)
         s_flip_drained_gen = s_flip_wait_gen;
         s_flip_pending = 1;   /* ticker: present BEFORE the next drain */
         s_flip_request_count++;
+        /* issue 333: the drain prints the counter line when it takes the flag */
+        atomic_store_explicit(&s_fc_direct_flip, 1, memory_order_release);
     }
     s_flip_requested_gen = s_flip_wait_gen;   /* GCM_FLIP_LIMIT_FPS: the beat leaves this flip to the take */
     ReleaseSRWLockExclusive(&s_flip_lock);

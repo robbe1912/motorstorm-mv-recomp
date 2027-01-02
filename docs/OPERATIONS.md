@@ -2145,6 +2145,35 @@ The first four batches print `[VPRAWFETCH]` counts: raw strip draws,
 refused draws, raw bytes, index bytes, draws with 32-bit indices. See
 [Raw vertex fetch region for indexed strips (stage D0)](VENDOR.md#raw-vertex-fetch-region-for-indexed-strips-stage-d0).
 
+`RSX_DECODE_TABLE=0` turns off the method table of the RSX decoder (default on).
+`rsx_process_method` reads one kind per method slot: a method of the hot list jumps to
+its handler, a method without a handler returns at once, and every other method goes
+through the ladder of method tests as before. The two paths give the same state.
+`RSX_FIFO_BLOCK=0` turns off the block decode (default on): the drain reads the words of
+one packet inside a 4 KiB guest page with one read and skips the words without a handler.
+`scripts/run.py --fifo-count` sets `GCM_FIFO_COUNT=1`, and the drain prints one line per flip:
+`[fifocnt] words=<n> passed=<n> unknown=<n> calls=<n>`. The first three are the same with
+and without the block decode. With `RSX_FIFO_BLOCK=0` the words of a vertex program packet
+go to `rsx_process_method` one by one; a packet of constants makes no call in both forms.
+
+`RSX_FIFO_RUN=1` (default off) passes the packets of one 4 KiB guest page in one call,
+with one address translation. A register file holds the last word of each register whose
+handler only stores it, and a packet that writes the same words again is dropped. Draws,
+begin/end, clears, semaphores, reports, fragment textures, the cursor of the vertex program
+and inline vertex data are never dropped. The file empties at a flip, at a change of the
+IO map and at a registration of a display buffer. `GCM_FIFO_COUNT`, `GCM_FIFO_SNAP` and the switches that print
+each word turn the run off; a `[fiforun] off` line names the switch.
+`RSX_FIFO_RUN=2` runs each packet that 1 drops and compares the state:
+`[fiforun] flips=<n> packets=<n> dropped=<n> wrong=<n>`, every 600 flips.
+
+The three switches take the values above and no other: the game ends with a message for any
+other text. Each prints one `[rsxdec] <name>=<value>` line at its first read. See
+[RSX command decoder](VENDOR.md#rsx-command-decoder-table-blocks-and-pages). Checks:
+[check_rsx_decode_table.py](../scripts/check_rsx_decode_table.py),
+[check_rsx_const_packets.py](../scripts/check_rsx_const_packets.py),
+[check_rsx_program_packets.py](../scripts/check_rsx_program_packets.py) and
+[check_rsx_fifo_run.py](../scripts/check_rsx_fifo_run.py).
+
 The draw merge of 535 group F is on by default. A draw whose state is equal
 to that of the previous record (11 rules in order: record kind, triangle
 multiples, layout, contiguous range, program, raster, targets, resources,
