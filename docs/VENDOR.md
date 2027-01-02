@@ -7330,3 +7330,23 @@ its record of the block, so it needs no new one.
 
 The check is `check_memory_addresses.py`: 300 races with the production allocator; 9
 broken versions fail.
+
+## Programs that the renderer knows are not read again (`rsx_d3d12_backend.c`)
+
+Game source commit: this branch. MotorStorm uploads its shader programs again for most
+draws. The renderer then read bytes that it knew:
+
+- `native_depth_units` walked through the fragment program of each draw for its texture
+  units. The snapshot of the program now keeps them (`rsx_d3d12_native_depth.inc`).
+- `vp_fp_snap_take` hashed a program again when only its inline constants had changed. It
+  now compares the instruction words with a known snapshot (`rsx_fp_same_structure` in
+  `rsx_fp_decompiler.c`, from `perf/direct-vehicle-batches`) and keeps hash and units.
+- The game also puts a known program at an address that has no snapshot (any more).
+  `vp_fp_snap_kin` finds the four newest snapshots that start with the same instruction
+  and compares the instruction words in the same way.
+- `vp_get_vs` walked through and hashed each uploaded vertex program.
+  `vp_program_identity` keeps the bytes of 64 recent ones (from #579).
+- `d3d12_draw_arrays` printed a line for each 1000th call. Only the first 20 are left.
+
+The checks are `check_rsx_fp_snap_cache.py` (14 broken versions fail) and
+`check_rsx_vp_get_memo.py` (5 fail).

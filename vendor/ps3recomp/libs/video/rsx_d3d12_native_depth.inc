@@ -230,8 +230,9 @@ static u32 native_depth_units(const D3D12DrawRecord* dr)
     if (!vm_base || !dr->fp_addr) return 0;
     u32 off = cellGcmResolveLocated((dr->fp_addr & 3u) == 1, dr->fp_addr & ~3u);
     if (off == 0xFFFFFFFFu) return 0;
-    const u8* uc = vp_fp_snap_bytes(dr->fp_snap, off);
-    return rsx_fp_texture_units(uc ? uc : vm_base + off, VP_FP_UCODE_MAX);
+    /* The snapshot keeps the units: no walk through the program for each draw. */
+    const VPFP_snap* snap = vp_fp_snap_entry(dr->fp_snap, off);
+    return snap ? snap->units : rsx_fp_texture_units(vm_base + off, VP_FP_UCODE_MAX);
 }
 
 /* written[slot]: an earlier record of this batch renders that attachment, so

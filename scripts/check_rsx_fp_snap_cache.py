@@ -5,10 +5,12 @@ the PSO-identity selection from rsx_d3d12_backend.c with the production
 rsx_fp_decompiler.c and rsx_fp_snapshot.h, against authored bytecode only.
 Checks that a verified snapshot's stored hash and size equal a fresh hash and
 extent of its own bytes, that bytes past every slot's program stay zero across
-ring reuse, that malformed or racing programs leave the ring untouched, that
+ring reuse, that malformed or racing programs leave the ring untouched, that a program of
+which only constants changed keeps hash and texture units without a walk,
+that
 the one-walk sized hash agrees with the two separate walks, and that an
-unverified snapshot falls back to hashing live memory. Eight compiled mutants
-and nine consumer-bound controls must fail.
+unverified snapshot falls back to hashing live memory. Fourteen compiled mutants
+and ten consumer-bound controls must fail.
 Windows also compiles the authored HLSL with FXC ps_5_0/O3.
 No GPU execution, game input or performance claim."""
 import datetime
@@ -40,6 +42,12 @@ static u64 counted_hash(const u8*p,u32 n,u64 seed){hash_calls++;return rsx_fp_st
 #define rsx_fp_structural_hash counted_hash
 #include "rsx_fp_snapshot.h"
 #undef rsx_fp_structural_hash
+/* Walks that the ring takes for a new structure. */
+static unsigned sized_calls,units_calls;
+static u64 counted_sized(const u8*p,u32 n,u64 seed,u32*size){sized_calls++;return rsx_fp_structural_hash_sized(p,n,seed,size);}
+static u32 counted_units(const u8*p,u32 n){units_calls++;return rsx_fp_texture_units(p,n);}
+#define rsx_fp_structural_hash_sized counted_sized
+#define rsx_fp_texture_units counted_units
 /* The backend constants that the ring text (rsx_fp_const_cache.h) needs. */
 #define VP_FPCB_STRIDE 2304
 #define VP_FPCB_MAX_CONSTS ((VP_FPCB_STRIDE / 16) - 1)
@@ -47,6 +55,8 @@ static u64 counted_hash(const u8*p,u32 n,u64 seed){hash_calls++;return rsx_fp_st
 uint8_t* vm_base;
 u32 cellGcmResolveLocated(int local, u32 offset){(void)local;return offset;}
 @RING@
+#undef rsx_fp_structural_hash_sized
+#undef rsx_fp_texture_units
 static int s_perf_pso_hashbytes;
 static int s_pso_resolved;
 /* The production PSO-identity selection, extracted verbatim. */
@@ -80,6 +90,7 @@ static void identity_holds(u32 idx,u32 off){
     CHECK(s->hash==rsx_fp_structural_hash(s->bytes,VP_FP_UCODE_MAX,0));
     CHECK(s->size==rsx_fp_program_size(s->bytes,VP_FP_UCODE_MAX));
     CHECK(!memcmp(s->bytes,vm_base+off,s->size));
+    CHECK(s->units==rsx_fp_texture_units(s->bytes,VP_FP_UCODE_MAX));
 }
 void check_fp_program_bound(u32 bound);
 int main(void){
@@ -170,6 +181,40 @@ int main(void){
         u32 idx=vp_fp_snap_take(o);CHECK(idx);identity_holds(idx,o);
     }
     tail_zero_everywhere();
+    /* Texture units follow the instruction words. At one address: other
+     * constants keep them without a walk, other instructions of the same
+     * length take a walk. */
+    {
+        unsigned seed=1,sampled=0;
+        for(unsigned round=0;round<400;round++){
+            u32 o=0x120000u;u32 n=program(vm_base+o,8,2,round);
+            for(unsigned i=0,at=o;i<8;i++){
+                seed=seed*1103515245u+12345u;
+                word(vm_base+at,(seed>>8&0x03FEFE00u)|(seed>>28&1u?0x17000000u:0)|(i==7));
+                at+=i%2==0?32:16;
+            }
+            sized_calls=units_calls=0;
+            u32 x=vp_fp_snap_take(o);CHECK(x);identity_holds(x,o);CHECK(s_fp_snap[x-1].size==n);
+            CHECK(sized_calls==1&&units_calls==1);
+            sampled+=s_fp_snap[x-1].units!=0;
+            vm_base[o+16+round%16]^=0x40;                       /* the first constant */
+            u32 y=vp_fp_snap_take(o);CHECK(y&&y!=x);identity_holds(y,o);
+            CHECK(sized_calls==1&&units_calls==1&&s_fp_snap[y-1].hash==s_fp_snap[x-1].hash);
+        }
+        CHECK(sampled>100&&sampled<400);
+    }
+    /* Known programs at addresses without a snapshot: no new walk, and the extent is that of the program
+     * there. Two programs that start with the same instruction stay apart. */
+    {
+        static u8 kept[2][512];u32 size[2];
+        size[0]=program(kept[0],9,4,901);size[1]=program(kept[1],9,5,902);CHECK(!memcmp(kept[0],kept[1],16));
+        for(u32 i=0;i<24u;i++){
+            const u32 at=0x140000u+0x1000u*i,k=i&1u;memcpy(vm_base+at,kept[k],size[k]);vm_base[at+16u]=(u8)i;
+            const unsigned walks=sized_calls;const u32 x=vp_fp_snap_take(at);CHECK(x);identity_holds(x,at);CHECK(s_fp_snap[x-1].size==size[k]);
+            if(i>=2u)CHECK(sized_calls==walks);
+        }
+    }
+    tail_zero_everywhere();
     /* PSO identity: a verified snapshot's stored values; otherwise live bytes. */
     off=0xA0000u;u32 idx=vp_fp_snap_for(off|1u);CHECK(idx);
     u32 sz=0;u64 h=pso_identity(idx,off,&sz);
@@ -196,8 +241,12 @@ MUTANTS = {
                          '            if (out_size)\n                *out_size = off - 16;'),
     'unverified-entry': ('backend', '    if (snap && snap <= VP_FPSNAP_MAX && s_fp_snap[snap - 1].off == off\n        && s_fp_snap[snap - 1].hash)\n        return &s_fp_snap[snap - 1];',
                          '    if (snap && snap <= VP_FPSNAP_MAX && s_fp_snap[snap - 1].hash)\n        return &s_fp_snap[snap - 1];'),
-    'hash-live-not-copy': ('backend', '    u64 h = rsx_fp_structural_hash_sized(copy, size, 0, &copied);',
-                           '    u64 h = rsx_fp_structural_hash_sized(copy, size, 0, &copied); h ^= 1;'),
+    'hash-live-not-copy': ('backend', '        h = rsx_fp_structural_hash_sized(copy, size, 0, &copied);',
+                           '        h = rsx_fp_structural_hash_sized(copy, size, 0, &copied); h ^= 1;'),
+    'kin-by-first-instruction-only': ('backend', 's && s->hash && rsx_fp_same_structure(ucode, s->bytes, s->size)', 's && s->hash && !memcmp(ucode, s->bytes, 16)'),
+    'kin-never-found': ('backend', 's && s->hash && rsx_fp_same_structure(ucode, s->bytes, s->size)', '0'),
+    'kin-not-kept': ('backend', '    *way = (u16)(idx + 1u);\n', ''),
+    'units-lost': ('backend', 'units = kin->units;', 'units = 0;'),
     'memo-unwired': ('backend', 's->hash, &s_fp_snap_memo);', 's->hash, NULL);'),
     'memo-storage-null': ('backend', 'static rsx_fp_snapshot_memo s_fp_snap_memo = { NULL, 0, 0, 0, s_fp_snap_memo_bytes };',
                           'static rsx_fp_snapshot_memo s_fp_snap_memo = { NULL, 0, 0, 0, NULL };'),
@@ -216,7 +265,8 @@ CONSUMERS = {
     'FP_PICK': ('backend', 'rsx_fp_program_size(vm_base + off, VP_FP_UCODE_MAX)'),
     'constants of a kept text': ('backend', 'rsx_fp_collect_constants(uc, VP_FP_UCODE_MAX, &fblk)'),
     'b1 constants': ('backend', 'VP_FP_UCODE_MAX, VP_FPCB_MAX_CONSTS, &blk,\n                                   rsx_fp_collect_constants, &fpk);'),
-    'native depth texture mask': ('native_depth', 'rsx_fp_texture_units(uc ? uc : vm_base + off, VP_FP_UCODE_MAX)'),
+    'native depth texture mask': ('native_depth', 'snap ? snap->units : rsx_fp_texture_units(vm_base + off, VP_FP_UCODE_MAX)'),
+    'snapshot units': ('backend', '#define VP_FP_UCODE_MAX 16384u'),
 }
 
 # The second call translates a kept text again (RSX_FP_TEXT_STORE=verify).
@@ -286,7 +336,7 @@ def main():
     report = dict(game_inputs=False, mutants={}, consumer_controls=[])
     for name, (where, signature) in CONSUMERS.items():
         changed = dict(sources)
-        changed[where] = sources[where].replace(signature, signature.replace('VP_FP_UCODE_MAX', '4096'))
+        changed[where] = sources[where].replace(signature, signature.replace('VP_FP_UCODE_MAX', '4096').replace('16384u', '4096u'))
         try:
             audit_consumers(changed)
         except AssertionError as error:
@@ -294,7 +344,7 @@ def main():
         else:
             raise AssertionError('Old 4 KiB consumer survived: ' + name)
         report['consumer_controls'].append(name)
-    print('PASS nine consumer-bound omission controls')
+    print('PASS consumer-bound omission controls')
     prod = run(out, 'production', backend, decompiler)
     report['production'] = prod
     print(prod.get('output') or prod.get('log'))

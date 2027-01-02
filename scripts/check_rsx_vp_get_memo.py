@@ -44,7 +44,12 @@ static struct {
     const rsx_state* current_rsx_state; int vp_ready; struct { u32 raw; } cur_texs[16];
 } s_d3d;
 static size_t s_vs_disk_source_bytes;
-static unsigned extent_calls, compiles;
+static u64 s_vp_ucode_epoch;
+static unsigned extent_calls, compiles, lookups;
+/* The slot hash of vp_program_identity: one call per lookup past the memo. */
+static u64 XXH3_64bits(const void* p, size_t n)
+{ u64 h = 14695981039346656037ull; ++lookups; for (size_t i = 0; i < n; i++) { h ^= ((const u8*)p)[i]; h *= 1099511628211ull; } return h; }
+static u32 vp_hash_ucode(const u8* uc, u32 bytes);
 /* Program extent: through the first instruction whose first byte is 0xEE. */
 static u32 ref_extent(const u8* uc, u32 max)
 { u32 n = 0; while ((n + 1) * 16 <= max) { ++n; if (uc[(n - 1) * 16] == 0xEE) break; } return n; }
@@ -137,17 +142,28 @@ int main(void)
     /* Repeats of one program must not walk or hash it again. */
     end_frame(); memset(&states[0], 0, sizeof states[0]);
     load(&states[0], 8, 3, 3); states[0].transform_program_start = 8;
-    draw(&states[0]); unsigned walked = extent_calls, built = compiles;
+    draw(&states[0]); unsigned walked = extent_calls, built = compiles, looked = lookups;
     for (int i = 0; i < 100; ++i) draw(&states[0]);
-    CHECK(extent_calls == walked && compiles == built, "memo unused");
+    CHECK(lookups == looked && extent_calls == walked && compiles == built, "memo unused");
     load(&states[0], 8, 3, 3); draw(&states[0]);
-    CHECK(extent_calls == walked + 1 && compiles == built, "rewrite did not revalidate");
+    CHECK(lookups == looked + 1 && compiles == built, "rewrite did not revalidate");
+    /* The title uploads the same program again for most draws: no new walk. */
+    CHECK(extent_calls == walked, "the same bytes walked again");
+    /* The same bytes in a shorter store: the program ends with the store. */
+    load(&states[0], 8, 5, 8); draw(&states[0]);
+    states[0].vp_ucode_bytes = 15 * 16; states[0].vp_ucode_epoch = ++s_vp_ucode_epoch; draw(&states[0]);
     printf("PASS vp_get_vs memo: %u steps, %u compiles, %u extent walks\n", step, compiles, extent_calls);
     return 0;
 }
 '''
 
 MUTANTS = [
+    ('identity-without-the-bytes', 'rsx_d3d12_backend.c',
+     ' &&\n        !memcmp(known[slot].copy, p, known[slot].bytes)) {', ') {', 'stale program'),
+    ('identity-without-the-size', 'rsx_d3d12_backend.c',
+     'known[slot].avail == avail && ', '', 'stale program'),
+    ('identity-not-kept', 'rsx_d3d12_backend.c',
+     'known[slot].hash = *hash; known[slot].bytes = bytes;', 'known[slot].hash = *hash;', 'the same bytes walked again'),
     # Epoch set by a state's first write only: a later rewrite keeps it.
     ('epoch-first-write-only', 'rsx_commands.c',
      '{ static u64 s_vp_ucode_epoch; state->vp_ucode_epoch = ++s_vp_ucode_epoch; }',
@@ -177,7 +193,7 @@ def compose(backend, commands):
     method_start = commands.index('    if (method >= NV4097_SET_TRANSFORM_PROGRAM &&')
     method = commands[method_start:commands.index('\n        return 0;\n    }\n', method_start) + len('\n        return 0;\n    }\n')]
     return (PREFIX.replace('@VPVSENTRY@', entry).replace('@UCODE_METHOD@', method)
-            .replace('@VP_HASH@', function(backend, 'static u32 vp_hash_ucode('))
+            .replace('@VP_HASH@', function(backend, 'static u32 vp_hash_ucode(') + function(backend, 'static u32 vp_program_identity('))
             .replace('@VP_GET_VS@', function(backend, 'static int vp_get_vs(')) + CHECK)
 
 
@@ -206,7 +222,7 @@ def main():
     inputs = [VIDEO / n for n in ('rsx_d3d12_backend.c', 'rsx_commands.c', 'rsx_commands.h',
                                  'rsx_vp_decompiler.h', 'rsx_vp_layout.h', 'rsx_env_once.h')] + [Path(__file__)]
     result = dict(game_inputs=False, gpu_execution=False, compiler=compiler, checks=[],
-                  production_functions=['vp_get_vs', 'vp_hash_ucode', 'NV4097_SET_TRANSFORM_PROGRAM write'],
+                  production_functions=['vp_get_vs', 'vp_hash_ucode', 'vp_program_identity', 'NV4097_SET_TRANSFORM_PROGRAM write'],
                   source_sha256={str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in inputs})
 
     def build_run(name, code, expected):

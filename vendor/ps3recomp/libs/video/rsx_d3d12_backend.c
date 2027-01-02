@@ -3202,6 +3202,40 @@ static u32 vp_hash_ucode(const u8* p, u32 n)
     return h ? h : 1u;
 }
 
+/* The extent and the hash of the program at p. This title uploads the same
+ * programs again for most draws, so each upload gives a new epoch and the
+ * lookup below starts again. The bytes of recent programs are kept: a program
+ * with the same bytes, start slot and store size has the same extent and hash
+ * (the extent walk reads only bytes inside the extent). A slot is picked by the
+ * first bytes. Render thread only. Returns the instruction count, 0: none. */
+static u32 vp_program_identity(const u8* p, u32 avail, u32 start_slot, u32* hash)
+{
+    extern u32 rsx_vp_program_extent_instrs(const uint8_t*, u32, u32);
+    enum { VP_IDENT_N = 64, VP_IDENT_HEAD = 64 };
+    static struct { u32 avail, start_slot, bytes, room, hash; u8* copy; } known[VP_IDENT_N];
+    const u32 head = avail < VP_IDENT_HEAD ? avail : VP_IDENT_HEAD;
+    const u32 slot = (u32)(XXH3_64bits(p, head) + start_slot) & (VP_IDENT_N - 1u);
+    if (known[slot].bytes && known[slot].avail == avail && known[slot].start_slot == start_slot &&
+        !memcmp(known[slot].copy, p, known[slot].bytes)) {
+        *hash = known[slot].hash;
+        return known[slot].bytes / 16u;
+    }
+    const u32 instrs = rsx_vp_program_extent_instrs(p, avail, start_slot);
+    if (!instrs) return 0;
+    const u32 bytes = instrs * 16u;
+    *hash = vp_hash_ucode(p, bytes);
+    known[slot].bytes = 0;
+    if (bytes > known[slot].room) {
+        u8* grown = (u8*)realloc(known[slot].copy, bytes);
+        if (!grown) return instrs;
+        known[slot].copy = grown; known[slot].room = bytes;
+    }
+    memcpy(known[slot].copy, p, bytes);
+    known[slot].avail = avail; known[slot].start_slot = start_slot;
+    known[slot].hash = *hash; known[slot].bytes = bytes;
+    return instrs;
+}
+
 /* RSX_VP_COMPACT=1 enables compact uploads. Keep the full layout by default
  * because the fallback pipelines require all 16 slots. Debug switches that
  * use fixed slots also require the full layout. */
@@ -3225,7 +3259,6 @@ static int vp_compact_on(void)
 static int vp_get_vs(const rsx_state* st)
 {
     extern int rsx_vp_decompile(const uint8_t*, u32, char*, u32);
-    extern u32 rsx_vp_program_extent_instrs(const uint8_t*, u32, u32);
     extern void rsx_vp_set_branch_base(u32);
     if (!st || st->vp_ucode_bytes < 16) return -1;
     /* Start at the instruction SET_TRANSFORM_PROGRAM_START selects, not at 0.
@@ -3271,12 +3304,11 @@ static int vp_get_vs(const rsx_state* st)
      * it; hashing the whole tail made any unrelated upload a new
      * "program" -- same shader, new hash, recompile, PSO churn
      * (fullgame_profile.err PSOMISS vs_hash). */
-    u32 vlen;
-    { u32 nin = rsx_vp_program_extent_instrs(
-          vuc, st->vp_ucode_bytes - vstart, vstart / 16u);
+    u32 vlen, hash;
+    { u32 nin = vp_program_identity(
+          vuc, st->vp_ucode_bytes - vstart, vstart / 16u, &hash);
       if (!nin) return -1;
       vlen = nin * 16u; }
-    u32 hash = vp_hash_ucode(vuc, vlen);
     /* Select by FP, not texture: different passes can share t0 and use
      * different VPs. Capture before cache lookup so a cache hit works too. */
     static char pick_hlsl[262144];
@@ -3890,7 +3922,8 @@ static void guest_sampler_note_mask(u64 ucode_hash, u32 mask);
  * the startup pipeline (pass-through VS, w=0), so near mud patches never
  * rasterized and the depth pre-pass left stale colour ("mud slabs"). */
 #define VP_FP_UCODE_MAX 16384u
-typedef struct { u32 off; u32 size; u64 hash; u8 bytes[VP_FP_UCODE_MAX]; } VPFP_snap;
+/* units: rsx_fp_texture_units. Like the hash, it depends on the instruction words only. */
+typedef struct { u32 off; u32 size; u64 hash; u32 units; u8 bytes[VP_FP_UCODE_MAX]; } VPFP_snap;
 static VPFP_snap s_fp_snap[VP_FPSNAP_MAX];   /* 8 MB */
 static u32 s_fp_snap_head;                   /* ring cursor */
 static u32 s_fp_snap_cur[4096];              /* vp_fp_snap_bucket(off) -> idx+1 */
@@ -3905,6 +3938,29 @@ static inline u32 vp_fp_snap_bucket(u32 off)
 #include "rsx_fp_const_cache.h"
 static rsx_fp_const_cache s_fp_const_cache[VP_FPSNAP_MAX];   /* 1.1 MB */
 
+/* Snapshots by the first instruction of their program, the newest four of each
+ * set. The guest puts a known program at an address that has no snapshot (any
+ * more), or other constants into one: its extent, hash and units are known. */
+#define VP_FP_KIN_SETS 256u
+#define VP_FP_KIN_WAYS 4u
+static u16 s_fp_kin[VP_FP_KIN_SETS][VP_FP_KIN_WAYS];   /* idx+1, 0: none */
+static u8 s_fp_kin_next[VP_FP_KIN_SETS];
+static inline u32 vp_fp_kin_set(const u8* first)
+{
+    u64 a, b;
+    memcpy(&a, first, 8u); memcpy(&b, first + 8u, 8u);
+    return (u32)(((a ^ (b * 0x9E3779B97F4A7C15ull)) * 0x9E3779B97F4A7C15ull) >> 56);
+}
+static const VPFP_snap* vp_fp_snap_kin(const u8* ucode, u16** way)
+{
+    u16* const kin = s_fp_kin[vp_fp_kin_set(ucode)];
+    for (u32 w = 0; w < VP_FP_KIN_WAYS; w++) {
+        const VPFP_snap* const s = kin[w] ? &s_fp_snap[kin[w] - 1u] : NULL;
+        if (s && s->hash && rsx_fp_same_structure(ucode, s->bytes, s->size)) { *way = &kin[w]; return s; }
+    }
+    return NULL;
+}
+
 static u32 vp_fp_snap_take(u32 off)
 {
     extern uint8_t* vm_base;
@@ -3915,34 +3971,46 @@ static u32 vp_fp_snap_take(u32 off)
      * ring churn, and invalidating s_fp_const_cache. */
     const u32 bucket = vp_fp_snap_bucket(off);
     const u32 cur = s_fp_snap_cur[bucket];
-    if (cur && cur <= VP_FPSNAP_MAX) {
-        const VPFP_snap* prev_s = &s_fp_snap[cur - 1];
-        if (prev_s->off == off && prev_s->hash &&
-            prev_s->size > 0 && prev_s->size <= VP_FP_UCODE_MAX &&
-            memcmp(src, prev_s->bytes, prev_s->size) == 0)
-            return cur;
-    }
-    u32 size = rsx_fp_program_size(src, VP_FP_UCODE_MAX);
-    if (!size) return 0;                     /* malformed: fall back live */
+    const VPFP_snap* prev_s = cur && cur <= VP_FPSNAP_MAX ? &s_fp_snap[cur - 1] : NULL;
+    if (prev_s && !(prev_s->off == off && prev_s->hash && prev_s->size > 0 && prev_s->size <= VP_FP_UCODE_MAX)) prev_s = NULL;
+    if (prev_s && memcmp(src, prev_s->bytes, prev_s->size) == 0) return cur;
     /* Identity and extent come from one stable copy of the bytes, in one
      * walk, so every later use can trust them without rehashing. A guest
-     * rewrite racing the copy that changes the extent takes no slot. */
+     * rewrite racing the copy that changes the extent takes no slot. A program
+     * that differs from a snapshot in its inline constants only keeps the
+     * extent, hash and units of that one. */
     static u8 copy[VP_FP_UCODE_MAX];         /* render path is single-threaded */
-    memcpy(copy, src, size);
-    u32 copied = 0;
-    u64 h = rsx_fp_structural_hash_sized(copy, size, 0, &copied);
-    if (!h || copied != size) return 0;      /* malformed: fall back live */
+    u16* way = NULL;
+    const VPFP_snap* kin = vp_fp_snap_kin(src, &way);
+    u32 size = 0, units = 0;
+    u64 h = 0;
+    if (kin) {
+        memcpy(copy, src, kin->size);
+        if (rsx_fp_same_structure(copy, kin->bytes, kin->size)) { size = kin->size; h = kin->hash; units = kin->units; }
+    }
+    if (!h) {
+        u32 copied = 0;
+        size = rsx_fp_program_size(src, VP_FP_UCODE_MAX);
+        if (!size) return 0;                 /* malformed: fall back live */
+        memcpy(copy, src, size);
+        h = rsx_fp_structural_hash_sized(copy, size, 0, &copied);
+        if (!h || copied != size) return 0;  /* malformed: fall back live */
+        units = rsx_fp_texture_units(copy, size);
+        const u32 set = vp_fp_kin_set(copy);
+        way = &s_fp_kin[set][s_fp_kin_next[set]++ % VP_FP_KIN_WAYS];
+    }
     u32 idx = s_fp_snap_head;
     s_fp_snap_head = (s_fp_snap_head + 1) % VP_FPSNAP_MAX;
     VPFP_snap* s = &s_fp_snap[idx];
     /* Bytes past a slot's program stay zero: only the tail the previous,
      * longer occupant left behind needs clearing, not all 4 KiB. */
     const u32 previous = s->size <= sizeof(s->bytes) ? s->size : (u32)sizeof(s->bytes);
-    s->off = off; s->size = size; s->hash = h;
+    s->off = off; s->size = size; s->hash = h; s->units = units;
     memcpy(s->bytes, copy, size);
     if (previous > size) memset(s->bytes + size, 0, previous - size);
     rsx_fp_const_cache_reset(&s_fp_const_cache[idx]);   /* the slot holds a new program */
     s_fp_snap_cur[bucket] = idx + 1;
+    *way = (u16)(idx + 1u);
     return idx + 1;
 }
 
@@ -3981,21 +4049,13 @@ static u32 vp_fp_snap_for(u32 prog)
 
 /* Snapshot a record/PSO must use for `snap` (idx+1) at resolved offset
  * `off`; NULL when it does not verify (recycled ring slot). Its hash and size
- * were taken from exactly its bytes. */
+ * were taken from exactly its bytes. Also used by rsx_d3d12_native_depth.inc. */
 static const VPFP_snap* vp_fp_snap_entry(u32 snap, u32 off)
 {
     if (snap && snap <= VP_FPSNAP_MAX && s_fp_snap[snap - 1].off == off
         && s_fp_snap[snap - 1].hash)
         return &s_fp_snap[snap - 1];
     return NULL;
-}
-
-/* Bytes of snapshot `snap` (idx+1) at resolved offset `off`; NULL when it does
- * not verify. Used by rsx_d3d12_native_depth.inc. */
-static const u8* vp_fp_snap_bytes(u32 snap, u32 off)
-{
-    const VPFP_snap* s = vp_fp_snap_entry(snap, off);
-    return s ? s->bytes : NULL;
 }
 
 static ID3D12PipelineState* vp_get_fp_pso(int vs_idx, u32 fp_addr, u32 blend, int nrt,
@@ -11576,14 +11636,14 @@ static void d3d12_draw_arrays(void* ud, u32 primitive, u32 first, u32 count)
           if (((++n) % 20000) == 0)
               printf("[backend] arrays callbacks=%lld (prim=%u count=%u)\n", n, primitive, count), fflush(stdout); } }
     (void)ud;
-    /* Log the first 20 calls in detail, then every 1000th to show liveness
-     * without flooding. */
+    /* Log the first 20 calls in detail, and no more: a line for
+     * each 1000th call cost about 0.06 ms a frame. */
     static u64 s_total = 0;
-    if (s_total < 20 || (s_total % 1000) == 0) {
+    if (s_total < 20) {
         printf("[D3D12] draw_arrays #%llu prim=%u first=%u count=%u\n",
                (unsigned long long)s_total, primitive, first, count);
+        s_total++;
     }
-    s_total++;
 
     if (!s_d3d.pipeline_ready || !s_d3d.vb_mapped) return;
     if (count == 0 || count > MAX_VERTICES) return;
