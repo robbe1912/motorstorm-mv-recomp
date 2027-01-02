@@ -7330,3 +7330,34 @@ its record of the block, so it needs no new one.
 
 The check is `check_memory_addresses.py`: 300 races with the production allocator; 9
 broken versions fail.
+
+## Jumps between lifted SPU blocks as tail calls (`SPU_DIRECT_HOPS`)
+
+Game source commit: this branch. The lifter writes a jump from one block of an SPU unit to
+another one with a known target as "set pc, queue the target, return". The drain loop then
+tests the admission of the target, the interrupt and the launch rules, and calls it. Small
+guest loops over two blocks do this twice per round.
+
+- `scripts/spu_direct_hops.py` writes copies of the lifted units in which such a jump is
+  `SPU_HOP`. `PORT_SPU_DIRECT_HOPS` (`project.py build --spu-direct-hops`) builds the copies.
+  It runs behind the native binding, which identifies the functions by their text.
+- `spu_context.h`: `SPU_HOP` calls the target as its tail (`musttail`) while the range
+  `hop_lo`/`hop_len` of the context is open. Else it does what the lifter wrote.
+- `spu_drain.c`: `spu_hop_range_take` opens the range with `SPU_DIRECT_HOPS=1`, and only when
+  each step of the loop inside it would do nothing. For a native-owned job it is the resident
+  span that the loop has just admitted, for a job context the local store without LS 0.
+- `spu_hops_close` empties it when a transfer changes the resident code, when an interrupt is
+  taken and when a run starts. A pending interrupt and the return address are tested at each
+  jump.
+- `spu_hops_single` keeps it empty for the reference modes of the visibility and particle
+  adapters and for the native PVS kernel, which follow the jumps one by one.
+- `PORT_SPU_DIRECT_HOPS_SKIP` names the units that keep their jumps: image 0 and the three
+  mstream units (native mixer), the vehicle update, and the policy module.
+
+The idea is `SPU_DIRECT` of sp00nznet/ps3recomp #510. Its table of stack-reset entries is not
+needed here, because the range opens only without such an entry. robbe1912/ps3recomp #30
+joins forward jumps in the lifter and keeps the loops on the drain loop; the two can be used
+together.
+
+The check is `check_spu_direct_hops.py`: 35 runs of the production runtime, and 23 broken
+versions that must fail (22 on Linux).

@@ -235,6 +235,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--no-native-world-transforms` | flag | scripts/project.py | `Bind verified native hierarchy work (default on; selected debug-US ELF only)` | `docs/BUILDING.md` |
 | `--no-patches` | flag | scripts/project.py | `PPU stage: lift the ELF words as they are. Default: apply scripts/analysis/patches/<ELF stem>.json when that table exists` | `docs/BUILDING.md` |
 | `--no-scope` | flag | scripts/bench_spu_call_path.py | `do not hold the SIMD scope around the timing loops` |  |
+| `--no-spu-direct-hops` | flag | scripts/project.py | `Build the jumps between lifted SPU blocks as tail calls (default off; run.py --spu-direct-hops uses them)` |  |
 | `--no-spu-float-fast` | flag | scripts/project.py | `0 for the SPU_FLOAT_FAST build switch: the float helpers fa, fs, fm, fma, fms and fnms keep the path before the fast forms inside a float scope, for a comparison build (default: x86 fast forms)` | `docs/BUILDING.md` |
 | `--no-spu-simd` | flag | scripts/project.py | `0 for the SPU_SIMD build switch: scalar bodies of rotqby, rotqbyi, cwd, cwx, fm, shufb and the local store quadword swap, for a comparison build (default: x86 SIMD forms)` | `docs/BUILDING.md` |
 | `--observe` | flag | scripts/check_spurs_scheduler.py | `Run actual lifecycle/admission observations` | `docs/VENDOR.md` |
@@ -291,6 +292,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--replay-screen-stride` | flag | scripts/run.py | `Renderer batches between screen observations during menu replay (default 120)` | `docs/OPERATIONS.md` |
 | `--replay-ticket` | flag | scripts/run.py | `MS_REPLAY_TICKET=N: the ticket page of the festival starts on ticket N (1..21, as printed on the ticket; names in docs/OPERATIONS.md) and opens it for this run; the festival then writes no result and no save (default: off)` | `docs/OPERATIONS.md` |
 | `--repo` | flag | scripts/prune_latest_runs.py |  | `docs/RUN_RETENTION.md` |
+| `--report` | flag | scripts/spu_direct_hops.py |  |  |
 | `--reps` | flag | scripts/bench_spu_call_path.py | `'repetitions of each build (default %d)' % REPS (source expression)` |  |
 | `--require-lift-manifest` | flag | scripts/project.py | `Stop if a PPU or SPU tree has no lift.json, even with --allow-stale-lift. Default: warn and continue` | `docs/BUILDING.md` |
 | `--require-simd-code` | flag | scripts/check_spu_shufb_dispatch.py | `Require an SSSE3 host and actual pshufb emission` |  |
@@ -309,11 +311,13 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--seeds` | flag | scripts/check_spu_host_diet.py | `'seeds of the oracle (default %s)' % SEEDS (source expression)` |  |
 | `--self-test` | flag | scripts/check_pvs_kernel_binding.py | `audit the identity windows and stop` | `docs/REPOSITORY.md` |
 | `--selftest` | flag | scripts/check_ppu_lift_coverage.py | `plant the defects on a fixture ELF and check that the check finds them` | `docs/research/HAVOK_STEP.md` |
+| `--skip` | flag | scripts/spu_direct_hops.py | `directory names of units that keep their jumps` |  |
 | `--skip-actual` | flag | scripts/check_ppu_fastmem3.py | `no build of the texts without a mutant` |  |
 | `--skip-mutants` | flag | scripts/check_rsx_draw_merge.py |  |  |
 | `--source` | flag | scripts/check_rsx_clip.py |  |  |
 | `--source-root` | flag | scripts/check_lock_wait.py | `read each production file below this directory when it exists there` | `docs/VENDOR.md` |
 | `--speed` | flag | scripts/analysis/camera_report.py | `least speed of the vehicle in metres per second (default 12)` | `docs/OPERATIONS.md` |
+| `--spu-direct-hops` | flag | scripts/project.py | `Build the jumps between lifted SPU blocks as tail calls (default off; run.py --spu-direct-hops uses them)` | `docs/VENDOR.md` |
 | `--spu-dma-fast` | flag | scripts/run.py | `Run plain SPU MFC PUT and GET transfers on the short host path mfc_submit_fast (SPU_DMA_FAST=1, default off)` | `docs/VENDOR.md` |
 | `--spu-fingerprint-cache` | flag | scripts/run.py | `1: SPU_FINGERPRINT_CACHE=1 enables the per-thread exact-byte cache for SPU workload fingerprints; 0: default off` | `docs/OPERATIONS.md` |
 | `--spu-generated` | flag | scripts/native_game_binding.py | `Second generated tree that holds the lifted SPU images` |  |
@@ -994,6 +998,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `SPU_CTX_LOG` | env | vendor/ps3recomp/runtime/spu/spu_lifted_job.h |  | `docs/research/PARKED_MSTREAM.md` |
 | `SPU_DBG_MBOX` | env | vendor/ps3recomp/runtime/spu/spu_channels.c |  |  |
 | `SPU_DEBUG_PRINTS` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp |  |  |
+| `SPU_DIRECT_HOPS` | env | vendor/ps3recomp/runtime/spu/spu_drain.c |  | `docs/VENDOR.md` |
 | `SPU_DISPATCH_CACHE` | env | vendor/ps3recomp/runtime/spu/spu_channels.c |  | `docs/VENDOR.md` |
 | `SPU_DMACHK` | env | vendor/ps3recomp/runtime/spu/spu_dma.h |  |  |
 | `SPU_DMATRACE` | env | vendor/ps3recomp/runtime/spu/spu_dma.h |  |  |

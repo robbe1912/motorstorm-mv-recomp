@@ -156,6 +156,7 @@ def main():
     ap.add_argument('--pm-native-services',action='store_true',help='Run the job manager services native jobs call (registered in src/motorstorm/spu_pm_services.cpp) compiled while their LS text is pristine; requires --native-owned-jobs')
     ap.add_argument('--pm-svc-verify',action='store_true',help='Run each native job manager service call interpreted, then replay the compiled call on a private context and log a line at each mismatch (SPU_PM_SVC_VERIFY=1, default off); needs --pm-native-services')
     ap.add_argument('--native-policy-pass',action='store_true',help='Run the SPURS policy module compiled outside its kernel-home window while its loaded text equals the lifted image (SPU_NATIVE_POLICY_PASS=1, default off); changes task dispatch timing; requires --native-owned-jobs')
+    ap.add_argument('--spu-direct-hops',action='store_true',help='Run a jump from one lifted SPU block to another one with a known target as a tail call, without a step of the drain loop (SPU_DIRECT_HOPS=1, default off); requires a matching --spu-direct-hops build')
     ap.add_argument('--spu-pm-home-pass',action='store_true',help='Run the SPURS policy module home window and its interrupt glue as lifted code while the loaded text equals the lifted image (SPU_PM_HOME_PASS=1, default off); requires --native-owned-jobs')
     ap.add_argument('--spu-dma-fast',action='store_true',help='Run plain SPU MFC PUT and GET transfers on the short host path mfc_submit_fast (SPU_DMA_FAST=1, default off)')
     ap.add_argument('--min-free-physical-gib',type=physical_reserve,default=4,help='Host free physical RAM reserve, 1..4 GiB (default 4); lower explicitly for concurrent host work')
@@ -340,6 +341,10 @@ def main():
             raise SystemExit('Vehicle batch verify requires a matching --native-vehicle-batch build; no process launched')
     if args.native_memory_copy_profile and args.native_memory_copy != '1':
         raise SystemExit('--native-memory-copy-profile requires --native-memory-copy 1; no process launched')
+    if args.spu_direct_hops:
+        identity=admitted['build_identity']
+        if not identity.get('spu_direct_hops') or identity.get('sha256') != admitted['exe_sha256']:
+            raise SystemExit('Direct SPU hops require a matching --spu-direct-hops build; no process launched')
     if args.native_bind_auto != 'off':
         identity=admitted['build_identity']
         if not identity.get('native_bind_auto') or identity.get('sha256') != admitted['exe_sha256']:
@@ -411,6 +416,7 @@ def main():
     if args.pm_svc_verify:env['SPU_PM_SVC_VERIFY']='1'
     if args.native_policy_pass:env['SPU_NATIVE_POLICY_PASS']='1'
     if args.spu_pm_home_pass:env['SPU_PM_HOME_PASS']='1'
+    if args.spu_direct_hops:env['SPU_DIRECT_HOPS']='1'
     if args.spu_dma_fast:env['SPU_DMA_FAST']='1'
     if args.spu_interp_stats:env['SPU_INTERP_STATS']='1'
     if args.spu_interp_pc_hist:env['SPU_INTERP_PC_HIST']='1'
@@ -570,7 +576,7 @@ def main():
         # A budget that cannot be applied leaves no running game behind.
         try: budget=target_profile.DeckBudget(proc,cores=args.target_cores,memory_bytes=round(args.target_memory_gib*(1<<30)),clock_scale=args.target_cpu_scale)
         except BaseException: p.terminate(); p.wait(timeout=10); log.close(); err.close(); raise
-    record={'pid':p.pid,'create_time':proc.create_time(),'exe':str(exe),'exe_sha256':hashlib.sha256(exe.read_bytes()).hexdigest(),'elf_sha256':hashlib.sha256(c['elf'].read_bytes()).hexdigest(),'output':str(out),'muted':True,'capture_menu':bool(args.capture_menu or args.menu_replay),'menu_replay':str(args.menu_replay.resolve()) if args.menu_replay else None,'capture_textures':args.capture_textures,'trace_video':args.trace_video,'capture_havok':args.capture_havok or args.capture_havok_only,'capture_bike':args.capture_bike,'loadtime_trace':args.loadtime_trace,'capture_profile':'broad' if args.capture_havok else 'havok-only' if args.capture_havok_only else 'none','environment':{k:v for k,v in env.items() if k in ('PS3_VFS_ROOT','PS3_HDD0_ROOT','PS3_SAVEDATA_ROOT','AUDIO_MUTE','PAD_FILE','CAP_HAVOK_DIR','CAP_BIKE_DIR','CAP_BIKE_ARM_FILE','LOADTIME_TRACE','LOADTIME_TRACE_FILE','SPU_PM_INTERP','SPU_NATIVE_OWNED_JOBS','SPU_NATIVE_OWNED_IMAGE','SPU_NATIVE_POLICY_PASS','SPU_JOBMOD_HEADER_FNV','SPU_JOBMOD_DISPATCH_LOG') or k.startswith(('SPU_PM_','TEX_','RSX_')) or k in ('VDEC_TRACE','FS_READ_ALL','SEMTID','SEM_WAITDBG','PS3_FSLOG') or k=='SPU_WP'}}
+    record={'pid':p.pid,'create_time':proc.create_time(),'exe':str(exe),'exe_sha256':hashlib.sha256(exe.read_bytes()).hexdigest(),'elf_sha256':hashlib.sha256(c['elf'].read_bytes()).hexdigest(),'output':str(out),'muted':True,'capture_menu':bool(args.capture_menu or args.menu_replay),'menu_replay':str(args.menu_replay.resolve()) if args.menu_replay else None,'capture_textures':args.capture_textures,'trace_video':args.trace_video,'capture_havok':args.capture_havok or args.capture_havok_only,'capture_bike':args.capture_bike,'loadtime_trace':args.loadtime_trace,'capture_profile':'broad' if args.capture_havok else 'havok-only' if args.capture_havok_only else 'none','environment':{k:v for k,v in env.items() if k in ('PS3_VFS_ROOT','PS3_HDD0_ROOT','PS3_SAVEDATA_ROOT','AUDIO_MUTE','PAD_FILE','CAP_HAVOK_DIR','CAP_BIKE_DIR','CAP_BIKE_ARM_FILE','LOADTIME_TRACE','LOADTIME_TRACE_FILE','SPU_PM_INTERP','SPU_NATIVE_OWNED_JOBS','SPU_NATIVE_OWNED_IMAGE','SPU_NATIVE_POLICY_PASS','SPU_DIRECT_HOPS','SPU_JOBMOD_HEADER_FNV','SPU_JOBMOD_DISPATCH_LOG') or k.startswith(('SPU_PM_','TEX_','RSX_')) or k in ('VDEC_TRACE','FS_READ_ALL','SEMTID','SEM_WAITDBG','PS3_FSLOG') or k=='SPU_WP'}}
     if 'MS_RIDER_LEAN_TIME' in env:record['environment']['MS_RIDER_LEAN_TIME']=env['MS_RIDER_LEAN_TIME']
     if 'SPURS_KERNEL_NOTIFY' in env:record['environment']['SPURS_KERNEL_NOTIFY']=env['SPURS_KERNEL_NOTIFY']
     if 'SPU_INTERP_STATS' in env:record['environment']['SPU_INTERP_STATS']=env['SPU_INTERP_STATS']

@@ -138,6 +138,7 @@ inline bool snapshot(const spu_context* ctx, Copies& out) {
 // Runs the lifted original on a copy until it returns to ret. Returns false when the copy
 // does not return in a defined way.
 inline bool run_lifted(spu_context* copy, Function original, uint32_t ret) {
+    spu_hops_single(copy, 1);   // this loop follows the jumps one by one
     original(copy);
     for (unsigned long long steps = 0;; ++steps) {
         Function next = g_spu_trampoline_fn;

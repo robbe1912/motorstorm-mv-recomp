@@ -94,6 +94,8 @@ def main():
                    help='Bind verified PCM cubic DSP (default off; explicit runtime reference/shadow/native mode)')
     b.add_argument('--native-particle-collisions',action=argparse.BooleanOptionalAction,default=False,
                    help='Build the verified standalone particle-box collision batch (default off)')
+    b.add_argument('--spu-direct-hops',action=argparse.BooleanOptionalAction,default=False,
+                   help='Build the jumps between lifted SPU blocks as tail calls (default off; run.py --spu-direct-hops uses them)')
     b.add_argument('--native-particle-random',action=argparse.BooleanOptionalAction,default=False,
                    help='Build the native random generator of SPU job image 213 (default off)')
     b.add_argument('--native-vehicle-update',action=argparse.BooleanOptionalAction,default=False,
@@ -250,6 +252,7 @@ def main():
                         f'-DPORT_NATIVE_VISIBILITY_BATCH={"ON" if args.native_visibility_batch else "OFF"}',
                         f'-DPORT_NATIVE_PCM_CUBIC={"ON" if args.native_pcm_cubic else "OFF"}',
                         f'-DPORT_NATIVE_PARTICLE_COLLISIONS={"ON" if args.native_particle_collisions else "OFF"}',
+                        f'-DPORT_SPU_DIRECT_HOPS={"ON" if args.spu_direct_hops else "OFF"}',
                         f'-DPORT_NATIVE_PARTICLE_RANDOM={"ON" if args.native_particle_random else "OFF"}',
                         f'-DPORT_NATIVE_PARTICLE_THRESHOLDS={"ON" if args.native_particle_thresholds else "OFF"}',
                         f'-DPORT_NATIVE_VEHICLE_UPDATE={"ON" if args.native_vehicle_update else "OFF"}',
@@ -286,6 +289,7 @@ def main():
         identity['native_particle_thresholds']=args.native_particle_thresholds
         identity['native_particle_collisions']=args.native_particle_collisions
         identity['native_particle_random']=args.native_particle_random
+        identity['spu_direct_hops']=args.spu_direct_hops
         identity['native_vehicle_update']=args.native_vehicle_update
         identity['native_particle_kernel']=args.native_particle_kernel
         identity['native_pvs']=args.native_pvs

@@ -297,6 +297,7 @@ unsigned spu_sn_defer_ticks(void)
 void spu_irq_regs_save(spu_context* ctx)
 {
     ctx->irq_saved = 1;
+    spu_hops_close(ctx);
     ctx->irq_resume_pc = ctx->srr0;
     memcpy(ctx->irq_gpr, ctx->gpr, sizeof ctx->irq_gpr);
 }
@@ -680,6 +681,74 @@ void spu_lt_unwind(void) {}
 #endif
 
 
+/* SPU_DIRECT_HOPS=1: opens the range of SPU_HOP (spu_context.h). It opens only
+ * when each step of the loop inside the range would do nothing: no lockstep, no
+ * probe, no observation option, no trace, no timing, no interrupt frame.
+ *   - Policy context: the resident code span that holds pc, which the caller
+ *     has admitted. The admission looks at the address only through that span,
+ *     so it holds for each address in it. Two spans that overlap keep the loop.
+ *   - Job context: the whole local store but LS 0, where a job ends. */
+static int s_direct_hops = -1;
+/* One line for each kind of context when its first range opens. */
+static __attribute__((noinline, cold)) void spu_hop_range_note(const spu_context* ctx)
+{
+    static atomic_int s_noted[2];
+    const int policy = ctx->policy_mode != 0;
+    if (atomic_exchange(&s_noted[policy], 1)) return;
+    fprintf(stderr, "[spu] direct hops: first %s range 0x%05X+0x%X img=%d\n",
+            policy ? "policy" : "job", ctx->hop_lo, ctx->hop_len, ctx->image_id);
+    fflush(stderr);
+}
+static __attribute__((noinline)) void spu_hop_range_take(spu_context* ctx, int owned)
+{
+    if (s_direct_hops < 0) {
+        const char* e = getenv("SPU_DIRECT_HOPS");
+        s_direct_hops = e && atoi(e) != 0;
+    }
+    if (!s_direct_hops || ctx->hop_off || ctx->irq_frame || ctx->irq_saved || !ctx->ls) return;
+#ifdef _WIN32
+    if (lt_enabled()) return;
+#endif
+    /* A run without a policy context has not read these two switches yet. */
+    (void)spu_owned_observed();
+    (void)spu_owned_image();
+    const unsigned admission = spu_admission();
+    if (!(admission & SPU_ADM_NO_LOCKSTEP) || !(admission & SPU_ADM_NO_STACK_RESET) ||
+        (admission & (SPU_ADM_UNRESOLVED | SPU_ADM_PROBE | SPU_ADM_STOP | SPU_ADM_IMAGE)) ||
+        g_pm_flow_ctx == (void*)ctx) return;
+    if (!ctx->policy_mode) {
+        if (!(admission & (SPU_ADM_LAUNCH_JOB_STEPS | SPU_ADM_LAUNCH_QUIET_JOB))) return;
+        ctx->hop_lo = 4;
+        ctx->hop_ret = 0;
+        ctx->hop_len = SPU_LS_SIZE - 4;
+        spu_hop_range_note(ctx);
+        return;
+    }
+    if (!owned || !(admission & SPU_ADM_LAUNCH_QUIET_POLICY)) return;
+    const uint32_t pc = ctx->pc & SPU_LS_MASK;
+    const unsigned spans = sizeof(ctx->resident_code) / sizeof(ctx->resident_code[0]);
+    for (unsigned i = 0; i < spans; ++i) {
+        const uint32_t base = ctx->resident_code[i].lsa, size = ctx->resident_code[i].size;
+        if (!ctx->resident_code[i].image_id || pc < base || pc - base >= size) continue;
+        if (ctx->resident_code[i].image_id < 0 || !base || base >= SPU_LS_SIZE || size > SPU_LS_SIZE - base) return;
+        for (unsigned k = 0; k < spans; ++k)
+            if (k != i && ctx->resident_code[k].image_id && ctx->resident_code[k].lsa < base + size &&
+                base < ctx->resident_code[k].lsa + ctx->resident_code[k].size) return;
+        ctx->hop_lo = base;
+        ctx->hop_ret = 1;
+        ctx->hop_len = size;
+        spu_hop_range_note(ctx);
+        return;
+    }
+}
+
+/* A job context starts a run: its blocks may run a long way before the first
+ * step of a drain loop. */
+void spu_hops_open_job(spu_context* ctx)
+{
+    if (!ctx->policy_mode) spu_hop_range_take(ctx, 0);
+}
+
 static void spu_drain_call_scoped_body_impl(spu_context* ctx, uint32_t return_pc)
 {
 #ifdef _WIN32
@@ -718,6 +787,8 @@ static void spu_drain_call_scoped_body_impl(spu_context* ctx, uint32_t return_pc
                 /* The resolver makes the admission. */
             } else if (owned && !spu_native_owned_run_ok(ctx,ctx->pc))
                 fn=spu_indirect_branch;
+            if (!ctx->hop_len && s_direct_hops && fn != spu_indirect_branch)
+                spu_hop_range_take(ctx, owned);
             PS3_SPU_DISPATCH_BASE(fn);
             ctx->drain_ret_pc = (return_pc & SPU_LS_MASK) ? (return_pc & SPU_LS_MASK) : SPU_LS_SIZE;   /* re-set: a nested drain changed it */
             spu_hop_lockstep(ctx);
@@ -926,6 +997,7 @@ static void spu_drain_call_scoped_body_impl(spu_context* ctx, uint32_t return_pc
                         f.depth = ctx->host_depth;
                         f.image_id = ctx->image_id;
                         ctx->irq_frame = &f;
+                        spu_hops_close(ctx);
                     }
                     if (setjmp(f.env) == 0) {
 #ifdef _WIN32

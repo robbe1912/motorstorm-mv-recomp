@@ -30,6 +30,7 @@ extern thread_local std::uint32_t g_spu_interp_last_pc;
 extern thread_local void (*g_spu_trampoline_fn)(spu_context*);
 extern int g_spu_ls_watch_n;
 void spu_indirect_branch(spu_context*);
+static inline std::uint32_t spu_hops_single(spu_context*,std::uint32_t) { return 0; }
 void game_original_visibility_box(spu_context*);
 void jobmod_056ac0eea1a6_e12270_spu_func_000083A0(spu_context*);
 void jobmod_056ac0eea1a6_e12270_spu_func_000083C0(spu_context*);

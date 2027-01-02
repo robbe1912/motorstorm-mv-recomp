@@ -219,6 +219,7 @@ void original(spu_context* ctx, const char* reason) {
 void resume(spu_context* copy, uint32_t return_pc, Function first) {
     const Function saved = g_spu_trampoline_fn;
     struct Restore { Function value; ~Restore() { g_spu_trampoline_fn = value; } } restore{saved};
+    spu_hops_single(copy, 1);   // this loop follows the jumps one by one
     Function next = first;
     for (unsigned step = 0; step < (1u << 22); ++step) {
         g_spu_trampoline_fn = nullptr;

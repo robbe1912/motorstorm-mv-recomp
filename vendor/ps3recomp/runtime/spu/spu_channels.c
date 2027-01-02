@@ -663,6 +663,8 @@ int spu_run_with_halt(void (*entry)(spu_context*), spu_context* ctx)
     yz_lockstep_register(ctx);
     /* Take the admission word for this job (spu_native_owned.h). */
     (void)spu_admission();
+    spu_hops_close(ctx);
+    spu_hops_open_job(ctx);
     const uint32_t stats_mark = spu_interp_stats_mark();
     /* The entry, an interpreter pass and the trampoline chain of SPU_DRAIN
      * run outside spu_drain_call, where the float helpers had no scope and
@@ -2894,8 +2896,10 @@ void spu_overlay_note_get(spu_context* ctx, uint32_t ea, const uint8_t* ls, uint
         uint32_t base = ctx->resident_code[slot].lsa;
         uint32_t end = base + ctx->resident_code[slot].size;
         if (lsa < end && lsa + size > base &&
-            (lsa < base || ea != ctx->resident_code[slot].source_ea + (lsa - base)))
+            (lsa < base || ea != ctx->resident_code[slot].source_ea + (lsa - base))) {
             ctx->resident_code[slot].image_id = 0;
+            spu_hops_close(ctx);
+        }
     }
     if (spu_overlay_get_reject(ctx, ea, ls, lsa, size)) return;
     {
@@ -2909,6 +2913,7 @@ void spu_overlay_note_get(spu_context* ctx, uint32_t ea, const uint8_t* ls, uint
                 for (unsigned slot = 0; slot < 4; ++slot) {
                     if (ctx->resident_code[slot].image_id && ctx->resident_code[slot].lsa != lsa)
                         continue;
+                    spu_hops_close(ctx);
                     ctx->resident_code[slot].lsa = lsa;
                     ctx->resident_code[slot].size = o->span;
                     ctx->resident_code[slot].source_ea = ea;
@@ -2996,6 +3001,7 @@ void spu_overlay_note_get(spu_context* ctx, uint32_t ea, const uint8_t* ls, uint
                                 ctx->resident_code[pick].image_id, ctx->stage_lo); }
                 }
                 if (pick < 4) {
+                    spu_hops_close(ctx);
                     ctx->resident_code[pick].lsa = ctx->stage_lo;
                     ctx->resident_code[pick].size = ctx->stage_hashed;
                     ctx->resident_code[pick].source_ea = ctx->stage_ea0;

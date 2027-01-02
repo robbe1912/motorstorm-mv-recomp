@@ -153,6 +153,8 @@ jobs:
         run: python scripts/check_fs_fstat_size.py
       - name: Loaded SPU continuation discovery and native execution
         run: python scripts/check_spu_load_bias.py
+      - name: Jumps between lifted SPU blocks as tail calls
+        run: python scripts/check_spu_direct_hops.py
       - name: Owned native SPU jobs with interpreted policy
         run: python scripts/check_spu_native_owned.py
       - name: Notice when observation keeps native-owned jobs interpreted (#345)
@@ -765,6 +767,8 @@ jobs:
         run: python scripts/check_spu_call_boundaries.py
       - name: File size without the stream lock
         run: python scripts/check_fs_fstat_size.py
+      - name: Jumps between lifted SPU blocks as tail calls
+        run: python scripts/check_spu_direct_hops.py
       - name: Owned native SPU jobs with interpreted policy
         run: python scripts/check_spu_native_owned.py
       - name: Notice when observation keeps native-owned jobs interpreted (#345)

@@ -125,6 +125,7 @@ void commit(spu_context* ctx, const Prepared& prepared) {
 Function finish(spu_context* copy, std::size_t count, bool entry) {
     const Function saved = g_spu_trampoline_fn;
     struct Restore { Function value; ~Restore() { g_spu_trampoline_fn = value; } } restore{saved};
+    spu_hops_single(copy, 1);   /* this loop follows the jumps one by one */
     const auto return_pc = copy->gpr[0]._u32[0];
     Function next = entry ? game_original_visibility_box :
                             jobmod_056ac0eea1a6_e12270_spu_func_000084A0;

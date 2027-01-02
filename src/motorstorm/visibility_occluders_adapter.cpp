@@ -188,6 +188,7 @@ void run_both(spu_context* ctx) {
 void run_test(spu_context* ctx) {
     auto before = std::make_unique<spu_context>();
     std::memcpy(before.get(), ctx, sizeof(*ctx));
+    const uint32_t hops = spu_hops_single(ctx, 1);   /* this loop follows the jumps one by one */
     for (void (*next)(spu_context*) = game_original_visibility_hidden; (ctx->pc & SPU_LS_MASK) != kBehindTest;) {
         g_spu_trampoline_fn = nullptr;
         next(ctx);
@@ -196,6 +197,7 @@ void run_test(spu_context* ctx) {
         /* It starts anew for each occluder. */
         if (next == jobmod_056ac0eea1a6_e12270_spu_func_0000F084) next = game_original_visibility_hidden;
     }
+    spu_hops_single(ctx, hops);
     if (std::memcmp(before->ls_store, ctx->ls_store, sizeof(ctx->ls_store)) ||
         std::memcmp(before->gpr, ctx->gpr, 2 * sizeof(ctx->gpr[0])) ||
         std::memcmp(&before->gpr[21], &ctx->gpr[21], sizeof(ctx->gpr[0])) ||

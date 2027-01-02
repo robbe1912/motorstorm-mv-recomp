@@ -6,6 +6,8 @@
 #include <string.h>
 #include <stdatomic.h>
 #include <signal.h>
+/* The size of the context when the record was pinned: 16-byte units, up to the range of SPU_HOP. */
+#define LEGACY_CONTEXT ((offsetof(spu_context,hop_lo)+15)&~(size_t)15)
 #ifdef BASELINE_ONLY
 unsigned leaf_test_environment_reads(void) { abort(); }
 /* Link-only traps for new API paths absent from the hash-pinned original.
@@ -215,10 +217,12 @@ static int legacy_record(void) {
         for(options=0;options<=32;options+=32) for(unsigned ceiling=0;ceiling<=6;ceiling++) {
             spu_context* c=program(42);g_spu_interp_budget=ceiling;g_spu_interp_budget_hit=0;
             uint32_t result=spu_interp_run_until(c,0x100,0);
-            uint64_t telemetry[]={sizeof(*c),result,g_spu_interp_steps,g_spu_interp_last_pc,(uint64_t)g_spu_interp_budget_hit};
+            uint64_t telemetry[]={LEGACY_CONTEXT,result,g_spu_interp_steps,g_spu_interp_last_pc,(uint64_t)g_spu_interp_budget_hit};
             HostFP fp=get_fp();c->ls=NULL; /* only allocation identity differs between processes */
             require(fwrite(telemetry,sizeof(telemetry),1,stdout)==1 &&
-                    fwrite(&fp,sizeof(fp),1,stdout)==1 && fwrite(c,sizeof(*c),1,stdout)==1,"legacy record write");
+                    fwrite(&fp,sizeof(fp),1,stdout)==1 && fwrite(c,LEGACY_CONTEXT,1,stdout)==1,"legacy record write");
+            /* The fields behind the recorded ones belong to SPU_HOP: the interpreter leaves them alone. */
+            require(!c->hop_lo && !c->hop_len && !c->hop_ret && !c->hop_off,"legacy record range of SPU_HOP");
             free(c);
         }
         set_fp(saved);

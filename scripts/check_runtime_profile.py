@@ -1072,6 +1072,20 @@ class ExecutionProfileTests(unittest.TestCase):
     def test_native_policy_pass_excludes_image_scope(self):
         self.rejected('requires the policy pass to be off', '--native-owned-jobs', '--native-policy-pass', '--native-owned-image', '3')
 
+    def test_spu_direct_hops_default_clears_inherited_selection(self):
+        with patch.dict(os.environ, {'SPU_DIRECT_HOPS': '1'}):
+            record, env = self.launch()
+        self.assertNotIn('SPU_DIRECT_HOPS', env)
+        self.assertNotIn('SPU_DIRECT_HOPS', record['environment'])
+
+    def test_spu_direct_hops_require_a_matching_build(self):
+        self.rejected('Direct SPU hops require a matching --spu-direct-hops build', '--spu-direct-hops')
+        self.record['spu_direct_hops'] = True
+        (self.exe.parent / 'build_identity.json').write_text(json.dumps(self.record), encoding='utf-8')
+        record, env = self.launch('--spu-direct-hops')
+        self.assertEqual(env.get('SPU_DIRECT_HOPS'), '1')
+        self.assertEqual(record['environment'].get('SPU_DIRECT_HOPS'), '1')
+
     def test_spu_pm_home_pass_default_clears_inherited_selection(self):
         with patch.dict(os.environ, {'SPU_PM_HOME_PASS': '1'}):
             record, env = self.launch('--native-owned-jobs')

@@ -523,6 +523,15 @@ typedef struct spu_context {
      * and whether that image is in SPU_INPLACE_MERGE_IMAGES. */
     int ipm_image;
     int ipm_image_ok;
+
+    /* SPU_DIRECT_HOPS: the local store range in which a jump between two lifted
+     * blocks with a known target needs no step of the drain loop (SPU_HOP).
+     * hop_len 0: none. hop_ret: the jump must not name drain_ret_pc, which is
+     * where the drain of a policy context returns. hop_off: code that follows
+     * single jumps runs this context, so the range stays empty. */
+    uint32_t hop_lo, hop_len;
+    uint32_t hop_ret;
+    uint32_t hop_off;
 } spu_context;
 
 /* Reserved LS addresses (inside the kernel area, below the 0xA00 policy-module
@@ -1365,6 +1374,57 @@ static inline void spu_hop_launch(spu_context* ctx, void* fn) {
             _tf(ctx);                                          \
         }                                                      \
     } while (0)
+
+/* SPU_HOP: a jump from one lifted block to another one with a known target.
+ * The lifter writes it as "set pc, queue the target, return", and the drain
+ * loop calls the target. With an open range (spu_hop_range_take of
+ * spu_drain.c) the block calls the target as its tail instead: no host stack
+ * growth, no step of the loop. Upstream ps3recomp has the same idea as
+ * SPU_DIRECT (#510); here the admission of native-owned jobs is part of it.
+ *
+ * The range holds while nothing changes that the loop would test:
+ *   - a transfer that drops or adds resident code, a taken interrupt and a new
+ *     run empty it (spu_hops_close);
+ *   - a pending interrupt is tested at each jump;
+ *   - so is the return address of a policy context. Without one (0) the jump
+ *     takes the loop, which knows it.
+ * A compiler without musttail always takes the loop. */
+#if defined(__has_attribute) && !defined(PS3_SPU_OBSERVE_HOPS)
+#  if __has_attribute(musttail)
+#    define SPU_HOP_TAIL __attribute__((musttail))
+#  endif
+#endif
+void spu_hops_open_job(spu_context* ctx);       /* spu_drain.c */
+static inline void spu_hops_close(spu_context* ctx) { ctx->hop_len = 0; }
+/* Code that follows the jumps one by one: no range until the value is put back. */
+static inline uint32_t spu_hops_single(spu_context* ctx, uint32_t off) {
+    const uint32_t before = ctx->hop_off;
+    ctx->hop_off = off;
+    ctx->hop_len = 0;
+    return before;
+}
+static inline int spu_hop_is_open(const spu_context* ctx, uint32_t pc) {
+    return pc - ctx->hop_lo < ctx->hop_len &&
+           (!ctx->hop_ret || (ctx->drain_ret_pc && ctx->drain_ret_pc != pc)) &&
+           !(ctx->int_enable && (ctx->event_status & ctx->event_mask));
+}
+#ifdef SPU_HOP_TAIL
+#define SPU_HOP(ctx, PC, FN) do {                                            \
+        (ctx)->pc = (PC);                                                    \
+        if (__builtin_expect(spu_hop_is_open((ctx), (PC)), 1)) {             \
+            ++(ctx)->steps;                                                  \
+            SPU_HOP_TAIL return FN(ctx);                                     \
+        }                                                                    \
+        g_spu_trampoline_fn = FN;                                            \
+        return;                                                              \
+    } while (0)
+#else
+#define SPU_HOP(ctx, PC, FN) do {                                            \
+        (ctx)->pc = (PC);                                                    \
+        g_spu_trampoline_fn = FN;                                            \
+        return;                                                              \
+    } while (0)
+#endif
 
 /* Depth-aware SPU link return (`bi $r0`): host `return` while a matched
  * brsl/bisl frame is live (host_depth>0); at 0 the frame was destroyed (task

@@ -231,6 +231,7 @@ void report() {
 
 /* The state of a kernel run. The test hook goes into the state of each run. */
 MotorstormPvsState start(spu_context* ctx) {
+    spu_hops_single(ctx, 1);   /* the kernel follows the lifted jumps one by one */
     MotorstormPvsState state{};
     state.r0 = ctx->drain_ret_pc & kLsMask;
     state.owned = spu_native_owned_policy(ctx) ? 1u : 0u;
