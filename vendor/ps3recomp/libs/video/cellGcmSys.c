@@ -1237,6 +1237,14 @@ static void gcm_fc_word(u32 method)
     else ++s_fc_passed;
 }
 
+/* A packet that rsx_transform_constant_packet or rsx_transform_program_packet
+ * applied: each word has a handler, and none was a call of rsx_process_method. */
+static void gcm_fc_packet(u32 count)
+{
+    s_fc_words += count;
+    s_fc_passed += count;
+}
+
 static void gcm_fc_line(void)
 {
     fprintf(stderr, "[fifocnt] words=%llu passed=%llu unknown=%llu calls=%llu\n",
@@ -2509,6 +2517,20 @@ static void gcm_rsx_process_fifo_unlocked(void)
                                 else
                                     gcm_fifo_read(base_ea, words, count);
                                 if (rsx_transform_constant_packet(&s_state, method, words, count)) {
+                                    gcm_fc_packet(count);
+                                    s_fifo_getoff += 4u + count * 4u;
+                                    continue;
+                                }
+                            }
+                            /* Vertex program packet: the same for the microcode words.
+                             * RSX_FIFO_BLOCK=0 keeps one call for each word. */
+                            if (!compare && s_fifo_block && method >= NV4097_SET_TRANSFORM_PROGRAM &&
+                                method < NV4097_SET_TRANSFORM_PROGRAM + NV4097_SET_TRANSFORM_PROGRAM_DWORDS * 4u &&
+                                count <= NV4097_SET_TRANSFORM_PROGRAM_DWORDS) {
+                                u32 words[NV4097_SET_TRANSFORM_PROGRAM_DWORDS];
+                                gcm_fifo_read(base_ea, words, count);
+                                if (rsx_transform_program_packet(&s_state, method, words, count)) {
+                                    gcm_fc_packet(count);
                                     s_fifo_getoff += 4u + count * 4u;
                                     continue;
                                 }

@@ -448,6 +448,42 @@ static inline int rsx_train_none(u32 method, int result)
     return result;
 }
 
+/* One value per microcode word, for all states. */
+static u64 s_vp_ucode_epoch;
+/* Vertex program packet: the words of one inline array packet of the FIFO
+ * with increasing methods, all inside NV4097_SET_TRANSFORM_PROGRAM, in one
+ * copy. This title uploads its vertex programs again for most draws. The
+ * state after the packet equals the state after rsx_process_method per word:
+ * the bytes, the write cursor, the highest byte, the epoch and the dirty
+ * flag. check_rsx_program_packets.py holds the two equal. Returns 1 when it
+ * applied the packet. Returns 0 when a debug switch prints per word, or when
+ * the words do not all fit: the caller runs the per-word loop. */
+int rsx_transform_program_packet(rsx_state* state, u32 method, const u32* words, u32 count)
+{
+    static int s_program_packet_off = -1;
+    if (s_program_packet_off < 0)
+        s_program_packet_off = (getenv("RSX_TRACE") || getenv("RSX_METHOD_STATS")) ? 1 : 0;
+    const u32 base = NV4097_SET_TRANSFORM_PROGRAM;
+    const u32 span = NV4097_SET_TRANSFORM_PROGRAM_DWORDS * 4u;
+    if (s_program_packet_off || !count || count > NV4097_SET_TRANSFORM_PROGRAM_DWORDS || method < base ||
+        method - base >= span || method - base + (count - 1u) * 4u >= span)
+        return 0;
+    const u32 w = state->vp_ucode_write;
+    const u32 bytes = count * 4u;
+    if (w > sizeof(state->vp_ucode) - bytes) return 0;
+    u8* out = state->vp_ucode + w;
+    for (u32 i = 0; i < count; i++) {   /* little-endian bytes, as in the per-word path */
+        const u32 v = words[i];
+        const u8 b[4] = { (u8)v, (u8)(v >> 8), (u8)(v >> 16), (u8)(v >> 24) };
+        memcpy(out + i * 4u, b, 4);
+    }
+    state->vp_ucode_write = w + bytes;
+    if (w + bytes > state->vp_ucode_bytes) state->vp_ucode_bytes = w + bytes;
+    s_vp_ucode_epoch += count;
+    state->vp_ucode_epoch = s_vp_ucode_epoch;
+    state->vp_dirty = 1;
+    return 1;
+}
 /* Transform constant packet (issue 333): the words of one inline array
  * packet of the FIFO with increasing methods, all inside
  * NV4097_SET_TRANSFORM_CONSTANT, in one loop and one update of the write
@@ -778,7 +814,7 @@ int rsx_process_method(rsx_state* state, u32 method, u32 data)
             state->vp_ucode[w+3] = (u8)(data >> 24);
             state->vp_ucode_write = w + 4;
             if (w + 4 > state->vp_ucode_bytes) state->vp_ucode_bytes = w + 4;
-            { static u64 s_vp_ucode_epoch; state->vp_ucode_epoch = ++s_vp_ucode_epoch; }
+            state->vp_ucode_epoch = ++s_vp_ucode_epoch;
             state->vp_dirty = 1;
         }
         return 0;

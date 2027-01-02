@@ -3430,6 +3430,40 @@ static u32 vp_hash_ucode(const u8* p, u32 n)
     return h ? h : 1u;
 }
 
+/* The extent and the hash of the program at p. This title uploads the same
+ * programs again for most draws, so each upload gives a new epoch and the
+ * lookup below starts again. The bytes of recent programs are kept: a program
+ * with the same bytes, start slot and store size has the same extent and hash
+ * (the extent walk reads only bytes inside the extent). A slot is picked by the
+ * first bytes. Render thread only. Returns the instruction count, 0: none. */
+static u32 vp_program_identity(const u8* p, u32 avail, u32 start_slot, u32* hash)
+{
+    extern u32 rsx_vp_program_extent_instrs(const uint8_t*, u32, u32);
+    enum { VP_IDENT_N = 64, VP_IDENT_HEAD = 64 };
+    static struct { u32 avail, start_slot, bytes, room, hash; u8* copy; } known[VP_IDENT_N];
+    const u32 head = avail < VP_IDENT_HEAD ? avail : VP_IDENT_HEAD;
+    const u32 slot = (u32)(XXH3_64bits(p, head) + start_slot) & (VP_IDENT_N - 1u);
+    if (known[slot].bytes && known[slot].avail == avail && known[slot].start_slot == start_slot &&
+        !memcmp(known[slot].copy, p, known[slot].bytes)) {
+        *hash = known[slot].hash;
+        return known[slot].bytes / 16u;
+    }
+    const u32 instrs = rsx_vp_program_extent_instrs(p, avail, start_slot);
+    if (!instrs) return 0;
+    const u32 bytes = instrs * 16u;
+    *hash = vp_hash_ucode(p, bytes);
+    known[slot].bytes = 0;
+    if (bytes > known[slot].room) {
+        u8* grown = (u8*)realloc(known[slot].copy, bytes);
+        if (!grown) return instrs;
+        known[slot].copy = grown; known[slot].room = bytes;
+    }
+    memcpy(known[slot].copy, p, bytes);
+    known[slot].avail = avail; known[slot].start_slot = start_slot;
+    known[slot].hash = *hash; known[slot].bytes = bytes;
+    return instrs;
+}
+
 /* RSX_VP_COMPACT=1 enables compact uploads. Keep the full layout by default
  * because the fallback pipelines require all 16 slots. Debug switches that
  * use fixed slots also require the full layout. */
@@ -3451,7 +3485,6 @@ static int vp_compact_on(void)
 static int vp_get_vs(const rsx_state* st)
 {
     extern int rsx_vp_decompile(const uint8_t*, u32, char*, u32);
-    extern u32 rsx_vp_program_extent_instrs(const uint8_t*, u32, u32);
     extern void rsx_vp_set_branch_base(u32);
     if (!st || st->vp_ucode_bytes < 16) return -1;
     /* Start at the instruction SET_TRANSFORM_PROGRAM_START selects, not at 0.
@@ -3497,12 +3530,11 @@ static int vp_get_vs(const rsx_state* st)
      * it; hashing the whole tail made any unrelated upload a new
      * "program" -- same shader, new hash, recompile, PSO churn
      * (fullgame_profile.err PSOMISS vs_hash). */
-    u32 vlen;
-    { u32 nin = rsx_vp_program_extent_instrs(
-          vuc, st->vp_ucode_bytes - vstart, vstart / 16u);
+    u32 vlen, hash;
+    { u32 nin = vp_program_identity(
+          vuc, st->vp_ucode_bytes - vstart, vstart / 16u, &hash);
       if (!nin) return -1;
       vlen = nin * 16u; }
-    u32 hash = vp_hash_ucode(vuc, vlen);
     /* Select by FP, not texture: different passes can share t0 and use
      * different VPs. Capture before cache lookup so a cache hit works too. */
     static char pick_hlsl[262144];
@@ -4105,7 +4137,9 @@ static void guest_sampler_note_mask(u64 ucode_hash, u32 mask);
  * the startup pipeline (pass-through VS, w=0), so near mud patches never
  * rasterized and the depth pre-pass left stale colour ("mud slabs"). */
 #define VP_FP_UCODE_MAX 16384u
-typedef struct { u32 off; u32 size; u64 hash; u32 used_batch; u8 bytes[VP_FP_UCODE_MAX]; } VPFP_snap;
+/* units: rsx_fp_texture_units of bytes. The mask depends on the instruction
+ * words only, so a snapshot of the same structure keeps it. */
+typedef struct { u32 off; u32 size; u64 hash; u32 used_batch; u32 units; u8 bytes[VP_FP_UCODE_MAX]; } VPFP_snap;
 static VPFP_snap s_fp_snap[VP_FPSNAP_MAX];   /* 8 MB */
 static u32 s_fp_snap_head;                   /* ring cursor */
 static u32 s_fp_snap_batch = 1u;             /* incremented when render_frame clears the batch */
@@ -4179,13 +4213,15 @@ static u32 vp_fp_snap_take(u32 off)
      * word reuses prev_s->hash without re-running byte-serial FNV-1a. */
     static u8 copy[VP_FP_UCODE_MAX];         /* render path is single-threaded */
     memcpy(copy, src, size);
-    u32 copied = 0;
+    u32 copied = 0, units = 0;
     u64 h = 0;
     if (prev_s && prev_s->size == size && rsx_fp_same_structure(copy, prev_s->bytes, size)) {
         h = prev_s->hash;
+        units = prev_s->units;
         copied = size;
     } else {
         h = rsx_fp_structural_hash_sized(copy, size, 0, &copied);
+        units = rsx_fp_texture_units(copy, size);
     }
     if (!h || copied != size) return 0;      /* malformed: fall back live */
     /* Prefer an empty slot or a dead slot from an earlier batch (no longer in
@@ -4211,6 +4247,7 @@ static u32 vp_fp_snap_take(u32 off)
      * longer occupant left behind needs clearing, not all 4 KiB. */
     const u32 previous = s->size <= sizeof(s->bytes) ? s->size : (u32)sizeof(s->bytes);
     s->off = off; s->size = size; s->hash = h; s->used_batch = s_fp_snap_batch;
+    s->units = units;
     memcpy(s->bytes, copy, size);
     if (previous > size) memset(s->bytes + size, 0, previous - size);
     rsx_fp_const_cache_reset(&s_fp_const_cache[idx]);   /* the slot holds a new program */
@@ -12071,14 +12108,14 @@ static void d3d12_draw_arrays(void* ud, u32 primitive, u32 first, u32 count)
           if (((++n) % 20000) == 0)
               printf("[backend] arrays callbacks=%lld (prim=%u count=%u)\n", n, primitive, count), fflush(stdout); } }
     (void)ud;
-    /* Log the first 20 calls in detail, then every 1000th to show liveness
-     * without flooding. */
+    /* Log the first 20 calls in detail. One line for each 1000th call after
+     * that cost about 0.06 ms per frame. */
     static u64 s_total = 0;
-    if (s_total < 20 || (s_total % 1000) == 0) {
+    if (s_total < 20) {
         printf("[D3D12] draw_arrays #%llu prim=%u first=%u count=%u\n",
                (unsigned long long)s_total, primitive, first, count);
+        s_total++;
     }
-    s_total++;
 
     if (!s_d3d.pipeline_ready || !s_d3d.vb_mapped) return;
     if (count == 0 || count > MAX_VERTICES) return;
@@ -13110,7 +13147,7 @@ typedef struct {
     rsx_index_strip cur_in, cur_out;
     u32 main_ea[8];
     u32 use_sub;   /* RSX_VC_PERSIST: the record submit count at the last hit or fill */
-    u32 pad_end_;
+    u32 next;        /* the entry of the draw that came after this one the last time */
 } vc_ent;
 _Static_assert(sizeof(vc_ent) == 256, "vc_ent cache-line layout");
 typedef struct { u32 offset, stride; u8 location; } vc_slot;
@@ -13320,6 +13357,24 @@ static void vc_note_hit(vc_ent* e)
     if (e->last_frame != s_vc_frame) { e->last_frame = s_vc_frame; s_vcst.cross_hits++; }
     else s_vcst.intra_hits++;
     if (s_vc_persist) vc_persist_touch(e);
+}
+/* The table is larger than the CPU caches, and the hash puts the entries of
+ * consecutive draws on different pages. So the first read of an entry went to
+ * main memory for each draw. The draws of a frame come in nearly the same
+ * order as in the frame before: each entry names the one that came next, and
+ * this loads that entry before its draw asks for it. A wrong name costs only
+ * the load. c: the entry of this draw, found or about to be filled. */
+static u32 s_vc_prev;
+static inline void vc_follow(const vc_ent* c)
+{
+    const u32 at = (u32)(c - s_vc);
+    vc_ent* const prev = &s_vc[s_vc_prev];
+    if (prev->next != at) prev->next = at;
+    s_vc_prev = at;
+#if defined(__clang__) || defined(__GNUC__)
+    const char* ahead = (const char*)&s_vc[c->next];
+    for (u32 line = 0; line < sizeof(vc_ent); line += 64) __builtin_prefetch(ahead + line);
+#endif
 }
 static u32 vc_convert(const rsx_state* state, u32 first, u32 count, int kind)
 {
@@ -13760,6 +13815,7 @@ static u32 vc_upload(const rsx_state* state, u32 first, u32 count, int kind, int
         if (!c->key) { victim = c; break; }
         if (!victim || c->last_frame < victim->last_frame) victim = c;
     }
+    vc_follow(e ? e : victim);
     const u32 stride = s_vp_layout.stride;
     if (e && e->valid && e->gen == s_vca[e->arena].gen && e->stride == stride &&
         (!kind || !memcmp(&e->cur_in, &s_vc_io.cursor, sizeof s_vc_io.cursor))) {
@@ -13888,6 +13944,7 @@ static u32 vc_upload_arrays(const rsx_state* state, u32 first, u32 count, int ki
         if (!c->key) { victim = c; break; }
         if (!victim || c->last_frame < victim->last_frame) victim = c;
     }
+    vc_follow(ent ? ent : victim);
     const u32 stride = s_vp_layout.stride;
     int was_dirty = 0;
     if (ent && ent->idx_len == 0) {

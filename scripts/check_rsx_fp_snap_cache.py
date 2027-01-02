@@ -79,6 +79,7 @@ static void identity_holds(u32 idx,u32 off){
     const VPFP_snap*s=vp_fp_snap_entry(idx,off);CHECK(s);
     CHECK(s->hash==rsx_fp_structural_hash(s->bytes,VP_FP_UCODE_MAX,0));
     CHECK(s->size==rsx_fp_program_size(s->bytes,VP_FP_UCODE_MAX));
+    CHECK(s->units==rsx_fp_texture_units(s->bytes,VP_FP_UCODE_MAX));
     CHECK(!memcmp(s->bytes,vm_base+off,s->size));
 }
 void check_fp_program_bound(u32 bound);
@@ -276,7 +277,7 @@ CONSUMERS = {
     'decompile': ('backend', 'rsx_fp_decompile_buffered_ex(uc, VP_FP_UCODE_MAX, fp_ctrl, cube_mask,'),
     'FP_PICK': ('backend', 'rsx_fp_program_size(vm_base + off, VP_FP_UCODE_MAX)'),
     'b1 constants': ('backend', 'VP_FP_UCODE_MAX, VP_FPCB_MAX_CONSTS, &blk,\n                                   rsx_fp_collect_constants, &fpk);'),
-    'native depth texture mask': ('native_depth', 'rsx_fp_texture_units(uc ? uc : vm_base + off, VP_FP_UCODE_MAX)'),
+    'native depth texture mask': ('native_depth', 'if (snap) return snap->units;\n    return rsx_fp_texture_units(vm_base + off, VP_FP_UCODE_MAX);'),
 }
 
 

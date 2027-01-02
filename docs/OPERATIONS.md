@@ -2121,8 +2121,12 @@ A flip word in the FIFO prints its line at the word. A direct flip
 rejected flip prints no line. Only the thread of the drain prints the line.
 `words` are the words that reach a method of the drain, `passed` the words
 with a handler, `unknown` the words without one, `calls` the calls of
-`rsx_process_method`. For one replay, the three first counts are equal with
-the switch on and off; `calls` is lower by `unknown` with the switch on.
+`rsx_process_method`. A packet of transform constants counts its words as
+`passed` and adds no call, with the switch on and off. A packet of vertex
+program words does this only with the switch on. With `RSX_FIFO_BLOCK=0` its
+words go to `rsx_process_method` one by one. For one replay, the three first
+counts are equal with the switch on and off. With the switch on, `calls` is
+lower by `unknown` and by the words of the vertex program packets.
 Game-free coverage: [check_rsx_decode_table.py](../scripts/check_rsx_decode_table.py)
 (the blocks and the word loader) and [bench_rsx_decode.py](../scripts/bench_rsx_decode.py).
 The counter line: [check_rsx_fifo_trace.py](../scripts/check_rsx_fifo_trace.py).

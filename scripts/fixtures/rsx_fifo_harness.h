@@ -8,7 +8,8 @@
  *
  * FIFO_HARNESS_REAL_DECODER: define it before this include when the build
  * links rsx_commands.c. Without it the harness holds stubs for
- * rsx_process_method, rsx_transform_constant_packet and rsx_state_init.
+ * rsx_process_method, rsx_transform_constant_packet,
+ * rsx_transform_program_packet and rsx_state_init.
  * With it, ppu_memory.h gives cellGcmSys.c a static inline vm_write32 under
  * another name, and the external vm_write32 that rsx_commands.c calls is the
  * one below. */
@@ -74,6 +75,8 @@ int rsx_process_method(rsx_state* state, u32 method, u32 data)
 }
 /* Refused: the FIFO runs the per-word path (the stub above). */
 int rsx_transform_constant_packet(rsx_state* state, u32 method, const u32* words, u32 count)
+{ (void)state; (void)method; (void)words; (void)count; return 0; }
+int rsx_transform_program_packet(rsx_state* state, u32 method, const u32* words, u32 count)
 { (void)state; (void)method; (void)words; (void)count; return 0; }
 /* The FIFO block decode (issue 333) with the stub decoder. The kind table
  * has one slot for each method (RSX_METHOD_SLOTS of the decoder is 8192); a
