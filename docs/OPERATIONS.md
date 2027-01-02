@@ -1469,10 +1469,48 @@ later frame restarts the grid at its take, so a slow frame is never followed
 by a catch-up. The grid needs `--fps-limit`; the launcher refuses it alone.
 Any other value than `1` keeps the grid off.
 
-`python scripts/check_flip_limit.py` checks the hold, the grid, the beat rule
-and the launcher lines.
+The limit holds a frame that comes early. It cannot help a frame that comes
+late: the title starts the next frame only when this one was presented, so one
+slow frame is one frame that stays on the screen too long.
+`scripts/run.py --fps-limit 30 --fps-limit-reserve 2` (`GCM_FLIP_LIMIT_RESERVE=2`)
+lets the title be ahead instead:
 
-Measured result: none. No run yet.
+- Up to 2 finished frames (1 to 3) wait for their turn in the queue of the swap
+  chain. The limit holds the title only while that queue is full.
+- Each frame is shown for a whole number of refreshes, so it needs vsync and a
+  screen with 1 to 4 times the refresh rate of the limit: 30 frames a second on
+  60, 90 or 120 Hz, but not on 144 Hz. On any other screen the limit holds the
+  frames as before. `native.err` tells what it is:
+  `[FPSRESERVE] fps=30 refresh=90 interval=3 reserve=2`.
+- `[FPSRESERVE] frames=<n> late=<n>` counts the frames, and those that came after
+  their turn: only these show as a stutter.
+- The price is time between the pad and the screen: a frame waits for up to the
+  reserve, 33 to 100 ms more at 30 frames a second.
+- The mean time of a frame must be below the period. A run that is slower than
+  the limit has no reserve and looks as before.
+- The swap chain sets the pace, so the screen has to run at the rate that it
+  reports. While the title is ahead, each frame waits for its place, and 30 such
+  frames take 30 turns of the screen. When they take less than 96 % or more than
+  104 % of that time four times in a row, the reserve ends and the limit holds the
+  frames as before:
+  `[FPSRESERVE] off: the screen shows the frames faster than its 60 Hz; the limit
+  holds them`. Another limit, or another screen, is tried again.
+- A wait for a place that fails ends the reserve too (`[FPSRESERVE] off: the wait
+  for a place failed`), and the limit holds the frames from then on.
+- `--preset race` turns vsync off, so a reserve needs `--vsync 1` with it. There is
+  no reserve with `RSX_GPU_SCALE`: its model knows two buffers.
+
+`python scripts/check_flip_limit.py` checks the hold, the grid, the places of the
+reserve, the beat rule and the launcher lines, and
+`python scripts/check_rsx_frame_reserve.py` the reserve itself.
+
+Measured result (2026-12-30): Steam Deck OLED with its 90 Hz screen, another build
+of HammerD72 with this change, 14 AI rivals, limit 30. On Coyote Rage at 1152 x 720
+five rides without a reserve had 61, 31, 57, 51 and 7 of about 900 turns without a
+new frame, and five with a reserve of 2 had none. With a reserve of 1 at 1280 x 800
+one turn of 7,200 on eight tracks had no new frame, and none of 9,000 in 150
+seconds of The Mudpool and of Coyote Rage. So 1 is enough there, and it is the one
+with the least delay.
 
 ### Wake the FIFO walker at the frame submit
 

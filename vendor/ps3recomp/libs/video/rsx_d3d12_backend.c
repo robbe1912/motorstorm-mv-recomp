@@ -22,6 +22,7 @@
 #include "rsx_record_batch.h"
 #include "rsx_upload_buffer.h"
 #include "rsx_batch_ring.h"
+#include "rsx_frame_reserve.h"   /* GCM_FLIP_LIMIT_RESERVE: finished frames wait for their turn */
 #include "rsx_vp_layout.h"
 #include "rsx_vp_decompiler.h"
 #include "rsx_primitives.h"
@@ -75,7 +76,8 @@ static u32 rsx_record_color_masks(const rsx_state* state)
  * Constants
  * -----------------------------------------------------------------------*/
 
-#define FRAME_COUNT         2   /* double buffering */
+#define FRAME_COUNT         2   /* presented batches in flight, and the display buffers of a run without a window */
+#define DISPLAY_BUFFERS_MAX (RSX_RESERVE_MOST + 2u)   /* the frames that wait, one on the screen, one that the title draws */
 #define MAX_VERTICES    393216  /* per-frame vertex buffer (dbgfont submits
                                  * ~7.5k verts/frame; leave generous headroom) */
 /* Per-batch draw records. Sized from the measured worst case (~1841,
@@ -445,7 +447,8 @@ typedef struct {
     IDXGISwapChain3*           swap_chain;
     ID3D12DescriptorHeap*      rtv_heap;
     u32                        rtv_descriptor_size;
-    ID3D12Resource*            render_targets[FRAME_COUNT];
+    ID3D12Resource*            render_targets[DISPLAY_BUFFERS_MAX];
+    u32                        buffers, back_buffer;   /* how many of them there are; the one that the title draws into */
     ID3D12CommandAllocator*    cmd_allocators[FRAME_COUNT];
     ID3D12GraphicsCommandList* cmd_list;
 
@@ -453,7 +456,7 @@ typedef struct {
     ID3D12Fence* fence;
     HANDLE       fence_event;
     u64          fence_values[FRAME_COUNT];
-    u32          frame_index;
+    u32          frame_index;   /* of the allocators and fence values: the next one after each presented batch */
 
     /* Pipeline */
     ID3D12RootSignature*  root_signature;
@@ -1306,7 +1309,8 @@ static UINT rsx_query_swap_chain_flags(IDXGIFactory4* factory, int vsync, int* o
     return (!vsync && supported) ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0u;
 }
 
-static HRESULT rsx_present_params(IDXGISwapChain3* sc, int vsync, UINT swap_chain_flags,
+/* interval: the refreshes for each frame with vsync, 0 for one. */
+static HRESULT rsx_present_params(IDXGISwapChain3* sc, int vsync, UINT swap_chain_flags, UINT interval,
                                   UINT* out_sync_interval, UINT* out_flags)
 {
     if (vsync == 0) {
@@ -1321,11 +1325,132 @@ static HRESULT rsx_present_params(IDXGISwapChain3* sc, int vsync, UINT swap_chai
         *out_flags = flags;
         return S_OK;
     }
-    *out_sync_interval = 1;
+    *out_sync_interval = interval ? interval : 1;
     *out_flags = 0;
     return S_OK;
 }
 
+static int gpu_scale_on(void);
+/* GCM_FLIP_LIMIT_RESERVE: finished frames wait for their turn (rsx_frame_reserve.h).
+ * DXGI signals `ready` once for each free place in the queue of the swap chain,
+ * and each Present takes one. The frame clock thread alone uses this. */
+static struct {
+    unsigned frames;      /* that may wait; 0: no reserve */
+    HANDLE ready;
+    int place;            /* a place is taken, and no frame is in it yet */
+    int held;             /* the next frame has waited for its place */
+    int other_rate;       /* the screen does not run at `refresh`: no reserve until the limit or the screen changes */
+    int lost;             /* a wait for `ready` has failed: no reserve any more */
+    unsigned timeouts;    /* presents that got no place within a second */
+    HMONITOR screen;
+    unsigned fps, refresh, interval;   /* the limit, the screen, and the refreshes for each frame; 0: the limit holds the frames */
+    ULONGLONG looked;
+    rsx_reserve_turns turns;
+} s_reserve;
+static unsigned reserve_wanted(void)
+{
+    const int frames = rsx_reserve_parse(getenv("GCM_FLIP_LIMIT_RESERVE"));
+    if (frames < 0) fprintf(stderr, "[D3D12] GCM_FLIP_LIMIT_RESERVE must be 0 to %u; there is no reserve\n", RSX_RESERVE_MOST);
+    if (frames <= 0) return 0;
+    /* The model of a slower GPU knows two buffers and one frame of history. */
+    const int scaled = gpu_scale_on();
+    if (scaled) fprintf(stderr, "[D3D12] GCM_FLIP_LIMIT_RESERVE does not work with RSX_GPU_SCALE; there is no reserve\n");
+    return scaled ? 0u : (unsigned)frames;
+}
+static void reserve_start(void)
+{
+    if (!s_reserve.frames) return;
+    const HRESULT hr = s_d3d.swap_chain->lpVtbl->SetMaximumFrameLatency(s_d3d.swap_chain, s_reserve.frames);
+    if (SUCCEEDED(hr)) s_reserve.ready = s_d3d.swap_chain->lpVtbl->GetFrameLatencyWaitableObject(s_d3d.swap_chain);
+    if (!s_reserve.ready) fprintf(stderr, "[D3D12] no reserve of frames: 0x%08X\n", (unsigned)hr);
+}
+static void reserve_report(void)
+{
+    if (s_reserve.turns.frames)
+        fprintf(stderr, "[FPSRESERVE] frames=%llu late=%llu\n", (unsigned long long)s_reserve.turns.frames, (unsigned long long)s_reserve.turns.late);
+}
+static void reserve_stop(void)
+{
+    reserve_report();
+    if (s_reserve.ready) CloseHandle(s_reserve.ready);
+    memset(&s_reserve, 0, sizeof s_reserve);
+}
+/* A wait for a place that fails would fail each time, and a flip that waits for
+ * a place would wait for ever. So the limit holds the frames from here on. */
+static void reserve_lost(DWORD wait)
+{
+    fprintf(stderr, "[FPSRESERVE] off: the wait for a place failed (0x%X, error %u); the limit holds the frames\n", (unsigned)wait, (unsigned)GetLastError());
+    s_reserve.lost = 1;
+    s_reserve.interval = 0;
+}
+/* The screen that shows the window, and its refresh rate in whole Hz; 0 when it is not known. */
+static unsigned window_refresh(HMONITOR* screen)
+{
+    MONITORINFOEXA monitor = {0};
+    DEVMODEA mode = {0};
+    monitor.cbSize = sizeof monitor;
+    mode.dmSize = sizeof mode;
+    *screen = MonitorFromWindow(s_d3d.hwnd, MONITOR_DEFAULTTONEAREST);
+    if (!GetMonitorInfoA(*screen, (MONITORINFO*)&monitor) ||
+        !EnumDisplaySettingsA(monitor.szDevice, ENUM_CURRENT_SETTINGS, &mode)) return 0;
+    return mode.dmDisplayFrequency > 1 ? mode.dmDisplayFrequency : 0;   /* 0 and 1: the default of the driver */
+}
+/* The frame clock asks before it takes a flip at a limit of `fps` frames a
+ * second. 1: a place is free. 0: the title is far enough ahead, the flip waits.
+ * -1: no reserve on this screen or at this limit, so the limit holds the flip. */
+int rsx_d3d12_frame_place(unsigned fps)
+{
+    if (!s_reserve.ready || s_reserve.lost || !s_d3d.vsync || !fps) { s_reserve.interval = 0; return -1; }
+    const ULONGLONG now = GetTickCount64();
+    if (fps != s_reserve.fps || now - s_reserve.looked >= 1000) {   /* the user can move the window to another screen */
+        HMONITOR screen;
+        const unsigned refresh = window_refresh(&screen);
+        const int changed = fps != s_reserve.fps || refresh != s_reserve.refresh || screen != s_reserve.screen;
+        if (changed) s_reserve.other_rate = 0;
+        const unsigned interval = s_reserve.other_rate ? 0u : rsx_reserve_interval(refresh, fps);
+        if (changed)
+            fprintf(stderr, "[FPSRESERVE] fps=%u refresh=%u interval=%u reserve=%u\n", fps, refresh, interval, interval ? s_reserve.frames : 0u);
+        s_reserve.fps = fps; s_reserve.refresh = refresh; s_reserve.screen = screen; s_reserve.interval = interval; s_reserve.looked = now;
+    }
+    if (!s_reserve.interval) return -1;
+    if (!s_reserve.place) {
+        const DWORD wait = WaitForSingleObject(s_reserve.ready, 0);
+        if (wait != WAIT_OBJECT_0 && wait != WAIT_TIMEOUT) { reserve_lost(wait); return -1; }
+        s_reserve.place = wait == WAIT_OBJECT_0;
+    }
+    if (!s_reserve.place) s_reserve.held = 1;
+    return s_reserve.place;
+}
+/* Before each Present. A present that no limit held (the boot, a limit without
+ * a reserve) takes its place here, so the count of DXGI stays right. The work of
+ * the frame is with the graphics chip already: a wait before that would only let
+ * the chip begin later. */
+static void reserve_present(void)
+{
+    if (!s_reserve.ready || s_reserve.lost) return;
+    if (!s_reserve.place) {
+        const DWORD wait = WaitForSingleObject(s_reserve.ready, 1000);
+        if (wait == WAIT_TIMEOUT) {
+            if (!s_reserve.timeouts++) fprintf(stderr, "[FPSRESERVE] no place in the queue within a second; the frame goes without one\n");
+        } else if (wait != WAIT_OBJECT_0) { reserve_lost(wait); return; }
+    }
+    const int held = s_reserve.held;
+    s_reserve.place = s_reserve.held = 0;
+    if (!s_reserve.interval) return;
+    LARGE_INTEGER now, frequency;
+    QueryPerformanceCounter(&now);
+    QueryPerformanceFrequency(&frequency);
+    const u64 now_ns = (u64)((double)now.QuadPart * 1e9 / (double)frequency.QuadPart);
+    rsx_reserve_frame(&s_reserve.turns, now_ns, 1000000000ull / s_reserve.fps);
+    const int wrong = rsx_reserve_wrong_rate(&s_reserve.turns, now_ns, s_reserve.frames, held);
+    if (wrong) {
+        fprintf(stderr, "[FPSRESERVE] off: the screen shows the frames %s than its %u Hz; the limit holds them\n",
+                wrong > 0 ? "faster" : "slower", s_reserve.refresh);
+        s_reserve.other_rate = 1;
+        s_reserve.interval = 0;
+    }
+    if (s_reserve.turns.frames % 1000u == 0) reserve_report();
+}
 static int init_d3d12(u32 width, u32 height)
 {
     HRESULT hr;
@@ -1443,6 +1568,8 @@ static int init_d3d12(u32 width, u32 height)
         return -1;
     }
 
+    s_reserve.frames = s_d3d.headless || !s_d3d.vsync ? 0 : reserve_wanted();
+    s_d3d.buffers = s_reserve.frames ? s_reserve.frames + 2u : FRAME_COUNT;
     if (!s_d3d.headless) {
         /* Create swap chain */
         DXGI_SWAP_CHAIN_DESC1 sc_desc = {0};
@@ -1451,10 +1578,11 @@ static int init_d3d12(u32 width, u32 height)
         sc_desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
         sc_desc.SampleDesc.Count = 1;
         sc_desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-        sc_desc.BufferCount = FRAME_COUNT;
+        sc_desc.BufferCount = s_d3d.buffers;
         sc_desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
         int tearing_supported = 0;
         s_d3d.swap_chain_flags = rsx_query_swap_chain_flags(factory, s_d3d.vsync, &tearing_supported);
+        if (s_reserve.frames) s_d3d.swap_chain_flags |= DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
         sc_desc.Flags = s_d3d.swap_chain_flags;
         printf("[D3D12] Present sync: vsync=%d tearing_supported=%d swap_chain_flags=0x%X\n",
                s_d3d.vsync, tearing_supported, (unsigned)s_d3d.swap_chain_flags);
@@ -1482,16 +1610,18 @@ static int init_d3d12(u32 width, u32 height)
             return -1;
         }
 
-        s_d3d.frame_index = s_d3d.swap_chain->lpVtbl->GetCurrentBackBufferIndex(s_d3d.swap_chain);
+        s_d3d.back_buffer = s_d3d.swap_chain->lpVtbl->GetCurrentBackBufferIndex(s_d3d.swap_chain);
+        reserve_start();
     } else {
         factory->lpVtbl->Release(factory);
         s_d3d.swap_chain = NULL;
-        s_d3d.frame_index = 0;
+        s_d3d.back_buffer = 0;
     }
+    s_d3d.frame_index = 0;
 
     /* Create RTV descriptor heap */
     D3D12_DESCRIPTOR_HEAP_DESC rtv_heap_desc = {0};
-    rtv_heap_desc.NumDescriptors = FRAME_COUNT;
+    rtv_heap_desc.NumDescriptors = DISPLAY_BUFFERS_MAX;
     rtv_heap_desc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
     hr = s_d3d.device->lpVtbl->CreateDescriptorHeap(
         s_d3d.device, &rtv_heap_desc, &IID_ID3D12DescriptorHeap, (void**)&s_d3d.rtv_heap);
@@ -1504,7 +1634,7 @@ static int init_d3d12(u32 width, u32 height)
     D3D12_CPU_DESCRIPTOR_HANDLE rtv_handle;
     s_d3d.rtv_heap->lpVtbl->GetCPUDescriptorHandleForHeapStart(s_d3d.rtv_heap, &rtv_handle);
 
-    for (u32 i = 0; i < FRAME_COUNT; i++) {
+    for (u32 i = 0; i < s_d3d.buffers; i++) {
         if (!s_d3d.headless) {
             hr = s_d3d.swap_chain->lpVtbl->GetBuffer(
                 s_d3d.swap_chain, i, &IID_ID3D12Resource, (void**)&s_d3d.render_targets[i]);
@@ -1540,7 +1670,7 @@ static int init_d3d12(u32 width, u32 height)
 
     if (s_d3d.headless) {
         printf("[D3D12] Headless mode: %ux%u offscreen render targets (%u buffers, no swap chain)\n",
-               width, height, (unsigned)FRAME_COUNT);
+               width, height, (unsigned)s_d3d.buffers);
     }
 
     /* ---------------------------------------------------------------
@@ -2077,7 +2207,7 @@ static int init_d3d12(u32 width, u32 height)
     }
 
     printf("[D3D12] Initialization complete (%ux%u, %u buffers, pipeline=%s)\n",
-           width, height, FRAME_COUNT,
+           width, height, (unsigned)s_d3d.buffers,
            s_d3d.pipeline_ready ? "ready" : "NOT ready");
     return 0;
 }
@@ -2559,8 +2689,9 @@ static void batch_ring_next(int presented)
         abort();
     }
     rsx_flip_batch_signalled(s_d3d.fence, value);
-    if (s_d3d.swap_chain) s_d3d.frame_index = s_d3d.swap_chain->lpVtbl->GetCurrentBackBufferIndex(s_d3d.swap_chain);
-    else if (presented) s_d3d.frame_index = (s_d3d.frame_index + 1) % FRAME_COUNT;
+    if (s_d3d.swap_chain) s_d3d.back_buffer = s_d3d.swap_chain->lpVtbl->GetCurrentBackBufferIndex(s_d3d.swap_chain);
+    else if (presented) s_d3d.back_buffer = (s_d3d.back_buffer + 1) % s_d3d.buffers;
+    if (presented) s_d3d.frame_index = (s_d3d.frame_index + 1) % FRAME_COUNT;
     s_d3d.fence_values[s_d3d.frame_index] = value;
 }
 static void batch_ring_release_all(void)
@@ -2668,10 +2799,11 @@ static void move_to_next_frame(int presented)
     rsx_flip_batch_signalled(s_d3d.fence,current_fence);
 
     if (s_d3d.swap_chain) {
-        s_d3d.frame_index = s_d3d.swap_chain->lpVtbl->GetCurrentBackBufferIndex(s_d3d.swap_chain);
+        s_d3d.back_buffer = s_d3d.swap_chain->lpVtbl->GetCurrentBackBufferIndex(s_d3d.swap_chain);
     } else if (presented) {
-        s_d3d.frame_index = (s_d3d.frame_index + 1) % FRAME_COUNT;
+        s_d3d.back_buffer = (s_d3d.back_buffer + 1) % s_d3d.buffers;
     }
+    if (presented) s_d3d.frame_index = (s_d3d.frame_index + 1) % FRAME_COUNT;
 
     if (s_d3d.fence->lpVtbl->GetCompletedValue(s_d3d.fence) < s_d3d.fence_values[s_d3d.frame_index]) {
         s_d3d.fence->lpVtbl->SetEventOnCompletion(
@@ -2831,8 +2963,9 @@ static void cap_readback_write(ID3D12Resource* res, u32 w, u32 h, u32 dxgi,
         return;
 
     wait_for_gpu_required();
-    s_d3d.cmd_allocators[fi]->lpVtbl->Reset(s_d3d.cmd_allocators[fi]);
-    s_d3d.cmd_list->lpVtbl->Reset(s_d3d.cmd_list, s_d3d.cmd_allocators[fi], NULL);
+    ID3D12CommandAllocator* allocator = s_d3d.cmd_allocators[fi % FRAME_COUNT];   /* nothing runs: each one is free */
+    allocator->lpVtbl->Reset(allocator);
+    s_d3d.cmd_list->lpVtbl->Reset(s_d3d.cmd_list, allocator, NULL);
 
     D3D12_RESOURCE_BARRIER b = {0};
     b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
@@ -7757,7 +7890,7 @@ static void render_frame(void)
     double _rf0 = perf_on() ? perf_now() : 0.0;
     vertex_worker_drain(0);
     rsx_vertex_profile_finish();
-    u32 fi = s_d3d.frame_index;
+    u32 fi = s_d3d.back_buffer;
     double ph0 = phase_on() ? perf_now() : 0.0;
     if (phase_on()) {
         memset(&s_phase, 0, sizeof s_phase);
@@ -7872,7 +8005,7 @@ static void render_frame(void)
     }
 
     /* Reset command allocator and list */
-    ID3D12CommandAllocator* allocator = batch_ring_on() ? batch_ring_allocator() : s_d3d.cmd_allocators[fi];
+    ID3D12CommandAllocator* allocator = batch_ring_on() ? batch_ring_allocator() : s_d3d.cmd_allocators[s_d3d.frame_index];
     allocator->lpVtbl->Reset(allocator);
     s_cpu_surface_recording=1;
     s_d3d.cmd_list->lpVtbl->Reset(s_d3d.cmd_list, allocator, NULL);
@@ -9492,7 +9625,7 @@ skip_dump_consider: ;
     /* Close and execute */
     submit_recorded_commands();
     cpu_surface_prefetch_appended();
-    gpu_scale_submitted(gscale, fi);
+    gpu_scale_submitted(gscale, s_d3d.frame_index);
     s_cpu_surface_recording=0;
 
     /* D3D12_IQ=1: drain the debug layer's message queue after submitting the
@@ -9709,9 +9842,10 @@ skip_dump_consider: ;
             UINT sync_interval = 1;
             UINT present_flags = 0;
             HRESULT present_hr = rsx_present_params(
-                s_d3d.swap_chain, s_d3d.vsync, s_d3d.swap_chain_flags,
+                s_d3d.swap_chain, s_d3d.vsync, s_d3d.swap_chain_flags, s_reserve.interval,
                 &sync_interval, &present_flags);
             if (SUCCEEDED(present_hr)) {
+                reserve_present();
                 present_hr = s_d3d.swap_chain->lpVtbl->Present(
                     s_d3d.swap_chain, sync_interval, present_flags);
             }
@@ -9721,7 +9855,7 @@ skip_dump_consider: ;
             }
         }
         rsx_record_batch_presented(&s_record_batch);
-        gpu_scale_presented(fi);
+        gpu_scale_presented(s_d3d.frame_index);
         /* FPS_STATS=1: stamp AFTER the (vsync-blocking) Present so the frame
          * delta measures the real on-screen cadence, not submit time. */
         rsx_fps_stats_on_present();
@@ -12301,11 +12435,13 @@ static void release_d3d12_core_resources(void)
     if (s_d3d.fence) { s_d3d.fence->lpVtbl->Release(s_d3d.fence); s_d3d.fence = NULL; }
     if (s_d3d.fence_event) { CloseHandle(s_d3d.fence_event); s_d3d.fence_event = NULL; }
     if (s_d3d.cmd_list) { s_d3d.cmd_list->lpVtbl->Release(s_d3d.cmd_list); s_d3d.cmd_list = NULL; }
-    for (u32 i = 0; i < FRAME_COUNT; i++) {
+    for (u32 i = 0; i < FRAME_COUNT; i++)
         if (s_d3d.cmd_allocators[i]) { s_d3d.cmd_allocators[i]->lpVtbl->Release(s_d3d.cmd_allocators[i]); s_d3d.cmd_allocators[i] = NULL; }
+    for (u32 i = 0; i < DISPLAY_BUFFERS_MAX; i++) {
         if (s_d3d.render_targets[i]) { s_d3d.render_targets[i]->lpVtbl->Release(s_d3d.render_targets[i]); s_d3d.render_targets[i] = NULL; }
     }
     if (s_d3d.rtv_heap) { s_d3d.rtv_heap->lpVtbl->Release(s_d3d.rtv_heap); s_d3d.rtv_heap = NULL; }
+    reserve_stop();
     if (s_d3d.swap_chain) { s_d3d.swap_chain->lpVtbl->Release(s_d3d.swap_chain); s_d3d.swap_chain = NULL; }
     if (s_d3d.cmd_queue) { s_d3d.cmd_queue->lpVtbl->Release(s_d3d.cmd_queue); s_d3d.cmd_queue = NULL; }
     if (s_d3d.device) { s_d3d.device->lpVtbl->Release(s_d3d.device); s_d3d.device = NULL; }

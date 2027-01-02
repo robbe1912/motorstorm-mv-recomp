@@ -136,9 +136,11 @@ void ps3_sampler_start(void);
 extern "C" int  rsx_d3d12_backend_init(uint32_t w, uint32_t h, const char* title);
 extern "C" void rsx_d3d12_backend_present(void);
 extern "C" int  rsx_d3d12_backend_pump_messages(void);
+extern "C" int  rsx_d3d12_frame_place(unsigned fps);   /* GCM_FLIP_LIMIT_RESERVE: 1 a place is free, 0 none, -1 no reserve */
 #  define rsx_backend_init    rsx_d3d12_backend_init
 #  define rsx_backend_present rsx_d3d12_backend_present
 #  define rsx_backend_pump    rsx_d3d12_backend_pump_messages
+#  define rsx_backend_place   rsx_d3d12_frame_place
 #  define RSX_BACKEND_NAME    "D3D12"
 #elif defined(__APPLE__)
 extern "C" int  rsx_metal_backend_init(uint32_t w, uint32_t h, const char* title);
@@ -147,6 +149,7 @@ extern "C" int  rsx_metal_backend_pump_messages(void);
 #  define rsx_backend_init    rsx_metal_backend_init
 #  define rsx_backend_present rsx_metal_backend_present
 #  define rsx_backend_pump    rsx_metal_backend_pump_messages
+#  define rsx_backend_place(fps) (-1)
 #  define RSX_BACKEND_NAME    "Metal"
 #else
 extern "C" int  rsx_null_backend_init(uint32_t w, uint32_t h, const char* title);
@@ -155,6 +158,7 @@ extern "C" int  rsx_null_backend_pump_messages(void);
 #  define rsx_backend_init    rsx_null_backend_init
 #  define rsx_backend_present rsx_null_backend_present
 #  define rsx_backend_pump    rsx_null_backend_pump_messages
+#  define rsx_backend_place(fps) (-1)
 #  define RSX_BACKEND_NAME    "null (headless software)"
 #endif
 
@@ -221,6 +225,7 @@ static void present_guest_frame(void)
 static unsigned long long s_flip_limit_present_ns;   /* start of the previous present */
 static unsigned s_flip_limit_presents;               /* guest frames presented */
 static unsigned s_flip_limit_holds;                  /* held flips; the first prints the run log line */
+static int s_flip_limit_reserve;                     /* the backend shows the frames at the limit: no deadline here */
 
 /* Frame clock time in ns, from its first read. Frame clock thread only. */
 static unsigned long long frame_clock_ns(void)
@@ -256,11 +261,16 @@ static unsigned long long flip_limit_period_ns(unsigned fps)
     return fps ? 1000000000ull / fps : 0;
 }
 
-/* 1 while a pending flip has to wait for the end of its period. */
+/* 1 while a pending flip has to wait: for the end of its period or, with
+ * GCM_FLIP_LIMIT_RESERVE, for a place among the finished frames. The screen
+ * then shows them at the limit, and the title may be that far ahead. */
 static int flip_limit_holds(unsigned fps)
 {
     const unsigned long long period = flip_limit_period_ns(fps);
     if (!period || !s_flip_limit_presents || !cellGcm_peek_flip_pending_synced()) return 0;
+    const int place = rsx_backend_place(fps);
+    s_flip_limit_reserve = place >= 0;
+    if (place >= 0) return !place;
     const unsigned long long now = frame_clock_ns();
     if (now - s_flip_limit_present_ns >= period) return 0;
     if (!s_flip_limit_holds++)
@@ -275,7 +285,7 @@ static int flip_limit_holds(unsigned fps)
 static unsigned flip_limit_slice_100ns(unsigned fps, unsigned slice_100ns)
 {
     const unsigned long long period = flip_limit_period_ns(fps);
-    if (!period || !s_flip_limit_presents) return slice_100ns;
+    if (!period || !s_flip_limit_presents || s_flip_limit_reserve) return slice_100ns;
     const unsigned long long now = frame_clock_ns();
     const unsigned long long end = s_flip_limit_present_ns + period;
     if (now >= end) return slice_100ns;

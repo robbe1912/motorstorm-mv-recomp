@@ -105,7 +105,7 @@ def check_source_contract(text: str) -> None:
     pos_params = rf_body.index("rsx_present_params(", pos_hl_guard)
     pos_present = rf_body.index("s_d3d.swap_chain->lpVtbl->Present(", pos_hl_guard)
     pos_batch = rf_body.index("rsx_record_batch_presented(&s_record_batch);", pos_present)
-    pos_gscale = rf_body.index("gpu_scale_presented(fi);", pos_batch)
+    pos_gscale = rf_body.index("gpu_scale_presented(s_d3d.frame_index);", pos_batch)
     pos_fps = rf_body.index("rsx_fps_stats_on_present();", pos_gscale)
     pos_vc = rf_body.index("vc_frame();", pos_fps)
     pos_move = rf_body.index("move_to_next_frame(s_present_this_frame);", pos_vc)
@@ -442,6 +442,7 @@ static struct {
     FakeSwap*   swap_chain;
     u64         fence_values[FRAME_COUNT];
     u32         frame_index;
+    u32         buffers, back_buffer;
 } s_d3d;
 
 @HEADLESS_HELPERS@
@@ -484,24 +485,26 @@ static int run_unit_tests(void) {
     s_d3d.fence_event = CreateEventA(NULL, FALSE, FALSE, NULL);
     s_d3d.swap_chain = NULL;
     s_d3d.frame_index = 0;
+    s_d3d.buffers = 2;
+    s_d3d.back_buffer = 0;
     s_d3d.fence_values[0] = 1;
     s_d3d.fence_values[1] = 0;
 
     move_to_next_frame(1);
     CHECK(q.signal_calls == 1 && q.last_signal == 1);
     CHECK(g_flip_signalled_calls == 1 && g_last_flip_signalled_val == 1);
-    CHECK(s_d3d.frame_index == 1);
+    CHECK(s_d3d.frame_index == 1 && s_d3d.back_buffer == 1);
     CHECK(g_gpu_scale_drained_calls == 1 && g_last_gpu_scale_drained_fi == 1);
     CHECK(s_d3d.fence_values[1] == 2);
 
     move_to_next_frame(0);
     CHECK(q.signal_calls == 2 && q.last_signal == 2);
-    CHECK(s_d3d.frame_index == 1);
+    CHECK(s_d3d.frame_index == 1 && s_d3d.back_buffer == 1);
     CHECK(s_d3d.fence_values[1] == 3);
 
     move_to_next_frame(1);
     CHECK(q.signal_calls == 3 && q.last_signal == 3);
-    CHECK(s_d3d.frame_index == 0);
+    CHECK(s_d3d.frame_index == 0 && s_d3d.back_buffer == 0);
     CHECK(s_d3d.fence_values[0] == 4);
     CHECK(s.calls == 0);
 
@@ -509,7 +512,15 @@ static int run_unit_tests(void) {
     s.idx = 1;
     move_to_next_frame(0);
     CHECK(s.calls == 1);
-    CHECK(s_d3d.frame_index == 1);
+    CHECK(s_d3d.back_buffer == 1);            /* the swap chain says which one is next */
+    CHECK(s_d3d.frame_index == 0);            /* the allocators change with a present alone */
+    s_d3d.buffers = 4;                        /* GCM_FLIP_LIMIT_RESERVE has more buffers than allocators */
+    s.idx = 3;
+    move_to_next_frame(1);
+    CHECK(s_d3d.back_buffer == 3 && s_d3d.frame_index == 1);
+    s_d3d.swap_chain = NULL;
+    move_to_next_frame(1);
+    CHECK(s_d3d.back_buffer == 0 && s_d3d.frame_index == 0);
 
     CloseHandle(s_d3d.fence_event);
     return 0;
@@ -647,7 +658,8 @@ typedef struct {
     IDXGISwapChain3*           swap_chain;
     ID3D12DescriptorHeap*      rtv_heap;
     u32                        rtv_descriptor_size;
-    ID3D12Resource*            render_targets[2];
+    ID3D12Resource*            render_targets[5];
+    u32                        buffers, back_buffer;
     ID3D12CommandAllocator*    cmd_allocators[2];
     ID3D12GraphicsCommandList* cmd_list;
 
@@ -704,6 +716,8 @@ int main(int argc, char** argv) {
     CHECK(st->rtv_heap != NULL);
     CHECK(st->render_targets[0] != NULL);
     CHECK(st->render_targets[1] != NULL);
+    CHECK(st->render_targets[2] == NULL);
+    CHECK(st->buffers == 2 && st->back_buffer == 0);
     CHECK(st->frame_index == 0);
 
     for (int i = 0; i < 2; i++) {
@@ -728,7 +742,7 @@ int main(int argc, char** argv) {
         g_registered_backend->clear(g_registered_backend->userdata, 0xF0, colors[f], 1.0f, 0);
         g_registered_backend->draw_arrays(g_registered_backend->userdata, 5 /* TRIANGLES */, 0, 3);
         rsx_d3d12_backend_present();
-        CHECK(st->frame_index == expected_next_fi[f]);
+        CHECK(st->frame_index == expected_next_fi[f] && st->back_buffer == expected_next_fi[f]);
         CHECK(rsx_d3d12_backend_pump_messages() == 0);
     }
     CHECK(g_fps_stats_presents == 4);

@@ -142,6 +142,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--format` | flag | scripts/analysis/cpu_surface_report.py |  | `docs/CPU_SURFACE_REPORT.md` |
 | `--fps-limit` | flag | scripts/run.py | `Limit to 1..240 guest frames a second: an early flip waits until 1/N s passed since the previous present (0 = off, the default)` | `docs/OPERATIONS.md` |
 | `--fps-limit-grid` | flag | scripts/run.py | `With --fps-limit: hold flips to a deadline grid of 1/N s, so the wake and take latency after each deadline does not lengthen the period (a frame later than 1/8 period restarts the grid)` | `docs/OPERATIONS.md` |
+| `--fps-limit-reserve` | flag | scripts/run.py | `With --fps-limit and vsync, on a screen with 1 to 4 times that refresh rate: 1..3 finished frames wait for their turn, so a slow frame does not show (0 = off, the default)` | `docs/OPERATIONS.md` |
 | `--frame-time` | flag | scripts/native_game_binding.py | `Bind the measured game step, race countdown and UI step` | `docs/OPERATIONS.md` |
 | `--functions` | flag | scripts/check_ppu_jumptables.py | `function list of the lift (named.functions.json); default: the header` |  |
 | `--generated` | flag | scripts/check_havok_threads.py | `lifted tree, the directory that holds ppu_recomp.h` |  |
@@ -469,6 +470,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `GCM_FLIP_BT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  |  |
 | `GCM_FLIP_LIMIT_FPS` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  | `docs/OPERATIONS.md` |
 | `GCM_FLIP_LIMIT_GRID` | env | src/main.cpp |  | `docs/OPERATIONS.md` |
+| `GCM_FLIP_LIMIT_RESERVE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  | `docs/OPERATIONS.md` |
 | `GCM_FLIP_MIN_INTERVAL_US` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  | `docs/OPERATIONS.md` |
 | `GCM_FLIP_NEEDS_FIFO` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  |  |
 | `GCM_GET_EQ_PUT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  |  |

@@ -195,8 +195,8 @@ COUNTS = {
         'wait_for_gpu': [(r'\{ gpu_scale_drained\(fi\); return 1; \}', 2)],
         'move_to_next_frame': [(r'gpu_scale_drained\(s_d3d\.frame_index\);', 1)],
         'render_frame': [(r'gpu_scale_begin\(s_d3d\.cmd_list\);', 1), (r'gpu_scale_end\(s_d3d\.cmd_list, gscale\);', 1),
-                         (r'gpu_scale_submitted\(gscale, fi\);', 1), (r'gpu_scale_present_wait\(\);', 1),
-                         (r'gpu_scale_presented\(fi\);', 1)],
+                         (r'gpu_scale_submitted\(gscale, s_d3d\.frame_index\);', 1), (r'gpu_scale_present_wait\(\);', 1),
+                         (r'gpu_scale_presented\(s_d3d\.frame_index\);', 1)],
         'gpu_scale_begin': [(r'gpu_scale_collect\(0\);\n    gpu_scale_report\(\);', 1), (r'EndQuery\(', 1)],
         'gpu_scale_end': [(r'EndQuery\(', 1), (r'ResolveQueryData\(', 1)],
         'gpu_scale_collect': [(r'->Map\(', 1), (r'->Unmap\(', 1), (r'rsx_gpu_scale_collect\(&s_gscale, slot, ms\);', 1)],
@@ -224,8 +224,8 @@ COUNTS = {
 # Markers in this order inside the function body.
 ORDER = {
     'render_frame': ['gpu_scale_begin(s_d3d.cmd_list);', 'phase_gpu_begin();', 'phase_gpu_end();',
-                     'gpu_scale_end(s_d3d.cmd_list, gscale);', 'submit_recorded_commands();', 'gpu_scale_submitted(gscale, fi);',
-                     'gpu_scale_present_wait();', '->Present(', 'gpu_scale_presented(fi);', 'move_to_next_frame(s_present_this_frame);',
+                     'gpu_scale_end(s_d3d.cmd_list, gscale);', 'submit_recorded_commands();', 'gpu_scale_submitted(gscale, s_d3d.frame_index);',
+                     'gpu_scale_present_wait();', '->Present(', 'gpu_scale_presented(s_d3d.frame_index);', 'move_to_next_frame(s_present_this_frame);',
                      'cpu_surface_prefetch_refresh();', 'cpu_surface_frame_complete();'],
     'move_to_next_frame': ['GetCurrentBackBufferIndex(', 'WaitForSingleObject(', 'gpu_scale_drained(s_d3d.frame_index);',
                            's_d3d.fence_values[s_d3d.frame_index] = current_fence + 1;'],
@@ -245,7 +245,7 @@ GUARDED = ['gpu_scale_begin', 'gpu_scale_drained', 'gpu_scale_drained_all', 'gpu
            'gpu_scale_report', 'gpu_scale_presented']
 WHOLE = {
     BACKEND: ['static int s_gscale_state = -1;   /* -1 unread, 0 off, 1 on */',
-              '    sc_desc.BufferCount = FRAME_COUNT;',
+              '    sc_desc.BufferCount = s_d3d.buffers;',
               '#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002'],
 }
 

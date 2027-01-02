@@ -7314,6 +7314,35 @@ The check is `check_shader_pipeline.py` (Windows job): a path through a junction
 is refused, and with the answer of Wine the same path stores the programs and the
 next start reads them.
 
+### Finished frames wait for their turn (GCM_FLIP_LIMIT_RESERVE)
+
+Game source commit: this branch. The limit of the frame rate
+(`GCM_FLIP_LIMIT_FPS`) held the title until the screen got its frame, so each
+frame that took longer than the period showed as a stutter. With
+`GCM_FLIP_LIMIT_RESERVE=<1 to 3>` the title is ahead by that many finished frames
+as long as the queue of the swap chain has a place for them.
+
+- `rsx_frame_reserve.h` (new): which refresh rates have a reserve (1 to 4 times
+  the limit, within 2 %), the count of the turns without a new frame, and the
+  rate of the screen: 30 frames in a row that had to wait for their place take as
+  many turns. Four such spans in a row that are more than 4 % beside the
+  reported rate end the reserve, because the swap chain sets the pace of the title.
+  One is not enough: vkd3d-proton takes the first nine frames after a pause at one
+  refresh each.
+- `rsx_d3d12_backend.c`: the swap chain gets
+  `DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT`, a maximum frame latency of
+  the reserve and two buffers more than that. `rsx_d3d12_frame_place` tells the
+  frame clock whether a place is free. `rsx_present_params` takes the refreshes
+  for each frame. The index of the display buffer (`back_buffer`) is now apart
+  from that of the allocators and fence values (`frame_index`), because a run can
+  have more buffers than batches in flight.
+
+Without the switch, without vsync, without a window and on another refresh rate
+the swap chain has its two buffers and each present its one refresh, as before.
+The check is `check_rsx_frame_reserve.py`; `check_flip_limit.py`,
+`check_rsx_vsync.py` and `check_rsx_headless.py` cover the frame clock, the
+present and the two indices.
+
 ## Freed memory is used again (`sys_memory.c`)
 
 Game source commit: this branch. `sys_memory_allocate` and

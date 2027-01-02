@@ -57,6 +57,15 @@ MUTANTS = [
     ('tearing-without-swapchain-flag',
      '        if (swap_chain_flags & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING) {',
      '        if (1) {'),
+    ('one-refresh-with-a-reserve',
+     '    *out_sync_interval = interval ? interval : 1;',
+     '    *out_sync_interval = 1;'),
+    ('no-refresh-without-a-reserve',
+     '    *out_sync_interval = interval ? interval : 1;',
+     '    *out_sync_interval = interval;'),
+    ('present-without-a-place',
+     '                reserve_present();\n',
+     ''),
 ]
 
 C_FIXTURE = r'''
@@ -164,6 +173,11 @@ static HRESULT STDMETHODCALLTYPE sc_present(IDXGISwapChain3* self, UINT sync, UI
 }
 
 static IDXGISwapChain3Vtbl s_sc_vtbl;
+
+/* GCM_FLIP_LIMIT_RESERVE (check_rsx_frame_reserve.py): the refreshes for each frame, and a place for each present. */
+static struct { UINT interval; } s_reserve;
+static int s_places;
+static void reserve_present(void) { s_places++; }
 
 static struct {
     IDXGISwapChain3* swap_chain;
@@ -326,6 +340,22 @@ int main(int argc, char** argv)
     CHECK(call_production_present() == DXGI_ERROR_DEVICE_RESET);
     CHECK(sc.present_calls == 1);
 
+    /* A reserve shows each frame for its refreshes with vsync, and changes nothing without. */
+    s_reserve.interval = 3;
+    memset(&sc, 0, sizeof sc); sc.lpVtbl = &s_sc_vtbl; sc.present_hr = S_OK;
+    s_d3d.vsync = 1; s_d3d.swap_chain_flags = 0; s_places = 0;
+    CHECK(call_production_present() == S_OK);
+    CHECK(sc.present_calls == 1 && sc.last_sync == 3 && sc.last_flags == 0 && s_places == 1);
+    memset(&sc, 0, sizeof sc); sc.lpVtbl = &s_sc_vtbl; sc.present_hr = S_OK;
+    s_d3d.vsync = 0;
+    CHECK(call_production_present() == S_OK);
+    CHECK(sc.present_calls == 1 && sc.last_sync == 0 && sc.last_flags == 0);
+    /* A present that does not come takes no place. */
+    memset(&sc, 0, sizeof sc); sc.lpVtbl = &s_sc_vtbl; sc.fs_hr = DXGI_ERROR_DEVICE_REMOVED;
+    s_d3d.swap_chain_flags = DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING; s_places = 0;
+    CHECK(call_production_present() == DXGI_ERROR_DEVICE_REMOVED);
+    CHECK(sc.present_calls == 0 && s_places == 0);
+
     printf("PASS rsx_vsync C policy, DXGI query, release, and Present dispatch\n");
     return 0;
 }
@@ -334,7 +364,7 @@ int main(int argc, char** argv)
 
 def slice_helpers(text):
     start = text.index('/* RSX_VSYNC: host Present sync policy.')
-    end = text.index('\nstatic int init_d3d12(', start)
+    end = text.index('\n/* GCM_FLIP_LIMIT_RESERVE: finished frames wait', start)
     return text[start:end]
 
 
@@ -379,7 +409,7 @@ def source_checks(text):
         'if (FAILED(present_hr)) {',
         'abort();',
         'rsx_record_batch_presented(&s_record_batch);',
-        'gpu_scale_presented(fi);',
+        'gpu_scale_presented(s_d3d.frame_index);',
         'rsx_fps_stats_on_present();',
         'vc_frame();',
     ]
