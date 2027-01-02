@@ -24,6 +24,10 @@ FIXTURE = ROOT / 'scripts/fixtures/spu_inplace_merge.c.in'
 FLAG_AT = '    if (!spu_ipm_context_eligible(spu)) return;\n'
 OLD_PATH = ('    if (spu->policy_mode || spu->module_img_a00 || spu->resident_task || spu->resident_ovl ||\n')
 
+# The broken versions of spu_inplace_merge_runtime.inc.
+TABLE_MUTANTS = ('image-filter-ignored', 'noncanonical-switch-enabled', 'learned-for-any-image',
+                 'learned-stops-at-first')
+
 # Each removes one guard; the fixture must fail on every one.
 MUTANTS = [
     ('copy-every-chunk', 'if (memcmp(ls + o, snap + o, 16)) memcpy(dst + o, ls + o, 16);',
@@ -67,8 +71,20 @@ MUTANTS = [
      '    int allowed = spu_ipm_image_allowed(image);'),
     ('no-span-issuer-merges', '    if (spu->resident_task || spu->resident_ovl || spu->image_id == 0) return -1;',
      '    if (0) return -1;'),
-    ('invalidate-removed', '    spu_ipm_invalidate(spu, lsa, size);\n    if (!spu_ipm_on() || spu->ls != spu->ls_store || size < 16',
-     '    if (!spu_ipm_on() || spu->ls != spu->ls_store || size < 16'),
+    ('invalidate-removed', '    spu_ipm_invalidate(spu, lsa, size);\n    if (spu_ipm_foreign_job(spu)) return;\n',
+     '    if (spu_ipm_foreign_job(spu)) return;\n'),
+    # The GETs of a job outside of the filter, and the table without a lock.
+    ('foreign-job-recorded', '    if (spu_ipm_foreign_job(spu)) return;\n', ''),
+    ('foreign-job-before-invalidate', '    spu_ipm_invalidate(spu, lsa, size);\n    if (spu_ipm_foreign_job(spu)) return;\n',
+     '    if (spu_ipm_foreign_job(spu)) return;\n    spu_ipm_invalidate(spu, lsa, size);\n'),
+    ('every-job-foreign', '            return !spu_ipm_image_allowed(spu->resident_code[r].image_id);', '            return 1;'),
+    ('kernel-foreign', '            return !spu_ipm_image_allowed(spu->resident_code[r].image_id);\n    return 0;',
+     '            return !spu_ipm_image_allowed(spu->resident_code[r].image_id);\n    return 1;'),
+    ('first-span-only', '        if (spu->resident_code[r].image_id && pc >= spu->resident_code[r].lsa &&\n'
+     '            pc - spu->resident_code[r].lsa < spu->resident_code[r].size)\n            return !spu_ipm_image_allowed',
+     '        if (spu->resident_code[r].image_id)\n            return !spu_ipm_image_allowed'),
+    ('learned-for-any-image', '        if (held == key && (any_image ||', '        if (held == key && (1 ||'),
+    ('learned-stops-at-first', '        if (!held) return 0;\n', '        if (held != key) return 0;\n'),
     ('resumed-get-trains', '            if (allow_merge)\n'
      '                spu_ipm_note_get',
      '            if (1)\n'
@@ -150,7 +166,22 @@ def require(cond, what):
         raise SystemExit('FAIL source: ' + what)
 
 
+def table_checks(inc):
+    """The table of learned ranges: a reader takes no lock, and it never sees a key without its image."""
+    reader = inc[inc.index('int spu_ipm_learned('):inc.index('void spu_ipm_learn(')]
+    writer = inc[inc.index('void spu_ipm_learn('):]
+    require('SRWLock' not in reader, 'a look at the learned ranges takes no lock')
+    require('__atomic_load_n(&s_ipm_keys[i].key, __ATOMIC_ACQUIRE)' in reader, 'the reader acquires the key')
+    image = writer.find('__atomic_store_n(&s_ipm_keys[i].image_id, image_id, __ATOMIC_RELAXED);')
+    key = writer.find('__atomic_store_n(&s_ipm_keys[i].key, key, __ATOMIC_RELEASE);')
+    require(0 < image < key, 'the image of a pair is there before its key')
+    require('s_ipm_keys[i].key = ' not in inc and 'memset(s_ipm_keys' not in inc, 'a pair is only added')
+    require(writer.index('AcquireSRWLockExclusive') < image and key < writer.index('ReleaseSRWLockExclusive'),
+            'one writer at a time')
+
+
 def source_checks(spu, inc, ctx, reg, chan, dma):
+    table_checks(inc)
     require(dma.count('            if (allow_merge)\n'
                       '                spu_ipm_note_get(spu, lsa, (uint32_t)ea, size, ls_ptr);') == 1,
             'only an initial GET can establish a merge baseline')
@@ -210,8 +241,7 @@ def build_run(out, name, mutation, spu_dir, platform_dir, env):
         (d / header).write_bytes((spu_dir / header).read_bytes())
     if mutation is not None:
         old, new = mutation
-        target = d / ('spu_inplace_merge_runtime.inc' if name in
-                      ('image-filter-ignored', 'noncanonical-switch-enabled')
+        target = d / ('spu_inplace_merge_runtime.inc' if name in TABLE_MUTANTS
                       else 'spu_dma.h' if name == 'resumed-get-trains'
                       else 'spu_inplace_merge.h')
         text = target.read_text(encoding='utf-8').replace('\r\n', '\n')
@@ -271,7 +301,7 @@ def main():
     first_log = str(results[0].get('out') or results[0].get('log') or '')
     print(('PASS ' if ok else 'FAIL ') + 'current: ' + first_log[-300:])
     for name, old, new in MUTANTS:
-        source = (inc if name in ('image-filter-ignored', 'noncanonical-switch-enabled')
+        source = (inc if name in TABLE_MUTANTS
                   else dma if name == 'resumed-get-trains' else spu)
         if source.count(old) != 1:
             print(f'FAIL mutant {name}: anchor found {source.count(old)} times'); ok = False; continue

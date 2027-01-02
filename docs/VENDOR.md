@@ -7314,6 +7314,41 @@ The check is `check_shader_pipeline.py` (Windows job): a path through a junction
 is refused, and with the answer of Wine the same path stores the programs and the
 next start reads them.
 
+## SPU in-place merge: a GET takes no lock, and other jobs leave no record
+
+Game source commit: this branch. Fork: branch `review/pr652-inplace-merge`, commit
+`b34ee5d4f2dac`. The two files are `runtime/spu/spu_inplace_merge.h` (blob
+`0a5072261c6ca8ed801e25dc782435970c01f68c`) and
+`runtime/spu/spu_inplace_merge_runtime.inc` (blob
+`e669cfb90f7a6a0913b55cc0317b5c2cb657a0f3`).
+
+With `SPU_INPLACE_MERGE=1` each GET of each job lane did two things that only
+the images of `SPU_INPLACE_MERGE_IMAGES` need:
+
+- `spu_ipm_learned` read the table of learned ranges under a shared lock. The
+  table only grows, so a reader needs no lock. A writer still takes the lock
+  and stores the key of a pair last, with release. A reader loads the key with
+  acquire and then the image. A GET that runs at the same time as the writer
+  finds the pair or not, as with the lock, where it came after the writer or
+  before it. A GET that starts after the writer freed the lock finds it.
+- A GET from the code of a job outside of the filter left a record
+  (`spu_ipm_foreign_job`). No PUT of such a job can merge or teach, so it
+  leaves none now. It still ends the records of the bytes that it overwrites.
+  The kernel and the policy module fetch input for all jobs. Their code is in
+  no resident span, and their GETs keep a record. When a later job of the
+  filter sends bytes that such a GET brought, there is no record, and the PUT
+  copies all of them, as with the switch off.
+- Such a GET takes no place in the ring of 64 records now, so a record of
+  another GET can stay longer than before. It still ends with its bytes.
+
+No switch, and nothing changes with `SPU_INPLACE_MERGE=0`. The check is
+`check_spu_inplace_merge.py` (37 mutants rejected, 7 of them new).
+
+Measured in the game (i7-12700K, RTX 4070 SUPER, race start on The Grizzly):
+the lock took 0.72 ms of lane time per frame and takes none now. The frame
+went from 6.90 to 6.53 ms (4 races each, p = 0.14), and in the first 10 s
+after the start from 7.49 to 7.08 ms (p = 0.03).
+
 ## Freed memory is used again (`sys_memory.c`)
 
 Game source commit: this branch. `sys_memory_allocate` and

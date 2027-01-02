@@ -267,6 +267,30 @@ int main(int argc, char** argv)
     check(all(guest(EA) + 9 * 64, 64, 0x44), "cross-image: changed chunk written");
     check(!spu_ipm_learned(KEY(EA, SIZE), 214, 0), "cross-image: 214 does not learn the 211 range");
 
+    /* 9a. A range whose place in the table is taken goes to the next free one. */
+    uint32_t twin = EA + 0x10000;
+    while (spu_ipm_slot(KEY(twin, SIZE)) != spu_ipm_slot(KEY(EA, SIZE))) twin += 16;
+    check(!spu_ipm_learned(KEY(twin, SIZE), 211, 0), "a range with a taken place is not learned yet");
+    spu_ipm_learn(KEY(twin, SIZE), 211);
+    check(spu_ipm_learned(KEY(twin, SIZE), 211, 0) && spu_ipm_learned(KEY(EA, SIZE), 211, 0), "two ranges share a place");
+
+    /* 9b. The code of a job outside of the filter leaves no record. Its GET only ends the records of the bytes that
+     * it overwrites. A GET of the policy module, whose code is in no span, keeps one for the job that follows. */
+    spu_context* other = job_new(214);
+    spu_ipm_state* held = spu_ipm_for(other);
+    other->pc = 0x1000; get(other, LSA, EA, SIZE); get(other, LSA + 0x2000, EA + 0x3000, 512);
+    check(held->next == 2 && held->active_mask == 3, "GETs of the policy module leave a record");
+    other->pc = 0x5A84; get(other, LSA + 0x3000, ea2, 512);
+    check(held->next == 2 && held->active_mask == 3, "a GET of a job outside of the filter leaves none");
+    get(other, LSA + 64, ea2, 64);
+    check(held->next == 2 && held->active_mask == 2, "but it ends the record of the bytes that it overwrites");
+    other->resident_code[0].image_id = 211; get(other, LSA, EA, SIZE);
+    check(held->next == 3 && held->active_mask == 6 && held->records[2].has == 2, "a job in the filter leaves its record");
+    other->resident_code[1] = other->resident_code[0]; other->resident_code[1].lsa = 0x8000; other->resident_code[1].image_id = 214; other->pc = 0x8004;
+    get(other, LSA + 0x3000, ea2, 512);
+    check(held->next == 3, "the span with the program counter names the job");
+    job_free(other);
+
     /* 10. Repeated full PUT: first PUT merges. Then a consumer clears node 0
      * in guest memory and the SPU changes node 5 back to its GET value. The
      * second full PUT without a fresh GET must be an ordinary write of every
