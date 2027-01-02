@@ -1,30 +1,40 @@
-/* RSX_VERTEX_WORKER=1: a helper thread converts the vertices of the larger
- * array draws. Included by rsx_d3d12_backend.c. Off by default.
+/* RSX_VERTEX_WORKER=<n>: 1 to 4 helper threads convert vertices next to the
+ * renderer thread. Included by rsx_d3d12_backend.c. Off by default.
  *
- * The conversion reads the vertex arrays of the guest and writes the upload
- * ring. The renderer thread queues it and goes on with the next draw. The
- * guest may write its arrays again as soon as it sees that the RSX has passed
- * the draw, so each queued job ends first (vertex_worker_drain):
+ * The conversion reads the arrays of the guest and writes the upload ring or
+ * an arena of the vertex cache. The renderer thread queues the larger array
+ * draws and the larger fills of the cache (vc_fill) and goes on with the next
+ * draw. The guest may write its arrays again as soon as it sees that the RSX
+ * has passed the draw, so each queued job ends first (vertex_worker_drain):
  *   - before a label, the reference count or GET is written, and before a 2D
- *     engine method can write guest memory (g_rsx_before_progress);
+ *     engine method or the copy engine can write guest memory
+ *     (g_rsx_before_progress);
  *   - before the batch that reads the vertices is submitted (render_frame);
- *   - before the upload ring moves (vp_upload_allocate);
- *   - before the renderer thread moves converted vertices (vc_join_run).
- * In a drain the renderer thread runs the jobs that the helper has not begun,
- * so it never waits for more than the one job in work. Only one helper runs:
- * jobs begin in order, and a slot is free when all jobs before it are done. */
+ *   - before the upload ring moves (vp_upload_allocate) and before the cache
+ *     empties an arena (vc_frame);
+ *   - before the renderer thread reads converted vertices (vc_join_run,
+ *     vc_verify_hit).
+ * In a drain the renderer thread runs the jobs that no helper has begun, so
+ * it never waits for more than the jobs in work. Jobs begin in order and end
+ * in any order: a slot is free when its own job is done. */
 
 #include "rsx_env_once.h"
 
-enum { VW_JOBS = 64, VW_MIN_VERTICES = 48 };
+enum { VW_JOBS = 256, VW_MIN_VERTICES = 48, VW_HELPERS = 4, VW_BACKLOG = 4 };
 enum { VW_SUBMIT, VW_GROW, VW_READ = 6, VW_SITES = 8 };   /* 2..5: RsxProgress + 2 */
+enum { VW_ARRAY, VW_QUADS, VW_LIST, VW_STRIP, VW_FAN };   /* from VW_LIST on with indices */
 
 typedef struct {
     rsx_vertex_fetch_plan plan;
-    u32 first, count;       /* vertices; a quad job has count / 4 quads */
+    u32 first, count;       /* vertices, count / 4 quads, or indices */
     u32 nslots;
-    int quads;
+    int kind;
     rsx_vertex_value* out;
+    const u8* index;        /* the first index in guest memory */
+    int index32, restarts;
+    u32 restart;            /* the index that ends a strip, with `restarts` */
+    rsx_index_strip cursor; /* the strip or fan before the draw */
+    _Atomic u32 busy;       /* queued and not done */
 } VertexJob;
 
 static struct {
@@ -32,10 +42,10 @@ static struct {
     _Alignas(64) _Atomic u32 tail;      /* jobs queued   */
     _Alignas(64) _Atomic u32 next;      /* jobs begun    */
     _Alignas(64) _Atomic u32 done;      /* jobs finished */
-    _Alignas(64) _Atomic u32 sleeping;
-    HANDLE wake;
+    struct { _Alignas(64) _Atomic u32 sleeping; HANDLE wake; } helper[VW_HELPERS];
+    u32 helpers;            /* threads that run */
     int on;                 /* -1 not read yet */
-    u32 spin;               /* polls before the helper sleeps */
+    u32 spin;               /* polls before a helper sleeps */
     u64 jobs, vertices, direct, stolen, wakes, waits, drains[VW_SITES];
     u64 second[4];         /* jobs, stolen jobs, waits and drains of the running second */
     double wait_s;
@@ -70,20 +80,92 @@ static u32 vp_expand_quads(const rsx_vertex_fetch_plan* plan, u32 first, u32 qua
     return o;
 }
 
+/* Index k at p: big-endian, 16 or 32 bits. */
+static inline u32 vp_index_at(const u8* p, u32 k, int index32)
+{
+    if (!index32) {
+        p += (size_t)k * 2u;
+        return ((u32)p[0] << 8) | p[1];
+    }
+    p += (size_t)k * 4u;
+    return ((u32)p[0] << 24) | ((u32)p[1] << 16) | ((u32)p[2] << 8) | p[3];
+}
+
+/* The number of triangles of an indexed strip or fan. `s` goes on as in the
+ * conversion: the next draw of the same BEGIN continues from it. */
+static u32 vp_strip_triangles(rsx_index_strip* s, const u8* index, u32 count, int index32,
+                              int fan, int restarts, u32 restart)
+{
+    u32 triangles = 0, unused[3];
+    for (u32 k = 0; k < count; k++)
+        triangles += (u32)rsx_index_strip_push(s, vp_index_at(index, k, index32), fan, (u32)restarts,
+                                               restart, index32, unused);
+    return triangles;
+}
+
+/* The last converted vertices by index: 32 sets of two, the older one goes.
+ * Neighbouring triangles share them. */
+typedef struct {
+    RSX_VPLAN_ALIGN16 rsx_vertex_value vertex[32][2][16];
+    u32 index[32][2];
+    u8 state[32];           /* bit w: way w is valid; bit 2: the way to replace */
+} VpIndexCache;
+
+static const rsx_vertex_value* vp_index_vertex(VpIndexCache* c, const rsx_vertex_fetch_plan* plan,
+                                               u32 vi, u32 nslots)
+{
+    const u32 set = vi & 31u;
+    u32 bits = c->state[set], way;
+    if ((bits & 1u) && c->index[set][0] == vi) way = 0;
+    else if ((bits & 2u) && c->index[set][1] == vi) way = 1;
+    else {
+        way = !(bits & 1u) ? 0u : !(bits & 2u) ? 1u : (bits >> 2) & 1u;
+        rsx_fetch_vertex_plan(plan, vi, nslots, c->vertex[set][way]);
+        c->index[set][way] = vi;
+        bits |= 1u << way;
+    }
+    c->state[set] = (u8)((bits & 3u) | ((way ^ 1u) << 2));
+    return c->vertex[set][way];
+}
+
+static void vp_convert_indexed(const VertexJob* j)
+{
+    const u32 nslots = j->nslots;
+    rsx_vertex_value* out = j->out;
+    rsx_index_strip cursor = j->cursor;
+    VpIndexCache cache;
+    memset(cache.state, 0, sizeof cache.state);
+    for (u32 k = 0; k < j->count; k++) {
+        const u32 vi = vp_index_at(j->index, k, j->index32);
+        u32 triangle[3] = { vi, 0, 0 }, corners = 1;
+        if (j->kind != VW_LIST)
+            corners = 3u * (u32)rsx_index_strip_push(&cursor, vi, j->kind == VW_FAN, (u32)j->restarts,
+                                                     j->restart, j->index32, triangle);
+        for (u32 v = 0; v < corners; v++, out += nslots) {
+            const rsx_vertex_value* const from = vp_index_vertex(&cache, &j->plan, triangle[v], nslots);
+            for (u32 s = 0; s < nslots; s++) out[s] = from[s];
+        }
+    }
+}
+
 static void vertex_job_run(const VertexJob* j)
 {
-    if (j->quads) (void)vp_expand_quads(&j->plan, j->first, j->count / 4u, j->nslots, j->out);
+    if (j->kind >= VW_LIST) vp_convert_indexed(j);
+    else if (j->kind == VW_QUADS) (void)vp_expand_quads(&j->plan, j->first, j->count / 4u, j->nslots, j->out);
     else rsx_fetch_vertex_plan_range(&j->plan, j->first, j->count, j->nslots, j->out, 1);
 }
 
-/* Begins the oldest job that nobody has begun and runs it. */
+/* Begins the oldest job that nobody has begun and runs it. The locked add
+ * also empties the write-combining buffers of this thread. */
 static int vertex_worker_step(void)
 {
     u32 n = atomic_load_explicit(&s_vw.next, memory_order_relaxed);
     while (n != atomic_load_explicit(&s_vw.tail, memory_order_acquire)) {
         if (atomic_compare_exchange_weak_explicit(&s_vw.next, &n, n + 1u, memory_order_acq_rel,
                                                   memory_order_relaxed)) {
-            vertex_job_run(&s_vw.job[n % VW_JOBS]);
+            VertexJob* const j = &s_vw.job[n % VW_JOBS];
+            vertex_job_run(j);
+            atomic_store_explicit(&j->busy, 0u, memory_order_release);
             atomic_fetch_add_explicit(&s_vw.done, 1u, memory_order_release);
             return 1;
         }
@@ -91,19 +173,21 @@ static int vertex_worker_step(void)
     return 0;
 }
 
-static DWORD WINAPI vertex_worker_main(LPVOID unused)
+static DWORD WINAPI vertex_worker_main(LPVOID which)
 {
-    (void)unused;
+    const u32 me = (u32)(uintptr_t)which;
+    const u32 polls = me ? s_vw.spin / 8u : s_vw.spin;   /* the others only help in a rush */
     for (;;) {
         u32 spin = 0;
         while (vertex_worker_step()) {}
-        while (spin++ < s_vw.spin && atomic_load_explicit(&s_vw.tail, memory_order_relaxed)
-                                         == atomic_load_explicit(&s_vw.next, memory_order_relaxed))
+        while (spin++ < polls && atomic_load_explicit(&s_vw.tail, memory_order_relaxed)
+                                     == atomic_load_explicit(&s_vw.next, memory_order_relaxed))
             _mm_pause();
-        if (spin <= s_vw.spin) continue;
-        atomic_store(&s_vw.sleeping, 1u);
-        if (atomic_load(&s_vw.tail) == atomic_load(&s_vw.next)) WaitForSingleObject(s_vw.wake, INFINITE);
-        atomic_store(&s_vw.sleeping, 0u);
+        if (spin <= polls) continue;
+        atomic_store(&s_vw.helper[me].sleeping, 1u);
+        if (atomic_load(&s_vw.tail) == atomic_load(&s_vw.next))
+            WaitForSingleObject(s_vw.helper[me].wake, INFINITE);
+        atomic_store(&s_vw.helper[me].sleeping, 0u);
     }
 }
 
@@ -134,17 +218,24 @@ static int vertex_worker_on(void)
         const char* spin = rsx_env_once("RSX_VERTEX_WORKER_SPIN");
         s_vw.on = 0;
         /* These read the vertices again right after the upload. */
-        if (e && e[0] == '1' && !e[1] && !rsx_env_once("VTX_DUMP") && !rsx_env_once("RSX_DBG_VTX")) {
+        if (e && e[0] >= '1' && e[0] <= '0' + VW_HELPERS && !e[1] && !rsx_env_once("VTX_DUMP") &&
+            !rsx_env_once("RSX_DBG_VTX") && !rsx_env_once("RSX_DBG_TRACK")) {
             s_vw.spin = spin ? (u32)strtoul(spin, NULL, 10) : 2000u;
-            s_vw.wake = CreateEventA(NULL, FALSE, FALSE, NULL);
-            HANDLE thread = s_vw.wake ? CreateThread(NULL, 0, vertex_worker_main, NULL, 0, NULL) : NULL;
-            if (thread) {
+            while (s_vw.helpers < (u32)(e[0] - '0')) {
+                const HANDLE wake = CreateEventA(NULL, FALSE, FALSE, NULL);
+                s_vw.helper[s_vw.helpers].wake = wake;
+                const HANDLE thread = wake ? CreateThread(NULL, 0, vertex_worker_main,
+                                                          (LPVOID)(uintptr_t)s_vw.helpers, 0, NULL) : NULL;
+                if (!thread) break;
                 CloseHandle(thread);
+                s_vw.helpers++;
+            }
+            if (s_vw.helpers) {
                 g_rsx_before_progress = vertex_worker_progress;
                 s_vw.on = 1;
             }
-            fprintf(stderr, "[VTXWORKER] %s, from %u vertices, spin %u\n",
-                    s_vw.on ? "on" : "no thread, off", (u32)VW_MIN_VERTICES, s_vw.spin);
+            fprintf(stderr, "[VTXWORKER] %s, %u helpers, from %u vertices, spin %u\n",
+                    s_vw.on ? "on" : "no thread, off", s_vw.helpers, (u32)VW_MIN_VERTICES, s_vw.spin);
         }
     }
     return s_vw.on;
@@ -156,13 +247,14 @@ static VertexJob* vertex_worker_slot(u32 vertices)
 {
     if (!vertex_worker_on()) return NULL;
     if (vertices < VW_MIN_VERTICES) return NULL;
-    const u32 tail = atomic_load_explicit(&s_vw.tail, memory_order_relaxed);
-    if (tail - atomic_load_explicit(&s_vw.done, memory_order_acquire) >= VW_JOBS) return NULL;
-    return &s_vw.job[tail % VW_JOBS];
+    VertexJob* const j = &s_vw.job[atomic_load_explicit(&s_vw.tail, memory_order_relaxed) % VW_JOBS];
+    return atomic_load_explicit(&j->busy, memory_order_acquire) ? NULL : j;
 }
 
 /* Queues the job of vertex_worker_slot(). A plan that needs the live RSX
- * state (an unknown type, a CPU without SSE4.1) runs here. */
+ * state (an unknown type, a CPU without SSE4.1) runs here. The first helper
+ * wakes for each job, one more for each VW_BACKLOG jobs that nobody has begun:
+ * a car that the game deforms brings hundreds of fills in one frame. */
 static void vertex_worker_push(VertexJob* j)
 {
     int here = !vm_base || !j->plan.sse41;
@@ -175,10 +267,13 @@ static void vertex_worker_push(VertexJob* j)
     s_vw.jobs++;
     s_vw.second[0]++;
     s_vw.vertices += j->count;
-    atomic_fetch_add(&s_vw.tail, 1u);
-    if (atomic_load(&s_vw.sleeping) && atomic_exchange(&s_vw.sleeping, 0u)) {
+    atomic_store_explicit(&j->busy, 1u, memory_order_relaxed);
+    const u32 waiting = atomic_fetch_add(&s_vw.tail, 1u) + 1u - atomic_load(&s_vw.next);
+    for (u32 i = 0; i < s_vw.helpers && (!i || waiting > i * VW_BACKLOG); i++) {
+        if (!atomic_load(&s_vw.helper[i].sleeping) || !atomic_exchange(&s_vw.helper[i].sleeping, 0u)) continue;
         s_vw.wakes++;
-        SetEvent(s_vw.wake);
+        SetEvent(s_vw.helper[i].wake);
+        break;
     }
 }
 

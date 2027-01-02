@@ -37,21 +37,37 @@ def arena_seam(backend):
             '{ return vp_upload_allocate(NULL, bytes, b); }']
 
 
+LATE_HELPER = '''
+static VertexJob s_late[VW_JOBS];
+static u32 s_late_n, s_late_total;
+static void vertex_worker_drain(int site)
+{
+    (void)site;
+    for (u32 i = 0; i < s_late_n; i++) vertex_job_run(&s_late[i]);
+    s_late_n = 0;
+}
+static void late_drain(void) { vertex_worker_drain(VW_SITES - 1); }
+static VertexJob* vertex_worker_slot(u32 vertices)
+{
+    (void)vertices;
+    if (!getenv("LATE_HELPER") || s_late_n == VW_JOBS) return NULL;
+    s_before_guest_write = late_drain;
+    return &s_late[s_late_n];
+}
+static void vertex_worker_push(VertexJob* job) { (void)job; s_late_n++; s_late_total++; }
+'''
+
+
 def worker_seam(backend):
-    """The vertex helper thread has its own check (check_rsx_vertex_worker.py); here each draw is converted at once."""
+    """The helper threads have their own check (check_rsx_vertex_worker.py). Here the production conversion runs
+    without them. With LATE_HELPER=1 a queued job begins only when the renderer thread has to end it: the worst case
+    for a reader of converted vertices that does not wait."""
     if 'vertex_worker_slot(' not in backend:
-        return []
-    return ['typedef struct { rsx_vertex_fetch_plan plan; u32 first, count, nslots; int quads; '
-            'rsx_vertex_value* out; } VertexJob;\n'
-            'static VertexJob* vertex_worker_slot(u32 vertices) { (void)vertices; return NULL; }\n'
-            'static void vertex_worker_push(VertexJob* job) { (void)job; }']
-
-
-def drain_seam(backend):
-    """vc_join_run waits for the helper; no job is ever queued here."""
-    if 'vertex_worker_drain(VW_READ)' not in backend:
-        return []
-    return ['enum { VW_READ = 6 };\nstatic void vertex_worker_drain(int site) { (void)site; }']
+        return ['static u32 s_late_total;\nstatic void vertex_worker_drain(int site) { (void)site; }']
+    worker = (VIDEO / 'rsx_vertex_worker.inc').read_text(encoding='utf-8').replace('\r\n', '\n')
+    job = worker[worker.index('enum { VW_JOBS'):worker.index('} VertexJob;') + len('} VertexJob;')]
+    convert = worker[worker.index('/* A quad list of the guest'):worker.index('/* Begins the oldest job')]
+    return ['#include <stdatomic.h>', job, convert, LATE_HELPER]
 
 
 def unit(backend, baseline=None):
@@ -64,7 +80,7 @@ def unit(backend, baseline=None):
     profile_start = backend.index('/* RSX_VERTEX_PROFILE=1:')
     profile = backend[profile_start:backend.index('static void rsx_vertex_profile_finish(', profile_start)]
     parts += [profile, 'static struct { VPSlot* dst; u64 room; rsx_index_strip cursor; const rsx_state* owner; u32 epoch; int fan; } s_vc_io;']
-    parts += drain_seam(backend)
+    parts += worker_seam(backend)
     signatures = ['static void vp_upload_reserve_bytes(', 'static void vp_upload_reserve(',
                   'static void vp_vs_unref(', 'static void vp_layout_begin(',
                   'static u32 rsx_record_color_masks(', 'static u32 rsx_cull_key(',
@@ -139,7 +155,6 @@ def deform_unit(backend, deform):
         function(deform, 'static void rsx_deform_batch_end(void)'),
         profile,
         'static struct { VPSlot* dst; u64 room; rsx_index_strip cursor; const rsx_state* owner; u32 epoch; int fan; } s_vc_io;',
-        *drain_seam(backend),
         *worker_seam(backend),
         *[function(backend, sig) for sig in vc_helpers],
         backend[decl_start:decl_end],
@@ -174,7 +189,7 @@ def main():
     report = {'backend': str(args.backend), 'sha256': hashlib.sha256(args.backend.read_bytes()).hexdigest(),
               'cases': [], 'baseline_characterization': []}
     inputs = [Path(__file__), args.backend, VIDEO / 'rsx_vertex_fetch.c', VIDEO / 'rsx_vertex_fetch.h',
-              VIDEO / 'rsx_commands.h', VIDEO / 'rsx_index_strip.h', VIDEO / 'rsx_vp_layout.h',
+              VIDEO / 'rsx_vertex_worker.inc', VIDEO / 'rsx_commands.h', VIDEO / 'rsx_index_strip.h', VIDEO / 'rsx_vp_layout.h',
               VIDEO / 'rsx_upload_buffer.h', VIDEO / 'rsx_record_batch.h', VIDEO / 'rsx_mrt_masks.h',
               VIDEO / 'rsx_vertex_decode_tables.h', VIDEO / 'third_party/xxhash/xxhash.h',
               INCLUDE / 'ps3emu/ps3types.h', INCLUDE / 'ps3emu/error_codes.h', INCLUDE / 'ps3emu/endian.h',
@@ -216,9 +231,10 @@ def main():
             print(result.stdout + result.stderr)
             raise SystemExit(result.returncode)
         return exe
-    def run(exe, case):
-        result = subprocess.run([str(exe), *map(str, case)], capture_output=True, text=True, timeout=3)
-        return {'case': case, 'returncode': result.returncode, 'stdout': result.stdout, 'stderr': result.stderr}
+    def run(exe, case, late=False):
+        environment = {**os.environ, 'LATE_HELPER': '1'} if late else {k: v for k, v in os.environ.items() if k != 'LATE_HELPER'}
+        result = subprocess.run([str(exe), *map(str, case)], env=environment, capture_output=True, text=True, timeout=3)
+        return {'case': case, 'late': late, 'returncode': result.returncode, 'stdout': result.stdout, 'stderr': result.stderr}
 
     exe = build('continuation', unit(backend))
     cases = []
@@ -238,11 +254,18 @@ def main():
         for cache in [0, 1]:
             for fullrecords in [0, 1]:
                 cases.append(['hit', change, cache, 1, 0, fullrecords])
-    for case in cases:
-        row = run(exe, case)
-        report['cases'].append(row)
-        if row['returncode']:
-            print('FAIL', case, row['stdout'], row['stderr'])
+    for late in (False, True):
+        for case in cases:
+            row = run(exe, case, late)
+            report['cases'].append(row)
+            if row['returncode']:
+                print('FAIL', 'late helper' if late else '', case, row['stdout'], row['stderr'])
+    queued = sum('late=0' not in row['stdout'] for row in report['cases'] if row['late'])
+    join_drain = '    VC_DRAIN(VW_READ);   /* a helper may still write the vertices of this draw */\n'
+    if join_drain in backend:
+        assert queued, 'no case queued a job'
+        broken = build('join-without-drain', unit(backend.replace(join_drain, '')))
+        assert any(run(broken, case, True)['returncode'] for case in cases), 'mutant join-without-drain passed'
     deform_src = (VIDEO / 'rsx_deform_surface.inc').read_text(encoding='utf-8').replace('\r\n', '\n')
     deform_exe = build('deform-continuation', deform_unit(backend, deform_src),
                        extra_sources=(VIDEO / 'rsx_texture_layout.c',))
@@ -289,7 +312,7 @@ def main():
                         print('STATE-COMPARISON', label, name, 'cache', enabled, 'exit', row['returncode'])
     (args.out / 'results.json').write_text(json.dumps(report, indent=2))
     failed = sum(row['returncode'] != 0 for row in report['cases']) + (1 if deform_row['returncode'] else 0)
-    print(f'continuation cases={len(cases)} failed={failed}')
+    print(f'continuation cases={len(cases)}, each also with a late helper ({queued} queued jobs) failed={failed}')
     print('Limits: CPU record bytes and deform CPU painter only; authored watch, shader, sampler and submission adapters; no GPU or game run.')
     return bool(failed)
 

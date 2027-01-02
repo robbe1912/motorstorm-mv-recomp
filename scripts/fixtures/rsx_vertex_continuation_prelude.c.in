@@ -36,7 +36,9 @@ int vm_clean_since(u32 ea,u32 len,u64 epoch) {
     for (u32 p=ea>>12;p<=(ea+len-1)>>12;p++) if(written[p]>epoch) return 0;
     return 1;
 }
+static void (*s_before_guest_write)(void);   /* the guest writes only after it saw progress of the RSX */
 static void guest_write(u32 ea,const void* bytes,u32 len) {
+    if(s_before_guest_write) s_before_guest_write();
     assert((u64)ea+len<=sizeof guest);
     memcpy(guest+ea,bytes,len); ++clock_epoch;
     for(u32 p=ea>>12;p<=(ea+len-1)>>12;p++) written[p]=clock_epoch;

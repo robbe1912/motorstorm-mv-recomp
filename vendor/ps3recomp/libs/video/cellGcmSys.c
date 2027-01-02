@@ -1293,6 +1293,8 @@ static int nv0039_copy(void)
       if (!vm_base) return 0;
       const u8* sp = vm_base + src;
       u8*       dp = vm_base + dst;
+      /* Subchannel 1 comes here without gcm_2d_method. */
+      rsx_before_progress(RSX_PROGRESS_GUEST_WRITE);
       if (!pitched) {
           memmove(dp, sp, (size_t)((u64)len * cnt));
       } else {

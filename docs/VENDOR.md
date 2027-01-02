@@ -3080,28 +3080,48 @@ The cause inside the change is open. Do not carry fork `b60101eb` again.
 
 Fork `review/593-lead` at `d361b2006a76b7379f186b6015820b9e8974d92c` includes the
 wait before a vertex join and the upload ring changes from main. It also
-synchronizes the vertex and frame counters. The worker is off by default.
-With `RSX_VERTEX_WORKER=1` one helper thread converts the vertices of array
-draws (triangles and quads, from 48 vertices) into the upload ring
+synchronizes the vertex and frame counters. The fills of the vertex cache and
+more than one helper are on branch `review/ready93-lead`, commit `302cad54`, with the
+blob ids `156df3dc30` (backend) and `aefab90bdd` (worker). The wait of the copy
+engine and the later merges of `main` came after that commit and are not in the
+fork. The workers are off by default.
+With `RSX_VERTEX_WORKER=<1..4>` helper threads convert the vertices of array
+draws (triangles and quads, from 48 vertices) into the upload ring and the
+fills of the vertex cache (`RSX_VC_CACHE=1`, from 48 indices) into its arena
 (`libs/video/rsx_vertex_worker.inc`). The renderer thread builds the fetch
-plan, queues it in a ring of 64 jobs and goes on. A full ring, a vertex type
-that needs the live RSX state and a CPU without SSE4.1 take the direct path.
+plan, queues it in a ring of 256 jobs and goes on. A full ring, a vertex type
+that needs the live RSX state, a layout with all 16 slots and a CPU without
+SSE4.1 take the direct path. For a strip or fan `vc_fill_queue` counts the
+triangles from the indices first: the record needs the number of vertices,
+and the next draw of the same BEGIN needs the state of the strip.
+
+The fills matter because they come in bursts: when a car is dented, the game
+writes its whole mesh again, and up to 680 draws miss the cache in one frame
+(22 MB). On Rain God Mesa 117 of 193 frames over 8.33 ms were such frames.
+The first helper wakes for each job. One more wakes for each four jobs that
+nobody has begun, so in a normal frame only one runs.
 
 The guest may write its arrays again when it sees that the RSX has passed the
 draw. So each queued job ends before a label, the reference count, GET or a
-report is written, before a 2D engine method (it can write guest memory),
-before the batch is submitted, before the upload ring moves and before
-`vc_join_run` moves the vertices of a joined draw. The hook
+report is written, before a 2D engine method or a copy of NV0039 (they can write
+guest memory; the copy engine of subchannel 1 has a route of its own),
+before the batch is submitted, before the upload ring moves, before the
+cache empties an arena, before `vc_join_run` moves the vertices of a joined
+draw and before `RSX_VC_CACHE_VERIFY` compares them. The hook
 `g_rsx_before_progress` in `rsx_commands.h` marks the first five. In a drain
-the renderer thread runs the jobs that the helper has not begun, so it waits
-for one job at most. The wait has no time limit.
+the renderer thread runs the jobs that no helper has begun, so it waits for
+the jobs in work at most. The wait has no time limit. The write watch of a
+cache entry is armed before its job is queued: a guest write in between makes
+the entry dirty.
 
-The helper polls for a short time before it sleeps
-(`RSX_VERTEX_WORKER_SPIN=<polls>`, default 2000). A `[VTXWORKER]` line each
-1000 presents counts the jobs, the vertices and the waits. A second
-`[VTXWORKER]` line each second of the process clock holds the jobs, the stolen
-jobs, the waits and the drains of that second. Check:
-`scripts/check_rsx_vertex_worker.py`.
+The first helper polls for a short time before it sleeps
+(`RSX_VERTEX_WORKER_SPIN=<polls>`, default 2000), the others for an eighth of
+it. A `[VTXWORKER]` line each 1000 presents counts the jobs, the vertices and
+the waits. A second `[VTXWORKER]` line each second of the process clock holds
+the jobs, the stolen jobs, the waits and the drains of that second. Checks:
+`scripts/check_rsx_vertex_worker.py` compares the bytes with 1, 2 and 4
+helpers; `scripts/check_rsx_vertex_continuation.py` runs each of its cases also
+with a helper that begins a job only when it has to end.
 
 ## Raw vertex fetch region for indexed strips (stage D0)
 

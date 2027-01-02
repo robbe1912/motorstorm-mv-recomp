@@ -76,6 +76,9 @@ def build_run(out, name, text, env, fixture='rsx_vertex_cache.c.in', case=0):
     t = text.replace('\r\n', '\n')
     first = t.index('enum { VC_N')
     decls = t[first:t.index('static void vc_arena_view(', first)]
+    # The uploaders of the fixture copy raw bytes, so the fills stay on this thread. The helper threads
+    # (vc_fill_queue) have check_rsx_vertex_worker.py and check_rsx_vertex_continuation.py.
+    decls = decls.replace('#ifdef PS3RECOMP_RSX_VERTEX_FETCH_H\n#define VC_DRAIN', '#if 0\n#define VC_DRAIN')
     template = (ROOT / 'scripts/fixtures' / fixture).read_text(encoding='utf-8')
     if case:
         template = f'#define VC_PROBE_CASE {case}\n' + template
