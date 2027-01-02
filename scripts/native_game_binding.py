@@ -58,6 +58,17 @@ STEER_WEIGHTS = Contract(PRODUCTION.elf_sha256,
 HAVOK_THREADS = Contract(PRODUCTION.elf_sha256,
     '9a263a15562ae116cbd6d9c252383733477e82c9811a7f8b7f27bc74622e443e',
     'func_00A01220', 'game_original_init_multithreading', 'motorstorm_havok_threads')
+# The waits inside a Havok step and the two places that end them (MS_HAVOK_WAIT, src/motorstorm/havok_wait.h).
+HAVOK_WAIT = tuple(Contract(PRODUCTION.elf_sha256, digest, symbol, 'game_original_havok_' + name, 'motorstorm_havok_' + name)
+    for digest, symbol, name in (
+        ('04aba1431d5f77ba9a2807afa749e4bd6a5305f84fdf3f5a191a76f131eb9d2f', 'func_00B15968', 'semaphore_acquire'),
+        ('1737cf7c7f8852424bc25834af06cc8bec1621020bad70982ed731b23f97931e', 'func_00B159D4', 'semaphore_release'))) + tuple(
+    Contract(PRODUCTION.elf_sha256, digest, 'spu_0001_at_00F06000_spu_func_' + address, 'game_original_havok_spu_' + name,
+             'motorstorm_havok_spu_' + name, context='spu_context', directory='spu/spu_0001_at_00F06000')
+    for digest, address, name in (
+        ('8c41a89e1fb4413d61c12ff81edb550e5efbd9ead9381bcd7eaabcd0cfacfb88', '0000AAE8', 'delay'),
+        ('874a04a3578426a5b7f171d9f7cfda6bf39b548487eef04945ba0eda11c05e4c', '0000AFD8', 'ticket'),
+        ('1169ef301da92382ca6c1af331e29345c775e29eb8ac3774adea3def274fb317', '0000AD3C', 'release')))
 # The end of a frame in libgcm. It links the command buffer of the frame into
 # the ring and stores `put`. The hook wakes the FIFO walker after the store
 # (GCM_PUT_KICK, src/motorstorm/frame_submit.cpp).
@@ -616,6 +627,9 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
     # The same holds for the numbers per frame.
     if elf_sha == PRODUCTION.elf_sha256 and known_contracts is None and CONSOLE_RATES[0] not in known:
         known = (*known, *CONSOLE_RATES)
+    # The waits of a Havok step too. They have a directory of their own.
+    if elf_sha == PRODUCTION.elf_sha256 and known_contracts is None and HAVOK_WAIT[0] not in known:
+        known = (*known, *HAVOK_WAIT)
     directories = {Path(entry.directory) for entry in known}
     # The camera shake is known for the production ELF with and without its option. Its
     # directory is the one of the frame time contracts, so the check above covers it.
@@ -840,6 +854,8 @@ def main():
         selected.append(DEPTH_OBSERVER)
     if args.frame_time:
         selected.extend((AI_ACTION, AI_AVOIDANCE, AI_DRIVER_UPDATE))
+    if args.frame_time:
+        selected.extend(HAVOK_WAIT)
     if args.queue_call_observation:
         selected.extend((QUEUE_RESET, QUEUE_RESET_MULTI, QUEUE_INIT, QUEUE_ADD_JOB))
     if args.particle_random:

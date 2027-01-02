@@ -247,6 +247,12 @@ function(motorstorm_configure_world_transforms target)
     if(PORT_NATIVE_FRAME_TIME)
         list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/ai_steering.cpp")
     endif()
+    if(PORT_NATIVE_FRAME_TIME)
+        list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/havok_wait.cpp"
+            "${MOTORSTORM_NATIVE_SOURCE_DIR}/havok_wait_spu.cpp")
+        set_source_files_properties("${MOTORSTORM_NATIVE_SOURCE_DIR}/havok_wait_spu.cpp" PROPERTIES
+            INCLUDE_DIRECTORIES "${PS3RECOMP_DIR}/runtime/spu")
+    endif()
     if(PORT_NATIVE_MENU_BOOT)
         list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/replay_ticket.cpp")
     endif()

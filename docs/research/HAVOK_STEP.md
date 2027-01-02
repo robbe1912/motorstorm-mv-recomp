@@ -286,7 +286,21 @@ Measured on Coyote Rage with an i7-12700K, unlocked physics (one step per frame)
 
 `python scripts/check_havok_islands.py` checks the rule on random steps.
 
-## 8. Limits of the dump
+## 8. Sleeping waits (`MS_HAVOK_WAIT`)
+
+The two PPU workers and the four SPU tasks wait for each other in `hkSemaphoreBusyWait`: PPU `acquire()`
+0x00B15968 and `release()` 0x00B159D4, SPU `acquire()` LS 0x0AA90 with its delay of 1000 rounds at LS 0x0AAE8.
+`release()` on the SPU is one call of `cellAtomicIncr32`, whose loop is at LS 0x0AD3C and has no other caller.
+The SPU tasks also wait at the lock of the job queue, a `cellSyncMutex` with tickets (loop at LS 0x0AFD8).
+
+`MS_HAVOK_WAIT=1` (off by default) lets such a waiter look at the counter for 800 pauses and then sleep on
+the word itself; the two releases wake one sleeper per count. At the queue lock the waiter reads the ticket
+with a plain load before the guest code reads the line again. The hooks are `src/motorstorm/havok_wait.cpp`
+and `havok_wait_spu.cpp`. Each build with the native frame time binds them.
+
+`python scripts/check_havok_wait.py` checks the registers, the wakes, a waiter at rest and the traffic of six threads.
+
+## 9. Limits of the dump
 
 - One sample per 2.06 ms. A step has 1.97 samples. Each step shows one or two states of each thread.
 - A worker asleep in `hkSemaphore::acquire()` does not show whether it waits for its start semaphore or

@@ -32,6 +32,8 @@ jobs:
         run: python scripts/check_frame_time.py
       - name: Order of the Havok islands
         run: python scripts/check_havok_islands.py
+      - name: Sleeping waits inside a Havok step
+        run: python scripts/check_havok_wait.py
       - name: Race camera follows at the speed of the console
         run: python scripts/check_camera_follow.py
       - name: Menu and intro videos at their own rate
@@ -575,6 +577,8 @@ jobs:
         run: python scripts/check_frame_time.py
       - name: Order of the Havok islands
         run: python scripts/check_havok_islands.py
+      - name: Sleeping waits inside a Havok step
+        run: python scripts/check_havok_wait.py
       - name: Race camera follows at the speed of the console
         run: python scripts/check_camera_follow.py
       - name: Menu and intro videos at their own rate

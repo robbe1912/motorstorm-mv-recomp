@@ -1137,6 +1137,24 @@ It is off by default and has no launcher flag; set it in the environment. Each b
 [native frame time](#native-frame-time) has it. See
 [the measured result](research/HAVOK_STEP.md#7-order-of-the-islands-ms_havok_large_first).
 
+### Sleeping waits inside a Havok step
+
+`MS_HAVOK_WAIT=1` lets a thread that waits inside a physics step sleep. The two PPU workers and
+the four SPU tasks of a step wait for each other in busy-wait semaphores. On the console each of
+them has a processor of its own; here a waiting one keeps a hardware thread of the host busy. With
+the switch it looks at the counter for some microseconds and then sleeps on it, and each release
+wakes a sleeper. At the lock of the job queue it reads the ticket with a plain load instead of one
+GETLLAR after the other. The step does the same work, and each count is still taken by the atomic
+operation of the guest.
+
+It is off by default and has no launcher flag; set it in the environment. Each build with the
+[native frame time](#native-frame-time) has it. It helps a host whose hardware threads are all
+busy. `[havok-wait] sleeps= wakes= late=` in `native.err` shows that it works, at the first sleep and
+at each 16384th; `late` counts the sleeps that lasted to their end although the counter was raised, and must stay 0.
+With `SPU_LOCKSTEP=1` the SPU side stays that of the guest: one SPU runs at a time there, and a sleeping
+one would keep the turn.
+`python scripts/check_havok_wait.py` checks it.
+
 ### Graphics memory with a new owner
 
 The renderer keeps the picture of a render target on the GPU and writes it to guest
