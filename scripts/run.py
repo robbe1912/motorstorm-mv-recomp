@@ -44,6 +44,29 @@ def job_dump_directory(value):
     directory=':'.join(fields[i:])
     return directory or None
 
+def require_bindings(option,contracts,identity):
+    """Ends the launcher when the selected program does not have the functions that the option needs."""
+    manifest=identity.get('native_world_binding')
+    entries=manifest.get('bindings') if isinstance(manifest,dict) else None
+    hooks={(entry.get('symbol'),entry.get('reference_body_sha256')) for entry in entries or [] if isinstance(entry,dict)}
+    if not all((contract.symbol,contract.body_sha256) in hooks for contract in contracts):
+        raise SystemExit(f'{option} requires a menu boot build with its bindings; no process launched')
+
+
+def require_menu_travel(option,environment,identity):
+    """Ends the launcher when --menu-travel 1 cannot act in this program, or when the environment holds a wrong value."""
+    inherited=environment.get('MS_MENU_TRAVEL','')
+    if inherited not in ('','0','1'):
+        raise SystemExit(f'MS_MENU_TRAVEL={inherited} in the environment is not 0 or 1; no process launched')
+    if option!='1':return
+    from native_game_binding import MENU_TRAVEL
+    manifest=identity.get('native_world_binding')
+    entries=manifest.get('bindings') if isinstance(manifest,dict) else None
+    hooks={(entry.get('symbol'),entry.get('reference_body_sha256')) for entry in entries or [] if isinstance(entry,dict)}
+    if not all((contract.symbol,contract.body_sha256) in hooks for contract in MENU_TRAVEL):
+        raise SystemExit('--menu-travel 1 requires a menu boot build with the menu travel bindings; no process launched')
+
+
 def main():
     ap=argparse.ArgumentParser(description=__doc__); ap.add_argument('--seconds',type=int,default=600)
     ap.add_argument('--executable',type=Path,help='Executable with its adjacent build_identity.json')
@@ -90,7 +113,9 @@ def main():
     ap.add_argument('--depth-observer',action='store_true',help='Enable the bounded raw depth observer; requires a matching observer build')
     ap.add_argument('--native-depth',choices=('0','1'),default='0',help='Experimental native depth query; requires --depth-observer and a matching native-query build')
     ap.add_argument('--d3d12-debug',choices=('default','0','1'),default='default',help='Explicit API validation selection; default preserves build policy and assertions stay enabled')
-    ap.add_argument('--vsync',choices=('0','1'),default='1',help='Host D3D12 Present sync: 1 waits for vertical blank (default); 0 disables vsync and enables tearing when supported')
+    ap.add_argument('--pc-options',choices=('0','1'),default='0',help='1: PC OPTIONS in the main menu of the game, behind SETUP; pc_options.txt in the userdata folder keeps the choices, and --vsync 0|1 and --fps-limit N win over them (default 0)')
+    ap.add_argument('--wreckreation',choices=('0','1'),default='0',help='1: WRECKREATION in the main menu of the game, a race of the own choice against the AI; wreckreation.txt in the userdata folder keeps the choices')
+    ap.add_argument('--vsync',choices=('0','1'),default=None,help='Host D3D12 Present sync: 1 waits for vertical blank (default); 0 disables vsync and enables tearing when supported')
     ap.add_argument('--headless',action='store_true',help='Run D3D12 offscreen without a Win32 window or DXGI swap chain (RSX_HEADLESS=1)')
     ap.add_argument('--profile-textures',action='store_true',help='Existing aggregate DX12 texture phases and cache outcomes; adds timing overhead')
     ap.add_argument('--profile-job-waits',action='store_true',help='Record completed native marker waits with owner, caller, threshold and QPC timing; requires selected build support')
@@ -109,6 +134,7 @@ def main():
     ap.add_argument('--spu-getllar-wait',choices=('0','1'),default='1',help='1: an SPU task can wait after 1024 repeat reads at one address with the same first 16 bytes, the default; 0: SPU_GETLLAR_WAIT=0 keeps the busy loop')
     ap.add_argument('--spurs-lanes',choices=('0','1','2','3','4','5','6'),default='0',help='Lane count for each SPURS instance that requests more than one lane, in place of the count of the game; 0 keeps the count of the game (default 0)')
     ap.add_argument('--vehicle-substeps',choices=('0','8','all'),default=None,help='all: the console count (8) at each step time up to 1/30 s, so the vehicles get the forces of the console at each frame rate; use it with MS_STEP_SMOOTH=1. 8: MS_VEHICLE_SUBSTEPS=8 selects the count of the vehicle sub-steps of the console at each step time from 14 to 28 ms (experimental: a run shows 6, 8 or 10 iterations and a higher frame time); 0 keeps the count of the game (default unset)')
+    ap.add_argument('--menu-travel',choices=('0','1'),default='0',help='1: MS_MENU_TRAVEL=1: a direction that stays pressed goes on through the menus, and a new press at the end of a row goes on at its other end; needs a build with the native menu boot; 0: one step per press, and the rows end (default 0)')
     ap.add_argument('--camera-path-time',choices=('0','1'),default='0',help='1: MS_CAMERA_PATH_TIME=1 keeps the camera on a path at console speed above 30 FPS. Below 30 FPS the flight over the track takes longer. 0: one step per frame (default)')
     ap.add_argument('--vehicle-batch',choices=('0','verify'),default='0',help='Vehicle batch shadow verification mode: 0 off (default), verify runs native vehicle kernel on host and compares 0x1E20-byte state after SPU wait; requires matching --native-vehicle-batch build')
     ap.add_argument('--dynamic-fps',choices=('0','1'),default=None,help='1: MS_DYNAMIC_FPS=1 selects the 240 Hz grid, vehicle sub-steps 8 (experimental) and vehicle sub-step uncap unless overridden; the launch stops when the environment holds MS_FIXED_STEP; 0 keeps defaults (default unset)')
@@ -133,7 +159,7 @@ def main():
     ap.add_argument('--put-kick',action='store_true',help='Wake the FIFO walker when the title submits a frame (GCM_PUT_KICK=1); requires a build with --frame-time')
     ap.add_argument('--prompt-flip',action='store_true',help='Deliver the drained frame completion at take and wake its guest waiter at the original refresh limit')
     ap.add_argument('--profile-flip',action='store_true',help='Record flip wait, vblank and guest delivery latency in groups of 64 waits')
-    ap.add_argument('--fps-limit',type=int,default=0,help='Limit to 1..240 guest frames a second: an early flip waits until 1/N s passed since the previous present (0 = off, the default)')
+    ap.add_argument('--fps-limit',type=int,default=None,help='Limit to 1..240 guest frames a second: an early flip waits until 1/N s passed since the previous present (0 = off, the default)')
     ap.add_argument('--fps-limit-grid',action='store_true',help='With --fps-limit: hold flips to a deadline grid of 1/N s, so the wake and take latency after each deadline does not lengthen the period (a frame later than 1/8 period restarts the grid)')
     ap.add_argument('--flip-min-interval-us',type=int,default=None,help='With --prompt-flip or --fps-limit: shortest gap in us between two flip completions at the take, 0..100000; 0 lifts the 59.94 Hz cap at the take (default unset: one vblank period)')
     ap.add_argument('--drain-overlap',choices=('default','0','1'),default='default',help='Overlap recording with a submitted capacity batch; default preserves backend policy')
@@ -178,6 +204,10 @@ def main():
         ap.error('--profile-renderer-draws requires --profile-renderer')
     if args.headless and args.window_state!='shown':
         raise SystemExit('--headless cannot be combined with --window-state '+args.window_state)
+    if args.headless and args.pc_options=='1':
+        raise SystemExit('--headless cannot be combined with --pc-options 1: its choices and QUIT TO DESKTOP need the window')
+    if os.environ.get('MS_HUD_PLACE','') not in ('','middle','edges'):
+        raise SystemExit('MS_HUD_PLACE must be middle or edges; no process launched')
     if args.target_profile!='none' and (args.target_cores<1 or args.target_memory_gib<=0 or args.target_cpu_scale<=0):
         ap.error('--target-profile needs --target-cores of at least 1 and a positive --target-memory-gib and --target-cpu-scale')
     if args.job_dump is not None:
@@ -198,6 +228,8 @@ def main():
             not math.isfinite(args.job_capture_seconds) or not .05 <= args.job_capture_seconds <= 5):
         raise SystemExit('--job-capture-seconds requires --capture-jobs, --menu-replay and a duration of 0.05..5 seconds')
     if args.submit_draws and args.submit_draws<16: raise SystemExit("Submit draw cap must be 0 (off) or at least 16")
+    fps_limit_given=args.fps_limit is not None   # with --pc-options 1, a given 0 wins over the choice of the player
+    args.fps_limit=args.fps_limit or 0
     if not 0<=args.fps_limit<=240: raise SystemExit('Frame limit must be 0 (off) or 1..240; no process launched')
     if args.fps_limit_grid and not args.fps_limit: raise SystemExit('--fps-limit-grid needs --fps-limit; no process launched')
     if args.flip_min_interval_us is not None and not 0<=args.flip_min_interval_us<=100000: raise SystemExit('Flip minimum interval must be 0..100000 us; no process launched')
@@ -322,6 +354,13 @@ def main():
         hooks={(entry.get('symbol'),entry.get('reference_body_sha256')) for entry in entries or [] if isinstance(entry,dict)}
         if not all((contract.symbol,contract.body_sha256) in hooks for contract in REPLAY_TICKET):
             raise SystemExit('--replay-ticket requires a menu boot build with all ticket page bindings; no process launched')
+    if args.pc_options=='1':
+        from native_game_binding import PC_OPTIONS
+        require_bindings('--pc-options 1',PC_OPTIONS,admitted['build_identity'])
+    if args.wreckreation=='1':
+        from native_game_binding import PC_OPTIONS,WRECKREATION
+        require_bindings('--wreckreation 1',(*PC_OPTIONS,*WRECKREATION),admitted['build_identity'])
+    require_menu_travel(args.menu_travel,os.environ,admitted['build_identity'])
     if args.havok_threads:
         identity=admitted['build_identity']
         if not identity.get('havok_threads') or identity.get('sha256') != admitted['exe_sha256']:
@@ -489,6 +528,8 @@ def main():
     if args.dynamic_fps is not None:env['MS_DYNAMIC_FPS']=args.dynamic_fps
     env.pop('MS_CAMERA_FOLLOW_TIME',None)
     if args.camera_follow_time=='1':env['MS_CAMERA_FOLLOW_TIME']=args.camera_follow_time
+    env.pop('MS_MENU_TRAVEL',None)
+    if args.menu_travel=='1':env['MS_MENU_TRAVEL']='1'
     env.pop('MS_CAMERA_LOG',None)
     if args.camera_log=='1':env['MS_CAMERA_LOG']=args.camera_log
     env.pop('MS_VEHICLE_SUBSTEP_UNCAP',None)
@@ -527,11 +568,17 @@ def main():
     if args.prompt_flip:
         env.update(GCM_FLIP_PROMPT='1', GCM_FLIP_AT_TAKE='1')
     if args.fps_limit:env['GCM_FLIP_LIMIT_FPS']=str(args.fps_limit)
+    elif fps_limit_given and args.pc_options=='1':env['GCM_FLIP_LIMIT_FPS']='0'
     if args.fps_limit_grid:env['GCM_FLIP_LIMIT_GRID']='1'
     if args.flip_min_interval_us is not None:env['GCM_FLIP_MIN_INTERVAL_US']=str(args.flip_min_interval_us)
     if args.drain_overlap != 'default':env['RSX_DRAIN_OVERLAP']=args.drain_overlap
     env.update(RSX_TEXTURE_RETENTION=args.texture_retention,RSX_TEXTURE_CACHE_MIB=str(args.texture_cache_mib),RSX_TEX_MIPS=args.texture_mips)
-    env['RSX_VSYNC']=args.vsync
+    env.pop('MS_PC_OPTIONS',None)
+    if args.pc_options=='1':env['MS_PC_OPTIONS']=str(c['userdata']/'pc_options.txt')
+    env.pop('MS_WRECKREATION',None)
+    if args.wreckreation=='1':env['MS_WRECKREATION']=str(c['userdata']/'wreckreation.txt')
+    if args.vsync or args.pc_options=='0':env['RSX_VSYNC']=args.vsync or '1'
+    else:env.pop('RSX_VSYNC',None)   # the choice of the player
     if args.headless:env['RSX_HEADLESS']='1'
     (out/'pad.txt').write_text('0\n')
     if args.capture_menu or args.menu_replay:
@@ -588,6 +635,7 @@ def main():
     if 'MS_VEHICLE_SUBSTEP_UNCAP' in env:record['environment']['MS_VEHICLE_SUBSTEP_UNCAP']=env['MS_VEHICLE_SUBSTEP_UNCAP']
     for name in ('MS_SHORT_STEPS','MS_STEP_SMOOTH','MS_RIDER_NEXT_STEP','MS_RIDER_FALL_TIME','MS_RIDER_FALL_LOG','MS_BIKE_FILTER_TIME','MS_RIDER_LEAN_TIME','MS_CAMERA_SHAKE_TIME','MS_VEHICLE_GRAVITY_TIME','MS_AI_TICK','MS_CAMERA_FOLLOW_TIME','MS_CAMERA_PATH_TIME'):
         if name in env:record['environment'][name]=env[name]
+    if 'MS_MENU_TRAVEL' in env:record['environment']['MS_MENU_TRAVEL']=env['MS_MENU_TRAVEL']
     if 'MS_AI_DRIVE' in env:record['environment']['MS_AI_DRIVE']=env['MS_AI_DRIVE']
     if 'MS_REPLAY_TICKET' in env:record['environment']['MS_REPLAY_TICKET']=env['MS_REPLAY_TICKET']
     if 'MS_SCREEN_MUD' in env:record['environment']['MS_SCREEN_MUD']=env['MS_SCREEN_MUD']
@@ -637,7 +685,9 @@ def main():
     record['profile_renderer']=args.profile_renderer
     record['profile_textures']=args.profile_textures
     record['d3d12_debug']=args.d3d12_debug
-    record['vsync']=args.vsync
+    record['vsync']=args.vsync or ('player' if args.pc_options=='1' else '1')
+    record['pc_options']=args.pc_options
+    record['wreckreation']=args.wreckreation
     record['headless']=args.headless
     record['native_compressor_block']=args.native_compressor_block
     record['replay_observe_seconds']=args.replay_observe_seconds

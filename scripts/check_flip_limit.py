@@ -18,6 +18,7 @@ INTERVAL_RANGE = 'Flip minimum interval must be 0..100000 us'
 INTERVAL_NEEDS = '--flip-min-interval-us needs --prompt-flip or --fps-limit'
 # Production parts. Each one is found in its file by the anchor.
 PARSER = 'unsigned cellGcm_flip_limit_fps(void)'
+SETTER = 'static _Atomic int s_flip_limit_fps = -1;'   # up to the parser
 LIMIT_ON = 'static int gcm_flip_limit_on(void)'
 SWITCH = 'static int gcm_flip_switch('
 PROMPT = 'static int gcm_flip_prompt(void)'
@@ -34,7 +35,8 @@ PRESENT = 'static void present_guest_frame(void)'
 ITERATION = 'static int frame_clock_iteration(int rsx_ok, unsigned flip_limit_fps)'
 # The loop of src/main.cpp: what each change must keep.
 LOOP = (
-    ('read once', 'const unsigned flip_limit_fps = cellGcm_flip_limit_fps();', 1),
+    ('limit', '    unsigned flip_limit_fps = cellGcm_flip_limit_fps();', 1),
+    ('limit of each pass', '    for (;;) {', 2), ('its read', '\n        flip_limit_fps = cellGcm_flip_limit_fps();\n', 2),
     ('slice', 'const unsigned slice = flip_limit_slice_100ns(flip_limit_fps, hrtimer ? 10000u : 20000u);', 1),
     ('timer', 'due.QuadPart = -(LONGLONG)slice;', 1),
     ('kick wait', 'WaitForSingleObject(kick, (slice + 9999) / 10000);', 1),
@@ -346,6 +348,33 @@ static void state_nogrid(void) {
     expect_u64("due at 134.667 ms", (u64)presented(), 3);
 }
 
+/* cellGcm_set_flip_limit_fps: the PC OPTIONS menu changes the limit of the running game. */
+static void switches(const char* what, int on) {
+    expect_u64(what, (u64)(gcm_flip_prompt() * 2 + gcm_flip_at_take()), on ? 3u : 0u);
+}
+static void state_set(void) {
+    expect_u64("no limit at the start", cellGcm_flip_limit_fps(), 0);
+    switches("both switches are off without a limit", 0);
+    cellGcm_set_flip_limit_fps(60);
+    expect_u64("the new limit", cellGcm_flip_limit_fps(), 60);
+    switches("the new limit turns both switches on", 1);
+    grid_start(cellGcm_flip_limit_fps());
+    cellGcm_set_flip_limit_fps(0);
+    expect_u64("off again", cellGcm_flip_limit_fps(), 0);
+    switches("both switches are off again", 0);
+    at(120 * MS); iterate(cellGcm_flip_limit_fps());
+    expect_u64("the held flip presents without a limit", (u64)presented(), 3);
+    cellGcm_set_flip_limit_fps(241);
+    expect_u64("a value out of range is off", cellGcm_flip_limit_fps(), 0);
+}
+static void state_set_first(void) {
+    cellGcm_set_flip_limit_fps(120);
+    expect_u64("a limit that is set before the first read wins", cellGcm_flip_limit_fps(), 120);
+    switches("this limit turns both switches on", 1);
+    cellGcm_set_flip_limit_fps(0);
+    switches("0 turns off the limit of the switch too", 0);
+}
+
 int main(int argc, char** argv) {
     static const struct { const char* name; void (*run)(void); } states[] = {
         {"off", state_nolimit}, {"zero", state_nolimit}, {"empty", state_nolimit},
@@ -359,6 +388,7 @@ int main(int argc, char** argv) {
         {"beat_unrequested", state_beat_unrequested}, {"beat_taken", state_beat_taken},
         {"no_block", state_no_block},
         {"grid", state_grid}, {"nogrid", state_nogrid}, {"grid_rejected", state_nogrid},
+        {"set", state_set}, {"set_first", state_set_first},
     };
     if (argc != 2) return 2;
     for (unsigned i = 0; i < sizeof(states) / sizeof(states[0]); i++)
@@ -388,10 +418,11 @@ STATES = (
     ('no_block', {FPS: '30'}),
     ('grid', {FPS: '60', GRID: '1'}), ('nogrid', {FPS: '60'}),
     ('grid_rejected', [{FPS: '60', GRID: value} for value in ('10', '1 ', ' 1', '', '0', '2', 'true', 'on')]),
+    ('set', {}), ('set_first', {FPS: '30'}),
 )
 # The run log line of the first hold: state: frames a second.
 HELD = {'hold30': 30, 'hold60': 60, 'hold120': 120, 'first': 30, 'pause': 30, 'no_block': 30,
-        'grid': 60, 'nogrid': 60, 'grid_rejected': 60}
+        'grid': 60, 'nogrid': 60, 'grid_rejected': 60, 'set': 60}
 # name, part, original, replacement, state that must fail
 MUTANTS = (
     ('limit on by default', 'PARSER', '    fps = 0;\n', '    fps = 30;\n', 'off'),
@@ -414,6 +445,10 @@ MUTANTS = (
     ('beat defers a taken flip', 'REQUESTED', ' && s_flip_present_gen != s_flip_wait_gen;',
      ' && s_flip_requested_gen == s_flip_wait_gen;', 'beat_taken'),
     ('limit leaves the switches off', 'SWITCH', ' || gcm_flip_limit_on();', ';', 'switches_limit'),
+    ('switches keep the first limit', 'SWITCH', 'on = rsx_env_once(name) != NULL;',
+     'on = rsx_env_once(name) != NULL || gcm_flip_limit_on();', 'set_first'),
+    ('setter does nothing', 'PARSER', 'atomic_store_explicit(&s_flip_limit_fps, fps <= 240', 'if (0) atomic_store_explicit(&s_flip_limit_fps, fps <= 240', 'set'),
+    ('setter without a range', 'PARSER', 'fps <= 240 ? (int)fps : 0', '(int)fps', 'set'),
     ('value above 240 accepted', 'PARSER', 'if (p == value || *p || n > 240)',
      'if (p == value || *p || n > 2400)', 'above240'),
     ('value 0 is on', 'PARSER', 'fps = (int)n;   /* 0 stays off */',
@@ -455,7 +490,7 @@ def parts():
     assert request.index('gcm_flip_wait_opened();') < request.index(stamp) < request.index('ReleaseSRWLockExclusive(&s_flip_lock);')
     return {
         'VBLANK': define('GCM_VBLANK_PERIOD_NS'), 'FALLBACK': define('GCM_FLIP_BEAT_FALLBACK_NS'),
-        'HOLD_ENABLED': function(gcm, HOLD_ENABLED), 'PARSER': function(gcm, PARSER),
+        'HOLD_ENABLED': function(gcm, HOLD_ENABLED), 'PARSER': gcm[gcm.index(SETTER):gcm.index(PARSER)] + function(gcm, PARSER),
         'LIMIT_ON': function(gcm, LIMIT_ON), 'SWITCH': function(gcm, SWITCH),
         'PROMPT': function(gcm, PROMPT), 'AT_TAKE': function(gcm, AT_TAKE),
         'REQUESTED': function(gcm, REQUESTED), 'BEAT': function(gcm, BEAT),

@@ -17,6 +17,8 @@ static int gated_load(rsx_shader_disk_cache*,const rsx_shader_key*,void**,size_t
 #include "rsx_mrt_masks.h"
 #include "rsx_d3d12_mrt.h"
 #include "rsx_d3d12_fallback.h"
+#include "rsx_res_scale.h"
+#include "rsx_fp_wpos.h"
 
 /* Hold a real disk hit after the read has released the disk lock. */
 static int late;
@@ -56,6 +58,8 @@ static HRESULT retry_compile(const rsx_shader_key*,ID3DBlob**,ID3DBlob**);
 #define fp_compile_uncached retry_compile
 #include "rsx_shader_pso_recovery.h"
 #undef fp_compile_uncached
+static rsx_res_scale dr_scale(const D3D12DrawRecord* dr){(void)dr;return rsx_res_scale_one();}
+static u64 dr_shadow_offset_key(const D3D12DrawRecord* dr,u64 key){(void)dr;return key;}
 static HRESULT reference_compile(const rsx_shader_key*,ID3DBlob**,ID3DBlob**);
 #define fp_compile_uncached reference_compile
 @RENDERER@
