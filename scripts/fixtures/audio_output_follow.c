@@ -9,6 +9,7 @@
 #include <mmdeviceapi.h>
 #include <audioclient.h>
 #include <audiopolicy.h>
+#include <propsys.h>
 #include <process.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -140,6 +141,7 @@ typedef struct {
     LONG played, first_played, last_played, gaps; /* complete tags consumed by the device clock */
     volatile LONG generation;              /* a stream of an older one is invalid */
     volatile LONG broken;                  /* cannot be opened */
+    volatile LONG away;                    /* its plug is out: known, but not active */
     int           needs_convert, no_events;
     DWORD         slow_ms;                 /* time that Initialize takes */
     double        speed;                   /* of its clock, 1 = ours */
@@ -563,7 +565,41 @@ static HRESULT STDMETHODCALLTYPE device_id(IMMDevice* self, LPWSTR* out)
     wcscpy(*out, name);
     return S_OK;
 }
-static IMMDeviceVtbl g_device_vtbl = { .AddRef = device_keep, .Release = device_keep, .Activate = device_activate, .GetId = device_id };
+static HRESULT STDMETHODCALLTYPE device_state_of(IMMDevice* self, DWORD* state)
+{
+    *state = ((Device*)self)->away ? DEVICE_STATE_UNPLUGGED : DEVICE_STATE_ACTIVE;
+    return S_OK;
+}
+/* The properties of a device: its name for a menu. The one without a name gives a number. */
+typedef struct { IPropertyStore com; const WCHAR* name; } Properties;
+static volatile LONG g_stores;
+static ULONG STDMETHODCALLTYPE store_release(IPropertyStore* p) { free(p); InterlockedDecrement(&g_stores); return 0; }
+static HRESULT STDMETHODCALLTYPE store_value(IPropertyStore* p, REFPROPERTYKEY key, PROPVARIANT* v)
+{
+    static const GUID device = { 0xA45C254E, 0xDF1C, 0x4EFD, { 0x80, 0x20, 0x67, 0xD1, 0x46, 0xA8, 0x50, 0xE0 } };
+    EXPECT(IsEqualGUID(&key->fmtid, &device) && key->pid == 14);
+    const WCHAR* name = ((Properties*)p)->name;
+    if (!name) { v->vt = VT_UI4; v->ulVal = 7; return S_OK; }
+    v->vt = VT_LPWSTR;
+    v->pwszVal = (LPWSTR)CoTaskMemAlloc((wcslen(name) + 1) * sizeof(WCHAR));
+    wcscpy(v->pwszVal, name);
+    return S_OK;
+}
+static IPropertyStoreVtbl g_store_vtbl = { .Release = store_release, .GetValue = store_value };
+static HRESULT STDMETHODCALLTYPE device_store(IMMDevice* self, DWORD access, IPropertyStore** out)
+{
+    static const WCHAR* const names[] = { L"Speakers", L"Kopfh\u00F6rer", NULL, L"USB" };
+    EXPECT(access == STGM_READ);
+    Properties* p = (Properties*)calloc(1, sizeof *p);
+    EXPECT(p != NULL);
+    p->com.lpVtbl = &g_store_vtbl;
+    p->name = names[(Device*)self - g_dev];
+    InterlockedIncrement(&g_stores);
+    *out = &p->com;
+    return S_OK;
+}
+static IMMDeviceVtbl g_device_vtbl = { .AddRef = device_keep, .Release = device_keep, .Activate = device_activate, .GetId = device_id,
+                                       .GetState = device_state_of, .OpenPropertyStore = device_store };
 
 /* The list of devices: with --devices it hands out the real ones instead. */
 static IMMDevice* volatile g_real;
@@ -577,6 +613,14 @@ static HRESULT STDMETHODCALLTYPE list_default(IMMDeviceEnumerator* e, EDataFlow 
     if (reject("ColdStart") || !g_default) return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
     *out = &g_default->com;
     return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE list_named(IMMDeviceEnumerator* e, LPCWSTR id, IMMDevice** out)
+{
+    (void)e;
+    for (int i = 0; i < DEVICES; i++)
+        if (!wcscmp(g_dev[i].name, id)) { *out = &g_dev[i].com; return S_OK; }
+    *out = NULL;
+    return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
 }
 static HRESULT STDMETHODCALLTYPE list_register(IMMDeviceEnumerator* e, IMMNotificationClient* c)
 {
@@ -602,10 +646,25 @@ static HRESULT STDMETHODCALLTYPE list_unregister(IMMDeviceEnumerator* e, IMMNoti
     return S_OK;
 }
 
-/* Only the enumeration probes use this collection. They never request a device. */
+/* The enumeration probes never request a device. The menu gets the active ones. */
+static int g_menu;
+static Device* active_device(UINT i)
+{
+    for (int d = 0; d < DEVICES; d++) if (!g_dev[d].away && !i--) return &g_dev[d];
+    return NULL;
+}
+static HRESULT STDMETHODCALLTYPE list_item(IMMDeviceCollection* all, UINT i, IMMDevice** out)
+{
+    (void)all;
+    EXPECT(g_menu && active_device(i));
+    *out = &active_device(i)->com;
+    return S_OK;
+}
+static ULONG STDMETHODCALLTYPE list_done(IMMDeviceCollection* all) { (void)all; return 0; }
 static HRESULT STDMETHODCALLTYPE list_count(IMMDeviceCollection* all, UINT* n)
 {
     (void)all;
+    if (g_menu) { for (*n = 0; active_device(*n);) ++*n; return S_OK; }
     if (reject("--count-failed")) return E_FAIL;
     EXPECT(reject("--no-devices"));
     *n = 0;
@@ -613,7 +672,7 @@ static HRESULT STDMETHODCALLTYPE list_count(IMMDeviceCollection* all, UINT* n)
 }
 static HRESULT STDMETHODCALLTYPE list_active(IMMDeviceEnumerator* e, EDataFlow flow, DWORD state, IMMDeviceCollection** all)
 {
-    static IMMDeviceCollectionVtbl methods = { .GetCount = list_count };
+    static IMMDeviceCollectionVtbl methods = { .GetCount = list_count, .Item = list_item, .Release = list_done };
     static IMMDeviceCollection empty = { &methods };
     (void)e;
     EXPECT(flow == eRender && state == DEVICE_STATE_ACTIVE);
@@ -622,7 +681,7 @@ static HRESULT STDMETHODCALLTYPE list_active(IMMDeviceEnumerator* e, EDataFlow f
     return S_OK;
 }
 static IMMDeviceEnumeratorVtbl g_list_vtbl = {
-    .Release = list_release, .GetDefaultAudioEndpoint = list_default, .EnumAudioEndpoints = list_active,
+    .Release = list_release, .GetDevice = list_named, .GetDefaultAudioEndpoint = list_default, .EnumAudioEndpoints = list_active,
     .RegisterEndpointNotificationCallback = list_register, .UnregisterEndpointNotificationCallback = list_unregister
 };
 static IMMDeviceEnumerator g_list = { &g_list_vtbl };
@@ -631,7 +690,7 @@ static HRESULT WINAPI make_devices(REFCLSID cls, IUnknown* outer, DWORD where, R
 {
     (void)outer; (void)where;
     EXPECT(IsEqualCLSID(cls, &ps3r_CLSID_MMDeviceEnumerator) && IsEqualIID(iid, &ps3r_IID_IMMDeviceEnumerator));
-    if (s_mix_thread_running) EXPECT(g_com && !g_mixer);
+    if (s_mix_thread_running || g_menu) EXPECT(g_com && !g_mixer);
     if (reject("--no-enumerator")) return E_FAIL;
     InterlockedIncrement(&g_enumerators);
     *out = &g_list;
@@ -1093,6 +1152,96 @@ static void story(void)
     EXPECT(open_streams() == 0 && g_enumerators == 0 && !g_client);
 }
 
+/* The player chooses an output. Each step must come sooner than the look that
+ * the device thread takes each second. */
+#define SOON(d) UNTIL((d)->streams == 1 && open_streams() == 1, 700)
+static void fresh_wait(void)
+{
+    /* The thread has handled all news and begins another second. */
+    Sleep(60);
+    const LONG waits = g_waits;
+    UNTIL(g_waits > waits, 1500);
+}
+static void output_case(void)
+{
+    Device *a = &g_dev[0], *b = &g_dev[1], *c = &g_dev[2], *d = &g_dev[3];
+    g_default = a;
+    /* 1. AUDIO_OUTPUT at the start, not the default one. */
+    _putenv("AUDIO_OUTPUT={monitor}");
+    start_guest();
+    UNTIL(c->blocks > 40, 1500);
+    EXPECT(c->streams == 1 && !a->opened);
+    _putenv("AUDIO_OUTPUT={headset}");   /* it counts once */
+
+    /* 2. Windows takes another default one: the chosen one plays on. */
+    fresh_wait();
+    LONG looks = g_lookups;
+    choose(d);
+    Sleep(60);
+    EXPECT(c->streams == 1 && open_streams() == 1 && !d->opened && g_lookups == looks);
+
+    /* 3. Another choice in the menu, without news from Windows. */
+    fresh_wait();
+    cellAudio_choose_output("{headset}");
+    SOON(b);
+
+    /* 4. The chosen one goes: the default one plays. It comes back: it plays. */
+    fresh_wait();
+    b->away = 1;
+    InterlockedIncrement(&b->generation);
+    g_client->lpVtbl->OnDeviceStateChanged(g_client, b->name, DEVICE_STATE_UNPLUGGED);
+    SOON(d);
+    fresh_wait();
+    looks = g_lookups;
+    g_client->lpVtbl->OnDeviceStateChanged(g_client, a->name, DEVICE_STATE_ACTIVE);
+    g_client->lpVtbl->OnDeviceStateChanged(g_client, NULL, DEVICE_STATE_ACTIVE);
+    Sleep(60);
+    EXPECT(g_lookups == looks);          /* news of another device */
+    b->away = 0;
+    g_client->lpVtbl->OnDeviceStateChanged(g_client, b->name, DEVICE_STATE_ACTIVE);
+    SOON(b);
+
+    /* 5. One that is not there, then the default one again. */
+    fresh_wait();
+    cellAudio_choose_output("{gone}");
+    SOON(d);
+    cellAudio_choose_output("{speakers}");
+    SOON(a);
+    fresh_wait();
+    cellAudio_choose_output("");
+    SOON(d);
+    cellAudio_choose_output("{speakers}");
+    SOON(a);
+    cellAudio_choose_output(NULL);
+    SOON(d);
+
+    /* 6. The list for the menu: names and ids of the devices that can play and have a name. */
+    CellAudioOutputName list[4];
+    g_menu = 1;
+    EXPECT(cellAudio_list_outputs(list, 4) == 3);
+    EXPECT(!strcmp(list[0].name, "Speakers") && !strcmp(list[0].id, "{speakers}"));
+    EXPECT(!strcmp(list[1].name, "Kopfh\xC3\xB6rer") && !strcmp(list[1].id, "{headset}"));
+    EXPECT(!strcmp(list[2].name, "USB") && !strcmp(list[2].id, "{usb}"));
+    a->away = 1;
+    EXPECT(cellAudio_list_outputs(list, 4) == 2 && !strcmp(list[0].id, "{headset}"));
+    EXPECT(cellAudio_list_outputs(list, 1) == 1);
+    a->away = 0;
+    EXPECT(!g_stores && g_enumerators == 1 && !g_com);
+    g_menu = 0;
+
+    /* 7. The choice stays when the game opens its sound again. */
+    cellAudio_choose_output("{headset}");
+    SOON(b);
+    EXPECT(cellAudioQuit() == CELL_OK);
+    EXPECT(!open_streams() && !g_enumerators && !g_client);
+    cellAudio_choose_output("{monitor}");   /* nobody listens now */
+    const LONG before = c->blocks;
+    start_guest();
+    UNTIL(c->blocks > before + 40, 1500);
+    EXPECT(cellAudioQuit() == CELL_OK);
+    EXPECT(!open_streams() && !g_enumerators && !g_client);
+}
+
 static HRESULT active_outputs(CreateInstanceFn create, IMMDeviceCollection** all, UINT* n)
 {
     IMMDeviceEnumerator* e = NULL;
@@ -1153,6 +1302,8 @@ int main(int argc, char** argv)
     }
     if (argc == 1) {
         story();
+    } else if (argc == 2 && !strcmp(argv[1], "--output")) {
+        output_case();
     } else if (argc == 3 && !strcmp(argv[1], "--fault")) {
         fault_case(argv[2]);
     } else if (argc == 3 && !strcmp(argv[1], "--startup")) {

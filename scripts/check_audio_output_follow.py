@@ -9,7 +9,9 @@
    rejected frames, stream replacement, handle ownership and restart. Check numbered playback on temporary
    refusals and a switch with a queued tail. Stop the clock and lose individual wakes. Publish a replacement
    during a failed call. Repeat failures on fresh streams of the same endpoint.
-4. --devices: the same code on the real output devices of this PC, in silence and without touching a setting.
+4. Choose an output as the menu and AUDIO_OUTPUT do (--output): another default device, one that is unplugged and
+   comes back, one that is not there, the list of the names, and a restart of the sound.
+5. --devices: the same code on the real output devices of this PC, in silence and without touching a setting.
 """
 import argparse, os, shutil, subprocess, sys
 from pathlib import Path
@@ -22,8 +24,9 @@ FIXTURE = ROOT / 'scripts/fixtures/audio_output_follow.c'
 WORK = ROOT / 'build/self-tests/audio-output-follow'
 
 BROKEN = {
-    'does-not-listen': [('flow == eRender &&', '0 &&')],
-    'listens-to-microphones': [('flow == eRender &&', '')],
+    'does-not-listen': [('return flow == eRender ? device_news() : S_OK;', 'return S_OK;')],
+    'listens-to-microphones': [('return flow == eRender ? device_news() : S_OK;', 'return device_news();')],
+    'looks-at-each-state': [('return chosen ? device_news() : S_OK;', 'return device_news();')],
     'keeps-the-old-device': [('if (!s_out_next || (s_out && s_out_done)) return 0;', 'if (!s_out_next || s_out) return 0;')],
     'opens-the-same-device-again': [('!(current && wcscmp(current->id, id) == 0)', '1')],
     'never-closes': [('        audio_output_close(done);\n', '        (void)done;\n')],
@@ -36,6 +39,25 @@ BROKEN = {
     'quit-leaves-the-callback': [('    audio_devices_close(&devices);\n    audio_output_close(s_out);', '    audio_output_close(s_out);')],
 }
 
+
+# The output that the player chose (--output).
+OUTPUT = {
+    'ignores-the-start-value': [('if (text) MultiByteToWideChar(CP_UTF8, 0, text, -1, s_wanted, 127);', '')],
+    'ignores-the-choice': [('if (id) MultiByteToWideChar(CP_UTF8, 0, id, -1, s_wanted, 127);', '')],
+    'keeps-the-start-value': [('    s_wanted_read = 1;\n    s_wanted[0] = 0;\n', '    s_wanted[0] = 0;\n'),
+                              ('        s_wanted_read = 1;\n', '')],
+    'keeps-the-last-choice': [('    s_wanted[0] = 0;\n', '    if (!id || *id) s_wanted[0] = 0;\n'),
+                              ('if (id) MultiByteToWideChar(', 'if (id && *id) MultiByteToWideChar(')],
+    'choice-without-a-wake': [('    if (s_notify_wake) SetEvent(s_notify_wake);\n', '')],
+    'waits-for-an-unplugged-one': [(' || state != DEVICE_STATE_ACTIVE)', ')')],
+    'no-news-of-the-chosen-one': [('return chosen ? device_news() : S_OK;', 'return S_OK;')],
+    'news-of-the-others': [('return chosen ? device_news() : S_OK;', 'return device_news();')],
+    'nothing-behind-the-chosen-one': [('            if (!device) {\n', '            if (!device && wanted[0]) hr = E_FAIL;\n            else if (!device) {\n')],
+    'lists-nameless-ones': [(' && name.vt == VT_LPWSTR &&', ' &&'),
+                            ('name.pwszVal, -1, list[n].name', 'name.vt == VT_LPWSTR ? name.pwszVal : L"", -1, list[n].name')],
+    'lists-too-many': [('i < count && n < max', 'i < count')],
+    'keeps-the-properties': [('        if (store) store->lpVtbl->Release(store);\n', '')],
+}
 
 # Each copy ignores one failure when opening B. A must stay open and B must close.
 STREAM_FAULTS = {
@@ -70,6 +92,7 @@ FAULTS = {
 
 # Operation, expected rejection and the defect to plant after the good run.
 # For cold start the original story already plants a missing retry.
+UNINIT = '#if AUDIO_BACKEND_WASAPI\n    if (SUCCEEDED(com)) CoUninitialize();'
 JOIN = [('if (wait != WAIT_OBJECT_0) {', 'if (0) {')]
 QUIT_ERROR = 'cellAudioQuit() == CELL_AUDIO_ERROR_AUDIOSYSTEM'
 KEEP_CALLBACK = [('    audio_notify_wake(NULL);', '')]
@@ -90,9 +113,9 @@ GUARDS = {
             ('mutex_destroy(&s_audio_mutex);\n        return CELL_AUDIO_ERROR_AUDIOSYSTEM;', 'return CELL_OK;')]),
         'DeviceThread': ('!g_handles', [('        CloseHandle(s_device_wake);', '')]),
         'DeviceWake': ('!g_workers', [('if (!s_device_wake) return -1;', '')]),
-        'MixerCOM': ('g_com', [('if (SUCCEEDED(com)) CoUninitialize();', 'CoUninitialize();')]),
+        'MixerCOM': ('g_com', [(UNINIT, UNINIT.replace('if (SUCCEEDED(com)) ', ''))]),
         'DeviceCOM': ('g_com && !g_mixer', [('if (FAILED(com)) {', 'if (0) {')]),
-        'AlreadyCOM': ('!g_com', [('if (SUCCEEDED(com)) CoUninitialize();', 'if (com == S_OK) CoUninitialize();')]),
+        'AlreadyCOM': ('!g_com', [(UNINIT, UNINIT.replace('SUCCEEDED(com)', 'com == S_OK'))]),
         'DeviceWait': ('!a->opened && !g_client', [('polling = 1;', 'polling = 0;')]),
         'Polling': ('!s->initialized', [
             ('        out->client->lpVtbl->Release(out->client);\n        out->client = NULL;', ''),
@@ -219,7 +242,7 @@ def main():
         return 0
     from project import build_environment
     env = build_environment()
-    for key in ('AUDIO_MUTE', 'AUDIO_PEAK', 'AUDIO_WAV', 'AUDIO_RATE', 'PS3_NO_AUDIO', 'WWS_KICK'):
+    for key in ('AUDIO_MUTE', 'AUDIO_OUTPUT', 'AUDIO_PEAK', 'AUDIO_WAV', 'AUDIO_RATE', 'PS3_NO_AUDIO', 'WWS_KICK'):
         env.pop(key, None)
     clang = env['MV_CLANG']
     good = build('good', clang, env)
@@ -243,6 +266,22 @@ def main():
         print('FAIL audio output follow')
         return 1
     print('PASS devices made of memory')
+    for _ in range(3):
+        passed, log = play(good, env, '--output')
+        if passed:
+            break
+        print('\n'.join(x for x in log.splitlines() if x.startswith('FAIL')))
+    if not passed:
+        print(log[-3000:])
+        print('FAIL chosen output')
+        return 1
+    print('PASS chosen output')
+    for name, changes in OUTPUT.items():
+        passed, log = play(broken(name, changes), env, '--output')
+        if passed:
+            print(f'FAIL the broken copy {name} was not noticed')
+            return 1
+        print(f'PASS broken copy {name}: ' + next(x for x in log.splitlines() if 'FAIL line ' in x))
     muted = dict(env, AUDIO_MUTE='1')
     for operation in (*STREAM_FAULTS, REGISTER, *MUTE_FAULTS):
         passed, log = play(good, muted if operation in MUTE_FAULTS else env, '--fault', operation)

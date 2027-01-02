@@ -370,7 +370,7 @@ WRITE = re.compile(r'(?:off_rt\[[^\]]*\]\.|\br->)(?:res|off)\s*=(?!=)|\(void\*\*
 
 
 def wiring(backend, others):
-    get = function(backend, 'static int off_rt_get(u32 off, u32 w, u32 h, u32 rsx_fmt, u32 guest_pitch, u32 guest_address)')
+    get = function(backend, 'static int off_rt_get(u32 off, u32 w, u32 h, u32 rsx_fmt, u32 guest_pitch, u32 guest_address, rsx_res_scale scale)')
     drop = function(backend, 'static void off_rt_drop(int slot)\n{')
     writes = {}
     for name, body in [('off_rt_get', get), ('off_rt_drop', drop)]:
@@ -404,7 +404,7 @@ WIRING_MUTANTS = [
      'r->res->lpVtbl->Release(r->res); r->res = NULL;\n'),
     ('wiring-evict-elsewhere', '                wait_for_gpu_required();\n                off_rt_drop(slot);\n',
      '                wait_for_gpu_required();\n                s_d3d.off_rt[slot].res = NULL;\n                off_rt_changed();\n'),
-    ('wiring-off-unannounced', 'r->dxgi = (u32)want_fmt;\n    off_rt_changed();\n', 'r->dxgi = (u32)want_fmt;\n'),
+    ('wiring-off-unannounced', 'r->scale = scale;\n    off_rt_changed();\n', 'r->scale = scale;\n'),
 ]
 
 

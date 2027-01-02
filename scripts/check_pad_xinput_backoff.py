@@ -231,7 +231,11 @@ def main():
     if not compiler:
         print("SKIP: no C compiler found", file=sys.stderr)
         return 0
-    src = (VENDOR / "libs/input/cellPad.c").read_text(encoding="utf-8")
+    return run_harness(compiler, (VENDOR / "libs/input/cellPad.c").read_text(encoding="utf-8"), HARNESS)
+
+
+def run_harness(compiler, src, harness, quiet=False):
+    """Builds and runs a harness on a text of cellPad.c."""
     # Strip direct platform headers since harness provides the fake Win32/XInput API.
     lines = []
     for line in src.splitlines():
@@ -243,7 +247,7 @@ def main():
     with tempfile.TemporaryDirectory() as td:
         td = Path(td)
         (td / "cellPad_under_test.c").write_text("\n".join(lines) + "\n", encoding="utf-8")
-        (td / "harness.c").write_text(HARNESS, encoding="utf-8")
+        (td / "harness.c").write_text(harness, encoding="utf-8")
         exe = td / ("test_pad_backoff.exe" if os.name == "nt" else "test_pad_backoff")
         includes = [str(VENDOR / "libs/input"), str(VENDOR / "include"), str(td)]
         if Path(compiler).name.lower().startswith("clang-cl"):
@@ -254,12 +258,13 @@ def main():
                    str(td / "harness.c"), "-o", str(exe)]
         res = subprocess.run(cmd, capture_output=True, text=True)
         if res.returncode != 0:
-            print(res.stdout + res.stderr, file=sys.stderr)
-            return res.returncode
+            raise SystemExit(f"FAIL: the harness does not build\n{res.stdout}{res.stderr}")
         run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30)
-        print(run.stdout, end="")
+        if not quiet:
+            print(run.stdout, end="")
         if run.returncode != 0:
-            print(run.stderr, file=sys.stderr)
+            if not quiet:
+                print(run.stderr, file=sys.stderr)
             return run.returncode
     return 0
 

@@ -1,4 +1,5 @@
-"""Check the pace of the menu and intro videos (src/motorstorm/video_pace.cpp) with an authored clock.
+"""Check the pace of the menu and intro videos (src/motorstorm/video_pace.cpp) with an authored clock, and their shape
+in a wider picture (src/motorstorm/film_shape.h) with an authored texture.
 
 Game-free. Also checks that the build binds the wrapper with the frame time natives."""
 
@@ -9,6 +10,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "src/motorstorm/video_pace.cpp"
+SHAPE = ROOT / "src/motorstorm/film_shape.h"
 
 MUTANTS = {
     "no-pace": ("if (now < player->due) return false;", ""),
@@ -21,6 +23,24 @@ MUTANTS = {
     "one-clock": ("if (entry.object == object) player = &entry;", "player = &entry;"),
     "always-on": ('flag("MS_VIDEO_PACE", true)', '(flag("MS_VIDEO_PACE", true) || true)'),
     "off-by-default": ('flag("MS_VIDEO_PACE", true)', 'flag("MS_VIDEO_PACE", false)'),
+    "film-of-another": ("crop(static_cast<std::uint32_t>(context->gpr[3])", "crop(static_cast<std::uint32_t>(context->gpr[2])"),
+    "last-part-without-crop": ("while (crop && g_trampoline_fn)", "while (false && crop && g_trampoline_fn)"),
+}
+SHAPE_MUTANTS = {
+    "no-crop": ("if (!(shape > 0.0f) || !(aspect > shape)) return 0;", "return 0;"),
+    "crop-of-one-side": ("(1.0f - shape / aspect) / 2.0f + 0.5f", "(1.0f - shape / aspect) + 0.5f"),
+    "rounds-down": (" / 2.0f + 0.5f)", " / 2.0f)"),
+    "crop-in-a-narrow-picture": ("!(aspect > shape)", "aspect == shape"),
+    "swizzled": (" || !(vm_read32(texture + kFormat) & kLinear)", ""),
+    "no-pitch": ("if (!cut || !pitch) return;", "if (!cut) return;"),
+    "without-pixels": ("texture = pixels ? vm_read32(pixels + kTexture) : 0;", "texture = vm_read32(pixels + kTexture);"),
+    "without-drawing": ("pixels = drawing ? vm_read32(drawing + kPixels) : 0", "pixels = vm_read32(drawing + kPixels)"),
+    "register-only": ("        vm_write32(texture + kWords[0], before_[0] + cut * pitch);\n", ""),
+    "offset-only": ("        vm_write32(texture + kWords[1], before_[1] + cut * pitch);\n", ""),
+    "same-height": ("size - 2 * cut", "size"),
+    "height-of-one-side": ("size - 2 * cut", "size - cut"),
+    "not-restored": ("            for (int i = 0; i < 3; ++i) vm_write32(texture_ + kWords[i], before_[i]);\n", "            {}\n"),
+    "offset-not-restored": ("for (int i = 0; i < 3; ++i) vm_write32(texture_ + kWords[i]", "for (int i = 1; i < 3; ++i) vm_write32(texture_ + kWords[i]"),
 }
 
 
@@ -30,7 +50,7 @@ def main():
     (out / "ppu_recomp.h").write_text(
         "#pragma once\n#include <cstdint>\nstruct ppu_context { std::uint64_t gpr[32]{}, lr{}; };\n"
         "std::uint8_t vm_read8(std::uint32_t);\nstd::uint32_t vm_read32(std::uint32_t);\n"
-        "void vm_write8(std::uint32_t, std::uint8_t);\n",
+        "void vm_write8(std::uint32_t, std::uint8_t);\nvoid vm_write32(std::uint32_t, std::uint32_t);\n",
         encoding="utf-8")
     env = os.environ.copy()
     if os.name == "nt":
@@ -41,23 +61,26 @@ def main():
     compiler = env.get("MV_CLANG") or env.get("CXX") or "c++"
     msvc = Path(compiler).name.lower() in {"cl", "cl.exe", "clang-cl", "clang-cl.exe"}
 
-    def build(name, source):
+    def build(name, source, header=SHAPE):
         work = out / name
         work.mkdir(exist_ok=True)
         exe = work / ("check.exe" if os.name == "nt" else "check")
-        files = [str(source), str(ROOT / "scripts/fixtures/video_pace_fixture.cpp")]
+        files = [str(work / "source.cpp"), str(ROOT / "scripts/fixtures/video_pace_fixture.cpp")]
+        (work / "source.cpp").write_text(source.read_text(encoding="utf-8"), encoding="utf-8")   # beside the header that it includes
+        (work / "film_shape.h").write_text(header if isinstance(header, str) else header.read_text(encoding="utf-8"), encoding="utf-8")
         if msvc:
             command = [compiler, "/nologo", "/std:c++17", "/EHsc", "/W4", "/WX", "/D_CRT_SECURE_NO_WARNINGS",
-                       "/DMOTORSTORM_VIDEO_PACE_FIXTURE", f"/I{out}", *files, f"/Fe:{exe}", f"/Fo{work}{os.sep}"]
+                       "/DMOTORSTORM_VIDEO_PACE_FIXTURE", f"/I{out}", f"/I{work}", *files, f"/Fe:{exe}", f"/Fo{work}{os.sep}"]
         else:
             command = [compiler, "-std=c++17", "-Wall", "-Wextra", "-Werror", "-DMOTORSTORM_VIDEO_PACE_FIXTURE",
-                       "-I", str(out), *files, "-o", str(exe)]
+                       "-I", str(out), "-I", str(work), *files, "-o", str(exe)]
         run = subprocess.run(command, env=env, text=True, capture_output=True)
         assert run.returncode == 0, name + "\n" + run.stdout + run.stderr
         return exe
 
     def passes(exe):
         runs = [subprocess.run([str(exe), "pace"], env=env, text=True, capture_output=True),
+                subprocess.run([str(exe), "shape"], env=env, text=True, capture_output=True),
                 subprocess.run([str(exe), "off"], env=dict(env, MS_VIDEO_PACE="0"), text=True, capture_output=True)]
         return all(run.returncode == 0 for run in runs), "".join(run.stderr for run in runs)
 
@@ -76,6 +99,11 @@ def main():
         mutant.write_text(text.replace(before, after), encoding="utf-8")
         assert not passes(build(name, mutant))[0], "mutant passes: " + name
 
+    header = SHAPE.read_text(encoding="utf-8")
+    for name, (before, after) in SHAPE_MUTANTS.items():
+        assert header.count(before) == 1, name
+        assert not passes(build(name, SOURCE, header.replace(before, after)))[0], "mutant passes: " + name
+
     import native_game_binding as binding
     script = (ROOT / "scripts/native_game_binding.py").read_text(encoding="utf-8")
     cmake = (ROOT / "src/motorstorm/native_world.cmake").read_text(encoding="utf-8")
@@ -86,7 +114,7 @@ def main():
     assert "        selected.append(VIDEO_PACE)\n" in script
     assert "VIDEO_PACE, FRAME_COUNTDOWN, FRAME_TIME" in script
     assert 'list(APPEND baseline_sources "${MOTORSTORM_NATIVE_SOURCE_DIR}/video_pace.cpp")' in cmake
-    print(f"PASS: video pace, {len(MUTANTS)} mutants rejected")
+    print(f"PASS: video pace and shape, {len(MUTANTS) + len(SHAPE_MUTANTS)} mutants rejected")
 
 
 if __name__ == "__main__":

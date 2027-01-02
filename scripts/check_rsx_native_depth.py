@@ -117,7 +117,7 @@ def main():
     assert fill.index('native_depth_bind(dr, (unsigned)_u, wslot)') < fill.index('s_screen_copy'), \
         'depth reads bind before the display-sized screen-copy rule'
     render = backend[backend.index('static void render_frame('):]
-    assert render.index('rsx_d3d12_depth_prepare(') < render.index('native_depth_prepare(') \
+    assert render.index('rsx_d3d12_depth_prepare_scaled(') < render.index('native_depth_prepare(') \
         < render.index('native_depth_bind('), 'views resolve after every attachment of the batch is prepared'
     assert 'native_depth_begin(dr, next_pso);' in backend and 'native_depth_end(dr);' in backend
     inc = (VIDEO / 'rsx_d3d12_native_depth.inc').read_text(encoding='utf-8')
