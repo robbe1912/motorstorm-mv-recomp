@@ -26,16 +26,42 @@ static const D3D12_SAMPLER_DESC* s_sampler_table;   /* table of the last bind; t
 static unsigned s_sampler_guest_units, s_sampler_tables_made;
 /* Sampled-unit masks by FP structural hash (filled by vp_get_fp_pso). */
 static rsx_guest_sampler_mask_slot s_sampler_masks[RSX_GUEST_SAMPLER_MASKS];
+/* RSX_ANISO=<2, 4, 8 or 16>, 1: the filters of the title (default). The host can
+ * change it while the title runs: each bind reads it once. 0: not read yet. */
+static volatile int s_sampler_aniso;
+static unsigned guest_sampler_aniso_parse(const char* text)
+{
+    static const char* const values[] = {"1", "2", "4", "8", "16"};
+    for (unsigned i = 0; i < 5; ++i) if (text && !strcmp(text, values[i])) return 1u << i;
+    return 0;
+}
+int rsx_d3d12_set_anisotropy(const char* text)
+{
+    const unsigned level = guest_sampler_aniso_parse(text);
+    if (!level) return -1;
+    s_sampler_aniso = (int)level;
+    return 0;
+}
+static unsigned guest_sampler_aniso(void)
+{
+    if (!s_sampler_aniso) {
+        const char* const text = getenv("RSX_ANISO");
+        const unsigned level = guest_sampler_aniso_parse(text);
+        if (text && *text && !level) fprintf(stderr, "[RSXSAMPLER] RSX_ANISO=%s is not 1, 2, 4, 8 or 16, so 1\n", text);
+        s_sampler_aniso = (int)(level ? level : 1u);
+    }
+    return (unsigned)s_sampler_aniso;
+}
 /* The inputs and the result of the previous bind. Consecutive draws repeat one
  * table. The decoder is a function of the sampler registers, the set flags,
- * the mask and the depth views, and between two retirements a table is never
+ * the mask, the depth views and RSX_ANISO, and between two retirements a table is never
  * moved or rewritten, so the same inputs give the same heap, slot and unit
  * count. A retirement can rewrite the base heap from slot 0, and a shutdown
  * frees the heaps: both clear this. */
 static struct {
     rsx_guest_sampler_regs sampler[16];
     int set[16];
-    unsigned mask;
+    unsigned mask, aniso;
     rsx_depth_sample_view depth[16];
     GuestSamplerHeap* heap;
     unsigned slot, units, inc;
@@ -224,8 +250,9 @@ static int guest_sampler_bind(const D3D12DrawRecord* dr, unsigned mask)
     for (unsigned u = 0; u < 16; ++u) set[u] = dr->tex[u].set;
     GuestSamplerHeap* h;
     unsigned slot = 0, units;
+    const unsigned aniso = guest_sampler_aniso();
     UINT inc;
-    if (s_sampler_memo.valid && s_sampler_memo.mask == mask &&
+    if (s_sampler_memo.valid && s_sampler_memo.mask == mask && s_sampler_memo.aniso == aniso &&
         ((dr->sampler_id && s_sampler_memo.id == dr->sampler_id) ||
          !memcmp(s_sampler_memo.sampler, dr->sampler, sizeof s_sampler_memo.sampler)) &&
         !memcmp(s_sampler_memo.set, set, sizeof set) &&
@@ -235,6 +262,7 @@ static int guest_sampler_bind(const D3D12DrawRecord* dr, unsigned mask)
         units = s_sampler_memo.units; inc = s_sampler_memo.inc;
     } else {
         units = rsx_guest_sampler_table(dr->sampler, set, mask, mask ? dr->depth_view : NULL, desc);
+        for (unsigned u = 0; u < 16; ++u) if (set[u] && (mask & (1u << u))) rsx_guest_sampler_sharpen(&desc[u], aniso);
         if (!s_sampler_base) s_sampler_base = guest_sampler_heap_new();
         unsigned long long hash = guest_sampler_hash(desc);
         h = guest_sampler_find(s_sampler_base, hash, desc, &slot);
@@ -269,7 +297,7 @@ static int guest_sampler_bind(const D3D12DrawRecord* dr, unsigned mask)
         memcpy(s_sampler_memo.sampler, dr->sampler, sizeof s_sampler_memo.sampler);
         memcpy(s_sampler_memo.set, set, sizeof set);
         memcpy(s_sampler_memo.depth, dr->depth_view, sizeof s_sampler_memo.depth);
-        s_sampler_memo.mask = mask;
+        s_sampler_memo.mask = mask; s_sampler_memo.aniso = aniso;
         s_sampler_memo.id = dr->sampler_id;
         s_sampler_memo.heap = h; s_sampler_memo.slot = slot;
         s_sampler_memo.units = units; s_sampler_memo.inc = inc;

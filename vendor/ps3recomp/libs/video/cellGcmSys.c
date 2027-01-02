@@ -207,11 +207,16 @@ static u64 s_flip_requested_gen;      /* GCM_FLIP_LIMIT_FPS: the wait that holds
 void ppu_gcm_pump(void);
 /* GCM_FLIP_LIMIT_FPS=<N>: at most N guest frames a second. The frame clock
  * (src/main.cpp) holds the take of a flip that comes early. Returns N, 1..240;
- * unset, empty, 0 or a value out of range gives 0 (off). Read once. */
+ * unset, empty, 0 or a value out of range gives 0 (off). The switch is read
+ * once; cellGcm_set_flip_limit_fps changes the limit while the title runs. */
+static _Atomic int s_flip_limit_fps = -1;
+void cellGcm_set_flip_limit_fps(unsigned fps)
+{
+    atomic_store_explicit(&s_flip_limit_fps, fps <= 240 ? (int)fps : 0, memory_order_release);
+}
 unsigned cellGcm_flip_limit_fps(void)
 {
-    static _Atomic int cached = -1;
-    int fps = atomic_load_explicit(&cached, memory_order_acquire);
+    int fps = atomic_load_explicit(&s_flip_limit_fps, memory_order_acquire);
     if (fps >= 0) return (unsigned)fps;
     fps = 0;
     const char* value = rsx_env_once("GCM_FLIP_LIMIT_FPS");
@@ -224,24 +229,25 @@ unsigned cellGcm_flip_limit_fps(void)
         else
             fps = (int)n;   /* 0 stays off */
     }
-    atomic_store_explicit(&cached, fps, memory_order_release);
-    return (unsigned)fps;
+    /* A limit that was set in the meantime wins. */
+    int unread = -1;
+    return (unsigned)(atomic_compare_exchange_strong(&s_flip_limit_fps, &unread, fps) ? fps : unread);
 }
 /* GCM_FLIP_LIMIT_FPS turns both switches above on. A held take is then a
  * held guest: the waiter stays in cellGcmSetWaitFlip for the rest of the
  * period. With the beat completing the flip, the guest would start its next
  * frame while the held one waits for the present, and the game loop would
- * keep its own rate. Each switch has one read-once value: its variable, or
- * the limit. After the first call the test is one load. */
+ * keep its own rate. Each switch reads its variable once and follows the
+ * limit, which can change. */
 static int gcm_flip_limit_on(void) { return cellGcm_flip_limit_fps() != 0; }
 static int gcm_flip_switch(_Atomic int* value, const char* name)
 {
     int on = atomic_load_explicit(value, memory_order_acquire);
     if (on < 0) {
-        on = rsx_env_once(name) != NULL || gcm_flip_limit_on();
+        on = rsx_env_once(name) != NULL;
         atomic_store_explicit(value, on, memory_order_release);
     }
-    return on;
+    return on || gcm_flip_limit_on();
 }
 static int gcm_flip_prompt(void) { static _Atomic int value = -1; return gcm_flip_switch(&value, "GCM_FLIP_PROMPT"); }
 static int gcm_flip_at_take(void) { static _Atomic int value = -1; return gcm_flip_switch(&value, "GCM_FLIP_AT_TAKE"); }

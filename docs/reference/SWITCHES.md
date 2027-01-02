@@ -150,7 +150,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--harness` | flag | scripts/check_spurs_wait_priority.py |  |  |
 | `--havok-threads` | flag | scripts/native_game_binding.py |  | `docs/BUILDING.md` |
 | `--header` | flag | scripts/check_bike_observer.py | `Observer header; use a private old copy to demonstrate the original failure` |  |
-| `--headless` | flag | scripts/run.py | `Run D3D12 offscreen without a Win32 window or DXGI swap chain (RSX_HEADLESS=1)` | `docs/VENDOR.md` |
+| `--headless` | flag | scripts/run.py | `Run D3D12 offscreen without a Win32 window or DXGI swap chain (RSX_HEADLESS=1)` | `docs/OPERATIONS.md` |
 | `--help` | flag | argparse (automatic option) | `show this help message and exit` | `docs/BUILDING.md` |
 | `--historical-backend` | flag | scripts/check_rsx_texture_gpu.py |  |  |
 | `--historical-discovery` | flag | scripts/check_spu_load_bias.py |  |  |
@@ -188,6 +188,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--mask` | flag | scripts/native_pad.py |  |  |
 | `--menu-boot` | flag | scripts/native_game_binding.py |  |  |
 | `--menu-replay` | flag | scripts/run.py | `Private observed-screen profile; normal PAD_FILE input, not a scene jump` | `docs/OPERATIONS.md` |
+| `--menu-travel` | flag | scripts/run.py | `1: MS_MENU_TRAVEL=1: a direction that stays pressed goes on through the menus, and a new press at the end of a row goes on at its other end; needs a build with the native menu boot; 0: one step per press, and the rows end (default 0)` | `docs/OPERATIONS.md` |
 | `--meta` | flag | scripts/spu/extract_ms1_named.py | `stable ids/names/identities (default: committed copy)` |  |
 | `--min-free-commit-gib` | flag | scripts/run.py | `Host free-commit reserve, 1..12 GiB (default 12); records budget and preserves other guards` | `docs/OPERATIONS.md` |
 | `--min-free-physical-gib` | flag | scripts/run.py | `Host free physical RAM reserve, 1..4 GiB (default 4); lower explicitly for concurrent host work` | `docs/OPERATIONS.md` |
@@ -219,6 +220,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--native-visibility-batch` | flag | scripts/project.py | `Build the debug-US native visibility batch trial (default off)` | `docs/OPERATIONS.md` |
 | `--native-world-transforms` | flag | scripts/project.py | `Bind verified native hierarchy work (default on; selected debug-US ELF only)` |  |
 | `--no-broken` | flag | scripts/check_memory_owner.py | `skip the broken versions` |  |
+| `--no-frame-mutants` | flag | scripts/check_rsx_res_scale.py | `skip the broken variants of the backend` |  |
 | `--no-frame-time` | flag | scripts/project.py | `Bind the measured game step, race countdown and UI step` | `docs/BUILDING.md` |
 | `--no-menu-boot` | flag | scripts/project.py | `Boot supported original targets directly to PLAY` | `docs/OPERATIONS.md` |
 | `--no-mutants` | flag | scripts/check_no_dialogs.py | `run the audit and the fixture only` |  |
@@ -248,12 +250,13 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--original-intro` | flag | scripts/run.py | `Use original language/video startup for reference diagnostics` | `docs/OPERATIONS.md` |
 | `--out` | flag | scripts/analysis/debug_elf_functions.py |  | `docs/BUILDING.md` |
 | `--out-dir` | flag | scripts/analysis/audit_ms1_asset_names.py |  | `docs/BUILDING.md` |
-| `--output` | flag | scripts/analyze_native_stacks.py |  | `docs/WORKTREES.md` |
+| `--output` | flag | scripts/analyze_native_stacks.py |  | `docs/VENDOR.md` |
 | `--packet` | flag | scripts/analyze_native_stacks.py |  |  |
 | `--pads` | flag | scripts/bench_spu_call_path.py | `comma-separated pad sizes in bytes before spu_drain_call; the two builds are measured at each pad` |  |
 | `--parallel` | flag | scripts/check_pvs_kernel.py |  |  |
 | `--particle-collisions` | flag | scripts/native_game_binding.py | `Bind the verified particle-box collision loop of SPU image 213` |  |
 | `--particle-random` | flag | scripts/native_game_binding.py | `Bind the verified particle random generator of SPU image 213` |  |
+| `--pc-options` | flag | scripts/run.py | `1: SETTINGS in the main menu of the game in place of SETUP, and QUIT GAME; pc_options.txt in the userdata folder keeps the choices, and --vsync 0\|1 and --fps-limit N win over them (default 0)` | `docs/OPERATIONS.md` |
 | `--pcm-cubic` | flag | scripts/native_game_binding.py |  |  |
 | `--pdb-sha` | flag | scripts/analyze_native_stacks.py |  |  |
 | `--pgo-generate` | flag | scripts/project.py | `Profile-guided optimization, generate step: instrument the build; the run writes raw profiles into DIR (default off)` | `docs/BUILDING.md` |
@@ -360,6 +363,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--vehicle-substep-uncap` | flag | scripts/run.py | `1: MS_VEHICLE_SUBSTEP_UNCAP=1 stores +inf in GOT 0xE915B0 so vehicle sub-steps are not capped at 8 below 30 FPS; 0 keeps the cap (default unset)` | `docs/OPERATIONS.md` |
 | `--vehicle-substeps` | flag | scripts/run.py | `all: the console count (8) at each step time up to 1/30 s, so the vehicles get the forces of the console at each frame rate; use it with MS_STEP_SMOOTH=1. 8: MS_VEHICLE_SUBSTEPS=8 selects the count of the vehicle sub-steps of the console...` | `docs/OPERATIONS.md` |
 | `--vendor` | flag | scripts/check_deform_cpu_buffer.py | `folder of the runtime source` |  |
+| `--verbose` | flag | scripts/check_rsx_post_aa.py | `print the errors at the edges` |  |
 | `--vertex-cache` | flag | scripts/run.py | `Reuse converted indexed vertex uploads whose index and vertex guest pages are unwritten since conversion (guest write watch); verify also converts 1 in 512 hits again and reports differences (default 0: convert every draw)` | `docs/OPERATIONS.md` |
 | `--video-dir` | flag | scripts/check_rsx_surface_layout.py |  |  |
 | `--visibility` | flag | scripts/native_game_binding.py |  |  |
@@ -372,6 +376,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--window` | flag | scripts/analysis/camera_report.py | `seconds of the host clock since the first line` | `docs/CPU_SURFACE_REPORT.md` |
 | `--window-state` | flag | scripts/run.py | `Window state of the run: shown keeps the window visible and active (default); minimized minimizes the ready window without activation; the D3D12 backend still needs a window` | `docs/OPERATIONS.md` |
 | `--without-world-transforms` | flag | scripts/native_game_binding.py |  |  |
+| `--wreckreation` | flag | scripts/run.py | `1: WRECKREATION in the main menu of the game, a race of the own choice against the AI; wreckreation.txt in the userdata folder keeps the choices` | `docs/OPERATIONS.md` |
 | `--write-expected` | flag | scripts/check_native_bind_auto.py | `with --lifted: write the native digests of the lifted fixture to the expected file` | `docs/NATIVE_GAME.md` |
 
 ## Runtime environment switches
@@ -390,6 +395,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `ADEC_WHO` | env | vendor/ps3recomp/libs/codec/cellAdec.c |  |  |
 | `ALLOCPROBE` | env | vendor/ps3recomp/runtime/ppu/ppu_loader.cpp |  |  |
 | `AUDIO_MUTE` | env | vendor/ps3recomp/libs/audio/cellAudio.c |  |  |
+| `AUDIO_OUTPUT` | env | vendor/ps3recomp/libs/audio/cellAudio.c |  | `docs/OPERATIONS.md` |
 | `AUDIO_PEAK` | env | vendor/ps3recomp/libs/audio/cellAudio.c |  |  |
 | `AUDIO_RATE` | env | vendor/ps3recomp/libs/audio/cellAudio.c |  |  |
 | `AUDIO_WAV` | env | vendor/ps3recomp/libs/audio/cellAudio.c |  |  |
@@ -458,7 +464,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `GCM2D_DBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  |  |
 | `GCM2D_TRACE` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  |  |
 | `GCM_COMPOSITE_ROT` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  |  |
-| `GCM_COMPOSITE_RT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  |  |
+| `GCM_COMPOSITE_RT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  | `docs/OPERATIONS.md` |
 | `GCM_CTXDBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  |  |
 | `GCM_DEFAULT_CTX_REPOINT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  |  |
 | `GCM_DRAINDBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  |  |
@@ -467,12 +473,12 @@ read consumes. A row gives the earliest read of the name in its file.
 | `GCM_FLIPCB_ONTICK` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  |  |
 | `GCM_FLIPCOUNT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  |  |
 | `GCM_FLIP_BT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  |  |
-| `GCM_FLIP_LIMIT_FPS` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  | `docs/OPERATIONS.md` |
+| `GCM_FLIP_LIMIT_FPS` | env | src/pc_options.cpp |  | `docs/OPERATIONS.md` |
 | `GCM_FLIP_LIMIT_GRID` | env | src/main.cpp |  | `docs/OPERATIONS.md` |
 | `GCM_FLIP_MIN_INTERVAL_US` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  | `docs/OPERATIONS.md` |
 | `GCM_FLIP_NEEDS_FIFO` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  |  |
 | `GCM_GET_EQ_PUT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  |  |
-| `GCM_GUEST_FB` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  |  |
+| `GCM_GUEST_FB` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  | `docs/OPERATIONS.md` |
 | `GCM_OBJDBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  |  |
 | `GCM_PUMP_DBG` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  |  |
 | `GCM_PUT_KICK` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  | `docs/OPERATIONS.md` |
@@ -568,9 +574,12 @@ read consumes. A row gives the earliest read of the name in its file.
 | `MS_FRAME_TIME_LOG` | env | src/motorstorm/camera_follow.cpp |  | `docs/OPERATIONS.md` |
 | `MS_HAVOK_LARGE_FIRST` | env | src/motorstorm/havok_queue.cpp |  | `docs/OPERATIONS.md` |
 | `MS_HAVOK_THREADS` | env | src/motorstorm/havok_threads.cpp |  | `docs/BUILDING.md` |
+| `MS_HUD_PLACE` | env | src/motorstorm/hud_place.h |  | `docs/OPERATIONS.md` |
 | `MS_JOB_CAPTURE_DIR` | env | src/motorstorm/job_capture_control.cpp |  | `docs/OPERATIONS.md` |
 | `MS_JOB_CAPTURE_EXECUTION_PCS` | env | src/motorstorm/job_capture_control.cpp |  | `docs/OPERATIONS.md` |
 | `MS_MEMORY_GIVEN` | env | src/motorstorm/graphics_memory.cpp |  | `docs/OPERATIONS.md` |
+| `MS_MENU_TRAVEL` | env | src/motorstorm/menu_travel.cpp |  | `docs/OPERATIONS.md` |
+| `MS_MOTION_BLUR` | env | src/motorstorm/camera_motion.h |  | `docs/OPERATIONS.md` |
 | `MS_NATIVE_BIND_AUTO` | env | src/motorstorm/bind_auto.cpp |  | `docs/NATIVE_GAME.md` |
 | `MS_NATIVE_COMPRESSOR_BLOCK` | env | src/motorstorm/compressor_block_adapter.cpp |  | `docs/NATIVE_GAME.md` |
 | `MS_NATIVE_DEPTH` | env | src/motorstorm/deformation_depth_observer.cpp |  |  |
@@ -593,6 +602,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `MS_NATIVE_VISIBILITY_BATCH` | env | src/motorstorm/visibility_batch_adapter.cpp |  |  |
 | `MS_NATIVE_VISIBILITY_INITIALIZE` | env | src/motorstorm/visibility_batch_adapter.cpp |  | `docs/OPERATIONS.md` |
 | `MS_NATIVE_VISIBILITY_OCCLUDERS` | env | src/motorstorm/visibility_batch_adapter.cpp |  | `docs/OPERATIONS.md` |
+| `MS_PC_OPTIONS` | env | src/pc_options.cpp |  | `docs/OPERATIONS.md` |
 | `MS_REPLAY_TICKET` | env | src/motorstorm/replay_ticket.cpp |  | `docs/OPERATIONS.md` |
 | `MS_RIDER_FALL_LOG` | env | src/motorstorm/short_steps.cpp |  | `docs/OPERATIONS.md` |
 | `MS_RIDER_FALL_TIME` | env | src/motorstorm/short_steps.cpp |  | `docs/OPERATIONS.md` |
@@ -600,6 +610,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `MS_RIDER_NEXT_STEP` | env | src/motorstorm/short_steps.cpp |  | `docs/OPERATIONS.md` |
 | `MS_SCREEN_MUD` | env | src/motorstorm/screen_mud.cpp |  | `docs/OPERATIONS.md` |
 | `MS_SCREEN_MUD_LOG` | env | src/motorstorm/screen_mud.cpp |  | `docs/OPERATIONS.md` |
+| `MS_SCREEN_SHAKE` | env | src/motorstorm/camera_motion.h |  | `docs/OPERATIONS.md` |
 | `MS_SHORT_STEPS` | env | src/motorstorm/race_clock.h |  | `docs/OPERATIONS.md` |
 | `MS_STEP_SMOOTH` | env | src/motorstorm/step_smooth.h |  | `docs/OPERATIONS.md` |
 | `MS_VEHICLE_BATCH` | env | src/motorstorm/vehicle_batch_adapter.cpp |  | `docs/NATIVE_GAME.md` |
@@ -609,6 +620,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `MS_VEHICLE_SUBSTEP_UNCAP` | env | src/motorstorm/frame_time.cpp |  | `docs/OPERATIONS.md` |
 | `MS_VIDEO_PACE` | env | src/motorstorm/video_pace.cpp |  | `docs/OPERATIONS.md` |
 | `MS_VIDEO_PACE_LOG` | env | src/motorstorm/video_pace.cpp |  | `docs/OPERATIONS.md` |
+| `MS_WRECKREATION` | env | src/wreckreation.cpp |  | `docs/OPERATIONS.md` |
 | `MVPDBG` | env | vendor/ps3recomp/libs/video/rsx_commands.c |  |  |
 | `MVP_BASE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  |  |
 | `NO_ALPHATEST` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  | `docs/VENDOR.md` |
@@ -797,6 +809,8 @@ read consumes. A row gives the earliest read of the name in its file.
 | `RSX_A010_SURFACE_DUMP` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c |  |  |
 | `RSX_A010_SURFACE_EVERY` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c |  |  |
 | `RSX_ACCUM_FRAME` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  |  |
+| `RSX_ANISO` | env | vendor/ps3recomp/libs/video/rsx_d3d12_sampler_tables.inc |  | `docs/OPERATIONS.md` |
+| `RSX_ASPECT` | env | vendor/ps3recomp/libs/video/rsx_d3d12_window.inc |  | `docs/OPERATIONS.md` |
 | `RSX_ATLAS_ALWAYS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  | `docs/OPERATIONS.md` |
 | `RSX_BATCHES_IN_FLIGHT` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  | `docs/OPERATIONS.md` |
 | `RSX_BIND_REUSE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  |  |
@@ -841,10 +855,11 @@ read consumes. A row gives the earliest read of the name in its file.
 | `RSX_DEFORM_OP` | env | vendor/ps3recomp/libs/video/rsx_deform_surface.inc |  | `docs/VENDOR.md` |
 | `RSX_DEFORM_SHADOW` | env | vendor/ps3recomp/libs/video/rsx_deform_surface.inc |  | `docs/OPERATIONS.md` |
 | `RSX_DEFORM_TARGETS` | env | vendor/ps3recomp/libs/video/rsx_deform_surface.inc |  | `docs/OPERATIONS.md` |
-| `RSX_DEPTH_ALIAS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_native_depth.inc |  |  |
+| `RSX_DEPTH_ALIAS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_native_depth.inc |  | `docs/VENDOR.md` |
 | `RSX_DEPTH_DEBUG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_native_depth.inc |  |  |
 | `RSX_DEPTH_READ_KEEP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_native_depth.inc |  | `docs/OPERATIONS.md` |
 | `RSX_DEPTH_TEXTURE` | env | src/motorstorm/fragment_prepare.cpp |  | `docs/SHADER_PIPELINE_CACHE.md` |
+| `RSX_DISPLAY_MODE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_window.inc |  | `docs/OPERATIONS.md` |
 | `RSX_DRAIN_OVERLAP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  | `docs/OPERATIONS.md` |
 | `RSX_DRAWMERGE_LOG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  | `docs/OPERATIONS.md` |
 | `RSX_DRAWS` | env | vendor/ps3recomp/libs/video/rsx_record_capacity.h |  | `docs/OPERATIONS.md` |
@@ -883,6 +898,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `RSX_PHASE_GPU_DRAWS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  | `docs/VENDOR.md` |
 | `RSX_PHASE_STATS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  | `docs/research/RIDE_FRAME_BUDGET.md` |
 | `RSX_PSO_SINGLE_LOOKUP` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  | `docs/SHADER_PIPELINE_CACHE.md` |
+| `RSX_RES_SCALE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  | `docs/OPERATIONS.md` |
 | `RSX_RETIRE_STATS` | env | vendor/ps3recomp/libs/video/rsx_retire_stats.h |  | `docs/VENDOR.md` |
 | `RSX_RT_CUBE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  | `docs/VENDOR.md` |
 | `RSX_RT_FEEDBACK_COPY` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  | `docs/VENDOR.md` |
@@ -892,6 +908,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `RSX_SHADER_CACHE_STATS` | env | vendor/ps3recomp/libs/video/rsx_shader_disk_backend.h |  | `docs/SHADER_PIPELINE_CACHE.md` |
 | `RSX_SHADER_DISK_CACHE` | env | vendor/ps3recomp/libs/video/rsx_shader_disk_backend.h |  | `docs/SHADER_PIPELINE_CACHE.md` |
 | `RSX_SHADER_PREPARE` | env | src/motorstorm/fragment_prepare.cpp |  | `docs/SHADER_PIPELINE_CACHE.md` |
+| `RSX_SHADOW_SCALE` | env | src/motorstorm/shadow_switch.h |  | `docs/OPERATIONS.md` |
 | `RSX_SRV_REUSE` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  | `docs/VENDOR.md` |
 | `RSX_SUBMIT_DRAWS` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  | `docs/OPERATIONS.md` |
 | `RSX_TARGET_TRACE` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c |  |  |
@@ -924,7 +941,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `RSX_VP_COMPACT` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  | `docs/OPERATIONS.md` |
 | `RSX_VP_IDXBUF` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  |  |
 | `RSX_VP_RAW` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  | `docs/OPERATIONS.md` |
-| `RSX_VSYNC` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  | `docs/VENDOR.md` |
+| `RSX_VSYNC` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  | `docs/OPERATIONS.md` |
 | `RSX_VTEX_TRACE` | env | vendor/ps3recomp/libs/video/rsx_live_draw.c |  |  |
 | `RSX_VTXDBG` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  |  |
 | `RSX_WIN_X` | env | vendor/ps3recomp/libs/video/rsx_d3d12_backend.c |  |  |
@@ -1257,6 +1274,7 @@ switches of the game.
 | `CXX` | env host | scripts/check_ai_drive.py |  | `docs/NATIVE_GAME.md` |
 | `INCLUDE` | env host | scripts/check_ppu_fp_console.py |  |  |
 | `LIB` | env host | scripts/check_ppu_fp_console.py |  |  |
+| `MS_HUD_PLACE` | env host | scripts/run.py |  | `docs/OPERATIONS.md` |
 | `MV_CLANG` | env host | scripts/bench_spu_call_path.py |  | `docs/NATIVE_GAME.md` |
 | `MV_CLANGXX` | env host | scripts/check_cpu_surface_display_rows.py |  |  |
 | `MV_COMPRESSOR_IMAGE` | env host | scripts/check_compressor_block.py |  | `docs/NATIVE_GAME.md` |
