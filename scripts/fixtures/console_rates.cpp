@@ -3,6 +3,7 @@
 // numbers stay those of the game. on: each value moves as at 30 calls per second, at
 // each frame rate, and a game at 30 frames per second sees the bits of the game.
 #include "ppu_recomp.h"
+#include "ghost_effects.h"
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -11,6 +12,10 @@
 
 static std::vector<std::uint8_t> memory(0x10200000);
 extern "C" { std::uint8_t* vm_base = memory.data(); }
+extern "C" thread_local void (*g_trampoline_fn)(void*);
+thread_local void (*g_trampoline_fn)(void*) = nullptr;
+extern "C" thread_local ppu_context* g_active_ctx;
+thread_local ppu_context* g_active_ctx = nullptr;
 
 static std::uint32_t load(std::uint32_t at) { const std::uint8_t* p = memory.data() + at; return std::uint32_t(p[0]) << 24 | std::uint32_t(p[1]) << 16 | std::uint32_t(p[2]) << 8 | p[3]; }
 static void store(std::uint32_t at, std::uint32_t v) { std::uint8_t* p = memory.data() + at; p[0] = std::uint8_t(v >> 24); p[1] = std::uint8_t(v >> 16); p[2] = std::uint8_t(v >> 8); p[3] = std::uint8_t(v); }
@@ -44,7 +49,13 @@ PART(pivot_camera) { toward(look, SELF + 0x6C8); }
 PART(vehicle_viewer_camera) { (void)context; toward(stick, 0xE8614C); toward(height, 0xE85EB0); toward(slow, 0xE86154); }
 PART(tone_map_setup) { toward(light, load(SELF + 8) + 0x190); }
 PART(driving_state) { value[hold] += use(SELF + 0x490); value[fall] += use(SELF + 0x494); }
-PART(continual_effects) { (void)context; value[wind] += use(0x10063CA8); }
+static int calm = -1, calm_at_end = -1;   // whether the effects are stopped, in the function and in the one that it ends with
+PART(continual_effects) {
+    (void)context;
+    value[wind] += use(0x10063CA8);
+    calm = ghost_effects::stopped;
+    g_trampoline_fn = [](void*) { calm_at_end = ghost_effects::stopped; };
+}
 PART(audio_update) { (void)context; value[engine] += use(0xE8762C); value[wheels] += use(0xE91278); value[quiet] += use(0xE9127C); }
 PART(vehicle_sound) { (void)context; value[air] += use(0xE918A0); }
 static double particles = 0, list = 0; // the step of the list: that of the frame before
@@ -104,6 +115,24 @@ static int second(int us, bool uneven, double steps) {
     return 0;
 }
 
+// The vehicle of a ghost has its turn without effects. The turn lasts until the next vehicle, and the stop only for this function.
+static int turns() {
+    const int us = 0;
+    const auto turn = [](std::uint32_t number) {
+        store(kObject + 0x2C, number); store(kObject + 0x28, number ^ 1);
+        calm = calm_at_end = -1;
+        call(motorstorm_continual_effects, kObject);
+        const bool good = calm == calm_at_end && !ghost_effects::stopped && !g_trampoline_fn && ghost_effects::turn_of_ghost == (calm == 1);
+        return good ? calm : -1;
+    };
+    CHECK(turn(0x20005) == 0);
+    ghost_effects::numbers = {0x20005, 0, 0, 0, 0, 0, 0x2000A};
+    CHECK(turn(0x20005) == 1 && turn(0x20006) == 0 && turn(0x2000A) == 1 && turn(0) == 0 && turn(0x20004) == 0);
+    ghost_effects::numbers = {};
+    CHECK(turn(0x20005) == 0);
+    return 0;
+}
+
 int main(int argc, char** argv) {
     const bool off = argc > 1 && !std::strcmp(argv[1], "off");
     store(0x10138E40, kGlobals); store(0x10138D48, kConfig); store(0x10138D78, kParticles);
@@ -124,6 +153,7 @@ int main(int argc, char** argv) {
         }
         std::puts("console rates: passed"); return 0;
     }
+    if (turns()) return 1;
     if (off) {
         if (second(us, false, 160)) return 1;
         CHECK(same);
