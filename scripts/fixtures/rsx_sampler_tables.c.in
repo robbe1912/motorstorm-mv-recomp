@@ -344,6 +344,49 @@ static void memo_checks(void)
     check(last_table == taken + 16u * 32u && s_sampler_tables_made == made_before + 2,
           "the table is created again at slot 0 after a retirement");
 }
+/* ---- RSX_ANISO ------------------------------------------------------------ */
+static void aniso_checks(void)
+{
+    static const char* const levels[] = {"2", "4", "8", "16"};
+    static const char* const bad[] = {"", "0", "3", "16x", "-2"};
+    const u32 on = 0x80000000u | (3072u << 7), clamp = 0x00030303u;
+    D3D12DrawRecord a; D3D12_SAMPLER_DESC title[16];
+    draw_init(&a, 0);
+    a.sampler[1].filter = 0x02040000u;                 /* linear, nearest level */
+    a.sampler[2].filter = 0x01050000u;                 /* point, levels blended */
+    a.sampler[3].filter = 0x02020000u;                 /* linear, no levels */
+    a.sampler[4].control0 = on | (4u << 4);            /* the title asks for 8x */
+    rsx_depth_sample_view_init(&a.depth_view[5], 0x90, 1024, 1024, 1, 0, 0, (1u << 28) | clamp, 0x02020000u, on, 2048, 2048);
+    a.sampler[5].address = (1u << 28) | clamp;
+    a.tex[6].set = 0;
+    a.sampler[8].filter = 0x01060000u;                 /* smooth far away, point nearby */
+    const unsigned mask = 0x17Fu;                      /* unit 7 is not read */
+    bind_expect(&a, mask, "without RSX_ANISO the samplers are the ones of the title");
+    memcpy(title, s_sampler_table, sizeof title);
+    const UINT64 first = last_table;
+    for (unsigned i = 0; i < 4; ++i) {
+        const unsigned level = 2u << i;
+        check(rsx_d3d12_set_anisotropy(levels[i]) == 0, "a level is accepted");
+        guest_sampler_bind(&a, mask);
+        const D3D12_SAMPLER_DESC* t = s_sampler_table;
+        check(s_sampler_memo.valid && s_sampler_memo.aniso == level, "the next equal draw finds this table without a search");
+        check(last_table != first && t[0].Filter == D3D12_FILTER_ANISOTROPIC && t[0].MaxAnisotropy == level, "a new level acts on the same draw");
+        check(t[1].Filter == D3D12_FILTER_ANISOTROPIC && t[1].MaxAnisotropy == level, "a smooth texture with the nearest level gets it too");
+        check(!memcmp(&t[2], &title[2], sizeof t[2]) && !memcmp(&t[8], &title[8], sizeof t[8]), "a point filter stays");
+        check(!memcmp(&t[3], &title[3], sizeof t[3]), "a texture without levels stays");
+        check(t[4].Filter == D3D12_FILTER_ANISOTROPIC && t[4].MaxAnisotropy == (level > 8 ? level : 8u), "never less than the title asks for");
+        check(!memcmp(&t[5], &title[5], sizeof t[5]), "a depth comparison stays");
+        check(!memcmp(&t[6], &title[6], sizeof t[6]) && !memcmp(&t[7], &title[7], sizeof t[7]), "a unit without texture or reader stays");
+        D3D12_SAMPLER_DESC rest = t[0];
+        rest.Filter = title[0].Filter; rest.MaxAnisotropy = title[0].MaxAnisotropy;
+        check(!memcmp(&rest, &title[0], sizeof rest), "only the filter changes");
+    }
+    for (unsigned i = 0; i < 5; ++i) check(rsx_d3d12_set_anisotropy(bad[i]) == -1 && guest_sampler_aniso() == 16, "a bad level is refused");
+    check(rsx_d3d12_set_anisotropy(NULL) == -1 && guest_sampler_aniso() == 16, "a bad level is refused");
+    check(rsx_d3d12_set_anisotropy("1") == 0, "a level is accepted");
+    bind_expect(&a, mask, "1 gives the samplers of the title back");
+    check(last_table == first, "the table of the title is still there");
+}
 /* ---- checked retirement: P1 --------------------------------------------- */
 static unsigned fill_overflow(void)
 {
@@ -419,10 +462,16 @@ int main(int argc, char** argv)
     s_d3d.device = &devices[0]; s_d3d.cmd_list = &list; s_d3d.fence = &fence;
     s_d3d.frame_index = 1; s_d3d.fence_values[1] = 41;
     const char* mode = argc > 1 ? argv[1] : NULL;
+    if (mode && !strcmp(mode, "start")) {              /* RSX_ANISO of the environment */
+        check(argc > 2 && guest_sampler_aniso() == (unsigned)atoi(argv[2]), "the level of the start");
+        printf("checks=%u failures=%u\n", checks, failures);
+        return failures ? 1 : 0;
+    }
     decoder_checks();
     depth_checks();
     mask_checks();
     memo_checks();
+    aniso_checks();
     if (mode && !strcmp(mode, "shutdown-failed")) shutdown_checks(1);
     else {
         retire_checks(mode);

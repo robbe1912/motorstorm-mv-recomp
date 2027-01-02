@@ -50,8 +50,8 @@ def rules(source):
         broken.append('pre-pass: cube path only for a cube unit, before the 2D binding, with a cube view')
     get = function(source, 'static int rt_cube_get(u32 off, int rt0)')
     if ('for (int f = 1; f < 6; f++)' not in get or 'if (face[f] < 0) return -1;' not in get or
-            'if (r->w != r0->w || r->h != r0->h || r->dxgi != r0->dxgi) return -1;' not in get):
-        broken.append('rt_cube_get needs six resident faces of one size and format')
+            'if (r->w != r0->w || r->h != r0->h || r->dxgi != r0->dxgi || !rsx_res_scale_same(r->scale, r0->scale)) return -1;' not in get):
+        broken.append('rt_cube_get needs six resident faces of one size, format and scale')
     if 'td.DepthOrArraySize = 6;' not in get:
         broken.append('the cube resource has six slices')
     refresh = function(source, 'static void rt_cube_refresh(int c, int cur_rt, const int cur_m[3])')
@@ -101,7 +101,7 @@ def main():
         '2D view': src.replace('D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, 1);\n                        continue;',
                                'D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, 0);\n                        continue;', 1),
         'missing face accepted': src.replace('        if (face[f] < 0) return -1;\n', '', 1),
-        'mixed faces accepted': src.replace('if (r->w != r0->w || r->h != r0->h || r->dxgi != r0->dxgi) return -1;', '(void)r;', 1),
+        'mixed faces accepted': src.replace('if (r->w != r0->w || r->h != r0->h || r->dxgi != r0->dxgi || !rsx_res_scale_same(r->scale, r0->scale)) return -1;', '(void)r;', 1),
         'colour target copied': src.replace('if (slot < 0 || slot == cur_rt || slot == cur_m[0] || slot == cur_m[1] || slot == cur_m[2]) continue;',
                                             'if (slot < 0) continue;', 1),
         'every face copied': src.replace('if (e->face_res[f] == r->res && e->gen[f] == r->gpu_generation) continue;', '', 1),

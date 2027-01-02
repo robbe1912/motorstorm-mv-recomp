@@ -51,6 +51,90 @@ MENU_VIDEO = Contract(PRODUCTION.elf_sha256,
 MENU_LANGUAGE = Contract(PRODUCTION.elf_sha256,
     'a2ec3a9e721fa5f60a201e579af96d2e4405404b50a7ebf352803f9e38cb5d79',
     'func_00530A88', 'game_original_language_event', 'motorstorm_boot_language_event')
+# SETTINGS and QUIT GAME in the main menu (MS_PC_OPTIONS, src/motorstorm/pc_options_menu.cpp and options_pages.cpp).
+PC_OPTIONS = tuple(Contract(PRODUCTION.elf_sha256, digest, symbol, 'game_original_' + name, 'motorstorm_' + name)
+    for digest, symbol, name in (
+        ('9065822ccbe8fe44fc23f72790a21c586a85938cc1297b02216748afd55f94af', 'func_005351DC', 'main_menu_entry'),
+        ('b536c45a8a954b0d31986101ac4fcf4299ef4cb028e90562c8afb5661479af2d', 'func_00534C04', 'main_menu_exit'),
+        ('a2d3b31311b9ecb8993dcc3f9806e25d15624a9844a2c581f863d7c1ddef5dde', 'func_00534F70', 'main_menu_update'),
+        ('40925f4a7a72ab02afbe5a1b74571832c600d8d7105c157e01f732085bb7d1be', 'func_00535884', 'menu_handle_event'),
+        ('35ebf61f7e01b127dfae6353b613bb01f89bc2ac0facc9a6a83a2e742f38ddea', 'func_00534ED8', 'main_menu_accept'),
+        ('d30fdb4e9bbfa3ba73c0fb3cec50103619566940194d0932c817caa3332ab257', 'func_0054F558', 'setup_page'),
+        ('7e8e0e8aebe841587fc747be0678132089da35dab50477cf832d8f48dd341eb4', 'func_00551A58', 'setup_audio'),
+        ('4633c195df5ee7fa886178e43d45e0a3c05383df268d810aa531bcf8d66dd741', 'func_00559014', 'setup_controls'),
+        ('d963f0aa25a1f7c69806ebe55a4f5f86b5b1bca1aaa0ecb8f333c5a1ca00d948', 'func_005433A0', 'setup_end'),
+        ('426e16bc67779af8225a4b939a1e51f2599d83c8d87c325c92101df8e9cfb682', 'func_0054E900', 'setup_render'),
+        ('bce19a93f0e46852817649c3188018a8e0d904ee9ff0a1d6e5abe7ae2f2561e1', 'func_00390800', 'race_made'),
+        ('5b3e9e135f041a5e772dd1a739017d65880470b53a65fad2192fdb5ee9195b22', 'func_0038E9E4', 'race_gone'),
+    ))
+# MOTION BLUR and SCREEN SHAKE in SETTINGS (MS_MOTION_BLUR, MS_SCREEN_SHAKE, src/motorstorm/camera_motion.cpp).
+CAMERA_MOTION = tuple(Contract(PRODUCTION.elf_sha256, digest, symbol, 'game_original_' + name, 'motorstorm_' + name)
+    for digest, symbol, name in (
+        ('90de11a66fd2ba372e3ed0835c25d84522f1381e0c6f47111d2bb50196bb7502', 'func_00794744', 'blur_view'),
+        ('a0d3734d68e14f3119f60dd0fc19c7cc7ae3dec345cd542e8f5f535d9fd2afe4', 'func_0073FA5C', 'blur_object'),
+        ('48f0396d2c78c14213d6f5e67ff46293d1790bfa78afc0931ae5e6c7731b2413', 'func_001DDE3C', 'camera_shaken'),
+    ))
+# SETTINGS in the pause menu of a race (MS_PC_OPTIONS, src/motorstorm/pause_settings.cpp).
+RACE_RENDER = Contract(PRODUCTION.elf_sha256,
+    'ec888f68c1cde1a563863996f47897e3054f708e62b413150f6b0823a767ac40',
+    'func_0038F09C', 'game_original_race_render', 'motorstorm_race_render')
+# The buttons of its menu. CONSOLE_FRAMES has the same function, so this is for a build without the frame time.
+PAUSE_EVENT = Contract(PRODUCTION.elf_sha256,
+    '219244059ccd10d64ecb24473668f82eaa5f4864f84180b96453757277662e08',
+    'func_004D32DC', 'game_original_osd_script_event', 'motorstorm_pause_event')
+# WRECKREATION, a race of the own choice (MS_WRECKREATION, src/motorstorm/wreckreation_page.cpp and wreckreation_race.cpp).
+WRECKREATION = tuple(Contract(PRODUCTION.elf_sha256, digest, symbol, 'game_original_' + name, 'motorstorm_' + name)
+    for digest, symbol, name in (
+        ('cd94ce4b39826ee24dd1f6683ba87bbbb690ef44da2f2a55a61c3eb1032dc30b', 'func_002E3BB4', 'wreck_menu_items'),
+        ('a551e49f29af3215819c79cabace88d8b8e5d5d914e8ad93bcf954c472874336', 'func_002E3AAC', 'wreck_item_selected'),
+        ('551f9a15fe13103f74d966b4ce45da1694d811dba23e85e47081c3f4a693f225', 'func_002E3B18', 'wreck_cancel_selected'),
+        ('aac8e4d9e591f1e5ed3c2bc1032305e36bddfe1ba5ce4c2a2e0b2fd321765e76', 'func_002E3628', 'wreck_page_event'),
+        ('18efc5a167932be425b69557f01f5dcfc1403cce3da85dc174138933d7391f38', 'func_002C5890', 'page_render'),
+        ('357a5b0725cb268082b23ad85f1a0678e3e27e1fc278928de6c3eecde3d11c1d', 'func_00515B74', 'race_info'),
+        ('5bdbd62160bf076a2c67c1b03fd7917ff2a0d6920fe9ac0a827398b0627682b8', 'func_00357C44', 'race_grid'),
+        ('514d72b3678fa1f85793556c9d60e85fd4749513030f58f3da49afed89f0a2fa', 'func_0011E4C0', 'event_file'),
+        ('8f7920c227293090bcc57fddd7963c6a91ea3e926489c57b16a6439bf112bd75', 'func_002DC3DC', 'loading_picture'),
+        ('fe7a757bc048f6835787770ebdcc21dd569d9d564c876fad7901823577e8789f', 'func_0035F0B0', 'vehicle_liveries'),
+        ('871a5b5f2995da8e31601e8687b69499dbfb18af6573bda4fc5de124be23c6c2', 'func_00075D48', 'flocking_response'),
+        ('81a8ac216168b5abf01a8f9fb21feea7b1a1953ff6a1c71ef2f5e3025809bb66', 'func_00305338', 'trial_pause'),
+        ('c62792711d1de181c18ff8cf35ba473f06822a2ba103036c56ab88515c7d5424', 'func_0030B140', 'trial_ghosts'),
+        ('5ce2cacd04327c41fbf1d93294cff857c1b9d924f86210332a37e7c9e6709fae', 'func_00479A24', 'create_player'),
+        ('d619d6c95d8f3fcc69da225c5469e39b49209640fba82e07ebbefb579c70b2be', 'func_003083FC', 'trial_execute'),
+        ('c4204c111812547853f7d90d58f710a3e1d54a05496777a1cb2c0d766c4bf70e', 'func_0026E11C', 'world_update'),
+        ('1f1bc32af66df94084174e88bc5be4326b7405bf8bd72a447894943afb54853e', 'func_00281B2C', 'render_world'),
+        ('3f4de4e54fcd11094b58e3cebeacc3cd22c3f875a5f46d82c73eee7a143b839c', 'func_0028DAEC', 'shadow_list'),
+        ('eb4e21cf055124af887f749246039807db9bbc5b03b6a7a4625ddccb147e092d', 'func_0026D0A8', 'world_transforms'),
+        ('3c4bb0baab88bb9a1760508fdc0f06b3dd97620b203a22620758f0abf672528b', 'func_008B0C7C', 'engine_sound'),
+        ('1dab79fb538b7c73c2e22dd9e3598a3e505893b53858f8ca7ac924d2bad41e2f', 'func_0088E5F8', 'tyre_sound'),
+        ('ee7ced8d2ad53a8ea5ef3fd1c81261dbbfaa9e7d93a54e73d3a2f7224dc2d4fa', 'func_00793604', 'view_execute'),
+        ('d1d61df701f44cbdbc77b1a979c535e1ebe7bc69639807f5c67249a76bb2d0a9', 'func_003F6A74', 'wheel_effect'),
+        ('04251a21a407cad82b79f752d0f82a894432aaf20af1623bb1d76d229b69800e', 'func_003F6D8C', 'effect'),
+        ('c40d398f33da3e196ea17904b6fd948e9d8522dc207be3f3b0b29e54ccb429a6', 'func_004E551C', 'hit_event'),
+        ('ce432447b36aeeed5316f59e85202a5e5937e5eb60f219e82a3d7bd3c82b649d', 'func_00322720', 'box_debris'),
+        ('e33f218cf859ea0f2b3b7cef9c57232c8683083cc9073d186f74524812b745ca', 'func_00454918', 'hit_sound'),
+        ('246bdac387a4762780c2a3e94a9079a1e9cd0320f7e15df2f958d6e529ddabb7', 'func_0074ED74', 'dark_patches'),
+        ('5e120c6352db90f23f0abcb151d4cd47cb20269a25812246355d489b7275d115', 'func_008DFA20', 'draw_bitmap'),
+    ))
+# The turn of a ghost in the update of the world. CONSOLE_RATES has the same function, so this is for a build without the frame time.
+GHOST_TURN = Contract(PRODUCTION.elf_sha256,
+    '3e541103971e0f4f9d7bfe658222b59f77b35259f4abc3a84ef4b7b7005f093c',
+    'func_0032BA58', 'game_original_continual_effects', 'motorstorm_ghost_turn')
+# A picture with another shape than 16:9 (RSX_ASPECT, src/motorstorm/picture_shape.cpp).
+PICTURE_SHAPE = tuple(Contract(PRODUCTION.elf_sha256, digest, symbol, 'game_original_' + name, 'motorstorm_' + name)
+    for digest, symbol, name in (
+        ('bf187f8e1b8974b22e3ccfe4f004af29e132da8772204c40a46134fb7faf35a4', 'func_00676E84', 'sys_aspect_ratio'),
+        ('3de2268cf6f2147f413f31db6f5e0f842d07e6f78b369dd367c20f01fab04aaf', 'func_00754C84', 'prim2d_point'),
+        ('9f8ff943b517f38a98e338ba5b1a835a455fab852a2bed4810ff9cb7365cb74d', 'func_0075C6BC', 'prim2d_rect'),
+        ('d13cb8eadbc2afa05cd6c641c39158a7d249517d7da21819436916019155e14a', 'func_0075C220', 'prim2d_scissor'),
+        ('ac75110565afa0c03576549e6842b223d3f4ef44a209fc00fea1988f35815e1d', 'func_0075D078', 'prim2d_corners'),
+        ('3a630464ddd111a5c6274a61cde503dc88620daa8727d02ce539e41034d4dd3f', 'func_00858BD0', 'scene_object'),
+        ('8a61cf0f320ae5e84192b1f0b06e74c284c37fbf1484cddda7442545834d89e5', 'func_008521FC', 'scene_text'),
+        ('e2c35e71470aabf52688727f3d3efbae3f5d309f91a1c5a5721beffde4c30828', 'func_004C7520', 'hud_parts'),
+        ('fb22c6c83dfe94561790cfdc14c595dde7449f565b5bd2dad680e7b27a9015bd', 'func_00853310', 'hud_text'),
+        ('18a0f54793916a81b638d21bdd2b5e91560f48257f3952e35d8fcd3d037018fc', 'func_00852F64', 'hud_lines'),
+        ('4b033a54815ceca77adf1078b321b5e436c215c3aa142e347fa73f4422953a69', 'func_00303794', 'trial_lists'),
+        ('9760ef1330dae721f96087a319a668cca93679095810ec88d2049b21d0596dcf', 'func_002C3958', 'mode_bar'),
+    ))
 # Character::UpdateSteerWeights 0x232BDC in unit 001 (MS_RIDER_LEAN_TIME, src/motorstorm/rider_lean.cpp).
 STEER_WEIGHTS = Contract(PRODUCTION.elf_sha256,
     'e90de689110bcb7e178e5be6e0ec64f48c93d7b9e67af414699c75b3a457b975',
@@ -231,6 +315,15 @@ SHORT_STEPS = (RIDER_APPLY_RAGDOLL, RIDER_FALL, BIKE_STEERING, WEIGHT_SHIFT,
 AI_DRIVE = Contract(PRODUCTION.elf_sha256,
     '961567fcd23b7b04c45b97179bbcd28970cca2471a84a7465560e042fb63ff8c',
     'func_0014ECB4', 'game_original_ai_race_god_update', 'motorstorm_ai_race_god_update')
+# Held directions and rows without an end in the menus (MS_MENU_TRAVEL, src/motorstorm/menu_travel.cpp).
+MENU_TRAVEL = tuple(Contract(PRODUCTION.elf_sha256, digest, symbol, 'game_original_' + name, 'motorstorm_' + name)
+    for digest, symbol, name in (
+        ('4916c485f43a306d08e08ec6345ce8c0ace6d8b519ae9a07c12935728727a305', 'func_0045BAA0', 'gui_event'),
+        ('31d0326ed5750d9bc3cd7884ee749c71558ee41617620859e4a65930964cf2f2', 'func_00596B10', 'row_right'),
+        ('3aae1f87e22ef0866f72cd22e2cf11db9d0854d502430a20149b7121aa7f5eb8', 'func_00596FBC', 'row_left'),
+        ('2813fa7527e180bc4256657fd01c30c2c09fb417740848c28403c1ca929c9f1a', 'func_002ED28C', 'page_row_input'),
+        ('822a94fd4631a49ff0b834e62f7f370166b89bb7b3fbb4db1dbf7ddb2a9fb0c7', 'func_0054ED90', 'setup_event'),
+    ))
 # The order of the simulation islands in the SPU job queue (docs/research/HAVOK_STEP.md).
 HAVOK_ISLANDS = Contract(PRODUCTION.elf_sha256,
     '0b55122b94fccd6feabb04df461d8725aabae52d07d9a97d74a6d2c091b4c370',
@@ -598,8 +691,14 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
         (*VEHICLE_STEP_OBSERVERS, PRODUCTION, JOB_WAIT, VISIBILITY, VISIBILITY_BATCH, VISIBILITY_OCCLUDERS, VISIBILITY_HIDDEN, PCM_CUBIC, PARTICLE_RANDOM, PARTICLE_RANDOM_INIT, PARTICLE_COLLISION, VEHICLE_UPDATE,
          VEHICLE_CAMERA, FIXED_CAMERA, CAMERA_LOCATION, TIME_MODE_VALUES, *SHORT_STEPS,
          PARTICLE_KERNEL, PVS_JOB, DEPTH_OBSERVER, QUEUE_RESET, QUEUE_RESET_MULTI, QUEUE_INIT, QUEUE_ADD_JOB, AI_DRIVE, SCREEN_MUD, VIDEO_PACE, FRAME_COUNTDOWN, FRAME_TIME, BIND_AUTO, MENU_VIDEO, MEMCPY, FW_MEMCPY, MENU_LANGUAGE, HAVOK_THREADS)
+        + MENU_TRAVEL
         + (VEHICLE_BATCH_PROCESS, VEHICLE_BATCH_WAIT, FRAME_SUBMIT, FIFO_PUBLISH, OBSERVED_SUBMIT)
         + (PROGRAM_READ,)
+        + (*WRECKREATION, GHOST_TURN)
+        + PC_OPTIONS
+        + CAMERA_MOTION
+        + (RACE_RENDER, PAUSE_EVENT)
+        + PICTURE_SHAPE
         + (GRAPHICS_MEMORY,)
         if elf_sha == PRODUCTION.elf_sha256 else selected)
     known = tuple(entry for entry in known if entry.elf_sha256 == elf_sha)
@@ -809,7 +908,9 @@ def main():
     args = parser.parse_args()
     selected = ([] if args.without_world_transforms else [PRODUCTION]) + ([JOB_WAIT] if args.job_wait else []) + ([VISIBILITY] if args.visibility else []) + ([PCM_CUBIC] if args.pcm_cubic else []) + ([VISIBILITY_BATCH, VISIBILITY_OCCLUDERS, VISIBILITY_HIDDEN] if args.visibility_batch else [])
     if args.menu_boot:
-        selected.extend((MENU_VIDEO, MENU_LANGUAGE))
+        selected.extend((MENU_VIDEO, MENU_LANGUAGE, *WRECKREATION, *PC_OPTIONS, *CAMERA_MOTION, RACE_RENDER, *PICTURE_SHAPE))
+        if not args.frame_time:
+            selected.extend((GHOST_TURN, PAUSE_EVENT))
     if args.frame_time:
         selected.extend((FRAME_COUNTDOWN, FRAME_TIME, AI_DRIVE, FRAME_SUBMIT, TIME_MODE_VALUES, *SHORT_STEPS))
         selected.extend((SCREEN_MUD,))
@@ -824,6 +925,8 @@ def main():
         selected.extend(VEHICLE_STEP_OBSERVERS)
     if args.frame_time:
         selected.append(CAMERA_SHAKE)
+    if args.menu_boot:
+        selected.extend((*MENU_TRAVEL,))
     if args.native_memory_copy:
         selected.extend((MEMCPY, FW_MEMCPY))
     if args.frame_time:

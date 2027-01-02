@@ -45,6 +45,7 @@
 // thread.
 #include "ppu_recomp.h"
 #include "console_pace.h"
+#include "pause_settings.h"
 #include <cstdint>
 
 void game_original_ambient_splat(ppu_context*);
@@ -195,7 +196,7 @@ void motorstorm_race_position_of(ppu_context* context) { held(place, context, ga
 void motorstorm_osd_script_event(ppu_context* context) {
     const std::uint32_t object = static_cast<std::uint32_t>(context->gpr[3]), before[] = {load(object + kIdleCalls[0]), load(object + kIdleCalls[1])};
     const bool frame = counted(menu, context);
-    game_original_osd_script_event(context); // a button starts the count again at once
+    (pause_settings::event ? pause_settings::event : game_original_osd_script_event)(context); // a button starts the count again at once
     for (unsigned i = 0; !frame && i < 2; i++)
         if (load(object + kIdleCalls[i]) == before[i] + 1) store(object + kIdleCalls[i], before[i]);
 }
