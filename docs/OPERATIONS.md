@@ -1165,6 +1165,24 @@ counts old blocks that only looked as if they held a target. Game-free coverage:
 `scripts/check_graphics_memory.py` for the hook, `scripts/check_memory_owner.py` for the
 renderer, and `scripts/check_rsx_read_sync_edge.py` for the marks of the pages.
 
+### Numbers of the text files
+
+At a race start the game reads its text files (tracks, vehicles, sounds) number by number
+with the stream classes of its C++ library. Each number takes about ten locks, and each
+lock is a system call. `MS_NATIVE_TEXT_NUMBERS=1` reads a number directly when it lies in
+the buffer of the stream: `text_ifstream::operator>>(float&)` (`0x631284`) and
+`operator>>(int&)` (`0x62DD68`), in `src/motorstorm/text_numbers.cpp`. A float gets the
+same bits as from the library, which keeps nine digits and scales in single precision, so
+it is not always the nearest float. The library still reads each number in another form,
+each number at the end of the buffer, and each stream with an error, a tied stream or
+another base.
+
+It is off by default and needs a build with the [native frame time](#native-frame-time).
+It has no launcher flag; set it in the environment. `2` runs both ways and prints
+`[text-numbers] WRONG` when the value, the place in the buffer or the state differs.
+`[text-numbers] direct=<n> original=<n> wrong=<n>` gives the counts at powers of two.
+Game-free coverage: `scripts/check_text_numbers.py`.
+
 ### Vehicle step log
 
 The game runs one Havok step for each frame. `HavokUpdate` (`0x4F0BF0`) takes

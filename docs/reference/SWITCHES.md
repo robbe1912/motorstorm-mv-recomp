@@ -588,6 +588,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `MS_NATIVE_PCM_CUBIC` | env | src/motorstorm/pcm_cubic_adapter.cpp |  |  |
 | `MS_NATIVE_PVS` | env | src/motorstorm/pvs_kernel_adapter.cpp |  | `docs/OPERATIONS.md` |
 | `MS_NATIVE_PVS_STOP_LOG` | env | src/motorstorm/pvs_kernel_adapter.cpp |  | `docs/OPERATIONS.md` |
+| `MS_NATIVE_TEXT_NUMBERS` | env | src/motorstorm/text_numbers.cpp |  | `docs/OPERATIONS.md` |
 | `MS_NATIVE_VEHICLE_UPDATE` | env | src/motorstorm/vehicle_update_adapter.cpp |  | `docs/OPERATIONS.md` |
 | `MS_NATIVE_VISIBILITY` | env | src/motorstorm/visibility_adapter.cpp |  | `docs/BUILDING.md` |
 | `MS_NATIVE_VISIBILITY_BATCH` | env | src/motorstorm/visibility_batch_adapter.cpp |  |  |

@@ -64,6 +64,8 @@ jobs:
         run: |
           python scripts/check_graphics_memory.py
           python scripts/check_memory_owner.py
+      - name: Numbers of the text files (MS_NATIVE_TEXT_NUMBERS)
+        run: python scripts/check_text_numbers.py
       - name: Native mode admission
         run: |
           python scripts/check_native_mode_guard.py
@@ -605,6 +607,8 @@ jobs:
         run: python scripts/check_native_resource_guard.py
       - name: Graphics memory with a new owner (MS_MEMORY_GIVEN)
         run: python scripts/check_graphics_memory.py
+      - name: Numbers of the text files (MS_NATIVE_TEXT_NUMBERS)
+        run: python scripts/check_text_numbers.py
       - name: Title defaults without the launcher
         run: python scripts/check_title_defaults.py
       - name: Native mode admission
