@@ -6378,6 +6378,21 @@ static int off_rt_grow(void)
     return 0;
 }
 
+#include "rsx_rt_fill.h"
+/* RSX_RT_FILL_THREADS=<2 to 8>: the first fill of a target of a million texels or
+ * more uses that many threads. Unset or 1: the render thread alone, as before. */
+#define RT_FILL_TEXELS (1u << 20)
+static int off_rt_fill_threads(void)
+{
+    static int threads = 0;
+    if (!threads) {
+        const char* e = getenv("RSX_RT_FILL_THREADS");
+        threads = e && e[0] >= '1' && e[0] <= '8' && !e[1] ? e[0] - '0' : 1;
+        if (e && threads == 1 && strcmp(e, "1") != 0)
+            fprintf(stderr, "[RTFILL] RSX_RT_FILL_THREADS=%s is not 1 to 8: one thread\n", e);
+    }
+    return threads;
+}
 /* The target of a slot goes. The caller waited for the GPU. What the target
  * still holds for guest memory lands first (cpu_surface_retire). */
 static void off_rt_drop(int slot)
@@ -6498,10 +6513,15 @@ static int off_rt_get(u32 off, u32 w, u32 h, u32 rsx_fmt, u32 guest_pitch, u32 g
                 if (SUCCEEDED(r->up->lpVtbl->Map(r->up, 0, &nr, &mp)) && mp) {
                     const u8* sp = vm_base + src;
                     if (gbpp) {
-                        if (rsx_surface_upload_rows(mp, (size_t)pitch * h, pitch, sp,
-                                (size_t)(h - 1) * gpitch + grow, gpitch, w, h, rsx_fmt))
+                        const int threads = (u64)w * h >= RT_FILL_TEXELS ? off_rt_fill_threads() : 1;
+                        const double from = perf_now();
+                        if (rsx_rt_fill_rows(mp, (size_t)pitch * h, pitch, sp,
+                                (size_t)(h - 1) * gpitch + grow, gpitch, w, h, rsx_fmt, threads))
                             fprintf(stderr, "[RTINIT] fill rejected: fmt=0x%02X %ux%u pitch=%u\n",
                                     rsx_fmt & 31u, w, h, gpitch);
+                        if (threads > 1)
+                            fprintf(stderr, "[RTFILL] 0x%08X %ux%u fmt=0x%02X: %.2f ms, up to %d threads\n",
+                                    off, w, h, rsx_fmt & 31u, (perf_now() - from) * 1e3, threads);
                     } else for (u32 y = 0; y < h; y++) {
                         /* guest A8R8G8B8 (bytes A,R,G,B) -> R,G,B,A */
                         const u8* srow = sp + (u64)y * gpitch;

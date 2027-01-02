@@ -6587,6 +6587,39 @@ state. It also checks the `off_rt_get` wiring and the two callers.
 
 Measured result: none. The shadow arm of #346 is not run again.
 
+## First fill of a render target on several threads (RSX_RT_FILL_THREADS)
+
+`libs/video/rsx_rt_fill.h` (new) and `libs/video/rsx_d3d12_backend.c`. The first
+fill of the map of the tracks in the mud (4096 x 4096, B8) turns 16 MiB of guest
+memory into 64 MiB of upload buffer. `off_rt_get` did that on the render thread,
+at the first draw into the map. That is when the first vehicle touches the ground
+in the running race.
+
+`RSX_RT_FILL_THREADS=<2 to 8>` gives the rows, in parts of 64, to that many
+threads: those of the Windows thread pool and the render thread, which waits for
+all of them. Targets of less than a million texels stay on the render thread.
+Unset or `1`: the render thread alone, as before. The bytes are the same.
+
+| Threads (i7-12700K, 64 MiB) | 1 | 2 | 3 | 4 | 6 |
+|---|---|---|---|---|---|
+| ms | 5.3 | 2.8 | 2.2 | 1.6 | 1.5 |
+
+Log: `[RTFILL] 0x00A80500 4096x4096 fmt=0x09: 1.60 ms, up to 4 threads` for each such
+fill. Check: `python scripts/check_rsx_surface_upload.py` compares both ways byte
+by byte in 30 sizes with 1 to 8 threads, and eight broken versions must fail.
+
+The fork `robbe1912/ps3recomp` carries the two vendor files on branch
+`review/ready93-lead`. Commit
+`4474d4166d6ef76f51919e6ed82dabce0848f0a7` holds
+`libs/video/rsx_d3d12_backend.c` with the blob id
+`5a6fce3ce68813a281af65da16997338662530e8` and `libs/video/rsx_rt_fill.h` with
+the blob id `9f8c314887c73b912282dcb89770aa30685f8442`. The second file is still the
+one of this branch. The first one is the source before the later merges of `main` and
+the new wording of the log line; this branch has the blob id
+`b39534e43aa3780597e6be2ae244798845d2f120`, which the fork does not hold yet. In a clone of the fork,
+`git log --all --find-object=5a6fce3ce68813a281af65da16997338662530e8` finds the
+commit.
+
 ## Render target feedback snapshot (#472)
 
 Game-repository change to `rsx_d3d12_backend.c` (PR #472); not ported to the
