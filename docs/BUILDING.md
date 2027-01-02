@@ -368,6 +368,16 @@ changes only when the launcher sets `MS_NATIVE_MEMORY_COPY`; see
 `python scripts/check_native_memory_copy.py` checks the registration, the
 adapter and the identity of the two lifted bodies.
 
+The second copy of the object lists is opt-in: `python scripts/project.py build
+--native-list-worker`. This defaults off, needs the frame time natives, and sets
+`PORT_NATIVE_LIST_WORKER=ON` only for the verified production ELF. The build
+binds `func_006C379C`, `func_006C6C5C` and `func_0074ED74` to
+`src/motorstorm/list_worker.cpp`. `scripts/gen_list_worker.py` then writes a
+second copy of 1,053 lifted functions (one more unit of 7 MB) and the units with
+guarded stores into the build folder. Build identity records `list_worker`. The
+main thread keeps the lists until the launcher sets `MS_LIST_WORKER`; see
+[Object lists on helper threads](OPERATIONS.md#object-lists-on-helper-threads).
+
 The frame time natives are on by default: `python scripts/project.py build
 --no-frame-time` builds the base arm without them, for a comparison build. The
 build sets `PORT_NATIVE_FRAME_TIME=ON` only for the verified production ELF.

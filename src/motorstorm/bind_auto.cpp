@@ -9,6 +9,11 @@
 #include <cstdlib>
 #include <cstring>
 #include <stdexcept>
+#ifdef MOTORSTORM_LIST_WORKER
+#include "motorstorm/list_worker_guard.h" /* a list copy can still read the technique that changes here */
+#else
+static inline uint32_t list_worker_guard(uint64_t address) { return static_cast<uint32_t>(address); }
+#endif
 
 /* Slice S2 of the Bind family: renderer::Technique::BindAutoParams (0x007BC040)
  * and the lifted functions it calls: SetParameterValuefc 0x007BADD4,
@@ -273,15 +278,15 @@ struct Native {
     uint16_t r16(uint64_t a) const { return ppu_fm_read16(a); }
     uint32_t r32(uint64_t a) const { return ppu_fm_read32(a); }
     uint64_t r64(uint64_t a) const { return ppu_fm_read64(a); }
-    void w8(uint64_t a, uint8_t v) const { ppu_fm_write8(a, v); }
-    void w16(uint64_t a, uint16_t v) const { ppu_fm_write16(a, v); }
-    void w32(uint64_t a, uint32_t v) const { ppu_fm_write32(a, v); }
-    void w64(uint64_t a, uint64_t v) const { ppu_fm_write64(a, v); }
+    void w8(uint64_t a, uint8_t v) const { ppu_fm_write8(list_worker_guard(a), v); }
+    void w16(uint64_t a, uint16_t v) const { ppu_fm_write16(list_worker_guard(a), v); }
+    void w32(uint64_t a, uint32_t v) const { ppu_fm_write32(list_worker_guard(a), v); }
+    void w64(uint64_t a, uint64_t v) const { ppu_fm_write64(list_worker_guard(a), v); }
     void vload(ppu_vr& d, uint64_t ea) const {
         memcpy(&d, vm_base + (uint32_t)(ea & ~0xFULL), 16);
     }
     void vstore(const ppu_vr& s, uint64_t ea) const {
-        memcpy(vm_base + (uint32_t)(ea & ~0xFULL), &s, 16);
+        memcpy(vm_base + list_worker_guard(ea & ~0xFULL), &s, 16);
     }
     /* The output set of the lifted operation. Native mode keeps no set. */
     void out(uint64_t, std::size_t) const {}

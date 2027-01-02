@@ -35,7 +35,8 @@ PS3 = ROOT / 'vendor/ps3recomp'
 SOURCE = PS3 / 'libs/video/cellGcmSys.c'
 FIXTURE = ROOT / 'scripts/fixtures/gcm_flip_prompt.c'
 SYNC = PS3 / 'runtime/memory/guest_read_sync.c'
-POSIX_EXTRA = []   # more sources for a POSIX build (check_gcm_put_kick.py)
+# The event that wakes the present thread. On POSIX hosts win32_compat.c has the event calls.
+POSIX_EXTRA = [PS3 / 'runtime/platform/win32_compat.c']
 MODES = {'off': {}, 'prompt': {'GCM_FLIP_PROMPT': '1'}, 'take': {'GCM_FLIP_AT_TAKE': '1'},
          'both': {'GCM_FLIP_PROMPT': '1', 'GCM_FLIP_AT_TAKE': '1'},
          'take-uncapped': {'GCM_FLIP_AT_TAKE': '1', 'GCM_FLIP_MIN_INTERVAL_US': '0'},

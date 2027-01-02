@@ -137,6 +137,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--fetch-historical` | flag | scripts/check_runtime_profile.py | `Fetch the pinned capability source when reachable; otherwise its test skips explicitly` | `docs/OPERATIONS.md` |
 | `--ffmpeg` | flag | scripts/project.py |  | `docs/BUILDING.md` |
 | `--fixture` | flag | scripts/check_spu_task_pool.py |  |  |
+| `--flip-kick` | flag | scripts/run.py | `With --prompt-flip or --fps-limit: wake the present thread when the title waits for its flip (GCM_FLIP_KICK=1)` | `docs/OPERATIONS.md` |
 | `--flip-min-interval-us` | flag | scripts/run.py | `With --prompt-flip or --fps-limit: shortest gap in us between two flip completions at the take, 0..100000; 0 lifts the 59.94 Hz cap at the take (default unset: one vblank period)` | `docs/OPERATIONS.md` |
 | `--fork` | flag | scripts/check_spu_float_fast.py | `Checkout of the fork to check next to the vendor tree` |  |
 | `--format` | flag | scripts/analysis/cpu_surface_report.py |  | `docs/CPU_SURFACE_REPORT.md` |
@@ -163,6 +164,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--image` | flag | scripts/check_compressor_block.py |  | `docs/NATIVE_GAME.md` |
 | `--images` | flag | scripts/spu/extract_ms1_named.py | `also place the wrapped PM ELF beside the class-A SPU ELFs` | `docs/BUILDING.md` |
 | `--index` | flag | scripts/analysis/audit_ms1_asset_names.py |  | `docs/BUILDING.md` |
+| `--input` | flag | scripts/gen_list_worker.py | `folder of the bound PPU units` |  |
 | `--iterations` | flag | scripts/check_spu_stage_probe.py |  | `docs/VENDOR.md` |
 | `--job-capture-execution-pc` | flag | scripts/run.py | `Retain execution events matching a raw source or target SPU PC; repeat up to 32 times` | `docs/OPERATIONS.md` |
 | `--job-capture-seconds` | flag | scripts/run.py | `Open capture for 0.05..5 seconds after the independently observed replay target` | `docs/OPERATIONS.md` |
@@ -181,6 +183,8 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--level` | flag | scripts/bench_spu_call_path.py |  |  |
 | `--lifted` | flag | scripts/check_native_bind_auto.py | `ppu directory of a generated tree (auto-detected if omitted with --lifted)` | `docs/NATIVE_GAME.md` |
 | `--lifted-only` | flag | scripts/check_native_bind_auto.py | `with --lifted: skip part 2 (the not lifted fixture builds and the adapter mutants)` | `docs/NATIVE_GAME.md` |
+| `--list-worker` | flag | scripts/native_game_binding.py | `Bind the object lists that helper threads can run (needs --frame-time)` | `docs/NATIVE_GAME.md` |
+| `--list-worker-threads` | flag | scripts/run.py | `Helper threads of --list-worker, 1..8 (MS_LIST_WORKER_THREADS)` | `docs/OPERATIONS.md` |
 | `--loadtime-trace` | flag | scripts/run.py | `Record bounded load-stage events in the owned run` | `docs/research/RUNTIME.md` |
 | `--lto` | flag | scripts/project.py | `ThinLTO: every unit of the game executable and its runtime library compiles as bitcode; --jobs also bounds the codegen jobs of the link step (measurement build; default off)` | `docs/BUILDING.md` |
 | `--main` | flag | scripts/check_no_dialogs.py |  |  |
@@ -201,6 +205,7 @@ order of the first file in repository path order, and the `help=` text of that c
 | `--native-compressor-block` | flag | scripts/project.py | `Build the native leaf of the mstream compressor block loop of SPU image 20 (default off)` | `docs/NATIVE_GAME.md` |
 | `--native-depth` | flag | scripts/run.py | `Experimental native depth query; requires --depth-observer and a matching native-query build` | `docs/NATIVE_GAME.md` |
 | `--native-job-wait` | flag | scripts/project.py | `Bind verified native cooperative dependency waits (default on)` |  |
+| `--native-list-worker` | flag | scripts/project.py | `Build a second copy of the object lists of the renderer for helper threads (default off; needs --frame-time)` | `docs/BUILDING.md` |
 | `--native-memory-copy` | flag | scripts/native_game_binding.py |  | `docs/BUILDING.md` |
 | `--native-memory-copy-profile` | flag | scripts/run.py | `Count the native copies and the reference calls; the [native-memory-copy] line at exit reports both; requires --native-memory-copy 1` | `docs/OPERATIONS.md` |
 | `--native-occluders` | flag | scripts/run.py | `Occluder stage of the visibility jobs in native code; requires a --native-visibility-batch build` | `docs/OPERATIONS.md` |
@@ -467,6 +472,7 @@ read consumes. A row gives the earliest read of the name in its file.
 | `GCM_FLIPCB_ONTICK` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  |  |
 | `GCM_FLIPCOUNT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  |  |
 | `GCM_FLIP_BT` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  |  |
+| `GCM_FLIP_KICK` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  | `docs/OPERATIONS.md` |
 | `GCM_FLIP_LIMIT_FPS` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  | `docs/OPERATIONS.md` |
 | `GCM_FLIP_LIMIT_GRID` | env | src/main.cpp |  | `docs/OPERATIONS.md` |
 | `GCM_FLIP_MIN_INTERVAL_US` | env | vendor/ps3recomp/libs/video/cellGcmSys.c |  | `docs/OPERATIONS.md` |
@@ -570,6 +576,11 @@ read consumes. A row gives the earliest read of the name in its file.
 | `MS_HAVOK_THREADS` | env | src/motorstorm/havok_threads.cpp |  | `docs/BUILDING.md` |
 | `MS_JOB_CAPTURE_DIR` | env | src/motorstorm/job_capture_control.cpp |  | `docs/OPERATIONS.md` |
 | `MS_JOB_CAPTURE_EXECUTION_PCS` | env | src/motorstorm/job_capture_control.cpp |  | `docs/OPERATIONS.md` |
+| `MS_LIST_WORKER` | env | src/motorstorm/list_worker.cpp |  | `docs/BUILDING.md` |
+| `MS_LIST_WORKER_LATE` | env | src/motorstorm/list_worker.cpp |  | `docs/OPERATIONS.md` |
+| `MS_LIST_WORKER_LISTS` | env | src/motorstorm/list_worker.cpp |  | `docs/OPERATIONS.md` |
+| `MS_LIST_WORKER_MIN` | env | src/motorstorm/list_worker.cpp |  | `docs/OPERATIONS.md` |
+| `MS_LIST_WORKER_THREADS` | env | src/motorstorm/list_worker.cpp |  | `docs/OPERATIONS.md` |
 | `MS_MEMORY_GIVEN` | env | src/motorstorm/graphics_memory.cpp |  | `docs/OPERATIONS.md` |
 | `MS_NATIVE_BIND_AUTO` | env | src/motorstorm/bind_auto.cpp |  | `docs/NATIVE_GAME.md` |
 | `MS_NATIVE_COMPRESSOR_BLOCK` | env | src/motorstorm/compressor_block_adapter.cpp |  | `docs/NATIVE_GAME.md` |

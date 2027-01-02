@@ -130,12 +130,15 @@ def main():
     ap.add_argument('--spu-fingerprint-cache',choices=('0','1'),default='0',help='1: SPU_FINGERPRINT_CACHE=1 enables the per-thread exact-byte cache for SPU workload fingerprints; 0: default off')
     ap.add_argument('--cpu-surface-prompt',choices=('default','0','1'),default='default',help='Prompt disjoint CPU surface reads; default preserves backend policy, 0 uses batch-end service')
     ap.add_argument('--cpu-surface-flush',choices=('default','0','1'),default='default',help='Submit recorded writes needed by queued CPU reads at the next draw boundary or idle pump')
+    ap.add_argument('--list-worker',choices=('0','compare','wait','parallel','verify'),default='0',help='Object lists of the renderer on helper threads (MS_LIST_WORKER): parallel runs them there, verify also runs each list on the main thread and compares the command words, compare and wait are for fault isolation; needs a --native-list-worker build and sets GCM_PUT_KICK=1 and GCM_FLIP_KICK=1')
+    ap.add_argument('--list-worker-threads',type=int,default=2,help='Helper threads of --list-worker, 1..8 (MS_LIST_WORKER_THREADS)')
     ap.add_argument('--put-kick',action='store_true',help='Wake the FIFO walker when the title submits a frame (GCM_PUT_KICK=1); requires a build with --frame-time')
     ap.add_argument('--prompt-flip',action='store_true',help='Deliver the drained frame completion at take and wake its guest waiter at the original refresh limit')
     ap.add_argument('--profile-flip',action='store_true',help='Record flip wait, vblank and guest delivery latency in groups of 64 waits')
     ap.add_argument('--fps-limit',type=int,default=0,help='Limit to 1..240 guest frames a second: an early flip waits until 1/N s passed since the previous present (0 = off, the default)')
     ap.add_argument('--fps-limit-grid',action='store_true',help='With --fps-limit: hold flips to a deadline grid of 1/N s, so the wake and take latency after each deadline does not lengthen the period (a frame later than 1/8 period restarts the grid)')
     ap.add_argument('--flip-min-interval-us',type=int,default=None,help='With --prompt-flip or --fps-limit: shortest gap in us between two flip completions at the take, 0..100000; 0 lifts the 59.94 Hz cap at the take (default unset: one vblank period)')
+    ap.add_argument('--flip-kick',action='store_true',help='With --prompt-flip or --fps-limit: wake the present thread when the title waits for its flip (GCM_FLIP_KICK=1)')
     ap.add_argument('--drain-overlap',choices=('default','0','1'),default='default',help='Overlap recording with a submitted capacity batch; default preserves backend policy')
     ap.add_argument('--texture-retention',choices=('0','1'),default='0',help='Explicit reference or bounded persistent DX12 texture cache')
     ap.add_argument('--texture-watch',choices=('0','1','verify'),default='0',help='With --texture-retention 1: skip re-hashing held textures whose guest pages are unwritten since the last hash (guest write watch); verify also hashes every skip and reports misses, with strict OS-write checks (default 0: hash every held texture)')
@@ -202,6 +205,7 @@ def main():
     if args.fps_limit_grid and not args.fps_limit: raise SystemExit('--fps-limit-grid needs --fps-limit; no process launched')
     if args.flip_min_interval_us is not None and not 0<=args.flip_min_interval_us<=100000: raise SystemExit('Flip minimum interval must be 0..100000 us; no process launched')
     if args.flip_min_interval_us is not None and not (args.prompt_flip or args.fps_limit): raise SystemExit('--flip-min-interval-us needs --prompt-flip or --fps-limit; no process launched')
+    if args.flip_kick and not (args.prompt_flip or args.fps_limit): raise SystemExit('--flip-kick needs --prompt-flip or --fps-limit; no process launched')
     if args.texture_watch!='0' and args.texture_retention!='1': raise SystemExit('Texture watch needs --texture-retention 1')
     if args.watch_compare<0: raise SystemExit('--watch-compare must be 0 (off) or the number of faults that makes a page hot')
     resource_policy=limits(args.min_free_commit_gib, args.min_free_physical_gib)
@@ -234,6 +238,9 @@ def main():
         raise SystemExit('Replay screen stride must be 1..120 and requires --menu-replay when changed')
     if not 0<=args.trace_task_lifecycle<=4096: raise SystemExit('Task lifecycle trace must be 0..4096 events')
     if args.trace_task_image is not None and (args.trace_task_image<0 or not args.trace_task_lifecycle): raise SystemExit('Task image filter requires an enabled trace and nonnegative image ID')
+    if not 1<=args.list_worker_threads<=8: raise SystemExit('--list-worker-threads must be 1..8; no process launched')
+    # With the lists on helper threads the present thread sleeps when the title needs it.
+    if args.list_worker != '0': args.put_kick=args.flip_kick=True
     if not 0<=args.havok_threads<=6: raise SystemExit('Havok thread count must be 0 (game count) or 1..6; no process launched')
     # The preset selects the 240 Hz grid only when MS_FIXED_STEP is unset: the
     # wrapper gives an inherited value priority over the preset.
@@ -315,6 +322,10 @@ def main():
             raise SystemExit('--camera-shake-time 1 requires a matching --frame-time build with the camera shake binding; no process launched')
         if args.ai_steer_time=='1' and not (bound(AI_ACTION) and bound(AI_AVOIDANCE) and bound(AI_DRIVER_UPDATE)):
             raise SystemExit('--ai-steer-time 1 requires a matching --frame-time build with all three AI steering bindings; no process launched')
+    if args.list_worker != '0':
+        identity=admitted['build_identity']
+        if not identity.get('list_worker') or identity.get('sha256') != admitted['exe_sha256']:
+            raise SystemExit('--list-worker requires a matching --native-list-worker build; no process launched')
     if args.replay_ticket is not None:
         from native_game_binding import REPLAY_TICKET
         manifest=admitted['build_identity'].get('native_world_binding')
@@ -522,6 +533,8 @@ def main():
     if args.cpu_surface_flush != 'default':env['RSX_CPU_SURFACE_FLUSH']=args.cpu_surface_flush
     if args.profile_flip:
         env['FLIP_LAT'] = '1'
+    env['MS_LIST_WORKER']=str(('0','compare','wait','parallel','verify').index(args.list_worker))
+    env['MS_LIST_WORKER_THREADS']=str(args.list_worker_threads)
     env.pop('GCM_PUT_KICK',None)
     if args.put_kick:env['GCM_PUT_KICK']='1'
     if args.prompt_flip:
@@ -529,6 +542,8 @@ def main():
     if args.fps_limit:env['GCM_FLIP_LIMIT_FPS']=str(args.fps_limit)
     if args.fps_limit_grid:env['GCM_FLIP_LIMIT_GRID']='1'
     if args.flip_min_interval_us is not None:env['GCM_FLIP_MIN_INTERVAL_US']=str(args.flip_min_interval_us)
+    env.pop('GCM_FLIP_KICK',None)
+    if args.flip_kick:env['GCM_FLIP_KICK']='1'
     if args.drain_overlap != 'default':env['RSX_DRAIN_OVERLAP']=args.drain_overlap
     env.update(RSX_TEXTURE_RETENTION=args.texture_retention,RSX_TEXTURE_CACHE_MIB=str(args.texture_cache_mib),RSX_TEX_MIPS=args.texture_mips)
     env['RSX_VSYNC']=args.vsync
@@ -641,7 +656,7 @@ def main():
     record['headless']=args.headless
     record['native_compressor_block']=args.native_compressor_block
     record['replay_observe_seconds']=args.replay_observe_seconds
-    record['environment'].update({k:v for k,v in env.items() if k in ('FLIP_LAT','GCM_PUT_KICK','GCM_FLIP_PROMPT','GCM_FLIP_AT_TAKE','GCM_FLIP_LIMIT_FPS','GCM_FLIP_LIMIT_GRID','PERF','D3D12_DBG','RSX_VSYNC','RSX_HEADLESS','RSX_TEXTURE_RETENTION','RSX_TEXTURE_CACHE_MIB','RSX_TEX_MIPS','RSX_CPU_SURFACE_PROFILE','MS_DEPTH_OBSERVER','GCM_FLIP_MIN_INTERVAL_US') or k.startswith(('MS_NATIVE_','PS3RECOMP_VM_WRITE_WATCH','RSX_VC_'))})
+    record['environment'].update({k:v for k,v in env.items() if k in ('FLIP_LAT','GCM_PUT_KICK','GCM_FLIP_PROMPT','GCM_FLIP_AT_TAKE','GCM_FLIP_LIMIT_FPS','GCM_FLIP_LIMIT_GRID','PERF','D3D12_DBG','RSX_VSYNC','RSX_HEADLESS','RSX_TEXTURE_RETENTION','RSX_TEXTURE_CACHE_MIB','RSX_TEX_MIPS','RSX_CPU_SURFACE_PROFILE','MS_DEPTH_OBSERVER','GCM_FLIP_MIN_INTERVAL_US','GCM_FLIP_KICK') or k.startswith(('MS_NATIVE_','MS_LIST_WORKER','PS3RECOMP_VM_WRITE_WATCH','RSX_VC_'))})
     record['environment'].update({k:env[k] for k in ('SPU_TASK_LIFECYCLE_TRACE','SPU_TASK_LIFECYCLE_IMAGE','SPU_INPLACE_MERGE','SPU_INPLACE_MERGE_IMAGES','SPU_DMA_FAST') if k in env})
     if 'PS3RECOMP_VM_WATCH_COMPARE' in env:record['environment']['PS3RECOMP_VM_WATCH_COMPARE']=env['PS3RECOMP_VM_WATCH_COMPARE']
     (out/'launch.json').write_text(json.dumps(record,indent=2)); print('Owned native PID',p.pid,'output',out,flush=True)

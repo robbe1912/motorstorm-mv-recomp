@@ -114,6 +114,7 @@ def main():
     b.add_argument('--native-memory-copy',action='store_true',help='Bind the native copy of the lifted memcpy (default off: the lifted function copies)')
     b.add_argument('--native-vehicle-batch',action='store_true',help='Bind the native vehicle batch shadow verification hooks (default off)')
     b.add_argument('--native-bind-auto',action='store_true',help='Bind the native renderer::Technique::BindAutoParams (default off: the lifted function runs)')
+    b.add_argument('--native-list-worker',action='store_true',help='Build a second copy of the object lists of the renderer for helper threads (default off; needs --frame-time)')
     b.add_argument('--frame-time',action=argparse.BooleanOptionalAction,default=True,help='Bind the measured game step, race countdown and UI step')
     b.add_argument('--capture-jobs',action='store_true',help='Build bounded atomic, SPU execution, scheduler and verified queue-call capture')
     b.add_argument('--allow-stale-lift',action='store_true',help='Allow a stale lift.json for a trial build; record its hashes. Missing manifests warn by default')
@@ -224,6 +225,9 @@ def main():
         vehicle_step_log = args.vehicle_step_log and hashlib.sha256(c['elf'].read_bytes()).hexdigest() == PRODUCTION.elf_sha256
         vehicle_batch = args.native_vehicle_batch and hashlib.sha256(c['elf'].read_bytes()).hexdigest() == PRODUCTION.elf_sha256
         bind_auto = args.native_bind_auto and hashlib.sha256(c['elf'].read_bytes()).hexdigest() == PRODUCTION.elf_sha256
+        list_worker = args.native_list_worker and hashlib.sha256(c['elf'].read_bytes()).hexdigest() == PRODUCTION.elf_sha256
+        if list_worker and not frame_time:
+            raise SystemExit('--native-list-worker requires --frame-time')
         command.append(f'-DPORT_OPTIMIZE_RENDERER={"ON" if args.optimize_renderer else "OFF"}')
         command.append(f'-DPORT_OPTIMIZE_GUEST={"ON" if args.optimize_guest else "OFF"}')
         command.append(f'-DPORT_PPU_FM3={args.ppu_fastmem3}')
@@ -263,6 +267,7 @@ def main():
                         f'-DPORT_VEHICLE_STEP_LOG={"ON" if vehicle_step_log else "OFF"}',
                         f'-DPORT_NATIVE_VEHICLE_BATCH={"ON" if vehicle_batch else "OFF"}',
                         f'-DPORT_NATIVE_BIND_AUTO={"ON" if bind_auto else "OFF"}',
+                        f'-DPORT_NATIVE_LIST_WORKER={"ON" if list_worker else "OFF"}',
                         f'-DPORT_TARGET_ELF={c["elf"]}'])
         logs=ROOT/'temp/builds'/datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%S.%fZ')
         logged_run(command,logs/'configure.log',env=env)
@@ -310,6 +315,7 @@ def main():
         identity['memory_copy']=memory_copy
         identity['vehicle_batch']=vehicle_batch
         identity['native_bind_auto']=bind_auto
+        identity['list_worker']=list_worker
         identity['renderer_optimization']=json.loads((binary/'renderer-optimization.json').read_text())
         if identity['renderer_optimization']['enabled'] != args.optimize_renderer:
             raise SystemExit('Renderer build configuration did not match the requested mode')

@@ -25,6 +25,9 @@
 
 void game_original_game_flow_update(ppu_context*);
 void game_original_application_processing(ppu_context*);
+#ifdef MOTORSTORM_LIST_WORKER
+void list_worker_frame_start();
+#endif
 
 #ifdef MOTORSTORM_FRAME_TIME_FIXTURE
 // scripts/check_frame_time.py compiles this file with the clock of its fixture.
@@ -592,6 +595,9 @@ void motorstorm_countdown_time(ppu_context* context) {
 }
 
 void motorstorm_frame_time(ppu_context* context) {
+#ifdef MOTORSTORM_LIST_WORKER
+    list_worker_frame_start(); // the first thing that the original does is to start the job queues again
+#endif
     const bool log = logging();
     if (!enabled()) {
         game_original_application_processing(context);

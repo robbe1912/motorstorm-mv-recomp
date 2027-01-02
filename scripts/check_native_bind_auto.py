@@ -336,7 +336,7 @@ ADAPTER_MUTANTS = {
          "uint32_t r32(uint64_t a) const { uint32_t v; memcpy(&v, vm_base + (uint32_t)a, 4); return ppu_vbswap32(v); }"),
     ],
     "dropped lean gate on write32": [
-        ("void w32(uint64_t a, uint32_t v) const { ppu_fm_write32(a, v); }",
+        ("void w32(uint64_t a, uint32_t v) const { ppu_fm_write32(list_worker_guard(a), v); }",
          "void w32(uint64_t a, uint32_t v) const { uint32_t b = ppu_vbswap32(v); memcpy(vm_base + (uint32_t)a, &b, 4); }"),
     ],
     "wrong LR restore in bind_auto": [

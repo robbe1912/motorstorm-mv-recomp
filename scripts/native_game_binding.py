@@ -80,6 +80,15 @@ def share_frame_submit(selected):
 CAMERA_LOCATION = Contract(PRODUCTION.elf_sha256,
     '160e86cc7bf1b887a96e28831d6c6d71541c146d079e4a8bc1a1729b0b6b062a',
     'func_00202404', 'game_original_camera_location', 'motorstorm_camera_location')
+
+# The object lists of the renderer: SceneObjectList renders the shadow objects and the
+# world objects, AmbOccVolRenderManager::Render draws the occlusion volumes that they
+# registered. Helper threads can run them (MS_LIST_WORKER, src/motorstorm/list_worker.cpp).
+LIST_WORKER = tuple(Contract(PRODUCTION.elf_sha256, digest, symbol, 'game_original_' + name, 'motorstorm_' + name)
+    for digest, symbol, name in (
+        ('e95066aead030041342504793c657d3b6372ca1794caaf542fd59ed36cd73d7c', 'func_006C379C', 'shadow_objects'),
+        ('0a7eedb815665d2c0a2ba1c0b76d4bce1876984e209d2f6cc7b74bb092fc85c6', 'func_006C6C5C', 'world_objects'),
+        ('246bdac387a4762780c2a3e94a9079a1e9cd0320f7e15df2f958d6e529ddabb7', 'func_0074ED74', 'occlusion_render')))
 # AllocateRegion 0xC909E8 in unit 006 hands out all graphics memory (MS_MEMORY_GIVEN, src/motorstorm/graphics_memory.cpp).
 GRAPHICS_MEMORY = Contract(PRODUCTION.elf_sha256,
     'e2e9c33d1bd013373ca987ac1a41025cc185130d37ad13612e480d3e73703be0',
@@ -609,6 +618,9 @@ def prepare(generated, output, elf, manifest, contract=PRODUCTION, *, contracts=
         *(replace(c, byte_observer='') for c in (*known, *selected) if c.byte_observer))))
     if elf_sha == PRODUCTION.elf_sha256 and known_contracts is None and STEER_WEIGHTS not in known:
         known = (*known, STEER_WEIGHTS)
+    # The object lists are known for the production ELF with and without the option.
+    if elf_sha == PRODUCTION.elf_sha256 and known_contracts is None and LIST_WORKER[0] not in known:
+        known = (*known, *LIST_WORKER)
     # The console frame pace is known for the production ELF with and without its option.
     # It is added here and not in the tuple, so that the tuple line does not change.
     if elf_sha == PRODUCTION.elf_sha256 and known_contracts is None and CONSOLE_FRAMES[0] not in known:
@@ -784,6 +796,8 @@ def main():
     parser.add_argument('--menu-boot', action='store_true')
     parser.add_argument('--frame-time', action='store_true',
                         help='Bind the measured game step, race countdown and UI step')
+    parser.add_argument('--list-worker', action='store_true',
+                        help='Bind the object lists that helper threads can run (needs --frame-time)')
     parser.add_argument('--havok-threads', action='store_true')
     parser.add_argument('--native-memory-copy', action='store_true')
     parser.add_argument('--native-bind-auto', action='store_true',
@@ -814,6 +828,8 @@ def main():
         selected.extend((FRAME_COUNTDOWN, FRAME_TIME, AI_DRIVE, FRAME_SUBMIT, TIME_MODE_VALUES, *SHORT_STEPS))
         selected.extend((SCREEN_MUD,))
         selected.append(VIDEO_PACE)
+    if args.list_worker:
+        selected.extend(LIST_WORKER)
     if args.havok_threads:
         selected.append(HAVOK_THREADS)
     if args.frame_time:

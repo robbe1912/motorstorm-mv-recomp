@@ -1432,6 +1432,55 @@ stores one time per frame in a table with one entry for each place.
 175 FPS and at uneven frame times. Below 30 FPS the camera moves one place per
 frame, as in the game.
 
+### Object lists on helper threads
+
+Three calls write most of the RSX commands of a race frame: the shadow objects,
+the world objects and the ambient occlusion volumes. The main thread runs all of
+them. Helper threads can run them instead. Build with
+`python scripts/project.py build --native-list-worker`, then start with
+`--list-worker parallel`:
+
+- `0` (default): the main thread runs the lists.
+- `parallel`: helper threads run the lists while the main thread continues.
+- `verify`: as `parallel`, but the main thread runs each list first and compares
+  the command words of both. Use it to look for a fault, not for a timing.
+- `wait`: a helper thread runs the list and the main thread waits for it. It
+  separates a fault of the copy from a fault of the order.
+- `compare`: both runs on the main thread, one after the other. It compares the
+  command words and each written page.
+
+`--list-worker-threads N`, with N from 1 to 8, sets the number of helper threads
+(default 2). The main thread takes the lists that still wait when it reaches the
+end of the frame. The launcher sets `MS_LIST_WORKER` and
+`MS_LIST_WORKER_THREADS` and records them in `launch.json`. It also sets
+`GCM_PUT_KICK=1` and `GCM_FLIP_KICK=1`: with shorter work on the main thread the
+present thread sleeps when the title waits for it. Three more variables have no
+launcher option: `MS_LIST_WORKER_LISTS` selects the lists (1 shadow, 2 world,
+4 volumes; default 7), `MS_LIST_WORKER_MIN` is the smallest number of objects
+that goes to a helper thread (default 2), and `MS_LIST_WORKER_LATE=0` lets the
+main thread wait for the visibility job of a list before it hands the list over
+(default 1: the helper thread waits, `parallel` only).
+
+Two helper threads are the best number on an i7-12700K. With three, The Mudpool
+had 0.28 % of its frames over 8.33 ms instead of 0.12 %: the main thread itself
+ran slower in short stretches.
+
+`native.err` has one `[listw]` report in 5 s. In `verify`, `wrong` must be 0.
+`compare` also reports a store of another thread to a page that the list wrote,
+such as the counters of the sound thread, so look at the address first. `stopped`
+counts the lists that called a function outside of the set; the main thread runs
+those again. `[listw] outside of the set: <address>` names each such function
+once. `late` counts the lists that started before their visibility job was done.
+`start_us`, `wait_us` and `merge_us` are main thread time per frame. In
+`compare`, `marked` counts the used pages where a surface lay (the copy asks the
+renderer before it reads them), and `with another route` counts the used pages
+with a route that the copy does not follow. The second number must be 0.
+
+The rules and the limits are in
+[Object lists on helper threads](NATIVE_GAME.md#object-lists-on-helper-threads).
+`python scripts/check_list_worker.py` checks the generator, an authored game in
+the four modes, and mutants.
+
 ### Present limit (issue 481)
 
 The game takes the frame delta of the vehicle physics from real time (issue
@@ -1533,6 +1582,21 @@ three 30 s slices gain +4.03, +8.96 and +7.32 FPS. `MS_DYNAMIC_FPS=1` alone
 at the 59.94 Hz cap gave +0.10 FPS (6 and 5 runs, p = 0.95), so the gain is
 the lifted cap. In one driven race with both switches at about 58 FPS the
 tyre grip felt like the console; one race is a feel check, not a fall rate.
+
+### Wake the present thread when the title waits for its flip
+
+At the end of a frame `0xC8F9F0` calls `cellGcmSetFlip` and `cellGcmSetWaitFlip`
+and only then stores `put` of the new frame. On the console the wait is a
+command in the FIFO. In this port it blocks the main thread until the present
+thread takes the flip. The FIFO is empty at that point and nothing signals the
+flip, so the present thread first sleeps to the end of its slice of 1 ms.
+
+`scripts/run.py --flip-kick` sets `GCM_FLIP_KICK=1`: the wait signals the kick
+event of the present thread, once for each wait that has a flip to wait for. The
+option needs `--prompt-flip` or `--fps-limit`. The default is off.
+
+`python scripts/check_gcm_flip_kick.py` checks the signal with four mutants, and
+the launcher lines.
 
 ## Capture discipline
 

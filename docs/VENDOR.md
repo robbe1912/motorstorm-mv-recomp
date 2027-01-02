@@ -11,6 +11,14 @@ The setup, the workflow and the current limits are in
 [runtime changes](RUNTIME_CHANGES.md). The sections below stay the
 record of both hashes and the measured result of each change.
 
+## Wake the present thread at the flip wait, and the walker position (#430)
+
+`libs/video/cellGcmSys.c`: `cellGcmSetWaitFlip` signals the kick event when a
+flip is outstanding (`GCM_FLIP_KICK=1`, default off). `cellGcm_fifo_get` returns
+the IO offset of the word that the walker reads next, for the object lists on
+helper threads (`src/motorstorm/list_worker.cpp`). Fork: branch
+`review/ready93-lead`, commit `f15de775e8c2ff8d3f051bf340743ba2f10b909f`.
+
 ## Draw merge (535 group F ported)
 
 The merge of state-equal draws (`RSX_DRAW_MERGE`, on by default;

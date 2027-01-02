@@ -127,6 +127,10 @@ jobs:
         run: python scripts/check_gcm_flip_prompt.py
       - name: Frame submit wakes the FIFO walker (GCM_PUT_KICK)
         run: python scripts/check_gcm_put_kick.py
+      - name: Flip wait wakes the present thread (GCM_FLIP_KICK)
+        run: python scripts/check_gcm_flip_kick.py
+      - name: Object lists on helper threads (MS_LIST_WORKER)
+        run: python scripts/check_list_worker.py
       - name: Full render-batch accounting and submission errors
         run: python scripts/check_rsx_perf_accounting.py
       - name: Exact SPU fingerprint cache and worker cleanup
@@ -751,6 +755,10 @@ jobs:
         run: python scripts/check_gcm_flip_prompt.py
       - name: Frame submit wakes the FIFO walker (GCM_PUT_KICK)
         run: python scripts/check_gcm_put_kick.py
+      - name: Flip wait wakes the present thread (GCM_FLIP_KICK)
+        run: python scripts/check_gcm_flip_kick.py
+      - name: Object lists on helper threads (MS_LIST_WORKER)
+        run: python scripts/check_list_worker.py
       - name: Sleep spin clock reads (TSC path reads no QPC)
         run: python scripts/check_sys_timer_clock_reads.py
       - name: Sound follows the output device chosen in Windows
