@@ -22,6 +22,7 @@ import native_game_binding as binding  # noqa: E402
 
 SOURCE = ROOT / "src/motorstorm/console_rates.cpp"
 PACE = ROOT / "src/motorstorm/console_pace.h"
+HEADERS = tuple(ROOT / "src/motorstorm" / name for name in ("ghost_effects.h", "guest_call.h"))
 FIXTURE = ROOT / "scripts/fixtures/console_rates.cpp"
 HEADER = """// Stand-in for the generated ppu_recomp.h.
 #pragma once
@@ -84,6 +85,13 @@ MUTANTS = (  # file, original, replacement, state that must fail
     (SOURCE, "~Numbers() { while (count)", "~Numbers() { while (count && !std::uncaught_exceptions())", 0),
     (SOURCE, "frames > 0 ? 1.0 / frames : 1.0", "frames > 0 ? frames : 1.0", 0),
     (SOURCE, "context->fpr[1] *= burst;", "context->fpr[2] *= burst;", 0),
+    # the turn of a ghost of the Time Trial
+    (SOURCE, "ghost_effects::begin_turn(guest::load(object(context) + 0x2C))", "false", 0),
+    (SOURCE, "ghost_effects::begin_turn(guest::load(object(context) + 0x2C))", "ghost_effects::begin_turn(guest::load(object(context) + 0x28))", 0),
+    (SOURCE, "    game_original_continual_effects(context);\n    guest::complete_calls(context);\n", "    game_original_continual_effects(context);\n", 0),
+    (HEADERS[0], "~Quiet() { stopped -= on_; }", "~Quiet() {}", 0),
+    (HEADERS[0], "return turn_of_ghost = number && ", "return turn_of_ghost = ", 0),
+    (HEADERS[0], "return turn_of_ghost = ", "return ", 0),
     # the log
     (PACE, "picked[which] += pick;", "picked[which]++;", 5),
     (PACE, "now - start < 10'000'000", "now - start < 5'000'000", 4),
@@ -181,7 +189,7 @@ def check_lines():
 
 def main():
     check_lines()
-    texts = {path: path.read_text(encoding="utf-8") for path in (SOURCE, PACE)}
+    texts = {path: path.read_text(encoding="utf-8") for path in (SOURCE, PACE, *HEADERS)}
     with tempfile.TemporaryDirectory(prefix="console-rates-") as folder:
         folder = Path(folder)
         target = build(folder / "good", texts)

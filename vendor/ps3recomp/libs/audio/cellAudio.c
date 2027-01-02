@@ -276,6 +276,72 @@ static void audio_notify_wake(HANDLE wake)
     ReleaseSRWLockExclusive(&s_notify_lock);
 }
 
+/* The endpoint that the player chose (AUDIO_OUTPUT at the start). Empty, or a
+ * device that is not there: the default one of Windows. */
+static SRWLOCK        s_wanted_lock = SRWLOCK_INIT;
+static WCHAR          s_wanted[128];
+static int            s_wanted_read;     /* AUDIO_OUTPUT is no longer needed */
+
+static void audio_wanted(WCHAR* id, int size)
+{
+    AcquireSRWLockExclusive(&s_wanted_lock);
+    if (!s_wanted_read) {
+        const char* text = getenv("AUDIO_OUTPUT");
+        s_wanted_read = 1;
+        if (text) MultiByteToWideChar(CP_UTF8, 0, text, -1, s_wanted, 127);
+    }
+    wcsncpy_s(id, (size_t)size, s_wanted, _TRUNCATE);
+    ReleaseSRWLockExclusive(&s_wanted_lock);
+}
+
+void cellAudio_choose_output(const char* id)
+{
+    AcquireSRWLockExclusive(&s_wanted_lock);
+    s_wanted_read = 1;
+    s_wanted[0] = 0;
+    if (id) MultiByteToWideChar(CP_UTF8, 0, id, -1, s_wanted, 127);
+    ReleaseSRWLockExclusive(&s_wanted_lock);
+    AcquireSRWLockShared(&s_notify_lock);
+    if (s_notify_wake) SetEvent(s_notify_wake);
+    ReleaseSRWLockShared(&s_notify_lock);
+}
+
+/* The devices that can play now, for a menu: UTF-8 names and ids. */
+int cellAudio_list_outputs(CellAudioOutputName* list, int max)
+{
+    static const PROPERTYKEY friendly = {
+        { 0xA45C254E, 0xDF1C, 0x4EFD, { 0x80, 0x20, 0x67, 0xD1, 0x46, 0xA8, 0x50, 0xE0 } }, 14 };
+    IMMDeviceEnumerator* devices = NULL;
+    IMMDeviceCollection* found = NULL;
+    UINT count = 0;
+    int n = 0;
+    const HRESULT com = CoInitializeEx(NULL, COINIT_MULTITHREADED);
+    if (SUCCEEDED(CoCreateInstance(&CLSID_MMDeviceEnumerator, NULL, CLSCTX_ALL, &IID_IMMDeviceEnumerator, (void**)&devices)) &&
+        SUCCEEDED(devices->lpVtbl->EnumAudioEndpoints(devices, eRender, DEVICE_STATE_ACTIVE, &found)))
+        found->lpVtbl->GetCount(found, &count);
+    for (UINT i = 0; i < count && n < max; ++i) {
+        IMMDevice* device = NULL;
+        IPropertyStore* store = NULL;
+        LPWSTR id = NULL;
+        PROPVARIANT name;
+        PropVariantInit(&name);
+        if (SUCCEEDED(found->lpVtbl->Item(found, i, &device)) && SUCCEEDED(device->lpVtbl->GetId(device, &id)) &&
+            SUCCEEDED(device->lpVtbl->OpenPropertyStore(device, STGM_READ, &store)) &&
+            SUCCEEDED(store->lpVtbl->GetValue(store, &friendly, &name)) && name.vt == VT_LPWSTR &&
+            WideCharToMultiByte(CP_UTF8, 0, id, -1, list[n].id, sizeof list[n].id, NULL, NULL) > 0 &&
+            WideCharToMultiByte(CP_UTF8, 0, name.pwszVal, -1, list[n].name, sizeof list[n].name, NULL, NULL) > 0)
+            ++n;
+        PropVariantClear(&name);
+        CoTaskMemFree(id);
+        if (store) store->lpVtbl->Release(store);
+        if (device) device->lpVtbl->Release(device);
+    }
+    if (found) found->lpVtbl->Release(found);
+    if (devices) devices->lpVtbl->Release(devices);
+    if (SUCCEEDED(com)) CoUninitialize();
+    return n;
+}
+
 static void audio_output_release(AudioOutput* out)
 {
     if (out->render) out->render->lpVtbl->Release(out->render);
@@ -436,23 +502,33 @@ static ULONG STDMETHODCALLTYPE device_unref(IMMNotificationClient* self)
     (void)self;
     return InterlockedDecrement(&s_notify_refs);
 }
+/* A notification must not block. The exclusive owner is starting or
+ * stopping the worker, so there is no change to deliver in that case. */
+static HRESULT device_news(void)
+{
+    HRESULT hr = S_OK;
+    if (TryAcquireSRWLockShared(&s_notify_lock)) {
+        if (s_notify_wake && !SetEvent(s_notify_wake)) hr = HRESULT_FROM_WIN32(GetLastError());
+        ReleaseSRWLockShared(&s_notify_lock);
+    }
+    return hr;
+}
+/* The output that the player chose comes or goes. */
 static HRESULT STDMETHODCALLTYPE device_state(IMMNotificationClient* self, LPCWSTR id, DWORD state)
 {
-    (void)self; (void)id; (void)state;
-    return S_OK;
+    (void)self; (void)state;
+    int chosen = 1;   /* while another thread has the lock the choice changes: look */
+    if (TryAcquireSRWLockShared(&s_wanted_lock)) {
+        chosen = id && s_wanted[0] && wcscmp(id, s_wanted) == 0;
+        ReleaseSRWLockShared(&s_wanted_lock);
+    }
+    return chosen ? device_news() : S_OK;
 }
 static HRESULT STDMETHODCALLTYPE device_listed(IMMNotificationClient* self, LPCWSTR id) { (void)self; (void)id; return S_OK; }
 static HRESULT STDMETHODCALLTYPE device_default(IMMNotificationClient* self, EDataFlow flow, ERole role, LPCWSTR id)
 {
     (void)self; (void)role; (void)id;
-    /* A notification must not block. The exclusive owner is starting or
-     * stopping the worker, so there is no change to deliver in that case. */
-    HRESULT hr = S_OK;
-    if (flow == eRender && TryAcquireSRWLockShared(&s_notify_lock)) {
-        if (s_notify_wake && !SetEvent(s_notify_wake)) hr = HRESULT_FROM_WIN32(GetLastError());
-        ReleaseSRWLockShared(&s_notify_lock);
-    }
-    return hr;
+    return flow == eRender ? device_news() : S_OK;
 }
 static HRESULT STDMETHODCALLTYPE device_property(IMMNotificationClient* self, LPCWSTR id, const PROPERTYKEY key)
 {
@@ -522,8 +598,18 @@ static unsigned __stdcall audio_device_thread_func(void* arg)
         HRESULT    registration = S_OK;
         HRESULT    hr = devices ? S_OK : audio_devices_open(&devices, &registration);
         if (SUCCEEDED(hr)) {
-            s_device_step = "GetDefaultAudioEndpoint";
-            hr = devices->lpVtbl->GetDefaultAudioEndpoint(devices, eRender, eConsole, &device);
+            WCHAR wanted[128];
+            DWORD state = 0;
+            audio_wanted(wanted, 128);
+            if (wanted[0] && SUCCEEDED(devices->lpVtbl->GetDevice(devices, wanted, &device)) &&
+                (FAILED(device->lpVtbl->GetState(device, &state)) || state != DEVICE_STATE_ACTIVE)) {
+                device->lpVtbl->Release(device);
+                device = NULL;
+            }
+            if (!device) {
+                s_device_step = "GetDefaultAudioEndpoint";
+                hr = devices->lpVtbl->GetDefaultAudioEndpoint(devices, eRender, eConsole, &device);
+            }
         }
         if (SUCCEEDED(hr)) {
             s_device_step = "GetId";
@@ -739,6 +825,11 @@ static void audio_backend_wait(void)
     } else Sleep(1);
 }
 
+
+#else
+
+void cellAudio_choose_output(const char* id) { (void)id; }
+int cellAudio_list_outputs(CellAudioOutputName* list, int max) { (void)list; (void)max; return 0; }
 
 #endif /* AUDIO_BACKEND_WASAPI */
 

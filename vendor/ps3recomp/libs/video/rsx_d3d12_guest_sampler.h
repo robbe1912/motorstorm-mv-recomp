@@ -99,6 +99,21 @@ static int rsx_guest_sampler(const rsx_guest_sampler_regs* r, D3D12_SAMPLER_DESC
     return 1;
 }
 
+/* RSX_ANISO: a texture with mip levels that the title reads smoothly gets at
+ * least this anisotropy, and smooth steps between its levels. A point filter,
+ * a texture without levels and a comparison keep the choice of the title. */
+static void rsx_guest_sampler_sharpen(D3D12_SAMPLER_DESC* d, unsigned level)
+{
+    if (d->Filter != D3D12_FILTER_ANISOTROPIC &&
+        d->Filter != D3D12_ENCODE_BASIC_FILTER(D3D12_FILTER_TYPE_LINEAR, D3D12_FILTER_TYPE_LINEAR,
+            D3D12_FILTER_TYPE_LINEAR, D3D12_FILTER_REDUCTION_TYPE_STANDARD) &&
+        d->Filter != D3D12_ENCODE_BASIC_FILTER(D3D12_FILTER_TYPE_LINEAR, D3D12_FILTER_TYPE_LINEAR,
+            D3D12_FILTER_TYPE_POINT, D3D12_FILTER_REDUCTION_TYPE_STANDARD)) return;
+    if (level < 2 || d->MaxLOD <= d->MinLOD || (d->Filter == D3D12_FILTER_ANISOTROPIC && d->MaxAnisotropy >= level)) return;
+    d->Filter = D3D12_FILTER_ANISOTROPIC;
+    d->MaxAnisotropy = level;
+}
+
 /* A use of the individually declared sampler NAME (rsx_samp3, rsx_cmp3) other
  * than its declaration: the name followed by a non-digit and not " :". */
 static int rsx_guest_sampler_name_used(const char* hlsl, const char* name)

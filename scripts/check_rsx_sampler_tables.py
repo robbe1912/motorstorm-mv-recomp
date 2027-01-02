@@ -6,7 +6,8 @@ against authored owner-tagged COM objects (scripts/fixtures). Covers checked
 retirement (device error, incomplete fence, removed sentinel), shutdown and
 re-initialization on a new device, the compiled pixel-shader sampler mask for
 tables and draw merging, the previous-bind memo (same inputs, same table; the
-memo dies with a retirement and with a shutdown), and live mutants of each fix.
+memo dies with a retirement and with a shutdown), RSX_ANISO at the start and
+later, and live mutants of each fix.
 """
 import os
 from pathlib import Path
@@ -73,14 +74,16 @@ def main():
     if os.name == 'nt':
         from project import build_environment
         env = build_environment()
+    env.pop('RSX_ANISO', None)
+    header = (VIDEO / 'rsx_d3d12_guest_sampler.h').read_text(encoding='utf-8')
     with tempfile.TemporaryDirectory(prefix='rsx-sampler-tables-') as directory:
         out = Path(directory)
 
-        def build(name, inc_text):
+        def build(name, inc_text, header_text=header):
             include = out / (name + '-src')
             include.mkdir()
             shutil.copy(FIX / 'rsx_sampler_d3d12_mock.h', include / 'd3d12.h')
-            shutil.copy(VIDEO / 'rsx_d3d12_guest_sampler.h', include / 'rsx_d3d12_guest_sampler.h')
+            (include / 'rsx_d3d12_guest_sampler.h').write_text(header_text, encoding='utf-8')
             shutil.copy(VIDEO / 'rsx_depth_sample.h', include / 'rsx_depth_sample.h')
             (include / INC).write_text(inc_text, encoding='utf-8')
             unit = include / 'test.c'
@@ -95,14 +98,20 @@ def main():
             subprocess.run(command, cwd=out, env=env, check=True, timeout=60)
             return exe
 
-        def run(exe, args=()):
-            return subprocess.run([str(exe), *args], capture_output=True, text=True, timeout=15)
+        def run(exe, args=(), **more):
+            return subprocess.run([str(exe), *args], capture_output=True, text=True, timeout=15, env={**env, **more})
 
         actual = build('actual', inc)
         for args in [[], ['device'], ['incomplete'], ['removed-sentinel'], ['shutdown-failed']]:
             result = run(actual, args)
             assert result.returncode == 0 and 'failures=0' in result.stdout, (args, result)
             print('actual', ' '.join(args) or 'default', result.stdout.strip().splitlines()[-1])
+
+        for text, level in (('', '1'), ('1', '1'), ('2', '2'), ('4', '4'), ('8', '8'), ('16', '16'), ('5', '1'), ('on', '1')):
+            result = run(actual, ['start', level], RSX_ANISO=text)
+            assert result.returncode == 0 and ('is not 1, 2, 4, 8 or 16' in result.stderr) == (text in ('5', 'on')), (text, result)
+        assert run(actual, ['start', '1']).returncode == 0
+        print('actual RSX_ANISO of the environment')
 
         # Each review finding, reintroduced into the production include, must fail.
         mutants = [
@@ -139,16 +148,29 @@ def main():
              'the id changes with the registers and only then'),
             ('memo-equal-unknown-ids', '((dr->sampler_id && s_sampler_memo.id == dr->sampler_id) ||',
              '((s_sampler_memo.id == dr->sampler_id) ||', [], 'sampled unit change is kept'),
-            ('memo-keeps-old-id', '        s_sampler_memo.mask = mask;\n        s_sampler_memo.id = dr->sampler_id;\n',
-             '        s_sampler_memo.mask = mask;\n', [], 'the first record after other registers'),
+            ('memo-keeps-old-id', ' s_sampler_memo.aniso = aniso;\n        s_sampler_memo.id = dr->sampler_id;\n',
+             ' s_sampler_memo.aniso = aniso;\n', [], 'the first record after other registers'),
             ('memo-outlives-retirement', '    s_sampler_memo.valid = 0;   /* the base heap can restart at slot 0 */\n',
              '', [], 'the table is created again at slot 0 after a retirement'),
             ('memo-outlives-shutdown', '    s_sampler_memo.valid = 0;\n    s_sampler_guest_units = s_sampler_tables_made = 0;',
              '    s_sampler_guest_units = s_sampler_tables_made = 0;', [], 'shutdown clears the previous-bind memo'),
+            ('memo-ignores-aniso', ' && s_sampler_memo.aniso == aniso &&', ' &&', [], 'a new level acts on the same draw'),
+            ('memo-keeps-old-aniso', ' s_sampler_memo.aniso = aniso;', ' (void)aniso;', [], 'the next equal draw finds this table without a search'),
+            ('aniso-every-unit', 'if (set[u] && (mask & (1u << u))) rsx_guest', 'rsx_guest', [],
+             'a unit without texture or reader stays'),
+            ('aniso-empty-unit', 'if (set[u] && (mask & (1u << u))) rsx_guest', 'if (mask & (1u << u)) rsx_guest', [],
+             'a unit without texture or reader stays'),
+            ('aniso-takes-any-text', '    if (!level) return -1;\n', '', [], 'a bad level is refused'),
+            ('aniso-less-than-title', ' || (d->Filter == D3D12_FILTER_ANISOTROPIC && d->MaxAnisotropy >= level)', '', [],
+             'never less than the title asks for'),
+            ('aniso-without-levels', ' || d->MaxLOD <= d->MinLOD', '', [], 'a texture without levels stays'),
+            ('aniso-on-1', 'if (level < 2 || ', 'if (', [], 'without RSX_ANISO the samplers are the ones of the title'),
+            ('aniso-old-filter', '    d->Filter = D3D12_FILTER_ANISOTROPIC;\n    d->MaxAnisotropy = level;', '    d->MaxAnisotropy = level;', [],
+             'a new level acts on the same draw'),
         ]
         for name, before, after, args, failure in mutants:
-            assert inc.count(before) == 1, name
-            result = run(build(name, inc.replace(before, after)), args)
+            assert inc.count(before) + header.count(before) == 1, name
+            result = run(build(name, inc.replace(before, after), header.replace(before, after)), args)
             assert result.returncode != 0 and 'FAIL ' + failure in result.stdout, (name, result)
             print('mutant', name, 'caught:', failure)
     print('PASS: sampler decoder, compiled-PS mask, checked retirement, shutdown/re-init and mutants')

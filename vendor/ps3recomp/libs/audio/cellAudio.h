@@ -115,6 +115,11 @@ s32 cellAudioSetPersonalDevice(s32 iPersonalStream, s32 iDevice);
 /* NID: 0x28BC1409 */
 s32 cellAudioUnsetPersonalDevice(s32 iPersonalStream);
 
+/* The output of the host, for a menu. The names are for the screen only. */
+typedef struct { char id[128]; char name[128]; } CellAudioOutputName;
+int  cellAudio_list_outputs(CellAudioOutputName* list, int max);
+void cellAudio_choose_output(const char* id);   /* "": the default device of the system */
+
 #ifdef __cplusplus
 }
 #endif
